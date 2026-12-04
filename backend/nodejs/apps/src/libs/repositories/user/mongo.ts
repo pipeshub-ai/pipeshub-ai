@@ -1,10 +1,14 @@
 import { randomUUID } from 'crypto';
-import mongoose from 'mongoose';
-import { Users } from '../../../modules/user_management/schema/users.schema';
+import mongoose, { type UpdateQuery } from 'mongoose';
+import {
+  Users,
+  type User,
+} from '../../../modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../modules/user_management/schema/userGroup.schema';
 import { Org } from '../../../modules/user_management/schema/org.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+import { asQueryFilter } from '../../utils/mongo-filter';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
@@ -18,6 +22,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  UserPurgeState,
   UserFields,
   UserRepository,
   UserRoleSnapshot,
@@ -41,6 +46,18 @@ const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
  * existed have no value there at all.
  */
 const NOT_A_SERVICE_ACCOUNT = { kind: { $ne: 'service' } } as const;
+
+/** Who the people picker may offer: never another org's, removed, disabled or service users. */
+const activeMembersOf = (orgId: string) =>
+  ({
+    orgId: oid(orgId),
+    isDeleted: false,
+    isDisabled: { $ne: true },
+    kind: { $in: ['human', null] },
+  }) as const;
+
+const DIRECTORY_FIELDS =
+  'fullName firstName middleName lastName email kind isDisabled';
 
 /**
  * How long a standalone-Mongo admin-role lease lasts, and how long a change waits for
@@ -392,9 +409,82 @@ export class MongoUserRepository implements UserRepository {
     return rows.map(dto);
   }
 
+  async searchActiveMembers(
+    orgId: string,
+    tokens: string[],
+    q: { tier: 0 | 1 | 2; excludeIds: string[]; limit: number },
+  ): Promise<UserDto[]> {
+    if (tokens.length === 0 || q.limit <= 0) return [];
+    const prefix = (t: string): RegExp =>
+      new RegExp(`^${escapeRegExp(t)}`, 'i');
+    const first = prefix(tokens[0] as string);
+    const tier = [
+      { $or: [{ firstName: first }, { fullName: first }] },
+      {
+        $or: [
+          { middleName: first },
+          { lastName: first },
+          {
+            fullName: new RegExp(
+              `\\s${escapeRegExp(tokens[0] as string)}`,
+              'i',
+            ),
+          },
+        ],
+      },
+      {},
+    ][q.tier];
+    const rows = await Users.find({
+      ...activeMembersOf(orgId),
+      $and: tokens.map((t) => ({
+        $or: [
+          { firstName: prefix(t) },
+          { middleName: prefix(t) },
+          { lastName: prefix(t) },
+          { email: prefix(t) },
+          { fullName: new RegExp(`(^|\\s)${escapeRegExp(t)}`, 'i') },
+        ],
+      })),
+      ...tier,
+      ...(q.excludeIds.length > 0 && { _id: { $nin: q.excludeIds.map(oid) } }),
+    })
+      .select(DIRECTORY_FIELDS)
+      .sort({ fullName: 1, _id: 1 })
+      .limit(q.limit)
+      .lean()
+      .exec();
+    return rows.map(dto);
+  }
+
+  async listNamedActiveMembers(
+    orgId: string,
+    limit: number,
+    excludeIds: string[],
+  ): Promise<UserDto[]> {
+    if (limit <= 0) return [];
+    const rows = await Users.find({
+      ...activeMembersOf(orgId),
+      // `$gt: ''` matches non-empty strings only, as a range on the org's name index.
+      hasLoggedIn: { $ne: false },
+      fullName: { $gt: '' },
+      ...(excludeIds.length > 0 && { _id: { $nin: excludeIds.map(oid) } }),
+    })
+      .select(DIRECTORY_FIELDS)
+      .sort({ fullName: 1, _id: 1 })
+      .limit(limit)
+      .lean()
+      .exec();
+    return rows.map(dto);
+  }
+
   async listAllLive(orgId: string): Promise<UserDto[]> {
     const rows = await Users.find({ orgId, isDeleted: false });
     return rows.map(dto);
+  }
+
+  async listIdsInOrg(orgId: string): Promise<string[]> {
+    const rows = await Users.find({ orgId }, { _id: 1 }).lean().exec();
+    return rows.map((r) => String(r._id));
   }
 
   async listSummariesByIds(
@@ -749,10 +839,13 @@ export class MongoUserRepository implements UserRepository {
     const user = await Users.findOne({ orgId, _id: id, isDeleted: false });
     if (!user) return null;
     Object.assign(user, fields);
+    // The account can be removed between the read and the save; the write must not land on it then.
+    user.$where = { isDeleted: false };
     try {
       if (session) await user.save({ session });
       else await user.save();
     } catch (error) {
+      if (error instanceof mongoose.Error.DocumentNotFoundError) return null;
       throw mapMongoError(error);
     }
     return dto(user);
@@ -761,15 +854,58 @@ export class MongoUserRepository implements UserRepository {
   async markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string },
+    extra?: {
+      signedOut?: boolean;
+      deletedBy?: string;
+      onlyMember?: boolean;
+      onlyLive?: boolean;
+      heirUserId?: string | null;
+      handedOverProjects?: string[];
+      deleteData?: boolean;
+    },
   ): Promise<UserDto | null> {
-    const user = await Users.findOne({ orgId, _id: id });
-    if (!user) return null;
-    user.isDeleted = true;
-    if (extra?.signedOut) user.hasLoggedIn = false;
-    if (extra && 'deletedBy' in extra) user.deletedBy = extra.deletedBy;
-    await user.save();
-    return dto(user);
+    const $set: Partial<User> = { isDeleted: true };
+    if (extra?.signedOut) $set.hasLoggedIn = false;
+    const update: UpdateQuery<User> = { $set };
+    if (extra && 'deletedBy' in extra) {
+      if (extra.deletedBy === undefined) update.$unset = { deletedBy: '' };
+      else $set.deletedBy = extra.deletedBy;
+    }
+    // Only the removal of a live account starts the grace window and stores the heir: a retried or concurrent removal
+    // keeps both, and so a purge already under way.
+    const stamp: Partial<User> = { deletedAt: new Date() };
+    if (extra && 'heirUserId' in extra)
+      stamp.purge = extra.heirUserId
+        ? {
+            heirUserId: extra.heirUserId,
+            ...(extra.handedOverProjects?.length
+              ? { handedOverProjects: extra.handedOverProjects }
+              : {}),
+          }
+        : {};
+    if (extra?.deleteData && stamp.purge) stamp.purge.deleteData = true;
+    // One conditional write: the role is judged by the store at the moment it removes the account.
+    // `$ne` rather than 'member': a row from before the role backfill has no role and reads as a member.
+    const filter = {
+      orgId,
+      _id: id,
+      ...(extra?.onlyMember ? { role: { $ne: 'admin' } } : {}),
+    };
+    const first = await Users.findOneAndUpdate(
+      asQueryFilter<User>({ ...filter, isDeleted: { $ne: true } }),
+      { ...update, $set: { ...$set, ...stamp } },
+      { returnDocument: 'after' },
+    ).exec();
+    if (first) return dto(first);
+    if (extra?.onlyLive) return null;
+    const row = await Users.findOneAndUpdate(
+      asQueryFilter<User>({ ...filter, isDeleted: true }),
+      update,
+      {
+        returnDocument: 'after',
+      },
+    ).exec();
+    return row ? dto(row) : null;
   }
 
   async restoreByEmails(
@@ -778,8 +914,17 @@ export class MongoUserRepository implements UserRepository {
     tx?: Tx,
   ): Promise<UserDto[]> {
     const session = sessionOf(tx);
-    const filter = { email: { $in: emails }, isDeleted: true, orgId };
-    const restore = { $set: { isDeleted: false } };
+    const filter = {
+      email: { $in: emails },
+      isDeleted: true,
+      orgId,
+      'purge.requestedAt': { $exists: false },
+    };
+    // A restore grants nothing: an admin invite promotes afterwards, cap-checked.
+    const restore = {
+      $set: { isDeleted: false, role: 'member' as const },
+      $unset: { deletedAt: '', purge: '' },
+    };
     if (session) await Users.updateMany(filter, restore, { session });
     else await Users.updateMany(filter, restore);
     const query = Users.find({
@@ -791,15 +936,92 @@ export class MongoUserRepository implements UserRepository {
     return rows.map(dto);
   }
 
+  async stampDeletedAt(
+    orgId: string,
+    at: Date,
+    limit: number,
+  ): Promise<number> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $exists: false },
+    })
+      .select('_id')
+      .limit(limit)
+      .lean();
+    if (rows.length === 0) return 0;
+    const res = await Users.updateMany(
+      {
+        _id: { $in: rows.map((r) => r._id) },
+        isDeleted: true,
+        deletedAt: { $exists: false },
+      },
+      { $set: { deletedAt: at } },
+    );
+    return res.modifiedCount;
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: { deletedAt: Date; id: string },
+  ): Promise<UserDto[]> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $lte: cutoff },
+      ...(after
+        ? {
+            $or: [
+              { deletedAt: { $gt: after.deletedAt } },
+              { deletedAt: after.deletedAt, _id: { $gt: after.id } },
+            ],
+          }
+        : {}),
+    })
+      .sort({ deletedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map(dto);
+  }
+
+  async setPurgeState(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+  ): Promise<boolean> {
+    const res = await Users.updateOne(
+      { _id: id, orgId, isDeleted: true, deletedAt },
+      purge ? { $set: { purge } } : { $unset: { purge: '' } },
+    );
+    return res.matchedCount > 0;
+  }
+
+  async hardDeleteIfStillDeleted(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+  ): Promise<boolean> {
+    const res = await Users.deleteOne({
+      _id: id,
+      orgId,
+      isDeleted: true,
+      deletedAt,
+    });
+    return res.deletedCount > 0;
+  }
+
   async promoteToAdmin(orgId: string, ids: string[], tx?: Tx): Promise<void> {
-    // Narrowed to people. The schema refuses to promote a service account, so
-    // without this a batch that happened to include one would fail as a whole
-    // and take the genuine invites with it.
     const session = sessionOf(tx);
     const filter = {
       _id: { $in: ids },
       orgId,
+      // Skips service accounts in the write; the schema hook still refuses a batch that names one.
       kind: { $ne: 'service' as const },
+      // Live accounts only: one removed since the caller read it stays a removed member.
+      isDeleted: { $ne: true },
     };
     const promote = { $set: { role: 'admin' as const } };
     if (session) await Users.updateMany(filter, promote, { session });
@@ -824,6 +1046,24 @@ export class MongoUserRepository implements UserRepository {
       { $set: { adminRoleGuardAt: new Date() } },
       { session: sessionOf(tx) },
     );
+  }
+
+  async holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean> {
+    if (!mongoose.isValidObjectId(orgId) || !mongoose.isValidObjectId(id))
+      return false;
+    // A write in the transaction: a concurrent demotion of the same document conflicts with it.
+    const fenced = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        role: 'admin',
+        kind: { $ne: 'service' },
+        isDeleted: { $ne: true },
+      },
+      { $inc: { approvalDecisionFence: 1 } },
+      { session: sessionOf(tx), strict: false },
+    ).exec();
+    return fenced.matchedCount > 0;
   }
 
   async withAdminLease<T>(
@@ -885,6 +1125,39 @@ export class MongoUserRepository implements UserRepository {
     return result.modifiedCount;
   }
 
+  async disableEnabledAccounts(orgId: string): Promise<string[]> {
+    if (!mongoose.Types.ObjectId.isValid(orgId)) return [];
+    const filter = { orgId, isDeleted: false, isDisabled: { $ne: true } };
+    const ids = (await Users.find(filter).select('_id').lean().exec()).map(
+      (u) => String(u._id),
+    );
+    if (ids.length === 0) return [];
+    await Users.updateMany(
+      { ...filter, _id: { $in: ids } },
+      { $set: { isDisabled: true } },
+    );
+    return ids.sort();
+  }
+
+  async setAccountsDisabled(
+    orgId: string,
+    ids: string[],
+    disabled: boolean,
+  ): Promise<number> {
+    const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (valid.length === 0 || !mongoose.Types.ObjectId.isValid(orgId)) return 0;
+    const result = await Users.updateMany(
+      {
+        _id: { $in: valid },
+        orgId,
+        isDeleted: false,
+        isDisabled: disabled ? { $ne: true } : true,
+      },
+      { $set: { isDisabled: disabled } },
+    );
+    return result.modifiedCount;
+  }
+
   async changeEmail(id: string, email: string): Promise<UserDto | null> {
     const row = await Users.findByIdAndUpdate(
       id,
@@ -906,7 +1179,14 @@ export class MongoUserRepository implements UserRepository {
     const restored = await Users.findOneAndUpdate(
       // Narrowed so the update cannot land on another org's row even if the
       // record changed underneath us.
-      { _id: id, orgId, kind: 'service', isDeleted: true },
+      // Never once its erasure has started.
+      {
+        _id: id,
+        orgId,
+        kind: 'service',
+        isDeleted: true,
+        'purge.requestedAt': { $exists: false },
+      },
       {
         $set: {
           fullName: input.fullName,
@@ -923,6 +1203,8 @@ export class MongoUserRepository implements UserRepository {
         },
         $unset: {
           deletedBy: '',
+          deletedAt: '',
+          purge: '',
           // One they did not. Setting a field to undefined is a no-op in
           // Mongoose, so writing `description: undefined` would leave the
           // deleted account's old text in place.

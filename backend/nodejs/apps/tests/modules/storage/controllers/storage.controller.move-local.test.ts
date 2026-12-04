@@ -139,7 +139,10 @@ describe('StorageController.moveTreeLocal on disk', () => {
 
     const sets = writtenPaths(bulk)
     expect(sets).to.have.keys(a._id)
-    expect(logger.warn.calledOnce).to.be.true
+    // A count, never the old or the new folder path.
+    expect(logger.warn.args).to.deep.equal([
+      ['moveTree: documents not found under the new path were left as they were', { missing: 1 }],
+    ])
   })
 
   it('keeps names with spaces, colons and unicode intact in the file URL', async () => {
@@ -275,6 +278,13 @@ describe('StorageController local-storage lock', () => {
 
   it('does not serialize work on an object store', async () => {
     expect(await overlap(controllerOn('s3'))).to.deep.equal(['move-start', 'purge-start', 'purge-end', 'move-end'])
+  })
+
+  it('treats an empty saved storage type as local storage', async () => {
+    const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
+    const keyValueStore = { get: sinon.stub().resolves(JSON.stringify({ storageType: '' })) }
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, keyValueStore as any, 'secret')
+    expect(await overlap(controller)).to.deep.equal(['move-start', 'move-end', 'purge-start', 'purge-end'])
   })
 })
 

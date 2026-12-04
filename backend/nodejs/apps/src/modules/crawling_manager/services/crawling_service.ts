@@ -12,7 +12,9 @@ import { Logger } from '../../../libs/services/logger.service';
 import { withCause } from '../../../libs/errors/base.error';
 import {
   BadRequestError,
+  ConflictError,
   InternalServerError,
+  NotFoundError,
 } from '../../../libs/errors/http.errors';
 import { CrawlingScheduleType } from '../schema/enums';
 import { inject, injectable } from 'inversify';
@@ -65,6 +67,17 @@ interface PausedJobInfo {
 
 const CLEAR_IF_UNCHANGED =
   "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0";
+
+/**
+ * A connector type as the job id spells it. The type arrives in the URL, so one schedule can be
+ * asked for as `Jira` and as `jira`: both must name the same job.
+ */
+const connectorTypeKey = (connector: string): string =>
+  connector.toLowerCase().replace(/\s+/g, '-');
+
+/** Whether two spellings of a connector type name the same one. */
+const sameConnectorType = (a: string, b: string): boolean =>
+  connectorTypeKey(a) === connectorTypeKey(b);
 
 @injectable()
 export class CrawlingSchedulerService {
@@ -177,7 +190,7 @@ export class CrawlingSchedulerService {
     connectorId: string,
     orgId: string,
   ): string {
-    return `crawl-${connector.toLowerCase().replace(/\s+/g, '-')}-${connectorId}-${orgId}`;
+    return `crawl-${connectorTypeKey(connector)}-${connectorId}-${orgId}`;
   }
 
   // Repeatable jobs may be cron-pattern based or `every`-interval based;
@@ -287,7 +300,7 @@ export class CrawlingSchedulerService {
     orgId: string,
     userId: string,
     options: ScheduleJobOptions = {},
-  ): Promise<Job<CrawlingJobData>> {
+  ): Promise<Job<CrawlingJobData> | null> {
     const jobId = this.buildJobId(connector, connectorId, orgId);
 
     this.logger.debug('Scheduling crawling job', {
@@ -301,9 +314,8 @@ export class CrawlingSchedulerService {
 
     // A disabled schedule clears the existing one and creates nothing.
     if (!scheduleConfig.isEnabled) {
-      await this.removeJobInternal(connector, connectorId, orgId);
-      this.pausedJobs.delete(jobId);
-      throw new BadRequestError('Cannot schedule a disabled job');
+      await this.removeJob(connector, connectorId, orgId);
+      return null;
     }
 
     const jobData: CrawlingJobData = {
@@ -420,10 +432,13 @@ export class CrawlingSchedulerService {
     const repeatableJobs = await this.queue.getRepeatableJobs();
 
     // Get all jobs to find which repeatable job belongs to our connector/org
-    const allJobs = await this.queue.getJobs([...PENDING_STATES, 'active']);
+    const allJobs = (await this.queue.getJobs([
+      ...PENDING_STATES,
+      'active',
+    ])) as Job<CrawlingJobData>[];
     const matchingJobs = allJobs.filter(
       (job) =>
-        job.data.connector === connector &&
+        sameConnectorType(job.data.connector, connector) &&
         job.data.connectorId === connectorId &&
         job.data.orgId === orgId,
     );
@@ -459,7 +474,7 @@ export class CrawlingSchedulerService {
     }
 
     const belongsToConnector = (job: Job<CrawlingJobData>): boolean =>
-      job.data.connector === connector &&
+      sameConnectorType(job.data.connector, connector) &&
       job.data.connectorId === connectorId &&
       job.data.orgId === orgId;
 
@@ -483,7 +498,7 @@ export class CrawlingSchedulerService {
     // one-time run keeps its fixed id after it finishes or while it runs.
     const pendingIds = new Set(pendingRuns.map((job) => job.id));
     const onceIdHolders = freeOnceJobId
-      ? [...(allJobs as Job<CrawlingJobData>[]), ...history].filter(
+      ? [...allJobs, ...history].filter(
           (job) => job.id === jobId && !pendingIds.has(job.id),
         )
       : [];
@@ -503,10 +518,13 @@ export class CrawlingSchedulerService {
       }
     }
     const stillHoldingId: Job<CrawlingJobData>[] = [];
+    let holderStillRunning = false;
     for (const job of onceIdHolders) {
       if (!(await this.removeJobInstance(job))) {
-        if ((await this.readState(job)) !== 'unknown') {
+        const state = await this.readState(job);
+        if (state !== 'unknown') {
           stillHoldingId.push(job);
+          holderStillRunning ||= state === 'active';
         }
       }
     }
@@ -520,7 +538,9 @@ export class CrawlingSchedulerService {
       });
     }
     if (stillHoldingId.length > 0) {
-      throw new InternalServerError(ONCE_ID_TAKEN_MESSAGE, {
+      // A run still going is the connector's state (409); one we failed to clear is our queue failing (500).
+      const Refusal = holderStillRunning ? ConflictError : InternalServerError;
+      throw new Refusal(ONCE_ID_TAKEN_MESSAGE, {
         jobIds: stillHoldingId.map((job) => job.id),
       });
     }
@@ -673,15 +693,17 @@ export class CrawlingSchedulerService {
   }
 
   /**
-   * Remove every schedule a connector has, reading its type from the queued
-   * runs. A deleted connector's type can't always be looked up: the connector
-   * service shows a personal connector's config only to its creator, so an
-   * admin deleting a member's connector never learns it.
+   * Remove every schedule a connector has: its repeatables by job name, then
+   * the runs of each type read from the queued runs. A deleted connector's
+   * type can't always be looked up: the connector service shows a personal
+   * connector's config only to its creator, so an admin deleting a member's
+   * connector never learns it.
    */
   async removeJobsForConnector(
     connectorId: string,
     orgId: string,
   ): Promise<void> {
+    // Read before the repeatables go: removing one also drops its queued run.
     const connectorTypes = new Set<string>();
     const queued = (await this.queue.getJobs([
       ...PENDING_STATES,
@@ -698,8 +720,25 @@ export class CrawlingSchedulerService {
       }
     }
 
-    // One type's failure must not leave the others' schedules running.
     const notRemoved: string[] = [];
+    // Job names end in the connector id (a UUID), so a schedule with no queued run is found too.
+    const suffix = `-${connectorId}`;
+    for (const r of await this.listRepeatableSchedules()) {
+      if (!r.name.endsWith(suffix)) continue;
+      try {
+        await this.removeRepeatableByKey(r.key);
+      } catch (error) {
+        notRemoved.push(r.name);
+        this.logger.warn('Could not remove a schedule of a deleted connector', {
+          job_name: r.name,
+          connector_id: connectorId,
+          org_id: orgId,
+          error,
+        });
+      }
+    }
+
+    // One type's failure must not leave the others' schedules running.
     for (const connector of connectorTypes) {
       try {
         await this.removeJob(connector, connectorId, orgId);
@@ -716,7 +755,7 @@ export class CrawlingSchedulerService {
     if (notRemoved.length > 0) {
       throw new InternalServerError(SCHEDULE_NOT_REMOVED_MESSAGE, {
         connectorId,
-        connectorTypes: notRemoved,
+        notRemoved,
       });
     }
   }
@@ -777,15 +816,15 @@ export class CrawlingSchedulerService {
     // Including 'completed' would make getJobStatus return a stale history
     // record and falsely report the job as still scheduled after it has been
     // deleted.
-    const allJobs = await this.queue.getJobs([
+    const allJobs = (await this.queue.getJobs([
       ...PENDING_STATES,
       'active',
       'failed',
-    ]);
+    ])) as Job<CrawlingJobData>[];
 
     const matchingJobs = allJobs.filter(
       (job) =>
-        job.data.connector === connector &&
+        sameConnectorType(job.data.connector, connector) &&
         job.data.connectorId === connectorId &&
         job.data.orgId === orgId,
     );
@@ -983,11 +1022,11 @@ export class CrawlingSchedulerService {
     );
 
     if (!currentJobStatus) {
-      throw new BadRequestError('No active job found to pause');
+      throw new NotFoundError('No active job found to pause');
     }
 
     if (currentJobStatus.state === 'paused') {
-      throw new BadRequestError('Job is already paused');
+      throw new ConflictError('Job is already paused');
     }
 
     // Store the job configuration for later resume
@@ -1037,7 +1076,7 @@ export class CrawlingSchedulerService {
     const pausedJobInfo = this.pausedJobs.get(jobId);
 
     if (!pausedJobInfo) {
-      throw new BadRequestError('No paused job found to resume');
+      throw new ConflictError('No paused job found to resume');
     }
 
     // Create a new job with the stored configuration
@@ -1300,15 +1339,18 @@ export class CrawlingSchedulerService {
       (job) => job.key === repeatableJobKey,
     );
 
-    const allJobs = await this.queue.getJobs([
+    const allJobs = (await this.queue.getJobs([
       'waiting',
       'active',
       'delayed',
       'completed',
       'failed',
-    ] as JobType[]);
+    ] as JobType[])) as Job<CrawlingJobData>[];
     const matchingJobs = allJobs.filter(
-      (job) => job.data.connector === connector && job.data.connectorId === connectorId && job.data.orgId === orgId,
+      (job) =>
+        sameConnectorType(job.data.connector, connector) &&
+        job.data.connectorId === connectorId &&
+        job.data.orgId === orgId,
     );
 
     return {
@@ -1351,6 +1393,6 @@ export class CrawlingSchedulerService {
   }
 
   private buildJobName(connector: string, connectorId: string): string {
-    return `crawl-${connector.toLowerCase().replace(/\s+/g, '-')}-${connectorId}`;
+    return `crawl-${connectorTypeKey(connector)}-${connectorId}`;
   }
 }

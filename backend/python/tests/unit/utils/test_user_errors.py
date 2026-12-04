@@ -118,7 +118,9 @@ class TestSpecificCauses:
         assert ue.to_user_reason(exc) == ue.EMBEDDING_NOT_CONFIGURED
 
     def test_password_protected_file(self) -> None:
-        exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})
+
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
         assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
 
     def test_the_typed_password_error_gives_the_password_reason_without_any_wording(self) -> None:
@@ -129,9 +131,13 @@ class TestSpecificCauses:
         assert ue.is_password_protected(exc)
 
     def test_status_follows_the_type_not_the_text(self) -> None:
-        # Both read as password-protected to a person; only the typed one is a verdict on the file.
+        # Only a typed error is a verdict on the file; the same words in a plain error are not.
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})
+        typed_by_library = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("x"))
+        assert ue.to_user_reason(typed_by_library) == ue.PASSWORD_PROTECTED
+        assert not ue.is_password_protected(typed_by_library)
         worded = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
-        assert ue.to_user_reason(worded) == ue.PASSWORD_PROTECTED
+        assert ue.to_user_reason(worded) != ue.PASSWORD_PROTECTED
         assert not ue.is_password_protected(worded)
         assert not ue.is_password_protected(DocumentProcessingError("the password column is missing"))
         assert not ue.is_password_protected(None)
@@ -483,10 +489,18 @@ _JARGON = re.compile(
 
 
 def test_no_reason_shown_to_people_uses_internal_words() -> None:
-    texts = [v for k, v in vars(ue).items() if k.isupper() and isinstance(v, str)]
+    texts = [v for k, v in vars(ue).items() if k.isupper() and isinstance(v, str) and k != "PDF_PAGE_LIMIT_NOTE"]
     texts += [*ue._ai_messages("AI model").values(), ue.unsupported_file_type("xyz")]
     for text in texts:
         assert not _JARGON.search(text), text
+
+
+def test_the_page_limit_texts_use_no_internal_words() -> None:
+    """They state the limit, a number of three digits that the status-code pattern above would flag."""
+    words = re.compile(_JARGON.pattern.replace(r"|\d{3}", ""), re.IGNORECASE)
+    assert r"\d{3}" not in words.pattern
+    for text in (ue.PDF_PAGE_LIMIT_NOTE, ue.pdf_over_page_limit(501)):
+        assert not words.search(text), text
 
 
 # Record reasons in the indexing path come from the mapper or a constant, never
@@ -779,3 +793,54 @@ class TestTooLargeRefusal:
         a, b = ValueError("a"), ValueError("b")
         a.__cause__, b.__cause__ = b, a
         assert ue.too_large_refusal(a) is None
+
+
+class TestPasswordWordIsNotAVerdict:
+    """A word in a file's name or content is not an encryption marker: only a typed error or a library's own verdict is."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["shill_output_with_password_variable.json", "encrypted_notes.json", "decrypt_helper.json", "password.html"],
+    )
+    def test_a_parse_failure_of_a_file_with_the_word_in_its_name_is_not_password_protected(self, name: str) -> None:
+        from app.services.parsing.interface import ParseError, ParseErrorCode
+
+        parse_error = ParseError(ParseErrorCode.PARSE_FAILED, f"Failed to parse JSON for '{name}': Expecting value")
+        exc = _wrapped(DocumentProcessingError(f"Failed to process document: {parse_error}"), parse_error)
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+        assert not ue.is_password_protected(exc)
+
+
+class TestPasswordIsOnlyEverATypedVerdict:
+    """No wording of an error message, a file name or a library's text decides that a file is locked."""
+
+    @pytest.mark.parametrize(
+        "name", ["wifi password required.json", "file is encrypted.json", "incorrect password.csv", "requires a password.md"],
+    )
+    def test_a_quoted_file_name_is_not_a_verdict(self, name: str) -> None:
+        exc = _wrapped(DocumentProcessingError(f"Failed to process document: could not read '{name}'"), ValueError(f"bad '{name}'"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [("pypdf.errors", "FileNotDecryptedError"), ("pypdf.errors", "WrongPasswordError"),
+         ("msoffcrypto.exceptions", "InvalidKeyError"), ("pikepdf._core", "PasswordError")],
+    )
+    def test_a_library_error_type_still_counts(self, module: str, name: str) -> None:
+        FileNotDecryptedError = type(name, (Exception,), {"__module__": module})
+
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
+        assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
+
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [("jwt.exceptions", "InvalidKeyError"), ("nats.js.errors", "InvalidKeyError"), ("myapp.errors", "PasswordError")],
+    )
+    def test_the_same_class_name_in_another_library_is_not_a_verdict(self, module: str, name: str) -> None:
+        other = type(name, (Exception,), {"__module__": module})
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), other("bad key"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+    def test_the_same_words_in_a_plain_error_do_not(self) -> None:
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED

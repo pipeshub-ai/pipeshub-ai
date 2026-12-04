@@ -13,6 +13,7 @@ from fastapi.responses import Response
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.api.router import _caller_org_and_user, get_record_content_internal
+from tests.support.record_access import InMemoryRecordAccess
 
 _ROUTER = "app.connectors.api.router"
 
@@ -28,10 +29,15 @@ def _record(org_id="org-1"):
     return SimpleNamespace(id="rec-1", org_id=org_id)
 
 
-def _graph_provider(record=None, access=True):
+def _access(*, readable: bool = True) -> InMemoryRecordAccess:
+    access = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1")
+    return access.grant("rec-1", user="user-1") if readable else access
+
+
+def _graph_provider(record=None, access=None):
     graph_provider = AsyncMock()
     graph_provider.get_record_by_id = AsyncMock(return_value=record)
-    graph_provider.check_record_access_with_details = AsyncMock(return_value=access)
+    (access or _access()).serve(graph_provider)
     return graph_provider
 
 
@@ -65,26 +71,26 @@ class TestGetRecordContentInternal:
             await _get_content(_RECORD_CONTENT_CLAIMS, _graph_provider(None))
         assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
-    async def test_other_org_record_raises_403(self):
+    async def test_other_org_record_is_answered_as_a_missing_one(self):
         with pytest.raises(HTTPException) as exc:
             await _get_content(_RECORD_CONTENT_CLAIMS, _graph_provider(_record(org_id="org-2")))
-        assert exc.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert (exc.value.status_code, exc.value.detail) == (HttpStatusCode.NOT_FOUND.value, "Record not found")
 
-    async def test_record_without_org_raises_403(self):
-        graph_provider = _graph_provider(_record(org_id=""))
+    async def test_record_without_org_is_answered_as_a_missing_one(self):
+        access = _access()
+        graph_provider = _graph_provider(_record(org_id=""), access)
         with pytest.raises(HTTPException) as exc:
             await _get_content(_RECORD_CONTENT_CLAIMS, graph_provider)
-        assert exc.value.status_code == HttpStatusCode.FORBIDDEN.value
-        graph_provider.check_record_access_with_details.assert_not_awaited()
+        assert (exc.value.status_code, exc.value.detail) == (HttpStatusCode.NOT_FOUND.value, "Record not found")
+        assert access.asked_about == []
 
-    async def test_acl_denied_raises_403(self):
-        graph_provider = _graph_provider(_record(), access=False)
+    async def test_acl_denied_raises_404(self) -> None:
+        access = _access(readable=False)
+        graph_provider = _graph_provider(_record(), access)
         with pytest.raises(HTTPException) as exc:
             await _get_content(_RECORD_CONTENT_CLAIMS, graph_provider)
-        assert exc.value.status_code == HttpStatusCode.FORBIDDEN.value
-        graph_provider.check_record_access_with_details.assert_awaited_once_with(
-            "user-1", "org-1", "rec-1"
-        )
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert access.asked_about == [("user-1", "org-1", "rec-1")]
 
     async def test_allowed_read_runs_as_the_requesting_user(self):
         with patch(

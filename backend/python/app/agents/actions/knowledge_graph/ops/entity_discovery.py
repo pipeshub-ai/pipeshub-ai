@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -19,8 +20,16 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     load_entity_access_context,
     remember_entities,
 )
-from app.agents.actions.knowledge_graph.views import _compact_date, _short, _trunc
+from app.agents.actions.knowledge_graph.views import (
+    _compact_date,
+    _short,
+    _trunc,
+    unnamed_sources_note,
+)
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.models.source_dates import RecordDates
+from app.modules.agents.context.named_sources import nameable_source_ids
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.kinds import (
     VALUE_KINDS,
@@ -30,7 +39,10 @@ from app.modules.named_entities.domain.kinds import (
 )
 from app.modules.retrieval.entity_permissions import (
     NAMED_ENTITY_TYPE,
+    ORGANIZATION_ENTITY_TYPE,
+    PERSON_ENTITY_TYPE,
     RECORD_ENTITY_TYPE,
+    RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessContext,
@@ -56,13 +68,7 @@ logger = logging.getLogger(__name__)
 
 NAMED_ENTITIES_DISABLED_MSG = "Named-entity lookup is not enabled."
 
-
-async def _named_entities_enabled(state: "ChatState") -> bool:
-    from app.services.featureflag.platform_settings import (
-        is_named_entity_extraction_enabled,
-    )
-
-    return await is_named_entity_extraction_enabled(state.get("config_service"))
+ENTITY_SEARCH_DISABLED_MSG = "Entity search is not enabled."
 
 _MAX_TOP_K = 25
 _DEFAULT_TOP_K = 10
@@ -87,6 +93,65 @@ def _mark_incomplete(payload: dict[str, Any], hits: list[EntityHit], *, others_i
     if others_incomplete or (isinstance(hits, EntitySearchHits) and hits.incomplete):
         payload["incomplete"] = True
         payload["incompleteNote"] = INCOMPLETE_NOTE
+
+
+# The MCP search cannot be narrowed to people or organisations, and the note is the same on
+# every surface, so it offers narrowing only to the other types.
+_NARROWABLE_TYPES: frozenset[str] = SEARCHABLE_ENTITY_TYPES - {PERSON_ENTITY_TYPE, ORGANIZATION_ENTITY_TYPE}
+
+
+def more_note(cut_by_type: dict[str, int]) -> str:
+    cut = ", ".join(f"{count} {entity_type}" for entity_type, count in cut_by_type.items())
+    narrowable = [t for t in cut_by_type if t in _NARROWABLE_TYPES]
+    how = (
+        f"Search again narrowed to {' or '.join(narrowable)}, or ask for more results."
+        if narrowable else "Ask for more results to see them."
+    )
+    return f"More entities you can access whose names match the query were left out (at least {cut}). {how}"
+
+
+# The cut hits compared with the query, best-ranked first, and the time that may take: the
+# signal is a hint, so it costs one small embedding batch and never holds the answer back.
+_MAX_COMPARED_CUT = 20
+_CUT_COMPARE_SECONDS = 1.5
+
+
+def _count_by_type(hits: list[EntityHit]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for hit in hits:
+        counts[hit.entity_type] = counts.get(hit.entity_type, 0) + 1
+    # Sorted so one answer always reads the same.
+    return dict(sorted(counts.items()))
+
+
+async def _matching_cut(
+    store: "EntityVectorStore", query: str, hits: list[EntityHit], *, search_deadline: float,
+) -> list[EntityHit]:
+    """The hits cut at the limit whose names match ``query``. The vector search has no score
+    floor, so most cut hits are only nearest neighbours: counting those would say "more
+    matched" on nearly every search.
+
+    A cut happens on most searches, so this runs on most of them: it compares only the
+    best-ranked cut names, within its own short budget and never past ``search_deadline``.
+    The query's vector is the one the search already computed (the store caches it), so
+    only the names are embedded."""
+    cut = (hits.cut if isinstance(hits, EntitySearchHits) else [])[:_MAX_COMPARED_CUT]
+    budget = min(_CUT_COMPARE_SECONDS, search_deadline - time.monotonic())
+    if not cut or budget <= 0:
+        return []
+    try:
+        cosines = await asyncio.wait_for(store.dense_similarities(query, [h.name for h in cut]), timeout=budget)
+    except Exception:
+        # The signal is a hint: without it the answer is what it was before, never wrong.
+        logger.warning("search_entities: the names cut at the limit could not be compared", exc_info=True)
+        return []
+    return [h for h, c in zip(cut, cosines) if c >= MIN_TITLE_COSINE]
+
+
+def _mark_more(payload: dict[str, Any], cut: list[EntityHit]) -> None:
+    if cut:
+        counts = _count_by_type(cut)
+        payload.update(more=True, moreByType=counts, moreNote=more_note(counts))
 
 
 def _other_types_failed_note(query: str, types: list[str], *, compared: bool) -> str:
@@ -148,6 +213,7 @@ class _OtherTypes:
     incomplete: bool = False
     failed: bool = False
     compared: bool = True
+    cut: list[EntityHit] = field(default_factory=list)
 
 
 async def _other_type_matches(
@@ -160,6 +226,7 @@ async def _other_type_matches(
     requested_types: list[str],
     top_k: int,
     include_named: bool,
+    allowed_types: frozenset[str],
 ) -> _OtherTypes:
     """Entities of other types whose names match ``query``, when none of ``hits``
     (a search narrowed to some types) does. A model guesses the type of a name
@@ -182,6 +249,7 @@ async def _other_type_matches(
             _search_other_types(
                 store, graph, context, query, hits,
                 requested_types=requested_types, top_k=top_k, include_named=include_named,
+                allowed_types=allowed_types,
             ),
             timeout=SEARCH_DEADLINE_SECONDS,
         )
@@ -199,6 +267,7 @@ async def _search_other_types(
     requested_types: list[str],
     top_k: int,
     include_named: bool,
+    allowed_types: frozenset[str],
 ) -> _OtherTypes:
     try:
         cosines = await store.dense_similarities(query, [h.name for h in hits]) if hits else []
@@ -208,29 +277,40 @@ async def _search_other_types(
     if any(c >= MIN_TITLE_COSINE for c in cosines):
         return _OtherTypes()
     other_types = sorted(
-        SEARCHABLE_ENTITY_TYPES - set(requested_types) - (set() if include_named else {NAMED_ENTITY_TYPE})
+        (allowed_types & SEARCHABLE_ENTITY_TYPES) - set(requested_types) - (set() if include_named else {NAMED_ENTITY_TYPE})
     )
     if not other_types:
         return _OtherTypes()
     try:
         wider = await search_entities_for_user(
             store, graph, context, query, entity_types=other_types,
-            top_k=max(top_k, TITLE_SEARCH_TOP_K), include_named=include_named,
+            top_k=max(top_k, TITLE_SEARCH_TOP_K), include_named=include_named, allowed_types=allowed_types,
         )
         shown = {(h.entity_type, h.entity_id) for h in hits}
         candidates = [h for h in wider if (h.entity_type, h.entity_id) not in shown]
+        # The wider search's own cut is compared in the same batch, after its candidates, so a
+        # match ranked past them still counts as left out.
+        wider_cut = wider.cut if isinstance(wider, EntitySearchHits) else []
+        candidates += [h for h in wider_cut if (h.entity_type, h.entity_id) not in shown][:_MAX_COMPARED_CUT]
         names_cosines = await store.dense_similarities(query, [h.name for h in candidates])
     except EntitySearchTimedOut:
         return _OtherTypes(incomplete=True)
     except Exception:
         logger.warning("search_entities: the search of other entity types failed", exc_info=True)
         return _OtherTypes(failed=True)
-    matched = [h for h, c in zip(candidates, names_cosines) if c >= MIN_TITLE_COSINE][:top_k]
-    return _OtherTypes(matched, incomplete=isinstance(wider, EntitySearchHits) and wider.incomplete)
+    matched = [h for h, c in zip(candidates, names_cosines) if c >= MIN_TITLE_COSINE]
+    return _OtherTypes(
+        matched[:top_k], incomplete=isinstance(wider, EntitySearchHits) and wider.incomplete, cut=matched[top_k:],
+    )
+
+
+async def _no_other_types() -> _OtherTypes:
+    return _OtherTypes()
 
 
 def _show(
     state: "ChatState", context: EntityAccessContext, hits: list[EntityHit], *, with_kind: bool,
+    count_unnamed: bool = False,
 ) -> list[dict[str, Any]]:
     """Render ``hits`` for the agent and remember what it was shown, so later
     calls can resolve the entity ids and the record ids it may cite."""
@@ -238,19 +318,22 @@ def _show(
         state,
         [
             {
-                "entityId": h.entity_id, "entityType": h.entity_type, "name": h.name,
+                "entityId": entity_id, "entityType": h.entity_type, "name": h.name,
                 "filterName": h.graph_filter_name,
             }
-            for h in hits
+            for h in hits for entity_id in h.ids
         ],
     )
     shortener = get_record_id_shortener_if_enabled(state)
-    results, shown_record_ids = _render_hits(hits, context, shortener, with_kind=with_kind)
+    results, shown_record_ids, apps_named_alone = _render_hits(
+        hits, context, shortener, with_kind=with_kind, count_unnamed=count_unnamed,
+    )
     names = {h.entity_id: h.name for h in hits}
     names.update(
         (r["_key"], r.get("recordName") or "") for h in hits for r in h.records if r.get("_key")
     )
     remember_record_ids(state, shown_record_ids, names=names)
+    note_shown(nodes=apps_named_alone)
     shown = set(shown_record_ids)
     note_retrieved_by(state, "entity", graph_record_refs(
         row for hit in hits for row in hit.records if row.get("_key") in shown
@@ -296,19 +379,28 @@ async def execute_search_entities(
     graph_provider = state.get("graph_provider")
     if not entity_vector_store or not graph_provider:
         return False, _error("Entity search is not available in this deployment", retryable=True)
+    policy = knowledge_graph_policy_in(state)
+    if not policy.entity_tools:
+        return False, _error(ENTITY_SEARCH_DISABLED_MSG)
+    searchable = policy.entity_types
 
     requested = [str(t).strip().lower() for t in (entity_types or []) if str(t).strip()]
     kinds = [str(k).strip().lower() for k in (named_entity_kinds or []) if str(k).strip()]
     # A kind put in entity_types ("organization") was ignored, leaving only the
     # other types searched; it is a named-entity kind. One that is also an
-    # entity type ("person") stays one too, so it is searched with extraction off.
-    kinds = list(dict.fromkeys([*kinds, *(t for t in requested if t in _ENTITY_KIND_NAMES)]))
-    requested = [t for t in requested if t not in _ENTITY_KIND_NAMES or t in SEARCHABLE_ENTITY_TYPES]
+    # entity type this request searches ("person" with people and companies on) stays one too, so it is
+    # searched with extraction off. Beside an explicit named_entity such a type means only the type: it must
+    # not narrow named_entity to its kind.
+    named_asked = "named_entity" in requested
+    kinds = list(dict.fromkeys([
+        *kinds, *(t for t in requested if t in _ENTITY_KIND_NAMES and not (named_asked and t in searchable)),
+    ]))
+    requested = [t for t in requested if t not in _ENTITY_KIND_NAMES or t in searchable]
     kind_notes: list[str] = []
     asked_kinds = bool(kinds)
     if entity_search_offered:
         kinds, kind_notes = _searchable_kinds(kinds)
-    enabled = await _named_entities_enabled(state)
+    enabled = policy.named_entities
     if not enabled:
         wanted_named = asked_kinds or "named_entity" in requested
         requested = [t for t in requested if t != "named_entity"]
@@ -330,9 +422,9 @@ async def execute_search_entities(
             })
     elif kinds and "named_entity" not in requested:
         requested.append("named_entity")
-    valid_types = [t for t in dict.fromkeys(requested) if t in SEARCHABLE_ENTITY_TYPES]
+    valid_types = [t for t in dict.fromkeys(requested) if t in searchable]
     if requested and not valid_types:
-        supported = ", ".join(sorted(SEARCHABLE_ENTITY_TYPES))
+        supported = ", ".join(sorted(searchable))
         return False, _error(
             f"Unsupported entity_types {requested}; supported: {supported}. {_entity_types_note(requested)}"
         )
@@ -342,6 +434,7 @@ async def execute_search_entities(
     )
     try:
         context = await load_entity_access_context(state)
+        search_deadline = time.monotonic() + SEARCH_DEADLINE_SECONDS
         hits = await search_entities_for_user(
             entity_vector_store,
             graph_provider,
@@ -350,7 +443,7 @@ async def execute_search_entities(
             entity_types=valid_types or None,
             kinds=_with_related_kinds(kinds) or None,
             top_k=bounded_top_k,
-            include_named=enabled,
+            allowed_types=searchable,
         )
     except EntitySearchTimedOut:
         logger.warning("search_entities timed out", exc_info=True)
@@ -366,36 +459,68 @@ async def execute_search_entities(
         )
         return False, _error("Entity search failed — try again.", retryable=True)
 
-    ignored = sorted(set(requested) - SEARCHABLE_ENTITY_TYPES)
-    others = await _other_type_matches(
-        entity_vector_store, graph_provider, context, query, hits,
-        requested_types=valid_types, top_k=bounded_top_k,
-        # Named entities were asked for only by kinds this search cannot serve: searching every
-        # kind now would answer the request the kind note just declined.
-        include_named=enabled and not (asked_kinds and not kinds),
-    ) if valid_types else _OtherTypes()
+    nameable = nameable_source_ids(state)
+    hits, unlisted = _listable_hits(hits, nameable)
+    ignored = sorted(set(requested) - searchable)
+    others, cut = await asyncio.gather(
+        _other_type_matches(
+            entity_vector_store, graph_provider, context, query, hits,
+            requested_types=valid_types, top_k=bounded_top_k, allowed_types=searchable,
+            # Named entities were asked for only by kinds this search cannot serve: searching every
+            # kind now would answer the request the kind note just declined.
+            include_named=enabled and not (asked_kinds and not kinds),
+        ) if valid_types else _no_other_types(),
+        _matching_cut(entity_vector_store, query, hits, search_deadline=search_deadline),
+    )
+    # Matches of other types are listed by the same rule as the hits.
+    other_hits, other_unlisted = _listable_hits(others.hits, nameable)
+    unlisted += other_unlisted
 
     payload: dict[str, Any] = {"status": "success"}
     if hits:
-        payload["results"] = _show(state, context, hits, with_kind=entity_search_offered)
+        payload["results"] = _show(state, context, hits, with_kind=entity_search_offered, count_unnamed=nameable is not None)
     else:
-        # With matches of other types, only the types asked for came up empty.
-        message = "No accessible entities of the types asked for matched" if others.hits else "No accessible entities matched"
-        payload.update(message=message, results=[])
+        payload["results"] = []
+        # Entities left out as unnamed sources are not "no match": the note below says so instead.
+        if not unlisted:
+            # With matches of other types, only the types asked for came up empty.
+            payload["message"] = (
+                "No accessible entities of the types asked for matched" if other_hits else "No accessible entities matched"
+            )
         if note := limited_scope_note(context):
             payload["scopeNote"] = note
-    if others.hits:
-        payload["otherTypeMatches"] = _show(state, context, others.hits, with_kind=entity_search_offered)
+    if other_hits:
+        payload["otherTypeMatches"] = _show(
+            state, context, other_hits, with_kind=entity_search_offered, count_unnamed=nameable is not None,
+        )
         payload["otherTypeNote"] = _other_types_note(query, valid_types)
     elif others.failed:
         payload["otherTypeNote"] = _other_types_failed_note(query, valid_types, compared=others.compared)
+    if unlisted:
+        payload["note"] = unnamed_sources_note(unlisted)
     if ignored:
         payload["ignoredEntityTypes"] = ignored
         payload["entityTypesNote"] = _entity_types_note(ignored)
     if kind_notes:
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
+    _mark_more(payload, [*cut, *others.cut])
     return True, json.dumps(payload)
+
+
+def _listable_hits(hits: list[EntityHit], nameable: frozenset[str] | None) -> tuple[list[EntityHit], int]:
+    """The hits a run may list, and how many it leaves out. A collection is a record group, and a group's hit carries
+    its name and id: when the run may name only some sources (`nameable_source_ids`), a group is listed only when it
+    is one of them or every record it shows is in one. Any other may be a collection the run doesn't name."""
+    if nameable is None:
+        return hits, 0
+    listed = [
+        hit for hit in hits
+        if hit.entity_type != RECORD_GROUP_ENTITY_TYPE
+        or hit.entity_id in nameable
+        or (hit.records and all(r.get("connectorId") in nameable for r in hit.records))
+    ]
+    return listed, len(hits) - len(listed)
 
 
 async def _search_many(
@@ -480,9 +605,15 @@ def _render_hits(
     shortener: "RecordIdShortener | None",
     *,
     with_kind: bool = False,
-) -> tuple[list[dict[str, Any]], list[str]]:
+    count_unnamed: bool = False,
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """The rendered hits, the records they show, and the apps they name for records they don't show: those apps
+    reach the model by name alone, so the label must list them. `count_unnamed`: the context names only the run's
+    nameable sources, and each hit says in how many other sources its records are (`otherSources`)."""
     results: list[dict[str, Any]] = []
     shown_record_ids: list[str] = []
+    # (app, record) for each record whose app an entity lists.
+    named: list[tuple[str, str]] = []
     previews_left = _PREVIEW_ENTITY_COUNT
     for hit in hits:
         item: dict[str, Any] = {
@@ -490,6 +621,9 @@ def _render_hits(
             "entityType": hit.entity_type,
             "name": _trunc(hit.name),
         }
+        if len(hit.ids) > 1:
+            # One person found as several nodes: any of the ids names them all.
+            item["entityIds"] = list(hit.ids)
         if with_kind and hit.kind:
             item["kind"] = hit.kind
         apps = sorted({
@@ -499,6 +633,9 @@ def _render_hits(
         })
         if apps:
             item["apps"] = apps
+        unnamed = {r["connectorId"] for r in hit.records if r.get("connectorId") and r["connectorId"] not in context.app_names}
+        if count_unnamed and unnamed:
+            item["otherSources"] = len(unnamed)
         if hit.entity_type == RECORD_ENTITY_TYPE:
             item["entityId"] = _short(hit.entity_id, shortener)
             if not hit.indexed:
@@ -511,8 +648,10 @@ def _render_hits(
             if hit.more_records:
                 item["moreRecords"] = True
             shown_record_ids.extend(r["_key"] for r in hit.records if r.get("_key"))
+        named.extend((r["connectorId"], r.get("_key")) for r in hit.records if r.get("connectorId") in context.app_names)
         results.append(item)
-    return results, shown_record_ids
+    shown = set(shown_record_ids)
+    return results, shown_record_ids, sorted({app for app, key in named if key not in shown})
 
 
 def _preview_row(

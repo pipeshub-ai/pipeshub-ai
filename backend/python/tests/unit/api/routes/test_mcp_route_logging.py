@@ -43,6 +43,7 @@ from app.api.routes import mcp_servers
 from app.utils.logger import log_record_fields
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed
+from tests.support.bound_org import bound_like_auth
 from tests.support.refresh_log_fakes import (
     SEEDED_RT,
     SEEDED_SECRET,
@@ -70,7 +71,8 @@ def _app(config_service: FakeConfigService) -> FastAPI:
     @app.middleware("http")
     async def authenticate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         request.state.user = {"userId": USER, "orgId": ORG}
-        return await call_next(request)
+        with bound_like_auth(request.state.user):
+            return await call_next(request)
 
     install_request_logging(app)
     app.include_router(mcp_servers.router)
@@ -143,6 +145,10 @@ def _tools_route(discover: AsyncMock) -> Iterator[None]:
         yield
 
 
+# The tools listing codes a 502 it blames on the server, so the browser can tell it from PipesHub's own failure.
+_UNREACHABLE = {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+
+
 # --- test connection (tools refresh) --------------------------------------------------------------------------------
 
 
@@ -153,7 +159,7 @@ async def test_a_dead_server_on_test_connection_is_one_warning_without_its_text(
     with _tools_route(AsyncMock(side_effect=error)):
         response = await _call(_app(FakeConfigService()), "GET", f"{BASE}/instances/inst-1/tools")
 
-    assert (response.status_code, response.json()) == (502, {"detail": action_failed("load this MCP server's tools")})
+    assert (response.status_code, response.json()) == (502, {"detail": _UNREACHABLE})
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == logging.WARNING
     assert (fields["status"], fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (
@@ -413,7 +419,7 @@ async def test_an_mcp_delete_during_a_graph_outage_is_one_warning_with_the_id(ca
     ):
         response = await _call(_app(FakeConfigService()), "DELETE", f"{BASE}/instances/inst-1")
 
-    assert (response.status_code, response.json()) == (500, {
+    assert (response.status_code, response.json()) == (503, {
         "detail": "Cannot delete the MCP server: unable to verify whether agents use it. Please try again."})
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == logging.WARNING
@@ -695,7 +701,7 @@ async def test_test_connection_whose_sign_in_cannot_be_renewed_is_a_bad_gateway(
          _token_endpoint_failing(raised()):
         response = await _call(_app(store), "GET", f"{BASE}/instances/inst-1/tools")
 
-    assert (response.status_code, response.json()) == (502, {"detail": action_failed("load this MCP server's tools")})
+    assert (response.status_code, response.json()) == (502, {"detail": _UNREACHABLE})
     record, fields = _end(capture)
     _assert_quiet_lines(capture, record, cls, refreshes=1)
     assert (fields["error_class"], fields["reason"]) == (cls, "unreachable")

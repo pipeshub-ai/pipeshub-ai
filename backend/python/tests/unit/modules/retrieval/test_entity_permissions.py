@@ -8,7 +8,9 @@ calls, and any failure raises ``EntityAccessError`` instead of looking like
 import asyncio
 import base64
 import json
+from collections.abc import Callable, Coroutine
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,10 +26,18 @@ from app.modules.retrieval.entity_permissions import (
     search_entities_for_user,
 )
 from app.services.graph_db.common.utils import PermittedEntityRows
+from harness_core.testing.virtual_time import run_on_virtual_time
 from tests.unit.modules.retrieval.entity_access_fakes import (
     RESOLVED_ACCESS,
     entity_graph,
 )
+
+
+def _on_virtual_time(monkeypatch: pytest.MonkeyPatch, main: Callable[[], Coroutine[Any, Any, float]]) -> float:
+    """The module's deadlines read ``time.monotonic()``: point them at the virtual loop's clock."""
+    monkeypatch.setattr(ep, "time", SimpleNamespace(monotonic=lambda: asyncio.get_running_loop().time()))
+    return run_on_virtual_time(main)
+
 
 ORG = "org-1"
 USER = "user-1"
@@ -537,6 +547,64 @@ class TestSearchEntitiesForUser:
         assert [(h.entity_id, h.entity_type) for h in hits] == [("u-ann", "person")]
 
     @pytest.mark.asyncio
+    async def test_person_hits_of_one_email_are_one_hit_carrying_every_id(self) -> None:
+        store = _store([_hit("u-ann", "person", 0.9), _hit("t1", "topic", 0.85), _hit("u-ann-zd", "person", 0.8),
+                        _hit("u-bob", "person", 0.7)])
+        graph = _graph(
+            candidates=lambda refs, org, **k: {
+                "u-ann": [_row("r1", "conf-1")], "u-ann-zd": [_row("r2", "conf-1"), _row("r1", "conf-1")],
+                "u-bob": [_row("r3", "conf-1")], "t1": [_row("r3", "conf-1")],
+            },
+            permitted={"r1", "r2", "r3"},
+        )
+        graph.get_person_nodes = AsyncMock(return_value=[
+            {"id": "u-ann", "collection": "users", "name": "Ann", "email": "ann@x.io"},
+            {"id": "u-ann-zd", "collection": "users", "name": "", "email": "ANN@x.io"},
+            {"id": "u-bob", "collection": "users", "name": "Bob", "email": "bob@x.io"},
+        ])
+
+        hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=5)
+
+        assert [(h.entity_id, h.ids) for h in hits] == [
+            ("u-ann", ("u-ann", "u-ann-zd")), ("t1", ("t1",)), ("u-bob", ("u-bob",)),
+        ]
+        assert sorted(r["_key"] for r in hits[0].records) == ["r1", "r2"]
+        graph.get_person_nodes.assert_awaited_once()
+        assert graph.get_person_nodes.await_args.args[0] == ORG
+
+    @pytest.mark.asyncio
+    async def test_a_person_found_as_a_node_per_system_is_listed_once(self) -> None:
+        # A member synced by two connectors is two users nodes of one email: one person, so one hit, in the best one's place.
+        store = _store([_hit("u-ann", "person", 0.9), _hit("t1", "topic", 0.85), _hit("u-ann-zd", "person", 0.8)])
+        graph = _graph(
+            candidates=lambda refs, org, **k: {
+                "u-ann": [_row("r1", "conf-1")], "u-ann-zd": [_row("r2", "conf-1")], "t1": [_row("r3", "conf-1")],
+            },
+            permitted={"r1", "r2", "r3"},
+        )
+        graph.get_person_nodes = AsyncMock(return_value=[
+            {"id": "u-ann", "collection": "users", "name": "Ann", "email": "ann@x.io"},
+            {"id": "u-ann-zd", "collection": "users", "name": "", "email": "ann@x.io"},
+        ])
+
+        hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=5)
+
+        assert [h.entity_id for h in hits] == ["u-ann", "t1"]
+
+    @pytest.mark.asyncio
+    async def test_people_stay_separate_when_their_lookup_fails(self) -> None:
+        store = _store([_hit("u-ann", "person", 0.9), _hit("u-ann-zd", "person", 0.8)])
+        graph = _graph(
+            candidates=lambda refs, org, **k: {"u-ann": [_row("r1", "conf-1")], "u-ann-zd": [_row("r2", "conf-1")]},
+            permitted={"r1", "r2"},
+        )
+        graph.get_person_nodes = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=5)
+
+        assert [h.ids for h in hits] == [("u-ann",), ("u-ann-zd",)]
+
+    @pytest.mark.asyncio
     async def test_an_organization_is_kept_only_through_a_record_the_user_can_read(self) -> None:
         store = _store([_hit("acme", "organization", 0.9), _hit("globex", "organization", 0.8)])
         graph = _graph(
@@ -764,6 +832,75 @@ class TestSearchEntitiesForUser:
         store.search_entities_passes.assert_not_called()
 
 
+class TestReadableMatchesCutAtTheLimit:
+    """#6827: confirmed hits past ``top_k`` come back as ``cut``, so a caller can say
+    more matched; refused and unchecked matches are never among them."""
+
+    @staticmethod
+    def _search() -> tuple[MagicMock, MagicMock]:
+        hits = [_hit(f"o{i}", "organization", 0.99 - i / 100) for i in range(9)]
+        hits += [_hit("u-ann", "person", 0.5), _hit("rec-1", "record", 0.4), _hit("rec-2", "record", 0.3)]
+        # Refused: they rank above the cut and must neither take a slot nor be counted.
+        hits += [_hit("o-hidden", "organization", 0.995), _hit("rec-hidden", "record", 0.35)]
+        readable = {h["entityId"]: [_row(f"r-{h['entityId']}", "conf-1")] for h in hits}
+        readable["rec-1"] = [_row("rec-1", "conf-1")]
+        readable["rec-2"] = [_row("rec-2", "conf-1")]
+        readable["rec-hidden"] = [_row("rec-hidden", "conf-1")]
+        graph = _graph(
+            candidates=lambda refs, org, **k: readable,
+            permitted={r[0]["_key"] for e, r in readable.items() if "hidden" not in e},
+        )
+        return _store(hits), graph
+
+    @pytest.mark.asyncio
+    async def test_readable_hits_past_the_limit_are_counted_by_type(self) -> None:
+        store, graph = self._search()
+
+        hits = await search_entities_for_user(store, graph, _context(), "acme", top_k=10)
+
+        assert [h.entity_id for h in hits] == [*(f"o{i}" for i in range(9)), "u-ann"]
+        assert [h.entity_id for h in hits.cut] == ["rec-1", "rec-2"]
+
+    @pytest.mark.asyncio
+    async def test_a_search_that_returned_every_readable_hit_says_nothing_was_cut(self) -> None:
+        store, graph = self._search()
+
+        hits = await search_entities_for_user(store, graph, _context(), "acme", top_k=12)
+
+        assert len(hits) == 12 and hits.cut == []
+
+    @pytest.mark.asyncio
+    async def test_only_readable_hits_count_whatever_was_refused(self) -> None:
+        store, graph = self._search()
+        cut = (await search_entities_for_user(store, graph, _context(), "acme", top_k=3)).cut
+        assert [h.entity_id for h in cut] == [*(f"o{i}" for i in range(3, 9)), "u-ann", "rec-1", "rec-2"]
+
+    @pytest.mark.asyncio
+    async def test_matches_left_unchecked_by_the_deadline_are_never_cut_hits(self, monkeypatch) -> None:
+        """Three reachable record groups pass their own access check; the probe round for
+        the topic then misses the deadline, so the topic is undecided and must not count."""
+        monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
+        monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
+        store = _store([
+            _hit("space-a", "record_group", 0.9), _hit("space-b", "record_group", 0.85),
+            _hit("space-c", "record_group", 0.8), _hit("t1", "topic", 0.95),
+        ])
+
+        async def _slow(*args: object, **kwargs: object) -> dict:
+            await asyncio.sleep(5)
+            return {}
+
+        graph = _graph()
+        graph.get_permitted_entity_records = AsyncMock(side_effect=_slow)
+        context = _context(record_groups=("space-a", "space-b", "space-c"))
+
+        hits = await search_entities_for_user(store, graph, context, "q", top_k=2)
+
+        assert hits.incomplete is True
+        assert [h.entity_id for h in hits] == ["space-a", "space-b"]
+        assert [h.entity_id for h in hits.cut] == ["space-c"]
+
+
 class TestReadPathRoundTrips:
     """KG-08 and KG-38: one vector request for every pass, the union of their
     hits probed together, and one deadline over the whole call."""
@@ -790,8 +927,7 @@ class TestReadPathRoundTrips:
         refs = graph.get_permitted_entity_records.call_args.args[0]
         assert sorted(r["id"] for r in refs) == ["t1", "t2"]
 
-    @pytest.mark.asyncio
-    async def test_a_first_round_cut_at_the_deadline_is_a_timeout_not_no_matches(self, monkeypatch) -> None:
+    def test_a_first_round_cut_at_the_deadline_is_a_timeout_not_no_matches(self, monkeypatch) -> None:
         """Nothing was checked, so "no accessible entities" would be a guess: the
         live failure of 2026-11-17, where a cold plan cache made the first round
         miss the deadline and the agent was told nothing matched."""
@@ -805,14 +941,16 @@ class TestReadPathRoundTrips:
 
         graph = _graph()
         graph.get_permitted_entity_records = AsyncMock(side_effect=_slow)
-        started = asyncio.get_running_loop().time()
 
-        with pytest.raises(EntitySearchTimedOut):
-            await search_entities_for_user(store, graph, _context(), "q", top_k=5)
-        assert asyncio.get_running_loop().time() - started < 2
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(EntitySearchTimedOut):
+                await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+            return asyncio.get_running_loop().time() - started
 
-    @pytest.mark.asyncio
-    async def test_a_slow_record_group_access_check_is_cut_at_the_deadline(self, monkeypatch) -> None:
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(0.2)  # the deadline, not the 5 s probe
+
+    def test_a_slow_record_group_access_check_is_cut_at_the_deadline(self, monkeypatch) -> None:
         """An undecided record group is a timeout, not "no matches", and no probe round starts."""
         import asyncio
 
@@ -824,12 +962,15 @@ class TestReadPathRoundTrips:
 
         graph = _graph(candidates=lambda refs, org, **k: {"space-a": []})
         graph.check_access = AsyncMock(side_effect=_slow)
-        started = asyncio.get_running_loop().time()
 
-        with pytest.raises(ep.EntitySearchTimedOut):
-            await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(ep.EntitySearchTimedOut):
+                await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+            return asyncio.get_running_loop().time() - started
 
-        assert asyncio.get_running_loop().time() - started < 2
+        # The access check runs in the probe round, which keeps its floor past the 0.2 s deadline.
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(ep.PROBE_MIN_SECONDS)
         graph.get_permitted_entity_records.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1089,8 +1230,7 @@ class TestListingWindowPastTheDeadline:
 
 
 class TestListingFirstWindowPastTheDeadline:
-    @pytest.mark.asyncio
-    async def test_a_stalled_first_window_fails_the_call_near_its_deadline(self, monkeypatch) -> None:
+    def test_a_stalled_first_window_fails_the_call_near_its_deadline(self, monkeypatch) -> None:
         """Nothing is found yet, so it is an access failure, not an empty page;
         and a stalled connection must not hold the call past the deadline."""
         import asyncio
@@ -1104,10 +1244,14 @@ class TestListingFirstWindowPastTheDeadline:
 
         graph = MagicMock()
         graph.get_permitted_entity_records = AsyncMock(side_effect=_stalled)
-        started = asyncio.get_running_loop().time()
-        with pytest.raises(EntityAccessError):
-            await list_accessible_entity_records(graph, _context(), entity_id="t1", entity_type="topic", limit=5)
-        assert asyncio.get_running_loop().time() - started < 2
+
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(EntityAccessError):
+                await list_accessible_entity_records(graph, _context(), entity_id="t1", entity_type="topic", limit=5)
+            return asyncio.get_running_loop().time() - started
+
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(0.2 + 0.1)  # the deadline plus the server grace
 
 
 @pytest.mark.asyncio
@@ -1364,8 +1508,7 @@ class TestNamesWalkPastRecordsWithoutASpelling:
         with pytest.raises(ep.EntitySearchTimedOut):
             await search_entities_for_user(store, graph, _context(), "launch", top_k=5)
 
-    @pytest.mark.asyncio
-    async def test_a_stalled_name_lookup_is_a_timeout(self, monkeypatch) -> None:
+    def test_a_stalled_name_lookup_is_a_timeout(self, monkeypatch) -> None:
         import asyncio
 
         monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
@@ -1379,12 +1522,14 @@ class TestNamesWalkPastRecordsWithoutASpelling:
 
         graph.get_record_taxonomy_links = AsyncMock(side_effect=_stalled)
         store = _store([_hit("t1", "topic", 0.9, name="Project Falcon")])
-        started = asyncio.get_running_loop().time()
 
-        with pytest.raises(ep.EntitySearchTimedOut):
-            await search_entities_for_user(store, graph, _context(), "launch", top_k=5)
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(ep.EntitySearchTimedOut):
+                await search_entities_for_user(store, graph, _context(), "launch", top_k=5)
+            return asyncio.get_running_loop().time() - started
 
-        assert asyncio.get_running_loop().time() - started < 2
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(0.2)
 
     @pytest.mark.asyncio
     async def test_probes_that_use_the_deadline_still_leave_time_to_name(self, monkeypatch) -> None:
@@ -1474,3 +1619,35 @@ class TestProbePermittedEntities:
 
         with pytest.raises(EntityAccessError):
             await ep.probe_permitted_entities(graph, _context(), [("ne-1", "named_entity")])
+
+
+@pytest.mark.asyncio
+async def test_a_person_listing_reads_every_node_of_the_person() -> None:
+    graph = _graph(candidates=lambda refs, org, **k: {"u-ann": [_row("r1", "conf-1")]}, permitted={"r1"})
+    graph.get_person_nodes = AsyncMock(return_value=[
+        {"id": "u-ann", "collection": "users", "name": "Ann", "email": "ann@x.io"},
+        {"id": "u-ann-zd", "collection": "users", "name": "", "email": "ann@x.io"},
+        {"id": "p-ann", "collection": "person", "name": "Ann", "email": "ANN@x.io"},
+    ])
+
+    await list_accessible_entity_records(graph, _context(), entity_id="u-ann", entity_type="person")
+
+    assert graph.get_person_nodes.await_args.args[:2] == (ORG, ["u-ann"])
+    ref = graph.get_permitted_entity_records.await_args.args[0][0]
+    # Each node in the list of its own collection: a member and an outsider may share an id.
+    assert (ref["userIds"], ref["personIds"]) == (["u-ann", "u-ann-zd"], ["p-ann"])
+
+
+@pytest.mark.asyncio
+async def test_a_person_listing_keeps_a_member_and_an_outsider_of_one_id_apart() -> None:
+    graph = _graph(candidates=lambda refs, org, **k: {"same": [_row("r1", "conf-1")]}, permitted={"r1"})
+    graph.get_person_nodes = AsyncMock(return_value=[
+        {"id": "same", "collection": "person", "name": "Ola", "email": "ola@ext.io"},
+        {"id": "same", "collection": "users", "name": "Ann", "email": "ann@x.io"},
+        {"id": "u-ann-zd", "collection": "users", "name": "", "email": "ann@x.io"},
+    ])
+
+    await list_accessible_entity_records(graph, _context(), entity_id="same", entity_type="person")
+
+    ref = graph.get_permitted_entity_records.await_args.args[0][0]
+    assert (ref["userIds"], ref["personIds"]) == (["same", "u-ann-zd"], ["same"])

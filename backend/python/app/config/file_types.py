@@ -23,7 +23,16 @@ from typing import TYPE_CHECKING, Final, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 4
+REGISTRY_VERSION: Final = 5
+# An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
+# again for it so a record the gate refused before is taken back, with no change to the type's own routing.
+EXTENSION_ADDED_IN: Final = {
+    "markdown": 5,
+    # The line-based source types a repository reads as line spans: refused before, taken whole now.
+    **dict.fromkeys(("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"), 5),
+}
+TEXT_PLAIN_MIME: Final = "text/plain"
+LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
 
 Tier = Literal["heavy", "light"]
 MimeRole = Literal["gate", "parse", "tier", "kind", "ext_hint", "code", "reconcile", "ooxml"]
@@ -75,6 +84,7 @@ class FilterRole(StrEnum):
     OFFER = "offer"  # offered by the extension filter; the FILE gate accepts the extension
     OFFER_LEGACY = "offer_legacy"  # offered, but the FILE gate refuses the extension
     EXCLUDE_ONLY = "exclude_only"  # not indexable; offered so it can be excluded
+    OFFER_REPOSITORY = "offer_repository"  # offered only by a repository connector's extension filter; read as text when filed as code
     HIDDEN = "hidden"
 
 
@@ -109,6 +119,11 @@ class FileType:
     ext_wins: bool = False  # the extension decides over any mime, text/plain included
     odf_container: bool = False  # its encrypted form is a zip whose manifest lists encryption data
     blocks_like: str | None = None  # the extension its blocks are cited as (sheet rows, pages)
+    # The language a repository file with this extension is read as by line spans when no tree-sitter
+    # grammar exists for it: a CODE_FILE the code tools can open, with no symbols.
+    code_language: str | None = None
+    # A connector that decides by extension stores it as text/plain, whatever an OS mime table guesses.
+    plain_text: bool = False
     since: int = 1  # the REGISTRY_VERSION that made it indexable
     route_since: int = 1  # the REGISTRY_VERSION that gave its extension a dispatch branch
     # A FILE stored as text/plain is read as this type, not as text: what was read as text before
@@ -159,10 +174,10 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     "application/msword": _ALL | _roles("reconcile"),
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": _ALL | _roles("ooxml"),
     "application/vnd.ms-powerpoint": _ALL,
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _ALL | _roles("ooxml"),
-    "application/vnd.ms-excel": _ALL,
-    "text/csv": _ALL,
-    "text/tab-separated-values": _ALL,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _ALL | _roles("reconcile", "ooxml"),
+    "application/vnd.ms-excel": _ALL | _roles("reconcile"),
+    "text/csv": _ALL | _roles("reconcile"),
+    "text/tab-separated-values": _ALL | _roles("reconcile"),
     "text/plain": _ALL | _roles("reconcile"),
     "text/markdown": _ALL,
     "text/mdx": _ALL,
@@ -288,6 +303,16 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
+def requeue_extensions_since(version: int) -> frozenset[str] | None:
+    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+
+    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
+    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
+    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
+        return None
+    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+
+
 def _offer(**kw: object) -> FileType:
     """An indexable type the extension filter offers."""
     return FileType(**{"ext_indexable": True, "filter": FilterRole.OFFER, "preview": True, **kw})  # type: ignore[arg-type]
@@ -319,12 +344,23 @@ def _new(**kw: object) -> FileType:
     })
 
 
-def _repo_text(key: str, mime: str | None = None) -> FileType:
-    """A repository source file read as text."""
+def _repo_text(key: str, mime: str | None = None, *, code_language: str | None = None,
+               extensions: tuple[str, ...] | None = None, fmt: str = "txt") -> FileType:
+    """A repository source file read as text; only a repository's extension filter offers it.
+
+    With *code_language*, a repository file is a CODE_FILE read as line spans (no grammar). Its parse
+    format stays text: another connector's file of that extension is still text, and a repository
+    file is sent to the parsing service under ``LINE_SPAN_SERVICE_EXTENSION``."""
     return FileType(
-        key=key, format="txt", extensions=(key,), mimes=(mime,) if mime else (),
-        repo_code=True, upload=mime is not None,
+        key=key, format=fmt, extensions=extensions or (key,),
+        mimes=(mime,) if mime else (), repo_code=True, upload=mime is not None, filter=FilterRole.OFFER_REPOSITORY,
+        plain_text=True, code_language=code_language,
     )
+
+
+def _plain(key: str, extensions: tuple[str, ...] | None = None) -> FileType:
+    """Text a connector deciding by extension stores as text/plain; nothing else about its reading changes."""
+    return FileType(key=key, extensions=extensions or (key,), plain_text=True)
 
 
 def _exclude(key: str, mime: str | None = None, *, alias: str | None = None,
@@ -379,29 +415,29 @@ FILE_TYPES: tuple[FileType, ...] = (
            legacy_parser=True, file_mime_map=True, upload=True),
     _offer(key="xlsx", format="xlsx", extensions=("xlsx",), mimes=(_XLSX, f"{_XLSX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
-           mime_kind="excel_load", route=Route.XLSX, ooxml_container=True, legacy_parser=True,
+           mime_kind="excel_load", route=Route.XLSX, reconcile=True, ooxml_container=True, legacy_parser=True,
            file_mime_map=True, upload=True),
     _offer(key="xls", format="xls", extensions=("xls",),
            mimes=("application/vnd.ms-excel", "application/x-msexcel", "application/x-excel",
                   "application/excel", "application/xls", "application/x-xls",
                   "zz-application/zz-winassoc-xls"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
-           mime_kind="excel_load", route=Route.XLS, libreoffice_from="xls", legacy_parser=True,
+           mime_kind="excel_load", route=Route.XLS, reconcile=True, libreoffice_from="xls", legacy_parser=True,
            file_mime_map=True, upload=True),
     _offer(key="csv", format="csv", extensions=("csv",),
            mimes=("text/csv", "application/csv", "text/comma-separated-values",
                   "text/x-comma-separated-values", "text/x-csv"),
            mime_indexable=True, tier="light", mime_tier="light", kind="csv", mime_kind="csv",
-           route=Route.CSV, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.CSV, reconcile=True, legacy_parser=True, file_mime_map=True, upload=True),
     _offer(key="tsv", format="tsv", extensions=("tsv",),
            mimes=("text/tab-separated-values", "text/tsv", "application/tsv"),
            mime_indexable=True, tier="light", mime_tier="light", kind="csv", mime_kind="csv",
-           route=Route.TSV, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.TSV, reconcile=True, legacy_parser=True, file_mime_map=True, upload=True),
     _offer(key="txt", format="txt", extensions=("txt",),
            mimes=("text/plain", "text/x-text", "text/txt", "application/text", "application/txt"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
            route=Route.TXT, reconcile=True, file_mime_map=True, upload=True),
-    _offer(key="md", format="md", extensions=("md",),
+    _offer(key="md", format="md", extensions=("md", "markdown"),
            mimes=("text/markdown", "text/x-markdown", "text/x-md", "application/markdown",
                   "application/x-markdown"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
@@ -454,6 +490,10 @@ FILE_TYPES: tuple[FileType, ...] = (
     # The tree-sitter parser's own key in the in-process parser set, not an extension.
     FileType(key="code", extensions=("code",), filter=FilterRole.OFFER_LEGACY, preview=True,
              legacy_parser=True, internal=True),
+    # The extension a repository source with no grammar is sent to the parsing service under, so the
+    # code parser reads it: an extension of its own would also decide other connectors' files.
+    FileType(key=LINE_SPAN_SERVICE_EXTENSION, format="code", extensions=(LINE_SPAN_SERVICE_EXTENSION,),
+             internal=True),
     _code("py", ("text/x-python", "text/x-python-script", "text/x-script.python")),
     _code("js", ("application/javascript", "text/javascript"), extensions=("js", "jsx", "mjs", "cjs")),
     _code("ts", ("application/typescript",), extensions=("ts", "tsx")),
@@ -564,12 +604,24 @@ FILE_TYPES: tuple[FileType, ...] = (
     _exclude("m4a", "audio/x-m4a"),
     _exclude("aac", "audio/aac"),
     _exclude("ogg", "application/ogg"),
-    # Repository sources read as text; not offered by the filter.
+    # Repository sources read as text; offered by the repository extension filter only.
     *(_repo_text(k) for k in ("vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs",
-                              "zsh", "fish", "ps1", "scss", "sass", "less", "proto", "graphql", "gql",
-                              "tf", "tfvars")),
+                              "zsh", "fish", "ps1", "scss", "sass", "less")),
+    _repo_text("proto", code_language="protobuf"),
+    *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
     _repo_text("css", "text/css"),
     _repo_text("sql", "application/sql"),
+    # Source with no tree-sitter grammar: a CODE_FILE read as line spans.
+    _repo_text("objc", code_language="objective-c", extensions=("m",)),
+    _repo_text("objcpp", code_language="objective-cpp", extensions=("mm",)),
+    _repo_text("gn", code_language="gn", extensions=("gn", "gni")),
+    _repo_text("mojom", code_language="mojom", extensions=("mojom", "test-mojom")),
+    _repo_text("idl", code_language="idl", extensions=("idl", "webidl")),
+    _repo_text("pdl", code_language="pdl"),
+    _repo_text("grdp", code_language="grdp"),
+    # Text the OS mime table guesses a type for that no reader takes.
+    *(_plain(k) for k in ("toml", "patch", "diff", "grd", "bat", "rst", "info", "nc", "webmanifest",
+                          "fbs", "dot", "tpl")),
     # PipesHub's own types: connectors write these mimes, no file carries them.
     _internal("gmail", "text/gmail_content", "application/vnd.google-apps.gmail", format="html",
               mime_indexable=True, mime_tier="light", route=Route.GMAIL),
@@ -611,7 +663,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("ods", "application/vnd.oasis.opendocument.spreadsheet"),
     _stored("odp", "application/vnd.oasis.opendocument.presentation"),
     FileType(key="xml", extensions=("xml",), mimes=("application/xml",), file_mime_map=True, upload=True,
-             upload_mime="text/xml"),
+             upload_mime="text/xml", plain_text=True),
     _stored("appmdx", alias="application/mdx"),
     _stored("zst", "application/zstd"),
     _stored("cab", "application/vnd.ms-cab-compressed"),
@@ -713,6 +765,20 @@ def by_mime(mime_type: str | None) -> FileType | None:
     return _BY_MIME.get(normalize_mime(mime_type))
 
 
+def mime_for_extension(extension: str | None) -> str | None:
+    """The mime a connector that files by extension stores for it, or None when the registry has no say.
+
+    Only text and source the registry maps to one reader are text/plain, whatever an OS mime table
+    guesses for them. Every other extension keeps the connector's own rule: a type that owns a mime
+    may share its extension with a file of another reader (.pot, .dat, .gdoc), and a changed mime
+    spelling would send the record to the indexer again.
+    """
+    ft = by_extension(extension)
+    if ft is not None and not ft.internal and (ft.plain_text or ft.code_language):
+        return TEXT_PLAIN_MIME
+    return None
+
+
 def mime_roles(mime: str) -> frozenset[MimeRole]:
     return _MIME_ROLES.get(mime, frozenset())
 
@@ -754,6 +820,8 @@ def _problems() -> Iterator[str]:
             yield f"{ft.key}: OFFER_LEGACY, but the gate accepts its extension"
         if ft.filter is FilterRole.EXCLUDE_ONLY and ft.indexable:
             yield f"{ft.key}: exclude-only, but indexable"
+        if ft.filter is FilterRole.OFFER_REPOSITORY and (ft.ext_indexable or not ft.repo_code):
+            yield f"{ft.key}: offered to repositories, but not a repository-only type"
         if ft.alias_mime is not None and (ft.mimes or owned.get(ft.alias_mime) in (None, ft)):
             yield f"{ft.key}: alias_mime must be another type's mime, on a type owning none"
         if ft.mime_indexable and not any("gate" in mime_roles(m) for m in ft.mimes):
@@ -789,6 +857,9 @@ GATE_EXTENSIONS: Final = tuple(sorted(_extensions(ft for ft in FILE_TYPES if ft.
 
 REPO_CODE_EXTENSIONS: Final = frozenset(_extensions(ft for ft in FILE_TYPES if ft.repo_code))
 GRAMMAR_EXTENSIONS: Final = frozenset(_extensions(ft for ft in FILE_TYPES if ft.grammar))
+CODE_LANGUAGE_BY_EXTENSION: Final = {
+    ext: ft.code_language for ft in FILE_TYPES if ft.code_language for ext in ft.extensions
+}
 CODE_MIMES: Final = frozenset(m for m, _ in _spellings("code"))
 
 EXCLUDE_ONLY_EXTENSIONS: Final = tuple(
@@ -854,6 +925,25 @@ _FORMAT_BY_MIME: Final = {
 _TIER_BY_FORMAT: Final = {ft.format: ft.tier or ft.mime_tier for ft in FILE_TYPES if ft.format and (ft.tier or ft.mime_tier)}
 
 
+def _kind_by_format() -> dict[str, str]:
+    """The kind of each parse format: its own type's (`txt` is text, though code read as text shares it), else the one
+    kind every type of that format has. A format with no kind (an image, epub, blocks) is left out."""
+    kinds: dict[str, set[str]] = {}
+    for ft in FILE_TYPES:
+        if ft.format and (ft.kind or ft.mime_kind):
+            kinds.setdefault(ft.format, set()).add(ft.kind or ft.mime_kind)  # type: ignore[arg-type]
+    index: dict[str, str] = {}
+    for fmt, found in kinds.items():
+        own = _BY_EXTENSION.get(fmt)
+        own_kind = own.kind or own.mime_kind if own is not None else None
+        if own_kind or len(found) == 1:
+            index[fmt] = own_kind or next(iter(found))
+    return index
+
+
+_KIND_BY_FORMAT: Final = _kind_by_format()
+
+
 # The mimes the dispatch matched before the registry's second version, each as it matched it
 # (exactly), and the extensions it had a branch for. Whatever these route keeps that route.
 _MAIN_CHAIN_MIMES: Final = {
@@ -872,12 +962,18 @@ _MAIN_CHAIN_EXTENSIONS: Final = {
 }
 
 
+# The table mimes a source can put on a log or config file (Jira keeps the uploader's label).
+_TABULAR_TEXT_MIMES: Final = frozenset(m for ft in FILE_TYPES if ft.route in (Route.CSV, Route.TSV) for m in ft.mimes)
+
+
 def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool = False) -> bool:
     """Whether a type the extension decides is read as itself rather than as its stored mime.
 
     Only where the dispatch read nothing before: a mime it had a branch for keeps that branch
     (a .log stored as application/json stays JSON), except text/plain for the packages whose raw
-    bytes were read as text. A CODE_FILE was judged on its extension and refused, so it is free.
+    bytes were read as text, and a table mime on a .log or .cfg: read as a table, every blank line
+    of a log opened a new table with its own model calls. A CODE_FILE was judged on its extension
+    and refused, so it is free.
     """
     if is_code_file_record or not isinstance(mime_type, str):
         return True
@@ -885,6 +981,8 @@ def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool
         return False
     if mime_type == "text/plain":
         return ft.wins_over_text_plain
+    if ft.route is Route.PLAIN_TEXT and mime_type in _TABULAR_TEXT_MIMES:
+        return True
     return mime_type not in _MAIN_CHAIN_MIMES
 
 
@@ -904,14 +1002,23 @@ def _extension_decides(ft: FileType, mime_type: object) -> bool:
     return not ft.ext_wins or _new_type_wins(ft, mime_type)
 
 
-def tier(extension: str | None, mime_type: str | None) -> Tier:
-    """Parse tier: by extension, else by mime, else heavy (the safe side for an unknown format).
+def _labels_reader(extension: str | None, mime_type: str | None) -> Dispatch | None:
+    """The reader the labels select; none for a malformed mime (not a string), which the old rule judges as before."""
+    return labels_route(extension, mime_type) if isinstance(mime_type, str) or not mime_type else None
 
-    The mime is lower-cased before the extension is looked at, so a malformed mime fails the
-    same way whatever the extension.
+
+def tier(extension: str | None, mime_type: str | None) -> Tier:
+    """Parse tier: the tier of the reader the labels select (`labels_route`); for labels that select none, by
+    extension, else by mime, else heavy (the safe side for an unknown format).
+
+    Both labels are normalised before anything is looked up, so a malformed one fails the same way whatever the other.
     """
     mime_key = (mime_type or "").lower()
-    ft = _BY_EXTENSION.get(normalize_extension(extension))
+    ext_key = normalize_extension(extension)
+    reader = read_tier(_labels_reader(extension, mime_type))
+    if reader is not None:
+        return reader
+    ft = _BY_EXTENSION.get(ext_key)
     if ft is not None and ft.tier and _extension_decides(ft, mime_type):
         return ft.tier
     ft = _TIER_BY_MIME.get(mime_key) or _TIER_BY_MIME.get(normalize_mime(mime_key))
@@ -921,8 +1028,13 @@ def tier(extension: str | None, mime_type: str | None) -> Tier:
 
 
 def kind(extension: str | None, mime_type: str | None) -> str | None:
-    """Parse kind: by extension, else by mime, else None."""
-    ft = _BY_EXTENSION.get(normalize_extension(extension))
+    """Parse kind: the kind of the reader the labels select (`labels_route`); for labels that select none, or a reader
+    with no kind, by extension, else by mime, else None. A malformed extension fails before anything is looked up."""
+    ext_key = normalize_extension(extension)
+    reader = read_kind(_labels_reader(extension, mime_type))
+    if reader is not None:
+        return reader
+    ft = _BY_EXTENSION.get(ext_key)
     if ft is not None and ft.kind and (_extension_decides(ft, mime_type) or ft.key in _KIND_BY_EXTENSION_BEFORE):
         return ft.kind
     mime_key = (mime_type or "").lower()
@@ -965,6 +1077,16 @@ def ext_wins(extension: str | None) -> bool:
     """Whether the extension alone decides how the file is read."""
     ft = _ext_type(extension)
     return ft is not None and ft.ext_wins
+
+
+def service_extension(mime_type: str | None, extension: str | None, record_name: str | None) -> str | None:
+    """The extension a request to the parsing service carries: the file's own, else the mime's, else the name's suffix."""
+    if extension:
+        return extension
+    derived = extension_for_mime(mime_type)
+    if not derived and record_name and "." in record_name:
+        derived = record_name.rsplit(".", 1)[-1]
+    return derived
 
 
 def parse_format(mime_type: str | None, extension: str | None) -> str | None:
@@ -1132,6 +1254,35 @@ def read_tier(dispatch: Dispatch | None) -> Tier | None:
 def format_tier(format_key: str | None) -> Tier | None:
     """The parse tier of the parsing service's reader for *format_key* (see `parse_format`), or None."""
     return _TIER_BY_FORMAT.get(format_key) if format_key else None
+
+
+def kind_of_format(format_key: str | None) -> str | None:
+    """The parse kind of the reader for *format_key* (see `parse_format`), or None for a format with no kind."""
+    return _KIND_BY_FORMAT.get(format_key) if format_key else None
+
+
+def read_kind(dispatch: Dispatch | None) -> str | None:
+    """The parse kind of the in-process reader *dispatch* names (the code parser's is ``code``), or None.
+
+    A type with no kind of its own (a Google export, Gmail) is read as its parsing format, so it has that one's.
+    """
+    if dispatch is None:
+        return None
+    ft = dispatch.file_type
+    if ft is None:
+        return "code"
+    return ft.kind or ft.mime_kind or kind_of_format(ft.format)
+
+
+def labels_route(
+    extension: object, mime_type: object, *, file_path: object = None, record_name: object = None,
+) -> Dispatch | None:
+    """The in-process reader a record event's labels select, before the record handler has read the record (so no
+    record type). The path and the name stand in for a missing extension, as they do for the reader."""
+    mime = mime_type if isinstance(mime_type, str) and mime_type else "unknown"
+    ext = extension if isinstance(extension, str) and extension else "unknown"
+    code_ext = code_extension(ext, file_path, record_name)
+    return legacy_route(mime, ext, code_ext=code_ext, reads_as_code_file=reads_as_source(mime, code_ext))
 
 
 def _names_nothing(mime_type: object) -> bool:
@@ -1372,16 +1523,20 @@ def canonical_mime_for_new_extension(extension: str | None) -> str | None:
     return ft.canonical_mime if ft is not None and ft.since > 1 else None
 
 
-def filter_option_ids() -> tuple[str, ...]:
-    """The extension filter's options: every offered type, then the exclude-only ones."""
-    offered = (FilterRole.OFFER, FilterRole.OFFER_LEGACY)
+_OFFERED: Final = (FilterRole.OFFER, FilterRole.OFFER_LEGACY)
+
+
+def filter_option_ids(*, repository: bool = False) -> tuple[str, ...]:
+    """The extension filter's options: every offered type, then the exclude-only ones.
+
+    ``repository`` adds the repository sources read as text.
+    """
+    offered = (*_OFFERED, FilterRole.OFFER_REPOSITORY) if repository else _OFFERED
     return (*_extensions(ft for ft in FILE_TYPES if ft.filter in offered), *EXCLUDE_ONLY_EXTENSIONS)
 
 
 def offered_extensions() -> frozenset[str]:
-    return frozenset(_extensions(
-        ft for ft in FILE_TYPES if ft.filter in (FilterRole.OFFER, FilterRole.OFFER_LEGACY)
-    ))
+    return frozenset(_extensions(ft for ft in FILE_TYPES if ft.filter in _OFFERED))
 
 
 def preview_extensions() -> frozenset[str]:

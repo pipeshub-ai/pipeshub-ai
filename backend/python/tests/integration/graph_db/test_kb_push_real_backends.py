@@ -34,6 +34,7 @@ from app.connectors.sources.localKB.push.service import KbPushService, push_reco
 from app.connectors.sources.localKB.push.spool import Spool
 from app.services.graph_db.push_claim import PushClaim
 from app.services.storage_documents import StorageUploadError
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -218,7 +219,7 @@ async def env(request, monkeypatch, tmp_path) -> AsyncIterator[Env]:
         async def pfk(_kb) -> DataSourceEntitiesProcessor:
             return processor
 
-        kb_service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=pfk)
+        kb_service = bound_to_org(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=pfk), org_id)
         created = await kb_service.create_knowledge_base(user_id=user_id, org_id=org_id, name=f"push {run}")
         assert created and created.get("success") is not False, created
         kb_id = created["id"]
@@ -383,7 +384,8 @@ async def test_trashed_record_then_purged(env) -> None:
     record_keys(env, "rec-1")
     await env.push(env.body())
     rec = await env.record()
-    await env.graph.batch_upsert_nodes([{**rec, "_key": rec.get("_key") or rec["id"], "isDeleted": True}], CollectionNames.RECORDS.value)
+    # a targeted update puts the record in the trash: an upsert no longer changes a stored record's trash state
+    await env.graph.batch_update_nodes([{"id": rec.get("_key") or rec["id"], "isDeleted": True}], CollectionNames.RECORDS.value)
     with pytest.raises(PushRefusal) as e:
         await env.push(env.body(version=2, text="x"))
     assert (e.value.status, e.value.reason) == (409, "RECORD_IN_TRASH")
@@ -590,7 +592,8 @@ async def test_the_claim_refuses_a_trashed_record_on_both_stores(env: Env) -> No
     expected = PushExpect(rec["externalRecordId"], rec["externalRevisionId"], rec["version"])
     kw = {"kb_id": env.kb_id, "org_id": env.org_id, "key": env.key()}
     assert await env.graph.claim_push_record(expected=expected, new=PushSet("d2", 2), **kw) is PushClaim.CLAIMED
-    await env.graph.batch_upsert_nodes([{**rec, "_key": rec.get("_key") or rec["id"], "isDeleted": True}], CollectionNames.RECORDS.value)
+    # a targeted update puts the record in the trash: an upsert no longer changes a stored record's trash state
+    await env.graph.batch_update_nodes([{"id": rec.get("_key") or rec["id"], "isDeleted": True}], CollectionNames.RECORDS.value)
     assert await env.graph.claim_push_record(expected=expected, new=PushSet("d3", 3), **kw) is PushClaim.LOST
     assert (await env.record())["isDeleted"] is True
 

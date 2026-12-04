@@ -27,7 +27,11 @@ from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _do
 from app.services.graph_db.postgres.identity import _AGENT_CAN, _soft
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
-from app.services.graph_db.postgres.kh_listing import UNDECIDED_MAX, class_sets
+from app.services.graph_db.postgres.kh_listing import (
+    UNDECIDED_MAX,
+    KhGrants,
+    class_sets,
+)
 from app.services.graph_db.taxonomy import own_record_labels
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -38,8 +42,65 @@ if TYPE_CHECKING:
     from app.core.db import Tx
 
 _NO_ACCESS: dict[str, Any] = {"grantee_ids": [], "gated_app_ids": [], "by_connector": {}}
+# Every grant of a viewer in one statement, so a writable transaction (read committed, a snapshot per statement) never joins two states of them: the live
+# records and groups that the grantees ($2) hold a permission edge to (an organisation's only of a sharing type, $4), and, inside its own connector only,
+# what a source account the user authenticated as ($5, connector $6) and its groups, roles and teams hold (never an organisation's). A group, role or team counts only while
+# it is a node, as the user's own do (``_gate``): every writer of a membership reads the group's node first and a delete takes the node's edges with it, so a membership
+# of a group that is gone is one written beside the group's delete, never one ahead of the group's sync. Edges by the key,
+# nodes by primary key (LATERAL ... OFFSET 0: a lookup per row whatever the statistics say).
+_GRANTS_SQL = """/* pipeshub:graph.access_grants_all */ WITH acct AS (SELECT * FROM unnest($5::text[], $6::text[]) AS a(id, cid)),
+  holder AS (SELECT a.id, a.cid FROM acct a
+    UNION SELECT b.to_id, a.cid FROM acct a CROSS JOIN LATERAL (SELECT b.to_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = 'users'
+      AND b.from_id = a.id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
+      AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id) OFFSET 0) b),
+  hit AS (SELECT e.to_coll, e.to_id, NULL::text AS only_cid FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_id = ANY($2::text[])
+      AND e.from_coll = ANY($3::text[]) AND e.to_coll IN ('records', 'recordGroups') AND (e.from_coll <> 'organizations' OR e.doc->>'type' = ANY($4::text[]))
+    UNION ALL SELECT e.to_coll, e.to_id, h.cid FROM holder h CROSS JOIN LATERAL (SELECT e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission'
+      AND e.from_id = h.id AND e.from_coll = ANY($3::text[]) AND e.from_coll <> 'organizations' AND e.to_coll IN ('records', 'recordGroups') OFFSET 0) e)
+SELECT n.cid, h.to_id AS id FROM hit h CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = h.to_coll
+    AND n.id = h.to_id AND NOT coalesce((n.doc->>'isDeleted')::boolean, false) OFFSET 0) n
+WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
 
 
+def _timeout_ms(timeout: float | None) -> int | None:
+    """``check_access``'s per-statement limit, in the milliseconds a unit of work takes."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
+
+
+# The connector gate in one statement (single-table seeks by key, as before; no plan depends on table statistics). Rows by kind:
+# ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
+# ``link``: the source accounts the user authenticated as that are nodes of the graph, with their connector;
+# ``gated``: the apps of this org the grantees hold a connector permission or a user-app link on (a collection's permission only with a role it recognises, $4: a
+#   retired role reads as READER, a team's grant without a role takes the member's role in the team), and the source accounts' own connectors;
+# ``linked_group``: per source account of a gated connector, the groups, roles and teams it holds a USER permission on (``via`` the account).
+_GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
+        AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')),
+    cand(c, id) AS (SELECT 'users', $2::text
+        UNION SELECT to_coll, to_id FROM via WHERE coll = 'permission' AND to_coll IN ('groups', 'roles', 'teams') AND t = 'USER'
+        UNION SELECT to_coll, to_id FROM via WHERE coll = 'belongsTo' AND to_coll = 'organizations'),
+    gr AS MATERIALIZED (SELECT q.c, q.id FROM cand q WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = q.c AND n.id = q.id)),
+    lk AS MATERIALIZED (SELECT e.to_id, e.doc->>'connectorId' AS cid, row_number() OVER () AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs'
+        AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'users' AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = e.to_id)),
+    ap AS MATERIALIZED (SELECT e.to_id FROM graph.edges e JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id
+        WHERE e.org_id = $1 AND e.coll IN ('permission', 'userAppRelation') AND e.from_coll = ANY($3::text[]) AND e.to_coll = 'apps'
+          AND e.from_id = ANY(ARRAY(SELECT id FROM gr)) AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
+            SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
+              AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
+        UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
+    ga AS MATERIALIZED (SELECT a.id FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps'
+        AND ((a.doc->>'accessLimit' IS NULL AND a.doc->>'orgId' = $1 AND a.id = ANY(ARRAY(SELECT to_id FROM ap)))
+          OR (a.doc->>'accessLimit' IS NOT NULL AND __APP_OF_ORG__ AND __LIMIT_ADMITS__))
+        AND coalesce(a.doc->>'status', '') <> 'DELETING')
+SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, NULL::text AS via, 0::bigint AS n FROM gr
+UNION ALL SELECT 'gated', 'apps', id, NULL, NULL, 0 FROM ga
+UNION ALL SELECT 'link', 'users', to_id, cid, NULL, n FROM lk
+UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM lk JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = 'users'
+        AND b.from_id = lk.to_id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
+    WHERE lk.cid IN (SELECT id FROM ga) AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id)
+ORDER BY kind, n""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
+    "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)", "$2"))
+# A limited app (accessLimit set) ignores the edges and links above and is gated for whom the limit admits, when it is this org's
+# (access_sql.app_of_org: its orgId, or none and the org links it); an orgId naming another org stays out.
 _ROLE_RANK = {"OWNER": 4, "WRITER": 3, "READER": 2}
 _KB_TYPE = Connectors.KNOWLEDGE_BASE.value
 _CTX_RANK = {"OWNER": 6, "ADMIN": 5, "EDITOR": 4, "WRITER": 3, "READER": 1}
@@ -124,41 +185,37 @@ class PermissionsMixin(PgBase):
     async def _gate(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any]] | None:
         """Who the user is (``grantees``), the apps they pass the connector gate for, and the source accounts they authenticated as; None when the
         user is no node of the graph. The part of ``get_knowledge_hub_access_v3`` that does not read the grants."""
-        # single-table lookups (edges by the key, nodes by primary key): no plan depends on table statistics
-        async def exist(coll: str, ids: list[str]) -> set[str]:
-            if not ids:
-                return set()
-            return {r["id"] for r in await tx.fetch("/* pipeshub:graph.access_exist */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])",
-                                                    org, coll, ids)}
+        gate = await self._gate_rows(tx, org, user_key)
+        return None if gate is None else gate[:3]
 
-        via = await tx.fetch("""/* pipeshub:graph.access_grantee_edges */ SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
-            AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')""", org, user_key)
-        grantees = sorted(await exist("users", [user_key]))
-        for coll in ("groups", "roles", "teams"):
-            grantees += sorted(await exist(coll, [r["to_id"] for r in via if r["coll"] == "permission" and r["to_coll"] == coll and r["t"] == "USER"]))
-        grantees += sorted(await exist("organizations", [r["to_id"] for r in via if r["coll"] == "belongsTo" and r["to_coll"] == "organizations"]))
+    async def _gate_rows(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any], dict[str, list[str]]] | None:
+        """:data:`_GATE_SQL` read and shaped: the grantees (the user, then its groups, roles, teams and organizations, each sorted), the gated apps, the live source
+        accounts (in edge order) and, per gated connector, those accounts with their groups, roles and teams (``linked``, as :meth:`_check_gate` hands the check)."""
+        rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        by: dict[str, dict[str, list[str]]] = {}
+        links: list[dict[str, Any]] = []
+        badges: dict[tuple[str, str], list[str]] = {}
+        gated: list[str] = []
+        for r in rows:
+            if r["kind"] == "grantee":
+                by.setdefault(r["coll"], {}).setdefault("ids", []).append(r["id"])
+            elif r["kind"] == "gated":
+                gated.append(r["id"])
+            elif r["kind"] == "link":
+                links.append({"to_id": r["id"], "cid": r["cid"]})
+            else:
+                badges.setdefault((r["via"], r["cid"]), []).append(r["id"])
+        grantees = [*sorted(by.get("users", {}).get("ids", [])), *(i for coll in ("groups", "roles", "teams", "organizations") for i in sorted(by.get(coll, {}).get("ids", [])))]
         if user_key not in grantees:
             return None
-        links = await tx.fetch("""/* pipeshub:graph.access_links */ SELECT e.to_id, e.doc->>'connectorId' AS cid FROM graph.edges e
-            WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'users'""", org, user_key)
-        live = await exist("users", [r["to_id"] for r in links])
-        links = [r for r in links if r["to_id"] in live]          # the source account must exist
-        # A grant on a collection (an app of type KB) counts only with a role it recognises, as ``get_user_kb_permission`` reads it: a retired role is
-        # READER, a role of OWNER, WRITER or READER is itself, a team's grant without a role takes the member's role in the team; any other role, or none,
-        # is no grant. A connector's grant has no role to read.
-        app_ids = {r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.access_gate_edges */ SELECT e.to_id FROM graph.edges e
-            JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id
-            WHERE e.org_id = $1 AND e.coll IN ('permission', 'userAppRelation') AND e.from_coll = ANY($3::text[]) AND e.to_coll = 'apps' AND e.from_id = ANY($2::text[])
-              AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
-                    SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $4
-                      AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($5::text[]))""",
-                                              org, grantees, access_sql.PRINCIPALS, user_key, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])}
-        app_ids |= {x["cid"] for x in links if x["cid"]}
-        gated = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.access_gate */ SELECT a.id FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps'
-            AND a.doc->>'orgId' = $1 AND a.id = ANY($2::text[])""", org, sorted(app_ids))]
-        return grantees, gated, links
+        linked: dict[str, list[str]] = {}
+        for lk in links:
+            if lk["cid"] and lk["cid"] in gated:
+                linked.setdefault(lk["cid"], []).extend([lk["to_id"], *badges.get((lk["to_id"], lk["cid"]), [])])
+        return grantees, gated, links, linked
 
-    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, *, transaction: str | None = None) -> dict[str, Any]:
+    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, *, transaction: str | None = None,
+                                          timeout: float | None = None) -> dict[str, Any]:
         """Who this user is (the user, the groups, roles and teams they hold a USER permission on, their organization), the apps they pass the
         connector gate for, and the records and groups granted to them, per connector. An org other than the ambient one is nobody's."""
         org = current_org_id()
@@ -171,44 +228,60 @@ class PermissionsMixin(PgBase):
                 return dict(_NO_ACCESS)
             grantees, gated, links = gate
             by_conn: dict[str, list[str]] = {a: [] for a in gated}
-            for cid, ids in (await access_sql.granted_targets(tx, org, grantees, list(ORG_SHARE_PERMISSION_TYPES))).items():
-                if cid in by_conn:
-                    by_conn[cid].extend(ids)
-            for lk in links:  # a source account the user authenticated as adds its own grants, and its badges', inside that connector
-                if not lk["cid"] or lk["cid"] not in by_conn:
-                    continue
-                badges = [r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.access_linked_groups */ SELECT b.to_id FROM graph.edges b WHERE b.org_id = $1
-                    AND b.coll = 'permission' AND b.from_coll = 'users' AND b.from_id = $2 AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'""", org, lk["to_id"])]
-                # not from an organization here: the edges are read for the account and its groups only
-                by_conn[lk["cid"]].extend((await access_sql.granted_targets(tx, org, [lk["to_id"], *badges], []))
-                                          .get(lk["cid"], []))
+            linked = [lk for lk in links if lk["cid"] and lk["cid"] in by_conn]
+            for r in await tx.fetch(_GRANTS_SQL, org, grantees, access_sql.PRINCIPALS, list(ORG_SHARE_PERMISSION_TYPES),
+                                    [lk["to_id"] for lk in linked], [lk["cid"] for lk in linked]):
+                if r["cid"] in by_conn:
+                    by_conn[r["cid"]].append(r["id"])
             return {"grantee_ids": grantees, "gated_app_ids": gated, "by_connector": {k: list(dict.fromkeys(v)) for k, v in by_conn.items()}}
-        return await self._q(go, transaction)
+        # one snapshot outside a transaction: the gate and the grants are one state of the graph
+        return await self._q(go, transaction, isolation="repeatable_read", timeout_ms=_timeout_ms(timeout))
+
+    async def _check_gate(self, tx: Tx, org: str, user_key: str) -> dict[str, Any]:
+        """The access a check reads when the caller holds none: the gate of ``get_knowledge_hub_access_v3`` without its grants (``linked`` instead), so the check reads the grants
+        of the nodes it decides (``access.Grants``), not every grant the user holds. Read in the check's own snapshot (``_kh_v3_accessible_rows``), in one statement."""
+        gate = await self._gate_rows(tx, org, user_key)
+        if gate is None:
+            return dict(_NO_ACCESS)
+        grantees, gated, _, linked = gate
+        return {"grantee_ids": grantees, "gated_app_ids": gated, "linked": linked}
 
     async def _kh_v3_accessible_rows(self, user_key: str, org_id: str, node_ids: list[str], virtual_record_ids: list[str], *,
-                                     access: dict[str, Any] | None, transaction: str | None) -> list[dict[str, Any]]:
-        """The asked nodes and virtual record ids the user may access, as the rows ``check_access`` reads. An org other than the ambient one admits nothing."""
+                                     access: dict[str, Any] | None, transaction: str | None,
+                                     timeout: float | None = None) -> list[dict[str, Any]]:
+        """The asked nodes and virtual record ids the user may access, as the rows ``check_access`` reads. An org other than the ambient one admits nothing.
+
+        One check reads one state of the graph: outside a transaction (and in a read-only snapshot) the gate, kg's classes, the walk and every grant it reads per node
+        share one repeatable-read snapshot. A writable transaction reads at read committed, statement by statement, so there the grants are read whole first, in one
+        statement (``get_knowledge_hub_access_v3``, as before), and no answer joins grants of two states."""
         org = current_org_id()
         ids = list(dict.fromkeys(i for i in node_ids if i))
         vrids = list(dict.fromkeys(v for v in virtual_record_ids if v))
         if (not ids and not vrids) or org_id != org:
             return []
-        if access is None:
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction)
-
-        async def walk(i: list[str], v: list[str], acc: dict[str, Any]) -> list[dict[str, Any]]:
-            return await self._q(lambda tx: access_sql.accessible_rows(tx, org, i, v, acc), transaction)
+        timeout_ms = _timeout_ms(timeout)
         # an explicit transaction sees its own writes before kg has been given them (a read-only snapshot has none: kg answers in it); the system role has no read on kg
         snapshot = getattr(self._txns.get(transaction), "snapshot", False) if transaction else False
-        if (transaction is None or snapshot) and kg_read.enabled() and current_or_system().kind != "system":
-            def unit(fn: Callable[[Tx], Awaitable[Any]]) -> Awaitable[Any]:
-                return self._db.run(fn, isolation="repeatable_read", custom_plan=True)
+        if access is None and transaction and not snapshot:
+            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
+        use_kg = (transaction is None or snapshot) and kg_read.enabled() and current_or_system().kind != "system"
 
-            def in_snapshot(fn: Callable[[Tx], Awaitable[Any]]) -> Awaitable[Any]:
-                return self._q(lambda tx: kg_read.in_savepoint(tx, fn), transaction)
-            # in a snapshot, on its connection: a read that holds a pooled connection never waits for a second one. The samples run after the call, in units of their own.
-            return await kg_read.accessible_rows(in_snapshot if snapshot else unit, org, ids, vrids, access, walk, self._db, sample_run=unit)
-        return await walk(ids, vrids, access)
+        def unit(fn: Callable[[Tx], Awaitable[Any]]) -> Awaitable[Any]:
+            return self._db.run(fn, isolation="repeatable_read", jobs=current_or_system().kind == "system")
+
+        async def check(tx: Tx) -> list[dict[str, Any]]:
+            acc = access if access is not None else await self._check_gate(tx, org, user_key)
+
+            async def walk(i: list[str], v: list[str], a: dict[str, Any]) -> list[dict[str, Any]]:
+                return await access_sql.accessible_rows(tx, org, i, v, a)
+            if not use_kg:
+                return await walk(ids, vrids, acc)
+            # on the check's connection, in a savepoint: kg's settings end with its read. The samples run after the call, in units of their own,
+            # off the caller's wait, so they keep the class limits.
+            return await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn), org, ids, vrids, acc, walk, self._db, sample_run=unit)
+        # through _q, the provider's one way to the database, as every other read: a store that cannot answer fails the check (check_access raises).
+        # The check's deadline (``timeout``) bounds that unit; a caller's transaction keeps its own limit.
+        return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms)
 
     async def get_selection_nodes(self, org_id: str, *, group_ids: list[str], record_ids: list[str],
                                   exact_record_ids: list[str], limit: int) -> dict[str, list[dict[str, Any]]]:
@@ -323,6 +396,60 @@ class PermissionsMixin(PgBase):
                               AND l.from_coll = 'users' AND l.from_id = p.from_id AND l.to_coll = 'apps' AND l.to_id = $2)
             RETURNING 1) SELECT count(*) FROM gone""", current_org_id(), connector_id), transaction, write=True) or 0
 
+    async def remove_grants_on_records_owned_by(self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+                                                transaction: str | None = None) -> int:
+        """Every PERMISSION edge into the connector's records that are these owners' content goes, whoever holds it: a record whose stored
+        owner (an OWNED_BY entity relation) is one of these users or people, or that belongs to one of the connector's record groups with an
+        external id in ``owned_group_ids``. Returns how many went."""
+        if not owner_ids and not owned_group_ids:
+            return 0
+        # The relations and grants are read by edges_by_target. The drives are found by the vetted graph.record_groups_by_external, every copy of each
+        # external id: row security keeps a plain statement from nodes_group_external (`->>` is not leakproof). get_records_owned_by reads the same set.
+        return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.remove_grants_on_records_owned_by */ WITH owned AS (
+            SELECT o.from_id AS id FROM graph.edges o JOIN graph.nodes r ON r.org_id = o.org_id AND r.coll = 'records' AND r.id = o.from_id
+            WHERE o.org_id = $1 AND o.coll = 'entityRelations' AND o.to_id = ANY($2::text[]) AND o.to_coll IN ('users', 'person')
+              AND o.from_coll = 'records' AND o.doc->>'edgeType' = 'OWNED_BY' AND r.doc->>'connectorId' = $3
+            UNION
+            SELECT b.from_id FROM unnest($4::text[]) AS e(ext) CROSS JOIN LATERAL graph.record_groups_by_external($3, e.ext) AS g
+              JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_coll = 'recordGroups' AND b.to_id = g.node_id AND b.from_coll = 'records'
+        ), gone AS (
+            DELETE FROM graph.edges p USING owned
+            WHERE p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'records' AND p.to_id = owned.id
+            RETURNING 1) SELECT count(*) FROM gone""", current_org_id(), list(owner_ids), connector_id, list(owned_group_ids or [])),
+            transaction, write=True) or 0
+
+    async def get_records_owned_by(self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+                                   transaction: str | None = None) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by`` finds them."""
+        if not owner_ids and not owned_group_ids:
+            return []
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_owned_by */ WITH owned AS (
+            SELECT o.from_id AS id FROM graph.edges o JOIN graph.nodes r ON r.org_id = o.org_id AND r.coll = 'records' AND r.id = o.from_id
+            WHERE o.org_id = $1 AND o.coll = 'entityRelations' AND o.to_id = ANY($2::text[]) AND o.to_coll IN ('users', 'person')
+              AND o.from_coll = 'records' AND o.doc->>'edgeType' = 'OWNED_BY' AND r.doc->>'connectorId' = $3
+            UNION
+            SELECT b.from_id FROM unnest($4::text[]) AS e(ext) CROSS JOIN LATERAL graph.record_groups_by_external($3, e.ext) AS g
+              JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_coll = 'recordGroups' AND b.to_id = g.node_id AND b.from_coll = 'records'
+        )
+            SELECT n.doc->>'externalRecordId' AS ext, n.doc->>'mimeType' AS mime FROM owned
+            JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = owned.id
+            WHERE coalesce((n.doc->>'isDeleted')::boolean, false) = false""",
+            current_org_id(), list(owner_ids), connector_id, list(owned_group_ids or [])), transaction)
+        return [{"externalRecordId": r["ext"], "mimeType": r["mime"]} for r in rows]
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str], transaction: str | None = None) -> dict[str, list[str]]:
+        """The users holding a grant on each of the connector's record groups with these external ids, on any copy of the group. The groups are
+        found by the vetted graph.record_groups_by_external (row security keeps a plain statement from nodes_group_external), and their grants by
+        edges_by_target."""
+        if not external_group_ids:
+            return {}
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_group_grantees */ SELECT e.ext AS ext,
+            array_agg(DISTINCT p.from_id ORDER BY p.from_id) AS holders
+            FROM unnest($3::text[]) AS e(ext) CROSS JOIN LATERAL graph.record_groups_by_external($2, e.ext) AS g
+            JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'recordGroups' AND p.to_id = g.node_id AND p.from_coll = 'users'
+            GROUP BY 1""", current_org_id(), connector_id, list(external_group_ids)), transaction)
+        return {r["ext"]: list(r["holders"]) for r in rows}
+
     async def get_user_granted_records(self, connector_id: str, user_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
         """The connector's records the user holds a direct USER grant on; grants held by a group, a team or the organization are not included."""
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_user_granted_records */ SELECT DISTINCT n.id, n.doc->>'externalRecordId' AS ext,
@@ -368,7 +495,7 @@ class PermissionsMixin(PgBase):
         return await self._q(go, transaction)
 
     # ---- agents, apps and the knowledge hub ----------------------------------------------------------------------
-    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None) -> dict | None:
+    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """How the user reaches the agent: their own grant, else their organization's; None for neither, for a deleted agent, and for another org."""
         if org_id != current_org_id():
             return None
@@ -380,6 +507,8 @@ class PermissionsMixin(PgBase):
                 WHERE a.org_id = $1 AND a.coll = 'agentInstances' AND a.id = $2 AND a.doc->>'isDeleted' IS DISTINCT FROM 'true'
                 ORDER BY (p.doc->>'type' = 'USER') DESC LIMIT 1""", org_id, agent_id, user_id), transaction)
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="check_agent_permission")
             return None
@@ -412,7 +541,7 @@ class PermissionsMixin(PgBase):
         return [r["id"] for r in rows]
 
     async def get_gated_apps(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
-        return await self.get_user_apps(user_key, transaction) if org_id == current_org_id() else []
+        return await self.get_user_apps(user_key, transaction=transaction) if org_id == current_org_id() else []
 
     async def get_knowledge_hub_access_context_v2(self, user_key: str, org_id: str, *, transaction: str | None = None) -> dict[str, list[str]]:
         """Who the user is and the apps they pass the gate for: the gate part of ``get_knowledge_hub_access_v3``, without reading the grants."""
@@ -877,12 +1006,12 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
     connector, and one with more undecided rows or classes than a listing evaluates, is left to the walk (the second value)."""
     if not kg_read.enabled() or current_or_system().kind == "system":
         return {}, apps
-    held = {g for ids in access["by_connector"].values() for g in ids}
+    held = KhGrants(held=frozenset(g for ids in access["by_connector"].values() for g in ids), access={"gated_app_ids": list(access["by_connector"])})
     out: dict[str, tuple[set[str], set[str]]] = {}
     rest: list[str] = []
     for a in apps:
         sk = await tx.fetchval(kgl.APP_KEY, org, a) if await kg_read.serves(tx, org, a) else None
-        sets = await class_sets(tx, org, sk, held) if sk is not None else None
+        sets = await class_sets(tx, org, sk, held, app_id=a) if sk is not None else None
         unvouched = sorted(sets["unvouched"]) if sets is not None else []
         q = kgl.Params([org, sk, UNDECIDED_MAX + 1])
         undecided = [r["id"] for r in await tx.fetch(kgl.undecided_sql("", q.add(unvouched)), *q.values)] if sets is not None else None

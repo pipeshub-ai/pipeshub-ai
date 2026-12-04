@@ -7,6 +7,10 @@ from app.services.distributed.interface import (
     IDistributedLeaseManager,
     IRetryTracker,
 )
+from app.services.messaging.cleanup_lane import (
+    CleanupLaneProducer,
+    cleanup_lane_enabled,
+)
 from app.services.messaging.config import (
     ConsumerType,
     MessageBrokerType,
@@ -17,6 +21,7 @@ from app.services.messaging.config import (
     messaging_env,
 )
 from app.services.messaging.fail_safe_retry_tracker import FailSafeRetryTracker
+from app.services.messaging.inbox import shared_inbox
 from app.services.messaging.interface.admin import IMessageAdmin
 from app.services.messaging.interface.consumer import IMessagingConsumer
 from app.services.messaging.interface.producer import IMessagingProducer
@@ -35,6 +40,9 @@ from app.services.messaging.postgres.admin import PgMessageAdmin
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.producer import PgMessagingProducer
 from app.services.messaging.redis_streams.admin import RedisStreamsAdmin
+from app.services.messaging.redis_streams.broadcast_consumer import (
+    RedisStreamsBroadcastConsumer,
+)
 from app.services.messaging.redis_streams.consumer import RedisStreamsConsumer
 from app.services.messaging.redis_streams.indexing_consumer import (
     IndexingRedisStreamsConsumer,
@@ -56,6 +64,8 @@ from app.services.redis.connection_provider_factory import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping
+
     from app.services.messaging.backpressure import BackpressureCoordinator
     from app.services.messaging.connector_off import ConnectorOffFilter
     from app.services.messaging.consumer_concurrency import PriorityLane, StageAdmission
@@ -288,6 +298,10 @@ class MessagingFactory:
                 )
             producer = RedisStreamsProducer(logger, config)
 
+        # Innermost, so a lane decorator's stream name is recognised as well (see cleanup_lane).
+        if cleanup_lane_enabled():
+            producer = CleanupLaneProducer(producer)
+
         # Wrapping here is what routes all twelve existing publish sites
         # without editing any of them -- including the two that publish with
         # no key at all. With laning off the producer is returned unwrapped,
@@ -344,6 +358,7 @@ class MessagingFactory:
         priority_lane: "PriorityLane | None" = None,
         worker: "WorkerLoop | None" = None,
         fairness: IndexingFairness | None = None,
+        stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
     ) -> IMessagingConsumer:
         """Create a messaging consumer based on broker type.
 
@@ -382,6 +397,8 @@ class MessagingFactory:
             precision_filter: Optional (INDEXING consumers only). Hands back, as they are read, the
                       events that write vectors while the embedding server's weight precision and
                       the indexes disagree.
+            stream_ages: Optional (INDEXING consumers on Redis Streams only). Read before every trim
+                      pass: the age limits of streams a reader outside PipesHub consumes.
             priority_lane: Optional (INDEXING consumers only). Makes this the consumer of
                       the priority topic: records are admitted ahead of the queued
                       backlog but under the lane's own caps and lease pools.
@@ -437,6 +454,7 @@ class MessagingFactory:
                 worker=worker if consumer_type == ConsumerType.INDEXING else None,
                 precision_filter=precision_filter if consumer_type == ConsumerType.INDEXING else None,
                 fairness=fairness,
+                inbox=None if consumer_type == ConsumerType.INDEXING else shared_inbox(),
             )
         if broker_type == MessageBrokerType.KAFKA:
             if config is None:
@@ -472,7 +490,7 @@ class MessagingFactory:
                     worker=worker,
                     fairness=fairness,
                 )
-            return KafkaMessagingConsumer(logger, config, retry_manager)
+            return KafkaMessagingConsumer(logger, config, retry_manager, inbox=shared_inbox())
         else:
             if config is None:
                 raise ValueError("Redis Streams config is required")
@@ -499,5 +517,10 @@ class MessagingFactory:
                     priority_lane=priority_lane,
                     worker=worker,
                     fairness=fairness,
+                    stream_ages=stream_ages,
                 )
-            return RedisStreamsConsumer(logger, config, retry_manager)
+            if config.broadcast:
+                # Neither a retry manager nor an inbox: both answer redeliveries, and a broadcast
+                # subscriber reads from a position it keeps in memory, so nothing is delivered twice.
+                return RedisStreamsBroadcastConsumer(logger, config)
+            return RedisStreamsConsumer(logger, config, retry_manager, inbox=shared_inbox())

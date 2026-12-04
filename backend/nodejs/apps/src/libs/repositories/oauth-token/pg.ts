@@ -380,6 +380,22 @@ export class PgOAuthTokenRepository
     );
   }
 
+  findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null> {
+    return inKeyUnit<AccessTokenDto | null>(
+      () => accessOrg(tokenHash),
+      false,
+      null,
+      async (k) => {
+        if (!goodKey(tokenHash)) return null;
+        const { rows } = await k.query<AccessRow>(
+          `/* pipeshub:oauth.access_by_hash */ SELECT ${ACCESS} FROM oauth.access_tokens WHERE org_id = $1 AND token_hash = $2`,
+          [k.orgId, tokenHash],
+        );
+        return rows[0] ? accessDto(rows[0]) : null;
+      },
+    );
+  }
+
   // The org of an id alone is not knowable: these run in the ambient org (the token endpoint binds the client's).
   async rotateRefresh(id: string): Promise<boolean> {
     const rid = id24(id);
@@ -639,6 +655,46 @@ export class PgOAuthTokenRepository
     return this.revokeById(id, clientId, null, revokedBy, reason);
   }
 
+  setAccessKnowledgeLimit(
+    id: string,
+    clientId: string,
+    userId: string,
+    limit: KnowledgeLimit | null,
+  ): Promise<AccessTokenDto | null> {
+    const tid = id24(id);
+    const u = id24(userId);
+    if (tid === undefined || u === undefined || !goodKey(clientId)) {
+      return Promise.resolve(null);
+    }
+    return inKeyUnit<AccessTokenDto | null>(
+      () => clientOrg(clientId),
+      true,
+      null,
+      async (k) => {
+        const now = new Date();
+        const { rows } = await k.query<AccessRow>(
+          `/* pipeshub:oauth.access_set_knowledge_limit */ UPDATE oauth.access_tokens SET knowledge_limit = $5::jsonb, updated_at = $6
+           WHERE org_id = $1 AND id = $2 AND client_id = $3 AND user_id = $4 AND NOT is_revoked AND expires_at > $6 RETURNING ${ACCESS}`,
+          [
+            k.orgId,
+            tid,
+            clientId,
+            u,
+            limit === null
+              ? null
+              : JSON.stringify({
+                  apps: limit.apps,
+                  recordGroups: limit.recordGroups,
+                  records: limit.records,
+                }),
+            now,
+          ],
+        );
+        return rows[0] ? accessDto(rows[0]) : null;
+      },
+    );
+  }
+
   // ---- list -----------------------------------------------------------------------------------------------------------------
   async listLiveForClient(
     clientId: string,
@@ -859,6 +915,24 @@ export class PgOAuthTokenRepository
           `/* pipeshub:oauth.code_delete_for_client */ DELETE FROM oauth.authorization_codes WHERE org_id = $1 AND client_id = $2 AND NOT is_used`,
           [k.orgId, clientId],
         );
+      },
+    );
+  }
+
+  hasGrantRowsSince(clientId: string, since: Date): Promise<boolean> {
+    return inKeyUnit(
+      () => clientOrg(clientId),
+      false,
+      false,
+      async (k) => {
+        const live = (table: string): string =>
+          `EXISTS (SELECT 1 FROM ${table} WHERE org_id = $1 AND client_id = $2 AND (expires_at > $3 OR created_at > $4))`;
+        const { rows } = await k.query<{ held: boolean }>(
+          `/* pipeshub:oauth.client_grant_rows_since */ SELECT ${live('oauth.access_tokens')} OR ${live('oauth.refresh_tokens')}
+             OR ${live('oauth.authorization_codes')} OR ${live('oauth.device_authorizations')} AS held`,
+          [k.orgId, clientId, new Date(), since],
+        );
+        return rows[0]?.held === true;
       },
     );
   }

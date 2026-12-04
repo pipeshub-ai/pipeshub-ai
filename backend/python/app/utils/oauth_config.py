@@ -175,6 +175,11 @@ def _override_oauth_host_with_instance(url: str, instance_url: str) -> str:
 
 SALESFORCE_PRODUCTION_LOGIN_HOST = "login.salesforce.com"
 _SALESFORCE_DOMAIN = "salesforce.com"
+# Salesforce token responses carry no expires_in: each org sets its own session timeout, two hours
+# unless changed. An hour keeps the scheduled refresh (ten minutes before expiry) inside the default
+# and the one-hour setting; an org with a shorter timeout still refreshes when a call is rejected.
+SALESFORCE_DEFAULT_TOKEN_LIFETIME_S = 3600
+_SALESFORCE_TOKEN_DOMAINS = (_SALESFORCE_DOMAIN, "salesforce.mil")
 _DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HTTPS_DEFAULT_PORT = 443
 SALESFORCE_LOGIN_URL_ERROR = (
@@ -190,20 +195,35 @@ def normalize_salesforce_login_url(value: object) -> str:
     The token request carries the client secret and runs on the server, so only hosts
     Salesforce owns are accepted. Raises ValueError for anything else.
     """
+    host = _salesforce_https_host(value, SALESFORCE_LOGIN_URL_ERROR, (_SALESFORCE_DOMAIN,))
+    return f"https://{host}" if host else ""
+
+
+# Salesforce-owned hosts an org's API can live on: My Domain and sandboxes on salesforce.com,
+# Lightning and Experience hosts on force.com, Government Cloud Plus on salesforce.mil.
+_SALESFORCE_INSTANCE_DOMAINS = ("salesforce.com", "force.com", "salesforce.mil")
+SALESFORCE_INSTANCE_URL_ERROR = (
+    "The Salesforce Instance URL must be your org's https My Domain address with nothing after "
+    "the host, such as https://yourcompany.my.salesforce.com."
+)
+
+
+def _salesforce_https_host(value: object, error: str, domains: tuple[str, ...]) -> str:
+    """Return the lowercase host of an ``https://<host>`` URL on one of ``domains``, or "" when blank."""
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR)
+        raise ValueError(error)
     raw = value.strip()
     if not raw:
         return ""
     if any(ch.isspace() or ch == "\\" or ord(ch) < 0x20 for ch in raw):
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR)
+        raise ValueError(error)
     try:
         parsed = urlparse(raw)
         port = parsed.port
     except ValueError:
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR) from None
+        raise ValueError(error) from None
     host = (parsed.hostname or "").lower()
     if (
         parsed.scheme.lower() != "https"
@@ -215,11 +235,21 @@ def normalize_salesforce_login_url(value: object) -> str:
         or parsed.query
         or parsed.fragment
         or parsed.netloc.lower() not in (host, f"{host}:{_HTTPS_DEFAULT_PORT}")
-        or not host.endswith(f".{_SALESFORCE_DOMAIN}")
+        or not any(host.endswith(f".{domain}") for domain in domains)
         or not all(_DNS_LABEL.match(label) for label in host.split("."))
     ):
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR)
-    return f"https://{host}"
+        raise ValueError(error)
+    return host
+
+
+def normalize_salesforce_instance_url(value: object) -> str:
+    """Return ``https://<host>`` for a Salesforce Instance URL, or "" when it is blank.
+
+    API calls go to this host, so it must be a Salesforce host (https, no path, user
+    info or port). Raises ValueError for anything else.
+    """
+    host = _salesforce_https_host(value, SALESFORCE_INSTANCE_URL_ERROR, _SALESFORCE_INSTANCE_DOMAINS)
+    return f"https://{host}" if host else ""
 
 
 def _is_salesforce_production_login(url: str) -> bool:
@@ -261,8 +291,12 @@ def apply_tenant_to_microsoft_oauth_url(url: str, tenant_id: str | None) -> str:
     return _MICROSOFT_TENANT_SEGMENT.sub(lambda m: f"{m.group(1)}{segment}{m.group(2)}", url, count=1)
 
 
+# The Salesforce connector's own field name for the org's API host (``connector.py``).
+SALESFORCE_INSTANCE_URL_FIELD = "instance_url"
+
+
 def check_salesforce_login_url_setting(connector_type: str, settings: dict[str, Any] | None) -> None:
-    """Raise ValueError when a Salesforce OAuth app's Login URL is not a Salesforce host.
+    """Raise ValueError when a Salesforce OAuth app's Login or Instance URL is not a Salesforce host.
 
     Other connector and toolset types are left alone. Called on save, so an admin
     hears about a bad value at once instead of at sign-in.
@@ -270,6 +304,7 @@ def check_salesforce_login_url_setting(connector_type: str, settings: dict[str, 
     if (connector_type or "").replace(" ", "").lower() != "salesforce":
         return
     normalize_salesforce_login_url((settings or {}).get(AuthFieldKeys.LOGIN_URL))
+    normalize_salesforce_instance_url((settings or {}).get(SALESFORCE_INSTANCE_URL_FIELD))
 
 
 @dataclass(frozen=True)
@@ -354,6 +389,8 @@ def get_oauth_config(auth_config: dict) -> OAuthConfig:
             scope=' '.join(auth_config.get('scopes', [])) if auth_config.get('scopes') else ''
         )
 
+    oauth_config.public_only = bool(auth_config.get("publicOnly"))
+
     if auth_config.get('tokenAccessType'):
         oauth_config.token_access_type = auth_config.get('tokenAccessType')
     if auth_config.get('additionalParams'):
@@ -382,6 +419,8 @@ def get_oauth_config(auth_config: dict) -> OAuthConfig:
                 oauth_config.additional_params["notion_version"] = "2025-09-03"
             if any(_is_host_or_subdomain(hostname, host) for host in _BASIC_AUTH_ONLY_TOKEN_HOSTS):
                 oauth_config.token_endpoint_auth_method = "client_secret_basic"
+            if any(_is_host_or_subdomain(hostname, host) for host in _SALESFORCE_TOKEN_DOMAINS):
+                oauth_config.default_expires_in = SALESFORCE_DEFAULT_TOKEN_LIFETIME_S
         except Exception:
             # If URL parsing fails, skip the provider-specific configuration
             pass
@@ -587,3 +626,71 @@ async def fetch_oauth_config_by_id(
         if logger:
             logger.error("Error fetching OAuth config")
         return None
+
+
+# ============================================================================
+# Personal OAuth apps
+# ============================================================================
+
+# Set by the server on an OAuth app someone created for their own personal connector, and
+# never taken from a request. Only that person may list, link, change or sign in with the
+# app. An app without it belongs to the org.
+OAUTH_APP_OWNER_FIELD = "ownerUserId"
+
+OAUTH_APPS_PREFIX = "/services/oauth/"
+
+
+def oauth_app_owner(app: dict[str, Any] | None) -> str | None:
+    """The user a personal OAuth app belongs to, or None for an org app."""
+    owner = (app or {}).get(OAUTH_APP_OWNER_FIELD)
+    # Any other stored value still names an owner, so a damaged record stays private.
+    return None if owner in (None, "") else str(owner)
+
+
+def oauth_app_usable_by(app: dict[str, Any] | None, user_id: str | None) -> bool:
+    """Whether ``user_id`` may see and use ``app``: an org app, or their own personal app."""
+    owner = oauth_app_owner(app)
+    return owner is None or (bool(user_id) and owner == user_id)
+
+
+async def oauth_app_public_only(
+    auth_config: dict[str, Any] | None,
+    config_service: ConfigurationService,
+    logger: logging.Logger | None = None,
+) -> bool:
+    """Whether a connector's server calls may reach public addresses only.
+
+    A person's own connector may carry addresses they typed (a GitLab instance URL), so it is
+    held to public addresses unless it is linked to an org app that still exists. A team
+    connector's addresses come from an administrator and keep the deployment's rule.
+    """
+    auth_config = auth_config or {}
+    if str(auth_config.get("connectorScope") or "").lower() != "personal":
+        return False
+    app = await fetch_oauth_config_by_id(
+        oauth_config_id=auth_config.get("oauthConfigId") or "",
+        connector_type=auth_config.get("connectorType") or "",
+        config_service=config_service,
+        logger=logger,
+    )
+    return app is None or oauth_app_owner(app) is not None
+
+
+async def remove_personal_oauth_apps(config_service: ConfigurationService, org_id: str, user_id: str) -> int:
+    """Remove a deleted user's personal OAuth apps of every connector type. Returns how many went."""
+    removed = 0
+    for key in await config_service.list_keys_in_directory(OAUTH_APPS_PREFIX):
+        # A failed read must fail the cleanup, not read as a type with no apps.
+        apps = await config_service.get_config(key, default=[], use_cache=False, raise_on_error=True)
+        if not isinstance(apps, list):
+            continue
+        kept = [
+            app for app in apps
+            if not (isinstance(app, dict) and app.get("orgId") == org_id and oauth_app_owner(app) == user_id)
+        ]
+        if len(kept) == len(apps):
+            continue
+        if not await config_service.set_config(key, kept):
+            raise RuntimeError(f"Could not save {key} without the deleted user's OAuth apps")
+        removed += len(apps) - len(kept)
+    return removed

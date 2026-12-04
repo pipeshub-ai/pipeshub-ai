@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import { xssSanitizationMiddleware } from '../../../src/libs/middlewares/xss-sanitization.middleware'
 import { BadRequestError } from '../../../src/libs/errors/http.errors'
 import { Logger } from '../../../src/libs/services/logger.service'
+import { AGENT_HARNESS_INTERNAL_PREFIX } from '../../../src/modules/agent-harness/transport/internal-routes'
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
 import express from 'express'
 import http from 'http'
@@ -376,6 +377,47 @@ describe('XSS Sanitization Middleware', () => {
 
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args).to.have.length(0)
+    })
+
+    it('should skip validation for POST and PUT to the worker-only agent-harness routes', () => {
+      for (const method of ['POST', 'PUT']) {
+        const html = '<p>result</p><script>alert(1)</script>'
+        const req = createMockRequest({
+          path: `${AGENT_HARNESS_INTERNAL_PREFIX}/runs/run-1/commit`,
+          method,
+          body: { events: [{ data: { receipt: { body: html } } }] },
+        })
+        const next = createMockNext()
+        xssSanitizationMiddleware(req, createMockResponse(), next)
+        expect(next.calledOnce).to.be.true
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.body.events[0].data.receipt.body).to.equal(html)
+      }
+    })
+
+    it('should still validate the browser-facing agent-harness routes and look-alike prefixes', () => {
+      for (const path of [
+        '/api/v1/agent-harness/sessions/s-1/runs',
+        `${AGENT_HARNESS_INTERNAL_PREFIX}x/runs/run-1/commit`,
+        AGENT_HARNESS_INTERNAL_PREFIX,
+      ]) {
+        const req = createMockRequest({ path, method: 'POST', body: { text: '<script>alert(1)</script>' } })
+        const next = createMockNext()
+        xssSanitizationMiddleware(req, createMockResponse(), next)
+        expect(next.calledOnce, path).to.be.true
+        expect(next.firstCall.args[0], path).to.be.instanceOf(BadRequestError)
+      }
+    })
+
+    it('should still validate query strings on the worker-only routes (GET)', () => {
+      const req = createMockRequest({
+        path: `${AGENT_HARNESS_INTERNAL_PREFIX}/runs/run-1/content`,
+        method: 'GET',
+        query: { ref: '<script>alert(1)</script>' },
+      })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, createMockResponse(), next)
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
     })
 
     it('passes an API toolset spec and credentials through unchanged', () => {
@@ -1045,6 +1087,15 @@ describe('XSS Sanitization Middleware', () => {
       expect(body.received.params.arguments.query).to.equal(question)
     })
 
+    it("R36-COVER: a schedule's prompt reaches its runs as typed (a < b, code with <<); its other fields are still checked", async () => {
+      const prompt = 'flag rows where a < b\nb.append(x * (64 << 20)) and cite [Summary of <id>]'
+      const made = await post('/api/v1/agent-harness/schedules', { name: 'nightly', input: { query: prompt } })
+      expect(made.status).to.equal(200)
+      expect(made.body.received.input.query).to.equal(prompt)
+      const named = await post('/api/v1/agent-harness/schedules', { name: '<b>nightly</b>', input: { query: 'q' } })
+      expect(named.status).to.equal(400)
+    })
+
     it('accepts <id> in the query of POST /api/v1/search, which MCP search calls, unchanged', async () => {
       const { status, body } = await post('/api/v1/search', { query: question, limit: 5 })
 
@@ -1161,7 +1212,7 @@ describe('XSS Sanitization Middleware', () => {
 
         expect(status).to.equal(400)
         expect(body.error.message).to.include(field)
-        expect(body.error.message).to.include('longer than 100,000 characters')
+        expect(body.error.message).to.include('more than 100,000 characters')
       }
     })
 
@@ -1226,5 +1277,125 @@ describe('XSS Sanitization Middleware', () => {
       expect(body.received.query).to.equal(question)
       expect(body.received.note).to.equal('<b>kept</b>')
     })
+
+    // Seen on Claude: citing Slack messages failed with 400 because a quote
+    // held Slack's own markup, `<!here>`.
+    describe('quotes of an MCP pipeshub_show_citations call', () => {
+      const slack = '<!here> bug bash at 5 -> <@U0B19K8BWHX> see <https://pipeshub.test/x|the page>'
+      const cite = '7ada7d80-62c4-425c-a125-d65a1ea3101a..0...n'
+
+      it('accepts Slack markup in every quote, unchanged', async () => {
+        const { status, body } = await post('/mcp', toolCall('pipeshub_show_citations', {
+          citations: [{ cite, quote: slack }, { cite, quote: '<!channel> starts at 6' }, { cite }],
+        }))
+
+        expect(status).to.equal(200)
+        expect(body.received.params.arguments.citations).to.deep.equal([
+          { cite, quote: slack }, { cite, quote: '<!channel> starts at 6' }, { cite },
+        ])
+      })
+
+      it('still refuses markup in a cite', async () => {
+        const { status, body } = await post('/mcp', toolCall('pipeshub_show_citations', {
+          citations: [{ cite: '<script>alert(1)</script>', quote: slack }],
+        }))
+
+        expect(status).to.equal(400)
+        expect(body.error.message).to.include('"params.arguments.citations[0].cite"')
+      })
+
+      it('still refuses markup in any other field of the call', async () => {
+        const { status, body } = await post('/mcp', toolCall('pipeshub_show_citations', {
+          citations: [{ cite, quote: slack, note: '<b>x</b>' }],
+        }))
+
+        expect(status).to.equal(400)
+        expect(body.error.message).to.include('"params.arguments.citations[0].note"')
+      })
+
+      it('still refuses a quote over 100,000 characters as too long', async () => {
+        const { status, body } = await post('/mcp', toolCall('pipeshub_show_citations', {
+          citations: [{ cite, quote: 'x'.repeat(100_001) }],
+        }))
+
+        expect(status).to.equal(400)
+        expect(body.error.message).to.include('too long')
+        expect(body.error.message).to.include('more than 100,000 characters')
+        // A long quote holds no markup: the refusal does not say it was checked for some.
+        expect(body.error.message).not.to.include('HTML')
+      })
+
+      it('still checks a quote on any other tool', async () => {
+        const { status } = await post('/mcp', toolCall('pipeshub_get_record_content', {
+          citations: [{ cite, quote: '<!here>' }],
+        }))
+
+        expect(status).to.equal(400)
+      })
+    })
+  })
+})
+
+describe('XSS Sanitization Middleware: prototype keys', () => {
+  // express.json (JSON.parse) gives `__proto__` as an own key; copying it with `sanitized[key] = ...`
+  // would set the rebuilt object's prototype and hand the request's properties to later readers.
+  const run = (body: unknown, path = '/api/v1/toolsets/instances') => {
+    const req = createMockRequest({ path, method: 'POST', body })
+    const next = sinon.stub()
+    xssSanitizationMiddleware(req, createMockResponse(), next)
+    expect(next.calledOnceWithExactly(), 'next was called with an error').to.equal(true)
+    return req.body
+  }
+  const proto = '{"a":1,"__proto__":{"authConfig":{"clientId":"x"}},"b":"two"}'
+
+  it('drops an own __proto__ key instead of making it the prototype', () => {
+    const body = run(JSON.parse(proto))
+    expect(Object.getPrototypeOf(body)).to.equal(Object.prototype)
+    expect(Object.keys(body)).to.deep.equal(['a', 'b'])
+    expect(body.authConfig).to.equal(undefined)
+    expect(({} as any).authConfig).to.equal(undefined)
+  })
+
+  it('drops constructor and prototype keys at every depth', () => {
+    const body = run(JSON.parse(
+      '{"constructor":{"x":1},"prototype":{"y":2},"keep":{"constructor":"c","prototype":[1],"deep":{"__proto__":{"z":3},"ok":"v"}}}',
+    ))
+    expect(Object.keys(body)).to.deep.equal(['keep'])
+    expect(Object.keys(body.keep)).to.deep.equal(['deep'])
+    expect(Object.keys(body.keep.deep)).to.deep.equal(['ok'])
+    expect(body.keep.deep.z).to.equal(undefined)
+  })
+
+  it('drops them inside arrays and keeps the elements and their order', () => {
+    const body = run(JSON.parse(`{"list":[{"__proto__":{"p":1},"n":1},"s",[{"constructor":"c","m":2}],null]}`))
+    expect(body.list).to.have.length(4)
+    expect(Object.keys(body.list[0])).to.deep.equal(['n'])
+    expect(Object.getPrototypeOf(body.list[0])).to.equal(Object.prototype)
+    expect(body.list[0].p).to.equal(undefined)
+    expect(body.list[1]).to.equal('s')
+    expect(Object.keys(body.list[2][0])).to.deep.equal(['m'])
+    expect(body.list[3]).to.equal(null)
+  })
+
+  it('leaves the rebuilt objects ordinary objects, so consumers can still call Object.prototype methods', () => {
+    const body = run(JSON.parse('{"a":{"b":"c"}}'))
+    /* eslint-disable no-prototype-builtins -- calling the inherited method is what this test checks */
+    expect(body.hasOwnProperty('a')).to.equal(true)
+    expect(body.a.hasOwnProperty('b')).to.equal(true)
+    /* eslint-enable no-prototype-builtins */
+    expect(String(body)).to.equal('[object Object]')
+  })
+
+  it('does the same for query and params', () => {
+    const req = createMockRequest({
+      path: '/api/v1/x', method: 'GET', body: {},
+      query: JSON.parse('{"q":"1","__proto__":{"admin":"yes"}}'),
+      params: JSON.parse('{"id":"1","constructor":"c"}'),
+    })
+    const next = sinon.stub()
+    xssSanitizationMiddleware(req, createMockResponse(), next)
+    expect(Object.keys(req.query)).to.deep.equal(['q'])
+    expect((req.query as any).admin).to.equal(undefined)
+    expect(Object.keys(req.params)).to.deep.equal(['id'])
   })
 })

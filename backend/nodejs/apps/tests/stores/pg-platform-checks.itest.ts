@@ -10,6 +10,13 @@ import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
 import type { NewOutboxEvent } from '../../src/libs/repositories/outbox';
 import { PgUnitOfWork, kernelTx } from '../../src/libs/repositories/pg';
 import { TtlSweeper } from '../../src/libs/services/ttl-sweeper.service';
+import { PgActivityRepository } from '../../src/libs/repositories/activity/pg';
+import { setActivityRepository } from '../../src/libs/repositories/activity';
+import { EditionPgIdentityPort as PgIdentityPort } from '../support/edition-stores';
+import { setIdentityPort } from '../../src/libs/repositories/identity';
+import { resolveDataRetention } from '../../src/libs/janitor/data-retention';
+import { AttemptLedger } from '../../src/libs/services/janitor';
+import { createUserActivitiesTask } from '../../src/libs/services/janitor/user-activities.task';
 import { NOTIFICATION_RETENTION_DAYS } from '../../src/modules/notification/utils/notification-api.utils';
 import {
   PG_BINS,
@@ -507,6 +514,199 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         } finally {
           await sql('ALTER TABLE platform.outbox_away RENAME TO outbox');
         }
+      });
+
+      it('removes used reset links an hour past expiry and change log rows past 14 days, in every organisation, and nothing newer', async () => {
+        const HOUR = 3600_000;
+        for (const [o, hash, expiresIn] of [
+          [A, 'expired', -2 * HOUR],
+          [B, 'expired', -2 * HOUR],
+          [A, 'just-expired', -HOUR / 2],
+          [A, 'live', HOUR],
+        ] as const)
+          await sql(
+            `INSERT INTO identity.used_reset_links (org_id, link_hash, user_id, expires_at, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, now(), now())`,
+            [o, hash, newId(), ago(-expiresIn)],
+          );
+        // the trim reads the oldest rows by id, so the planted rows go first
+        await sql('DELETE FROM platform.docstore_changes');
+        for (const [o, age] of [
+          [A, 15 * DAY],
+          [B, 15 * DAY],
+          [A, 13 * DAY],
+        ] as const)
+          await sql(
+            `INSERT INTO platform.docstore_changes (org_id, rel, pk, op, txid, at) VALUES ($1, 'content.documents', $2, 'U', 1, $3)`,
+            [o, newId(), ago(age)],
+          );
+
+        const removed = (
+          await sweeper.sweepBatch(undefined, { retentionTargets: true })
+        ).removed; // retention targets run in the janitor's batches
+
+        expect(removed.used_reset_links).to.equal(2);
+        expect(
+          (await sql('SELECT link_hash FROM identity.used_reset_links ORDER BY 1')).map((r) => r.link_hash),
+        ).to.deep.equal(['just-expired', 'live']);
+        expect(removed.docstore_changes).to.equal(2);
+        expect(
+          (await sql(`SELECT org_id FROM platform.docstore_changes WHERE rel = 'content.documents'`)).map((r) => r.org_id),
+        ).to.deep.equal([A]);
+        expect(
+          (await sweeper.sweepBatch(undefined, { retentionTargets: true })).removed.docstore_changes,
+        ).to.equal(0);
+      });
+    });
+
+    describe('removed organisations', () => {
+      it('identity.deleted_orgs pages the removed organisations by id and never lists an erased one', async () => {
+        const ids = [newId(), newId(), newId()].sort();
+        for (const [i, id] of ids.entries())
+          await sql(
+            `INSERT INTO identity.orgs (org_id, domain, contact_email, account_type, is_deleted, created_at, updated_at, deleted_at, erase)
+               VALUES ($1, 'x.test', 'a@x.test', 'business', true, now(), now(), now(), $2)`,
+            [id, i === 0 ? { deactivatedAt: 1, erasedAt: 2 } : i === 1 ? { deactivatedAt: 1 } : null],
+          );
+        const page = async (after: string, limit: number) =>
+          (await sql('SELECT org_id, deactivated FROM identity.deleted_orgs($1, $2)', [after, limit])).filter((r) =>
+            ids.includes(r.org_id as string),
+          );
+        expect(await page('', 10_000)).to.deep.equal([
+          { org_id: ids[1], deactivated: true },
+          { org_id: ids[2], deactivated: false },
+        ]);
+        expect(await page(ids[1] as string, 10_000)).to.deep.equal([{ org_id: ids[2], deactivated: false }]);
+      });
+    });
+
+    describe('the sign-in history trim', () => {
+      const activities = new PgActivityRepository();
+      before(() => {
+        setActivityRepository(activities);
+        setIdentityPort(new PgIdentityPort());
+      });
+      after(() => {
+        setActivityRepository();
+        setIdentityPort();
+      });
+      // every batch of the janitor's userActivities task, as the runner drives it; returns the rows (that would be) removed
+      const purgeAll = async (dryRun = false): Promise<number> => {
+        const task = createUserActivitiesTask();
+        let cursor: Record<string, unknown> = {};
+        let total = 0;
+        for (let batches = 0; ; batches++) {
+          if (batches > 10_000) throw new Error('the cursor does not advance');
+          const r = await task.runBatch({
+            settings: resolveDataRetention({ userActivitiesDays: 90 }, {}),
+            task: { enabled: true, dryRun },
+            cursor,
+            attempts: new AttemptLedger({}, Date.now()),
+            now: new Date(),
+            logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined } as never,
+          });
+          total += r.deleted;
+          if (!r.more) return total;
+          cursor = r.cursor ?? {};
+        }
+      };
+      const org = async (deleted = false): Promise<string> => {
+        const id = newId();
+        await sql(
+          `INSERT INTO identity.orgs (org_id, domain, contact_email, account_type, is_deleted, created_at, updated_at)
+             VALUES ($1, 'x.test', 'a@x.test', 'business', $2, now(), now())`,
+          [id, deleted],
+        );
+        return id;
+      };
+      // [user, type, days old, removed]; returns the row ids in the same order
+      const plant = async (
+        o: string,
+        rows: Array<[string | null, string, number, boolean?]>,
+      ): Promise<string[]> => {
+        const ids: string[] = [];
+        for (const [user, type, days, deleted] of rows) {
+          const id = newId();
+          ids.push(id);
+          await sql(
+            `INSERT INTO identity.user_activities (org_id, id, user_id, email, activity_type, ip_address, is_deleted, created_at, updated_at)
+               VALUES ($1, $2, $3, 'a@x.test', $4, '127.0.0.1', $5, $6, $6)`,
+            [o, id, user, type, deleted ?? false, ago(days * DAY)],
+          );
+        }
+        return ids;
+      };
+      const left = async (o: string): Promise<string[]> =>
+        (
+          await sql(
+            'SELECT id FROM identity.user_activities WHERE org_id = $1 ORDER BY id',
+            [o],
+          )
+        ).map((r) => r.id as string);
+
+      it('keeps each person newest row of a type however old, and what is newer than the retention; deletes the rest', async () => {
+        const [a, b, gone] = [await org(), await org(), await org(true)];
+        const [u1, u2] = [newId(), newId()];
+        const keep = await plant(a, [
+          [u1, 'LOGOUT', 200], // u1's newest sign-out: a token issued before it must stay refused
+          [u1, 'LOGIN', 1],
+          [u2, 'PASSWORD CHANGED', 400],
+          [null, 'WRONG PASSWORD', 1],
+        ]);
+        const drop = await plant(a, [
+          [u1, 'LOGOUT', 300],
+          [u1, 'LOGIN', 100],
+          [u1, 'LOGOUT', 150, true], // removed rows are never read
+          [null, 'WRONG PASSWORD', 200], // an attempt with no person
+        ]);
+        const [bOld, bNew] = await plant(b, [
+          [u1, 'LOGIN', 120],
+          [u1, 'LOGIN', 95],
+        ]);
+        await plant(gone, [[null, 'WRONG PASSWORD', 300]]);
+        const before = await inOrg(a, () =>
+          activities.latestSessionEnding(u1, a),
+        );
+
+        const wouldGo = await purgeAll(true);
+        expect(await left(a)).to.have.length(keep.length + drop.length);
+        const removed = await purgeAll();
+        expect(removed).to.be.at.least(drop.length + 2).and.to.equal(wouldGo);
+        expect(await left(a)).to.deep.equal([...keep].sort());
+        expect(await left(b)).to.deep.equal([bNew]);
+        expect(bOld).to.not.equal(bNew);
+        // a removed organisation's history is trimmed too
+        expect(await left(gone)).to.deep.equal([]);
+        const after = await inOrg(a, () =>
+          activities.latestSessionEnding(u1, a),
+        );
+        expect(after?._id).to.equal(before?._id).and.to.equal(keep[0]);
+        expect(await purgeAll()).to.equal(0);
+      });
+
+      it('pages through an organisation by id, each row past the cutoff read once', async () => {
+        const a = await org();
+        const u = newId();
+        const ids = await plant(a, [
+          [u, 'LOGIN', 400],
+          [u, 'LOGIN', 300],
+          [u, 'LOGIN', 200],
+          [u, 'LOGIN', 100],
+          [u, 'LOGIN', 1],
+        ]);
+        const cutoff = ago(90 * DAY);
+        const seen: string[] = [];
+        let after: string | undefined;
+        for (let pages = 0; pages < 10; pages++) {
+          const page = await activities.pageOlderThan(a, { cutoff, after, limit: 2 });
+          seen.push(...page.map((r) => r.id));
+          if (page.length < 2) break;
+          after = page[page.length - 1]!.id;
+        }
+        expect(seen).to.deep.equal(ids.slice(0, 4).sort());
+        expect(await activities.newestLiveIds(a, [{ userId: u, activityType: 'LOGIN' }])).to.deep.equal([ids[4]]);
+        expect(await activities.deleteByIds(a, seen)).to.equal(4);
+        expect(await left(a)).to.deep.equal([ids[4]]);
       });
     });
   });

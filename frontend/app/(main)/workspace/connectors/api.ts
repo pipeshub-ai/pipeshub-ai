@@ -15,6 +15,8 @@ import type {
   ConnectorStatsResponse,
   ConnectionCheckResponse,
   PermissionStatus,
+  PermissionFilter,
+  PermissionFilterMode,
   ReindexStage,
   CodeGraphRepo,
   AccessExplanation,
@@ -190,11 +192,13 @@ export const ConnectorsApi = {
     return parseDeleteConnectorInstanceBody(data ?? null, connectorId);
   },
 
-  /** Update connector instance name */
+  /** Update connector instance name. The inline rename words a refusal beside the field, so it raises no toast. */
   async updateConnectorInstanceName(connectorId: string, instanceName: string) {
-    const { data } = await apiClient.put(`${BASE_URL}/${connectorId}/name`, {
-      instanceName,
-    });
+    const { data } = await apiClient.put(
+      `${BASE_URL}/${connectorId}/name`,
+      { instanceName },
+      { suppressErrorToast: true }
+    );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },
@@ -352,6 +356,8 @@ export const ConnectorsApi = {
       contextGroupPath?: string[];
       /** Exclude repository options under these parent containers */
       excludeContextGroupPath?: string[];
+      /** Saved values to look up instead of listing options (their labels, and `missing`) */
+      ids?: string[];
     }
   ): Promise<FilterOptionsResponse> {
     // Filter-option lookups can hit very large upstreams (e.g. GitLab orgs
@@ -548,6 +554,15 @@ export const ConnectorsApi = {
   async getPermissionStatus(connectorId: string): Promise<PermissionStatus> {
     const { data } = await apiClient.get<PermissionStatus>(
       `${BASE_URL}/${connectorId}/permissions/status`,
+      { suppressErrorToast: true }
+    );
+    return data;
+  },
+
+  async setPermissionFilter(connectorId: string, mode: PermissionFilterMode): Promise<PermissionFilter> {
+    const { data } = await apiClient.patch<PermissionFilter>(
+      `${BASE_URL}/${connectorId}/permissions/filter`,
+      { mode },
       { suppressErrorToast: true }
     );
     return data;

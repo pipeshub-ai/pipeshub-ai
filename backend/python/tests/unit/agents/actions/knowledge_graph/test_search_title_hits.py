@@ -106,7 +106,8 @@ class _Rendering:
             self.lookup.return_value = self.titles or []
         enter(patch(f"{mod}.find_unindexed_matches", self.lookup))
         if self.max_chars is not None:
-            enter(patch(f"{mod}.search_max_chars", return_value=self.max_chars))
+            # The search's size comes from its response-format budget (search_budget.py) on this line.
+            enter(patch("app.agents.actions.knowledge_graph.ops.search_budget.search_max_chars", return_value=self.max_chars))
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -213,6 +214,16 @@ class TestTheLookupNeverFailsTheAnswer:
         result, _, _ = await _search(_found(), error)
         assert CONTENT_TEXT in result
         assert TITLE_LOOKUP_GAP_NOTE in result
+
+    def test_the_note_does_not_let_the_model_blame_access(self) -> None:
+        # A timed-out lookup was once told to the user as their collection being unavailable.
+        assert "says nothing about access" in TITLE_LOOKUP_GAP_NOTE
+        assert "restore access" in TITLE_LOOKUP_GAP_NOTE
+
+    def test_the_note_names_no_cause_and_claims_no_completeness(self) -> None:
+        # The lookup fails for errors as well as timeouts, and other sources may have failed too.
+        assert "time limit" not in TITLE_LOOKUP_GAP_NOTE
+        assert "complete" not in TITLE_LOOKUP_GAP_NOTE
 
     @pytest.mark.asyncio
     async def test_with_no_content_the_empty_answer_carries_the_note(self) -> None:

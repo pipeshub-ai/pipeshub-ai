@@ -4,9 +4,19 @@ import sinon from 'sinon';
 import { MailConsumer } from '../../../../src/modules/mail/services/mail.consumer';
 import { SmtpSettingsUnreadableError } from '../../../../src/modules/mail/services/mail.sender.service';
 import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { classifyMailError } from '../../../../src/modules/mail/types/mail-event.types';
 
 describe('MailConsumer - asynchronous mail delivery', () => {
+  // The store's view of the link's user: the consumer takes the address from here, not from the job.
+  beforeEach(() => {
+    setUserRepository({
+      getLive: async (o: string, id: string) =>
+        o === '507f1f77bcf86cd799439012' && id === 'u1' ? { _id: id, orgId: o, email: 'user@example.com' } : null,
+    } as never);
+  });
+  afterEach(() => setUserRepository());
+
   let consumer: MailConsumer;
   let mockConsumer: any;
   let mockLogger: any;
@@ -133,6 +143,42 @@ describe('MailConsumer - asynchronous mail delivery', () => {
     expect(mockLogger.error.calledWithMatch('mail.send.end', { outcome: 'skipped', reason: 'smtp_not_configured', error_class: 'misconfigured' })).to.be.true;
   });
 
+  describe('a job sent only if SMTP is configured', () => {
+    it('is skipped with an info log and no failure notification when SMTP is not set', async () => {
+      mockSender.getSmtpConfig.resolves(null);
+
+      await deliver(payload({ ifSmtpConfigured: true }));
+
+      expect(mockSender.send.called).to.be.false;
+      expect(mockNotificationProducer.publishEvent.called).to.be.false;
+      expect(mockLogger.info.calledWithMatch('mail.send.end', { outcome: 'skipped', reason: 'smtp_optional' })).to.be.true;
+      expect(mockLogger.error.called).to.be.false;
+      expect(mockLogger.warn.calledWithMatch('mail.send.end')).to.be.false;
+    });
+
+    it('is sent normally when SMTP is set', async () => {
+      await deliver(payload({ ifSmtpConfigured: true }));
+
+      expect(mockSender.send.calledOnce).to.be.true;
+      expect(mockNotificationProducer.publishEvent.called).to.be.false;
+    });
+
+    it('is skipped silently when the settings were unreadable and then turn out to be unset', async () => {
+      mockSender.getSmtpConfig
+        .onFirstCall()
+        .rejects(new SmtpSettingsUnreadableError(new Error('kv down')))
+        .onSecondCall()
+        .resolves(null);
+
+      await runWithFakeTimers(deliver(payload({ ifSmtpConfigured: true })));
+
+      expect(mockSender.getSmtpConfig.callCount).to.equal(2);
+      expect(mockSender.send.called).to.be.false;
+      expect(mockNotificationProducer.publishEvent.called).to.be.false;
+      expect(mockLogger.info.calledWithMatch('mail.send.end', { outcome: 'skipped', reason: 'smtp_optional' })).to.be.true;
+    });
+  });
+
   it('sends once and does not notify when delivery succeeds', async () => {
     await deliver(payload());
 
@@ -245,8 +291,9 @@ describe('MailConsumer - asynchronous mail delivery', () => {
         throw new Error('config unavailable');
       },
     );
+    // A link is only minted for a live user of the job's org, into a mail addressed to that user's stored address.
     const event = payload({
-      passwordResetLinkFor: { userId: 'u1', orgId: 'o1', email: 'a@b.co' },
+      passwordResetLinkFor: { userId: 'u1', orgId: '507f1f77bcf86cd799439012', email: 'user@example.com' },
     });
 
     await (failing as any).deliver(event);

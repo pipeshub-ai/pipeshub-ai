@@ -396,6 +396,8 @@ class TestWhatTheProcessorNotes:
         # Read by batch_upsert_user_groups once #4126 reuses the stored id.
         tx.get_user_group_by_external_id = AsyncMock(return_value=None)
         tx.get_edges_to_node = AsyncMock(return_value=[])
+        # Read for the people whose membership changes: their permission epochs move with it.
+        tx.get_nodes_by_field_in = AsyncMock(return_value=[])
         tx.batch_create_edges = AsyncMock()
         tx.replace_edges_to = AsyncMock()
         tx.delete_edges_to = AsyncMock()
@@ -619,3 +621,167 @@ async def test_repeated_incomplete_full_syncs_stop_owing_a_full_sync() -> None:
         owed.append(_owed(gp))
 
     assert owed == [True, False, True], "one retry is owed, then the count starts again"
+
+
+async def _full_sync_without_reset(connector: MagicMock, gp: AsyncMock, **kwargs: object) -> None:
+    await run_sync_task(
+        connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value, sync_points_reset=False, **kwargs
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_whose_sync_points_were_not_reset_unlinks_nothing_and_owes_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The cursor survived, so the connector read only what changed and the rest looks unseen.
+    The owed full sync waits for the next scheduled or manual sync: no pendingResync, so no re-dispatch loop."""
+    gp = _graph_provider()
+    connector = _connector(None)
+    connector.run_sync = _writes_one_record(connector)
+
+    with caplog.at_level(logging.INFO, logger=_LOG.name):
+        await _full_sync_without_reset(connector, gp)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    idle = gp.update_node.await_args_list[-1].args[2]
+    assert idle["status"] == AppStatus.IDLE.value
+    assert idle[_OWED] is True
+    assert not any(c.args[2].get(ConnectorStateKeys.PENDING_RESYNC) for c in gp.update_node.await_args_list)
+    end = next(r for r in caplog.records if r.getMessage() == "sync_run.end")
+    assert end.levelno == logging.WARNING
+    assert (end.outcome, end.full_sync_cut_short) == ("partial", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coverage", [FullSyncCoverage(), FullSyncCoverage(complete=True, lists_everything=False)])
+async def test_a_full_sync_whose_sync_points_were_not_reset_finishes_no_memberships(coverage: FullSyncCoverage) -> None:
+    gp = _graph_provider()
+    connector = _connector(None, coverage)
+    connector.run_sync = _writes_one_record(connector)
+    connector.data_entities_processor.finish_full_sync_memberships = AsyncMock()
+
+    await _full_sync_without_reset(connector, gp)
+
+    connector.data_entities_processor.finish_full_sync_memberships.assert_not_awaited()
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    assert _owed(gp)
+
+
+@pytest.mark.asyncio
+async def test_a_reset_failure_leaves_the_incomplete_retry_state_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", {"c1"})
+    for expected in ({"c1"}, set()):
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.clear()
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.update(expected)
+        gp = _graph_provider()
+        connector = _connector(None, FullSyncCoverage(complete=False))
+        connector.run_sync = _writes_one_record(connector)
+
+        await _full_sync_without_reset(connector, gp)
+
+        assert sync_runner._INCOMPLETE_FULL_SYNC_RETRYING == expected
+        assert _owed(gp)
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_run_ignores_sync_points_reset() -> None:
+    gp = _graph_provider()
+    connector = _connector(None)
+    connector.run_sync = _writes_one_record(connector)
+
+    await run_sync_task(connector, "c1", gp, _LOG, sync_points_reset=False)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    assert not any(_OWED in c.args[2] for c in gp.update_node.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_without_seen_tracking_whose_reset_failed_still_owes_one() -> None:
+    gp = _graph_provider()
+    connector = _connector(None)
+    connector.data_entities_processor = MagicMock(spec=[])
+
+    async def run_sync() -> None:
+        return None
+
+    connector.run_sync = run_sync
+
+    await _full_sync_without_reset(connector, gp)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    idle = gp.update_node.await_args_list[-1].args[2]
+    assert idle["status"] == AppStatus.IDLE.value and idle[_OWED] is True
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_full_sync_whose_reset_failed_owes_one_and_unlinks_nothing() -> None:
+    gp = _graph_provider()
+    connector = _connector(None)
+    lease = SyncLease("c1", "tok", 1)
+    started = asyncio.Event()
+
+    async def run_sync() -> None:
+        connector.data_entities_processor._note_full_sync_seen("c1", RECORDS, "r1")
+        started.set()
+        await asyncio.sleep(3600)
+
+    connector.run_sync = run_sync
+    task = asyncio.create_task(_full_sync_without_reset(connector, gp, lease=lease, coordinator=AsyncMock()))
+    await started.wait()
+    lease.stop_requested.set()
+    await task
+
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    assert _owed(gp)
+
+
+@pytest.mark.asyncio
+async def test_the_connector_is_told_once_its_full_sync_ran_and_unlinked_what_it_did_not_see() -> None:
+    """Only then is every node still linked one the run wrote or kept as stored; a connector that knows what it kept may
+    keep that as evidence."""
+    gp = _graph_provider()
+    connector = _connector(None)
+    connector.run_sync = _writes_one_record(connector)
+    connector.full_sync_unlinked = AsyncMock()
+
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+    connector.full_sync_unlinked.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["skipped part", "lists part", "wrote nothing", "unlink failed", "unlink raised", "points not reset",
+                                 "incremental"])
+async def test_a_full_sync_whose_unlink_did_not_run_tells_the_connector_nothing(why: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    gp = _graph_provider()
+    coverage = {"skipped part": FullSyncCoverage(complete=False), "lists part": FullSyncCoverage(lists_everything=False)}.get(why)
+    connector = _connector(None, coverage)
+    connector.run_sync = (lambda: asyncio.sleep(0)) if why == "wrote nothing" else _writes_one_record(connector)
+    connector.full_sync_unlinked = AsyncMock()
+    if why == "unlink failed":
+        gp.unlink_nodes_missed_by_full_sync = AsyncMock(return_value=(0, False))
+    elif why == "unlink raised":
+        gp.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=RuntimeError("db down"))
+
+    if why == "points not reset":
+        await _full_sync_without_reset(connector, gp)
+    else:
+        status = AppStatus.SYNCING.value if why == "incremental" else AppStatus.FULL_SYNCING.value
+        await run_sync_task(connector, "c1", gp, _LOG, start_status=status)
+
+    connector.full_sync_unlinked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_connector_that_fails_to_keep_the_evidence_changes_nothing_the_unlink_did() -> None:
+    gp = _graph_provider()
+    connector = _connector(None)
+    connector.run_sync = _writes_one_record(connector)
+    connector.full_sync_unlinked = AsyncMock(side_effect=RuntimeError("kv down"))
+
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+    assert not _owed(gp)

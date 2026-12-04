@@ -3,42 +3,32 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { CrawlingSchedulerService } from '../services/crawling_service';
 import { bindLogContext } from '../../../libs/context/request-context';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { CrawlingJobData } from '../schema/interface';
-import { Job } from 'bullmq';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ForbiddenError,
+} from '../../../libs/errors/http.errors';
 import {
   buildProxyHeaders,
   isUserAdmin,
 } from '../../tokens_manager/controllers/connector.controllers';
-import { executeConnectorCommand, handleBackendError } from '../../tokens_manager/utils/connector.utils';
-import { HttpMethod } from '../../../libs/enums/http-methods.enum';
+import {
+  ConnectorInstanceSummary,
+  fetchConnectorInstanceSummary,
+} from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
 
-export const handleConnectorResponse = (
-  connectorResponse: any,
-  operation: string,
-  failureMessage: string,
-) => {
-  if (connectorResponse && connectorResponse.statusCode !== 200) {
-    throw handleBackendError(connectorResponse, operation);
-  }
-  const connectorsData = connectorResponse.data;
-  if (!connectorsData) {
-    throw new NotFoundError(`${operation} failed: ${failureMessage}`);
-  }
-  return connectorsData.connector;
-};
-
-const validateConnectorAccess = async (req: AuthenticatedUserRequest, connectorId: string, appConfig: AppConfig) => {
+const validateConnectorAccess = async (
+  req: AuthenticatedUserRequest,
+  connectorId: string,
+  appConfig: AppConfig,
+): Promise<ConnectorInstanceSummary> => {
   const { userId } = req.user as { userId: string };
   const isAdmin = await isUserAdmin(req);
-  const headers = buildProxyHeaders(req);
-  const connectorResponse = await executeConnectorCommand(
-    `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(connectorId)}`,
-    HttpMethod.GET,
-    headers,
+  const connector = await fetchConnectorInstanceSummary(
+    connectorId,
+    appConfig,
+    buildProxyHeaders(req),
   );
-  const connector = handleConnectorResponse(connectorResponse, 'get connector instance' , 'Connector instance not found');
 
   if (connector.scope === 'team' && !isAdmin) {
     throw new ForbiddenError('You are not authorized to schedule this connector');
@@ -72,7 +62,7 @@ export const scheduleCrawlingJob =
         throw new BadRequestError('Connector type is missing for this connector');
       }
 
-      const job: Job<CrawlingJobData> = await crawlingService.scheduleJob(
+      const job = await crawlingService.scheduleJob(
         connectorType,
         connectorId,
         scheduleConfig,
@@ -84,6 +74,12 @@ export const scheduleCrawlingJob =
         },
       );
 
+      if (job === null) {
+        res
+          .status(HTTP_STATUS.OK)
+          .json({ success: true, message: 'Schedule turned off', data: null });
+        return;
+      }
       res.status(HTTP_STATUS.CREATED).json({
         success: true,
         message: 'Crawling job scheduled successfully',

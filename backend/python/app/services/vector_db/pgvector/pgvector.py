@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import time
 import uuid
+import weakref
 from typing import TYPE_CHECKING
 
 import asyncpg
@@ -30,6 +31,8 @@ from app.services.vector_db.filters import (
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
+    BinaryEncoding,
+    BinaryQueryEncoding,
     CollectionConfig,
     FilterExpression,
     FilterMode,
@@ -37,6 +40,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    QuantizationType,
     ScoreSemantics,
     ScrollResult,
     SearchFailureKind,
@@ -62,6 +66,7 @@ from app.services.vector_db.pgvector.errors import (
     OrgRequired,
     PgVectorError,
     PgVectorUnsupportedError,
+    SearchBusy,
     SpaceMismatch,
     classify_pg_search_error,
 )
@@ -77,10 +82,11 @@ from app.services.vector_db.pgvector.scope import (
 )
 from app.services.vector_db.pgvector.sql_filters import compile_filter, single_org
 from app.services.vector_db.pgvector.visibility import Scope, scope_of
+from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
     from datetime import datetime
 
     from app.config.configuration_service import ConfigurationService
@@ -100,6 +106,20 @@ _CAPABILITIES = VectorDBCapabilities(
 MAX_SEARCH_LIMIT = 1000   # results one request asks for at most; a leg is twice that many rows, as the prefetch of the other providers
 _MAX_LEG = 2 * MAX_SEARCH_LIMIT
 MAX_SCROLL_LIMIT = 10_000   # rows one scroll page returns at most: the ceiling the other backends have (OpenSearch caps a page at 10,000)
+# The legs of a search run together, a pooled connection each. Per database and event loop (each loop has its own pool, and providers built
+# per call share one database), at most pool_max // 2 searches run their legs at once: the others wait here, before their budgets start,
+# instead of running out of time waiting for a connection inside them (which answered busy or degraded under load).
+_LEG_GATES: weakref.WeakKeyDictionary[KernelDB, weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
+
+
+def _leg_gate(db: KernelDB) -> asyncio.Semaphore:
+    loops = _LEG_GATES.setdefault(db, weakref.WeakKeyDictionary())
+    loop = asyncio.get_running_loop()
+    if (gate := loops.get(loop)) is None:
+        gate = loops[loop] = asyncio.Semaphore(max(1, db.cfg.pool_max // 2))
+    return gate
+
+
 UNKNOWN_MODEL = "unknown"      # the model name of a space adopted from points that do not name theirs
 
 
@@ -126,6 +146,14 @@ def _match(spaces: list[OrgSpace], dim: int, model: str | None) -> OrgSpace | No
 
 def _filter_org(expr: FilterExpression) -> str:
     return require_org(single_org(expr))
+
+
+def _pgvector_quantization_ok(config: CollectionConfig) -> bool:
+    return (
+        config.quantization == QuantizationType.BINARY
+        and config.binary_encoding in (None, BinaryEncoding.ONE_BIT)
+        and config.binary_query_encoding in (None, BinaryQueryEncoding.DEFAULT, BinaryQueryEncoding.BINARY)
+    )
 
 
 class PgVectorService(IVectorDBService):
@@ -305,6 +333,13 @@ class PgVectorService(IVectorDBService):
         an org adopts the space of its vectors."""
         _, catalog = self._assert_connected()
         cfg = config or CollectionConfig()
+        # Every space is stored one way: halfvec originals, a 1-bit copy searched by
+        # bit HNSW against a 1-bit query, then a halfvec rerank. PostgreSQL's buffer
+        # cache places everything, so no tier can be chosen.
+        refuse_unsupported(
+            "pgvector", collection_name, cfg,
+            quantization_ok=_pgvector_quantization_ok, allowed_tiers={},
+        )
         if await catalog.collection(collection_name) is not None:
             raise CollectionAlreadyExistsError(collection_name)
         await catalog.create_collection(
@@ -348,12 +383,17 @@ class PgVectorService(IVectorDBService):
             return True
         return identity is not None and identity == current_identity
 
-    async def org_holds_points(self) -> bool:
-        db, _ = self._assert_connected()
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        db, catalog = self._assert_connected()
         org = require_org(ambient_org())
+        skipped = await catalog.collection(except_collection) if except_collection else None
+        skip_id = skipped.collection_id if skipped else 0      # collection ids start at 1
 
         async def read(tx: Tx) -> bool:
-            return await tx.fetchval("/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1)", org)
+            return await tx.fetchval(
+                "/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1 AND collection_id <> $2)",
+                org, skip_id,
+            )
 
         with org_scope(org):
             return bool(await db.run(read, custom_plan=True))
@@ -373,6 +413,10 @@ class PgVectorService(IVectorDBService):
     ) -> None:
         """Accepted and ignored: the indexes are fixed by the schema (promoted columns, the membership table)."""
         return
+
+    async def existing_payload_indexes(self, collection_name: str, fields: Mapping[str, dict]) -> frozenset[str] | None:
+        """All of them: the schema fixes the indexes, so there is never one left to create (``create_index`` ignores it)."""
+        return frozenset(fields)
 
     # Spaces --------------------------------------------------------------
 
@@ -577,7 +621,7 @@ class PgVectorService(IVectorDBService):
         searched; an empty accessible list in the filter finds nothing. The requests of a call run a few at a time. A leg that cannot run
         in its tier is answered by the bounded exact path, counted, logged and flagged on every result (``SearchResult.degraded``).
         A leg is ``min(2 * limit, 2000)`` rows (the lexical leg at most 1,000). A lexical leg that runs out of time or fails answers nothing and
-        flags the result. The legs run as separate statements, one unit of work each."""
+        flags the result. An answer that is empty because no leg could run raises :class:`SearchBusy`, never an empty list. The legs run as separate statements, one unit of work each."""
         coll = await self._assert_connected()[1].require_collection(collection_name)
         gate = asyncio.Semaphore(self._cfg.search.request_concurrency)
 
@@ -612,32 +656,37 @@ class PgVectorService(IVectorDBService):
         cfg = self._cfg.search
         with org_scope(org):
             if scope.apps is not None and cfg.eliminate_all_apps:
-                scope = scope.narrowed_to(await self._sizer.connectors(org, coll.collection_id))
+                scope = scope.narrowed_to(await self._sizer.connectors(org, coll.collection_id, scope.apps))
             space = await catalog.active_space(org)
             if space is None:
                 return []
             if req.dense_query is not None and len(req.dense_query) != space.dim:
                 raise SpaceMismatch(f"the query has {len(req.dense_query)} dimensions; the organisation's embedding space has {space.dim}")
             leg = min(max(2 * req.limit, 1), _MAX_LEG)
-            legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
-            if sparse is not None:
-                legs.append(org_context.spawn_in_request(
-                    lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
-            try:
-                answers = list(await asyncio.gather(*legs))
-            except BaseException:
-                for t in legs:               # a leg failed (or the request was cancelled): the other stops instead of finishing in the background
-                    t.cancel()
-                await asyncio.gather(*legs, return_exceptions=True)
-                raise
-            dense_rows, degraded = answers[0]
-            rows = [[pid for _, pid in dense_rows]]
-            if sparse is not None:
-                rows.append([pid for _, pid in answers[1][0]])
-                degraded = degraded or answers[1][1]
-            if degraded:
-                degraded_notice.note(degraded)          # the provider contract: an empty answer is flagged too
+            async with _leg_gate(db):
+                legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
+                if sparse is not None:
+                    legs.append(org_context.spawn_in_request(
+                        lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
+                try:
+                    answers = list(await asyncio.gather(*legs))
+                except BaseException:
+                    for t in legs:               # a leg failed (or the request was cancelled): the other stops instead of finishing in the background
+                        t.cancel()
+                    await asyncio.gather(*legs, return_exceptions=True)
+                    raise
+            rows = [[pid for _, pid in leg_rows] for leg_rows, _ in answers]
+            # the provider contract: an empty answer is flagged too. Every leg's reason is noted: an exact dense leg (quantization, complete) must not hide a
+            # word search that ran out of time beside it. The hits carry the first one.
+            reasons = [reason for _, reason in answers if reason]
+            for reason in reasons:
+                degraded_notice.note(reason)
+            degraded = reasons[0] if reasons else None
             ranked = fusion.rrf(rows, req.limit)
+            # The dense leg sees every candidate, so its empty answer is complete (the lexical leg's only when there is no dense query).
+            # Empty because that leg could not run is not "nothing matched": busy, which the search retry answers as a timeout.
+            if not ranked and (answers[0][1] == "overload" if req.dense_query is not None else answers[-1][1] in ("timeout", "error")):
+                raise SearchBusy("the search could not run within its budget; try again")
             if not req.with_payload:
                 return [SearchResult(id=pid, score=score, degraded=degraded) for pid, score in ranked]
             points = {p.id: p for p in await db.run(

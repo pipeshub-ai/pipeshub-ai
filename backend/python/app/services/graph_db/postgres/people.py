@@ -21,6 +21,8 @@ from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from app.core.db import Tx
 
 _ER = CollectionNames.ENTITY_RELATIONS.value
@@ -171,6 +173,26 @@ class PeopleMixin(IdentityMixin):
         kinds = dict(_BY_EMAIL)
         return {r["email"]: (r["id"], r["coll"], kinds[r["coll"]]) for r in rows}
 
+    async def get_people_by_emails(self, emails: list[str], org_id: str, transaction: str | None = None) -> dict[str, list[str]]:
+        """``{email: [person id, ...]}``, every match in id order, of the org's people with these (lowercased) emails: the vetted read of graph_0006, a thousand addresses at a time, since row
+        security keeps a plain statement from the email index; the statement only for addresses out of the function's bounds. Another org than the bound
+        one reads nothing. A failed read raises."""
+        if not self._named_org(org_id):
+            return {}
+        wanted = sorted({e for e in emails if e})
+        found: dict[str, set[str]] = {}
+        for start in range(0, len(wanted), 1000):
+            chunk = wanted[start:start + 1000]
+            rows = await self._principals_by_email(["person"], chunk, transaction)
+            if rows is None:
+                rows = await self._id_rows("""/* pipeshub:graph.get_people_by_emails */ SELECT id AS node_id, doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'person' AND doc->>'email' = ANY($2::text[])""", [current_org_id(), chunk], transaction)
+            for r in rows:
+                email = _doc(r["doc"]).get("email")
+                if isinstance(email, str) and email in chunk:
+                    found.setdefault(email, set()).add(r["node_id"])
+        return {email: sorted(ids) for email, ids in found.items()}
+
     # ---- the entity relations of a record -------------------------------------------------------------------------------------------------
     async def batch_create_entity_relations(self, edges: list[dict], transaction: str | None = None) -> bool:
         """Writes each edge between two nodes of the org, one per pair and ``edgeType`` (an existing one takes the new properties); an edge whose end or
@@ -207,9 +229,9 @@ class PeopleMixin(IdentityMixin):
         return list(rows.values())
 
     async def replace_record_entity_relations(self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
-                                              transaction: str | None = None) -> None:
+                                              transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
         """Replaces the record's ``entityRelations`` edges of this ``origin`` (an edge without one is INFERRED) to nodes of ``to_collections`` with ``edges``;
-        no edges clears them. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
+        no edges clears them, except those of ``keep_edge_types``. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
         links, in or out of a transaction, and an edge of another origin stays. Every row is scoped to the ambient org."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
@@ -224,9 +246,9 @@ class PeopleMixin(IdentityMixin):
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc
             RETURNING from_coll, from_id, to_coll, to_id, ekey),
             gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = $3
-                AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6
+                AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6 AND NOT (coalesce(d.doc->>'edgeType', '') = ANY($7::text[]))
                 AND NOT EXISTS (SELECT 1 FROM ins i WHERE (i.from_coll, i.from_id, i.to_coll, i.to_id, i.ekey) = (d.from_coll, d.from_id, d.to_coll, d.to_id, d.ekey)))
-            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin),
+            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
                       transaction, write=True)
 
     async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str, transaction: str | None = None) -> int:

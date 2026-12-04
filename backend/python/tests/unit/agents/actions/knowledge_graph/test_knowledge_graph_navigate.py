@@ -24,6 +24,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import BreadcrumbIt
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType, Status, TicketRecord
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.record_access import InMemoryRecordAccess
 
 
 def _short_id_for(state: dict, full_id: str) -> str:
@@ -214,6 +215,38 @@ class TestNavigateRoot:
 
         assert success
         assert "app1" in text or "Jira" in text
+
+
+class TestTheRootInATurnOthersRead:
+    """Listing the root names only the sources the run's prompts name; the rest are counted."""
+
+    @pytest.mark.asyncio
+    async def test_a_source_it_may_not_name_is_left_out_and_counted(self) -> None:
+        from app.modules.agents.context.named_sources import (
+            NAMED_SOURCES_KEY,
+            NamedSources,
+        )
+
+        state = _make_state(**{NAMED_SOURCES_KEY: NamedSources(knowledge=({"connectorId": "app-board"},), limited=True)})
+        graph_provider = state["graph_provider"]
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        graph_provider.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
+        graph_provider.get_knowledge_hub_node_access = AsyncMock(return_value=None)
+        items = [
+            _make_node_item("app-board", "Bluebird board", node_type="app"),
+            _make_node_item("app-private", "Dana private notes", node_type="app"),
+        ]
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=_make_knowledge_hub_response(items=items, total=2)),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate()
+
+        assert success
+        assert "Bluebird board" in text
+        assert "Dana private notes" not in text and "app-private" not in text
+        assert "1 other source not listed" in text
 
 
 class TestNavigateIssueKeyUnderASelection:
@@ -928,7 +961,7 @@ class TestNavigateRemembersRecordIds:
         gp.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
         gp.get_linked_records = AsyncMock(return_value=[])
         gp.get_record_by_id = AsyncMock(return_value=None)
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().serve(gp)
         unknown = "deadbeef-0000-4000-8000-000000000000"
 
         def check_access(_user_key, _org_id, node_ids=(), **_kwargs) -> AccessCheck:
@@ -986,7 +1019,7 @@ class TestNavigateRemembersRecordIds:
             {"id": f"{i:08x}-2222-4222-8333-944445555666", "name": f"Linked {i}"} for i in range(5)
         ])
         gp.get_record_by_id = AsyncMock(return_value=None)
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().serve(gp)
         unknown = "8a2cfb7d-04fc-4647-8d43-5d0527800009"
 
         def check_access(_user_key, _org_id, node_ids=(), **_kwargs) -> AccessCheck:
@@ -1504,6 +1537,28 @@ class TestDepth2ContextEnrichment:
         assert "Assignee: Dana" in text
 
 
+    @pytest.mark.asyncio
+    async def test_a_hidden_link_is_not_filled_in_from_the_typed_record(self) -> None:
+        state = self._state_on_folder()
+        gp = state["graph_provider"]
+        record = MagicMock(weburl="https://console.example.com/bucket/item.pdf", hide_weburl=True)
+        record.to_llm_context.return_value = "Record ID: f1\nName: item.pdf"
+        item = _make_node_item("f1", "item.pdf", "record", "FILE")
+        mock_resp = _make_knowledge_hub_response(items=[item], total=1)
+        mock_resp.typed_records = {"f1": record}
+        gp.get_node_depths_batch = AsyncMock(return_value={"f1": 1})
+        gp.get_record_by_id = AsyncMock(return_value=None)
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=mock_resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="folder1", depth=2)
+
+        assert success
+        assert "console.example.com" not in text
+
+
 class TestNavigateNameFilter:
     @pytest.mark.asyncio
     async def test_navigate_without_name_filter(self):
@@ -1751,8 +1806,9 @@ class TestNavigateTimeFilters:
             new=AsyncMock(side_effect=AssertionError("get_nodes must not be called on bad input")),
         ):
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(created_after="not-a-date")
-        assert not success
+            out = await tool.navigate(created_after="not-a-date")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "not a valid ISO 8601 date" in text
 
     @pytest.mark.asyncio
@@ -1763,26 +1819,29 @@ class TestNavigateTimeFilters:
         still accepted and interpreted as UTC — see test_created_after_only."""
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2026-07-01T00:00:00")
-        assert not success
+        out = await tool.navigate(created_after="2026-07-01T00:00:00")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "timezone" in text.lower()
 
     @pytest.mark.asyncio
     async def test_inverted_range_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(
+        out = await tool.navigate(
             created_after="2026-07-31", created_before="2026-07-01"
         )
-        assert not success
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "on or before" in text.lower() or "inverted" in text.lower()
 
     @pytest.mark.asyncio
     async def test_future_created_after_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2099-01-01")
-        assert not success
+        out = await tool.navigate(created_after="2099-01-01")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "future" in text.lower()
 
 

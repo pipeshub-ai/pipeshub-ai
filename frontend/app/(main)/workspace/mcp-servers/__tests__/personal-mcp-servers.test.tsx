@@ -18,6 +18,7 @@ const mcpApi = vi.hoisted(() => ({
   getInstanceTools: vi.fn(),
   getMyToolRules: vi.fn(),
   updateMyToolRules: vi.fn(),
+  getPopular: vi.fn(async () => []),
 }));
 // These tests cover the default notices, whatever the build's config provides.
 // The Enterprise notices these screens show are for admins; render them as an admin would see them.
@@ -515,8 +516,8 @@ describe('McpServerPage', () => {
 
   const status = () => screen.getByTestId('mcp-server-status');
 
-  function apiError(statusCode: number, message: string) {
-    return { type: ErrorType.SERVER_ERROR, message, statusCode };
+  function apiError(statusCode: number, message: string, reasonCode?: string) {
+    return { type: ErrorType.SERVER_ERROR, message, statusCode, ...(reasonCode ? { reasonCode } : {}) };
   }
 
   beforeEach(() => {
@@ -536,7 +537,7 @@ describe('McpServerPage', () => {
       expect(groups).toEqual(['tool-group-destructive', 'tool-group-write', 'tool-group-read']);
       const notice = screen.getByTestId('enterprise-feature-notice');
       expect(notice.textContent).toContain('Organization approval rules');
-      expect(notice.textContent).toContain('Available in EE');
+      expect(notice.textContent).toContain('Available in Enterprise');
       expect(mcpApi.getInstanceTools).toHaveBeenCalledWith('inst-1', { cached: true });
       expect(mcpApi.getMyToolRules).not.toHaveBeenCalled();
       expect(screen.queryByTestId('mcp-rules-footer')).toBeNull();
@@ -553,7 +554,7 @@ describe('McpServerPage', () => {
     });
 
     it("says when the list couldn't load, and tries again", async () => {
-      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(502, "Couldn't load this MCP server's tools."));
+      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(502, "Couldn't load this MCP server's tools.", 'unreachable'));
       renderPage(entry({ createdBy: '' }));
 
       const alert = await screen.findByRole('alert');
@@ -562,6 +563,24 @@ describe('McpServerPage', () => {
 
       fireEvent.click(within(alert).getByRole('button', { name: /Try again/ }));
       expect(await screen.findByTestId('mcp-tool-list')).toBeTruthy();
+    });
+
+    it('blames the server for a 502 with any reasonCode, not only unreachable', async () => {
+      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(502, "Couldn't load this MCP server's tools.", 'timeout'));
+      renderPage(entry({ createdBy: '' }));
+
+      await screen.findByRole('alert');
+      expect(within(status()).getByText("Can't reach server")).toBeTruthy();
+    });
+
+    it("doesn't blame the server for PipesHub's own failure (a 502 without a reasonCode)", async () => {
+      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(502, "Couldn't load this MCP server's tools."));
+      renderPage(entry({ createdBy: '' }));
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText("Couldn't load the tool list")).toBeTruthy();
+      expect(within(status()).queryByText("Can't reach server")).toBeNull();
+      expect(within(status()).getByText('Connected')).toBeTruthy();
     });
 
     it('shows an expired sign-in with Reauthenticate when the server refuses the sign-in', async () => {

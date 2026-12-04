@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 logger = create_logger(__name__)
 
 CALLER_ROLE_PATH = "/api/v1/users/me/role"
+KNOWLEDGE_LIMIT_FIELD = "knowledgeLimit"
 _TIMEOUT_SECONDS = 5.0
 # Node authenticates the caller from the Authorization header, plus the /mcp relay header for a
 # token issued for /mcp, which Node accepts elsewhere only as part of an /mcp call. Nothing else
@@ -70,6 +71,11 @@ class CallerRoleStatus(Enum):
 class CallerRole:
     status: CallerRoleStatus
     role: Role = "member"
+    # A personal access token's limit as stored now: its owner can change it after
+    # the token is issued, so the signed claim may be stale. ``knowledge_limit_given``
+    # is False when Node sent none (an OAuth app's token), and the claim then stands.
+    knowledge_limit: dict[str, object] | None = None
+    knowledge_limit_given: bool = False
 
     @property
     def is_admin(self) -> bool:
@@ -83,7 +89,7 @@ def _str_field(value: object, key: str) -> object:
     return cast("dict[str, object]", value).get(key) if isinstance(value, dict) else None
 
 
-async def _nodejs_endpoint(config_service: ConfigurationService) -> str:
+async def nodejs_endpoint(config_service: ConfigurationService) -> str:
     try:
         endpoints = cast(
             "object",
@@ -137,7 +143,8 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
 
 def _forwarded_headers(headers: Mapping[str, str]) -> dict[str, str]:
     present = {name.lower(): value for name, value in headers.items()}
-    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name)}
+    # A value outside ASCII cannot be sent on; Node judges the call without it.
+    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name) and present[name].isascii()}
 
 
 async def fetch_caller_role(
@@ -149,7 +156,7 @@ async def fetch_caller_role(
         return _UNKNOWN
 
     headers.update(await _service_credentials(config_service))
-    url = f"{await _nodejs_endpoint(config_service)}{CALLER_ROLE_PATH}"
+    url = f"{await nodejs_endpoint(config_service)}{CALLER_ROLE_PATH}"
     try:
         # A bad SSL_CERT_FILE or SSL_CERT_DIR raises OSError here; it must answer
         # "unknown" (503), not escape as a refused token (401).
@@ -164,7 +171,8 @@ async def fetch_caller_role(
         logger.warning("Caller role lookup failed: %s", type(exc).__name__)
         return _UNKNOWN
 
-    if response.status_code == HttpStatusCode.UNAUTHORIZED.value:
+    # 403 is a locked or blocked account: Node has refused the credential, which is a refusal, not an unknown.
+    if response.status_code in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value):
         return CallerRole(CallerRoleStatus.REJECTED)
     if response.status_code != HttpStatusCode.OK.value:
         logger.warning("Caller role lookup returned HTTP %s", response.status_code)
@@ -174,7 +182,20 @@ async def fetch_caller_role(
     except ValueError:
         logger.warning("Caller role lookup returned a non-JSON body")
         return _UNKNOWN
-    return CallerRole(CallerRoleStatus.VALID, normalize_auth_role(_str_field(body, "role")))
+    role = normalize_auth_role(_str_field(body, "role"))
+    if not isinstance(body, dict) or KNOWLEDGE_LIMIT_FIELD not in body:
+        return CallerRole(CallerRoleStatus.VALID, role)
+    limit = body[KNOWLEDGE_LIMIT_FIELD]
+    if limit is not None and not isinstance(limit, dict):
+        # Read as "no limit", a malformed answer would widen the token to everything.
+        logger.warning("Caller role lookup returned an unreadable knowledge limit")
+        return _UNKNOWN
+    return CallerRole(
+        CallerRoleStatus.VALID,
+        role,
+        knowledge_limit=cast("dict[str, object] | None", limit),
+        knowledge_limit_given=True,
+    )
 
 
 async def fetch_own_identity(
@@ -193,7 +214,7 @@ async def fetch_own_identity(
     token = mint_service_token(
         secret, {"userId": user_id, "orgId": org_id, "scopes": [TokenScopes.USER_LOOKUP.value]}, ttl=_SERVICE_TOKEN_TTL
     )
-    url = f"{await _nodejs_endpoint(config_service)}{path}"
+    url = f"{await nodejs_endpoint(config_service)}{path}"
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=_ssl_context()) as client:
         response = await client.get(url, headers={"authorization": f"Bearer {token}"})
     if response.status_code == HttpStatusCode.NOT_FOUND.value:
@@ -229,6 +250,10 @@ class CallerRoleCache:
     def clear(self) -> None:
         self._answers.clear()
         self._in_flight.clear()
+
+    def forget(self, token: str) -> None:
+        """Drops what is remembered about one token, so the next request asks Node again."""
+        self._answers.pop(hashlib.sha256(token.encode()).digest(), None)
 
     async def get(self, token: str, lookup: Callable[[], Awaitable[CallerRole]]) -> CallerRole:
         key = hashlib.sha256(token.encode()).digest()

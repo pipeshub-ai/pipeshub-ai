@@ -311,11 +311,19 @@ async def _mode_request(mode: str, question: str) -> tuple[str, dict[str, str | 
     from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
     from app.agent_loop_lib.roles.prompt_template import PromptTemplate
     from app.agents.agent_loop.factory import PipesHubAgentFactory
-    from app.agents.chat_modes.bridge import _apply_mode_instructions
     from app.agents.chat_modes.policy import INTERNAL_SEARCH_POLICY
+    from app.agents.chat_modes.setup import (
+        apply_mode_instructions as _apply_mode_instructions,
+    )
     from tests.unit.agents.adapter.conftest import FakeChatModel
 
-    context = make_context(llm=FakeChatModel(), has_knowledge=True, timezone="Asia/Kolkata")
+    # Settings that read back empty, as an org that never changed them: a bare
+    # MagicMock cannot be awaited, so the flags took the unreadable-settings path.
+    config_service = MagicMock()
+    config_service.get_config = AsyncMock(return_value={})
+    context = make_context(
+        llm=FakeChatModel(), has_knowledge=True, timezone="Asia/Kolkata", config_service=config_service,
+    )
     context.tool_state["has_knowledge"] = True
     loop_mode = mode
     if mode == "internal_search":
@@ -327,7 +335,6 @@ async def _mode_request(mode: str, question: str) -> tuple[str, dict[str, str | 
     with (
         patch("app.agents.registry.toolset_registry.get_toolset_registry",
               return_value=_knowledge_graph_registry()),
-        patch("app.agents.agent_loop.tool_loader.ClientFactoryRegistry.get_factory", return_value=None),
     ):
         agent, runtime, goal, _ = await PipesHubAgentFactory().create(
             context, context.llm, loop_mode, query=question,
@@ -415,8 +422,11 @@ class TestAnswerRulesKeepThePrefixStable:
         self, monkeypatch: pytest.MonkeyPatch, mode: str,
     ) -> None:
         # HIGH_ACCURACY_MODE also turns named-entity extraction on, which adds its tools.
+        from app.services.featureflag.platform_settings import KnowledgeGraphFlags
+
         monkeypatch.setattr(
-            "app.agents.agent_loop.factory.is_named_entity_extraction_enabled", AsyncMock(return_value=True),
+            "app.agents.agent_loop.knowledge_graph_policy.knowledge_graph_flags",
+            AsyncMock(return_value=KnowledgeGraphFlags(tools=True, people_and_companies=True, named_entities=True)),
         )
         _set_answer_rules(monkeypatch, on=False)
         unset = await _mode_request(mode, _QUESTIONS[0])
