@@ -167,6 +167,7 @@ async def test_turn_filters_match_the_code_without_the_hooks(world_no: int) -> N
 
     identity = MagicMock()
     identity.prepare_filters = AsyncMock(side_effect=lambda filters, **_: filters)
+    identity.prepare_requested_filters = AsyncMock(side_effect=lambda requested, **_: requested)
     got, want = await run(ChatExtension()), await run(identity)
     assert got == want, where
     if got[0] == "ok":
