@@ -1,12 +1,15 @@
 {
-  "_comment": "CPD-6, CPD-10: the Labs stages the durable worker and a legacy turn's resolved header answer, as Node pins them in the org layer's rollout section (domain/labs-stages.ts workerStage) and as the worker's reader answers for the same stored settings document (app/services/featureflag/platform_settings.py read_platform_feature_flag over /services/platform/settings; ENABLE_MCP through app/agents/mcp/service.py is_mcp_enabled, which reads through the same path; ENABLE_NAMED_ENTITY_EXTRACTION through is_named_entity_extraction_enabled, outside HIGH_ACCURACY_MODE). `settings` is the stored document (null: none); `worker` the value of each stage. A stage with no stored value is its release default (PLATFORM_FEATURE_FLAGS, PLATFORM_FLAG_DEFAULTS).",
+  "_comment": "CPD-6, CPD-10: the Labs stages the durable worker and a legacy turn's resolved header answer, as Node pins them in the org layer's rollout section (domain/labs-stages.ts workerStage) and as the worker's reader answers for the same stored settings document (app/services/featureflag/platform_settings.py read_platform_feature_flag over /services/platform/settings; ENABLE_MCP through app/agents/mcp/service.py is_mcp_enabled, which reads through the same path; ENABLE_NAMED_ENTITY_EXTRACTION through is_named_entity_extraction_enabled, outside HIGH_ACCURACY_MODE; KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES and KNOWLEDGE_GRAPH_RECORD_QUERY through knowledge_graph_flags). `settings` is the stored document (null: none); `worker` the value of each stage. A stage with no stored value is its release default (PLATFORM_FEATURE_FLAGS, PLATFORM_FLAG_DEFAULTS).",
   "stages": [
     "ENABLE_SKILLS",
     "ENABLE_USER_CONTEXT",
     "ENABLE_KNOWLEDGE_PUBLICATIONS",
     "ENABLE_ACTIONS",
     "ENABLE_MCP",
-    "ENABLE_NAMED_ENTITY_EXTRACTION"
+    "ENABLE_NAMED_ENTITY_EXTRACTION",
+    "KNOWLEDGE_GRAPH_TOOLS",
+    "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+    "KNOWLEDGE_GRAPH_RECORD_QUERY"
   ],
   "cases": [
     {
@@ -18,7 +21,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "nothing stored: each stage is its release default"
     },
@@ -31,7 +37,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "no settings document"
     },
@@ -46,7 +55,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "featureFlags is not an object"
     },
@@ -61,7 +73,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "featureFlags is a list"
     },
@@ -80,7 +95,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": true,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       }
     },
     {
@@ -97,7 +115,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "keys are compared in upper case"
     },
@@ -116,7 +137,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": true,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "a stored value counts by its truth"
     },
@@ -134,7 +158,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": true,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "a non-empty string is true, whatever it says"
     },
@@ -155,7 +182,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": true,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "an empty list or object is false"
     },
@@ -173,7 +203,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "other flags do not move these"
     },
@@ -192,7 +225,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": false,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "actions switched off, MCP switched on"
     },
@@ -210,7 +246,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": false,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "actions and MCP follow the same key and truth rules"
     },
@@ -227,7 +266,10 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": false,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": false
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "main #4430: MCP is on by default; an admin's saved opt-out holds"
     },
@@ -244,9 +286,34 @@
         "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
         "ENABLE_ACTIONS": true,
         "ENABLE_MCP": true,
-        "ENABLE_NAMED_ENTITY_EXTRACTION": true
+        "ENABLE_NAMED_ENTITY_EXTRACTION": true,
+        "KNOWLEDGE_GRAPH_TOOLS": true,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": true,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": false
       },
       "note": "named entities on in Labs (WP-117): the pin holds it, so a durable run offers the entity tools its admission saw"
+    },
+    {
+      "id": "LS-15",
+      "settings": {
+        "featureFlags": {
+          "KNOWLEDGE_GRAPH_TOOLS": false,
+          "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": false,
+          "KNOWLEDGE_GRAPH_RECORD_QUERY": true
+        }
+      },
+      "worker": {
+        "ENABLE_SKILLS": true,
+        "ENABLE_USER_CONTEXT": true,
+        "ENABLE_KNOWLEDGE_PUBLICATIONS": false,
+        "ENABLE_ACTIONS": true,
+        "ENABLE_MCP": true,
+        "ENABLE_NAMED_ENTITY_EXTRACTION": false,
+        "KNOWLEDGE_GRAPH_TOOLS": false,
+        "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": false,
+        "KNOWLEDGE_GRAPH_RECORD_QUERY": true
+      },
+      "note": "the knowledge-graph flags: the pin holds them, so every attempt of a durable run is offered the knowledge-graph tools its admission saw"
     }
   ]
 }

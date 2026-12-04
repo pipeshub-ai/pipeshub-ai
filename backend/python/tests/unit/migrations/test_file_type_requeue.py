@@ -259,19 +259,23 @@ async def test_a_markdown_file_refused_at_registry_version_4_is_requeued_once() 
     assert again.events == []
 
 
-async def test_source_types_and_a_markdown_with_no_stored_extension_are_taken_back_at_version_4() -> None:
-    """The extension is read from the file name, as the gate reads it: the stored field may be empty."""
+async def test_source_types_are_taken_back_at_version_4_by_the_extension_the_gate_judges() -> None:
+    """The scope reads the gate's judged extension: a name stands in for an extension the event calls "unknown", but not for an
+    empty one, which the handler refuses again (so it is not re-sent)."""
     graph = FakeGraph([DRIVE], [
         _file("r1", "BUILD.gn", ext=None, record_type=RecordType.CODE_FILE),
-        _file("r2", "notes.markdown", ext=None),
+        _file("r2", "notes.markdown", ext="unknown"),
         _file("r3", "node.idl", ext="unknown", record_type=RecordType.CODE_FILE),
         _file("r4", "plan.docm", ext="docm"),
+        _file("r5", "other.markdown", ext=None),
+        _file("r6", "readme.zzqx", ext="markdown"),  # the stored extension decides, not the name
     ])
     config = FakeConfig({FLAG_KEY: {"version": 4, "skipped_disabled": []}})
 
     _, _, kafka = await _run(graph, config=config)
 
-    assert sorted(kafka.ids()) == ["r1", "r2", "r3"] and graph.status("r4") == FTNS
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r6"]
+    assert graph.status("r4") == FTNS and graph.status("r5") == FTNS
 
 
 async def test_the_switch_off_skips_it_without_a_flag(monkeypatch: pytest.MonkeyPatch) -> None:
