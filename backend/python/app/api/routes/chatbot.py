@@ -890,15 +890,44 @@ async def upload_chat_attachments(
             raise HTTPException(status_code=500, detail=action_failed("attach these files")) from e
 
 
-async def _settled(task: asyncio.Task[Any]) -> None:
+async def _settled(task: asyncio.Task[Any], within: float | None = None) -> bool:
     """Return once *task* is done, however many times the caller is cancelled meanwhile, without ever cancelling it.
 
     For cleanup that needs a write's outcome: awaiting the task itself would pass a second cancel (a shutdown after
-    a disconnect) on to the write. The caller is already handling a cancel and re-raises it afterwards.
+    a disconnect) on to the write. The caller is already handling a cancel and re-raises it afterwards. With
+    *within*, False once that many seconds pass first; the task is left running.
     """
+    loop = asyncio.get_running_loop()
+    deadline = None if within is None else loop.time() + within
     while not task.done():
+        remaining = None if deadline is None else deadline - loop.time()
+        if remaining is not None and remaining <= 0:
+            return False
         with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait({task})
+            await asyncio.wait({task}, timeout=remaining)
+    return True
+
+
+# How long a cancelled upload waits for the file save it interrupted, as the sink's store writes do: a shutdown's
+# cancel comes with about 10 s of the process monitor's stop wait left, and the storage session has no total timeout,
+# so a peer that stops reading the body would otherwise hold the cancel, and the shutdown, for ever.
+_SAVE_CANCEL_WAIT_S = 10.0
+
+
+async def _name_late_save(
+    saving: asyncio.Task[Any], marker: UploadMarker, record_id: str, virtual_record_id: str,
+    stored: list[tuple[str, str]],
+) -> None:
+    """Wait for a save the cancelled upload stopped waiting for, then name its document to the late undo and the
+    marker: storage chooses the id, so nothing else could erase the file it lands."""
+    try:
+        saved_id, _ = await saving
+    except Exception:
+        return
+    stored.append((saved_id or "", virtual_record_id))
+    if saved_id:
+        with contextlib.suppress(UploadMarkerError):
+            await marker.stored(record_id, saved_id)
 
 
 # How often an upload checks that its caller is still there.
@@ -1088,7 +1117,12 @@ async def _upload_chat_attachments(
                 storage_doc_id, _ = await asyncio.shield(saving)
             except asyncio.CancelledError:
                 # Cancelled mid-write (the caller left): wait for the write so the purge below can name it.
-                await _settled(saving)
+                if not await _settled(saving, within=_SAVE_CANCEL_WAIT_S):
+                    late_writes.append(spawn_in_request(
+                        _name_late_save(saving, marker, record_id, virtual_record_id, stored),
+                        name="chat-attachment-late-save",
+                    ))
+                    raise
                 with contextlib.suppress(Exception):
                     saved_id, _ = saving.result()
                     stored.append((saved_id or "", virtual_record_id))
@@ -1317,7 +1351,8 @@ async def _upload_chat_attachments(
         await _drop_virtual_record_mappings(graph_provider, stored)
         if late_writes:
             _undo_after_late_writes(
-                late_writes, graph_provider, [rd["_key"] for rd in record_docs], blob_storage, org_id, list(stored),
+                # The list itself, not a copy: a late save names its document in it once it lands.
+                late_writes, graph_provider, [rd["_key"] for rd in record_docs], blob_storage, org_id, stored,
             )
         # The marker stays: the janitor sweeps it until no write this upload began is left to land.
         raise
