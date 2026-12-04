@@ -104,10 +104,12 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines (and the follower model's runs, which the other shards had no room for).
+    # The agent harness: its service tests and its engines; and the SharePoint folder-filter behaviour suites, which held
+    # connectors-a over the bound.
     "harness": (
         "tests/unit/harness",
         "tests/unit/harness_engines",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
         # The follower model's exhaustive runs, about 4 minutes of test time: agents holds the rest of the pipeline's suites.
         "tests/unit/modules/pipeline/test_followers_model.py",
     ),

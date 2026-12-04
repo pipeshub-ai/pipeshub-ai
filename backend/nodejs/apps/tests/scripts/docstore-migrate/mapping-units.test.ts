@@ -1,5 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { ObjectId } from 'mongodb'
 import { importActivityDocs } from '../../../src/libs/repositories/activity/pg-import'
 import { importAuthConfigDocs } from '../../../src/libs/repositories/org-auth-config/pg-import'
 import { importOrgDocs, orgLogoRow, orgRow } from '../../../src/libs/repositories/org/pg-import'
@@ -153,6 +154,17 @@ describe('docstore-migrate source preparation', () => {
     }
     // the transforms the mappings list were applied and reported
     expect(rep.applied.size).to.be.greaterThan(0)
+  })
+
+  it('a Compare models branch is not copied, so it never lists as an ordinary chat; the chat it branched from is', () => {
+    const m = MAPPINGS.find((x) => x.collection === 'chatSessions')!
+    const rep = new SourceReport()
+    const chat = { _id: new ObjectId(I), orgId: new ObjectId(O), userId: new ObjectId(U), sessionType: 'chat', title: 't' }
+    expect(prepareSource(m, chat, rep)).to.not.equal(null)
+    expect(prepareSource(m, { ...chat, _id: new ObjectId(U), compareOf: new ObjectId(I), compareFromMessageId: new ObjectId(O) }, rep)).to.equal(null)
+    expect([...rep.skipped.keys()]).to.deep.equal([
+      'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
+    ])
   })
 
   it('a report adds up and prints as JSON', () => {

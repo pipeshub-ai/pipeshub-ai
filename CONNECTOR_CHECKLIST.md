@@ -96,7 +96,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 
 - [ ] Every declared filter works: sync filters at fetch time, indexing filters mark records `AUTO_INDEX_OFF`.
 - [ ] Narrowing a sync filter makes out-of-scope records disappear after the full sync it triggers (saving changed sync filters queues one; its cleanup unlinks what it did not write); widening adds the new ones. If the connector deletes out-of-scope records itself, it uses the `folder_scope` helpers, or `folder_id_scope` for a folder-ID filter.
-- [ ] A folder-ID filter (`FolderIdScoped`) offers only Not in for now. A moved record out of scope goes to `remove_records_found_outside` after the moves in scope are written, and the change cursor moves on only once that removal is complete.
+- [ ] A folder-ID filter (`FolderIdScoped`) under In locates the chosen folders each run (`FolderIdScope.locate`). A moved record out of scope, and a moved folder kept only because it holds a chosen folder, goes to `remove_records_found_outside` after the moves in scope are written, and the change cursor moves on only once that removal is complete.
 - [ ] Toggling an indexing filter does not re-index unchanged records.
 - [ ] `get_filter_options` pages through the source and supports `search`.
 

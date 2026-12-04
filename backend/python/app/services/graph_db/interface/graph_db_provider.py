@@ -761,8 +761,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_user_app_ids(self, user_key: str, transaction: str | None=None) -> list[str]:
-        """Get list of app IDs the user has access to."""
+    async def get_user_app_ids(self, user_key: str, transaction: str | None=None, *, org_id: str | None=None) -> list[str]:
+        """Get list of app IDs the user has access to, all of ``org_id`` (else the request's bound org; none gives an empty list)."""
         pass
 
     @abstractmethod
@@ -4463,7 +4463,7 @@ class IGraphDBProvider(ABC):
 
 
     @abstractmethod
-    async def _validate_folder_creation(self, kb_id: str, user_id: str) -> dict:
+    async def _validate_folder_creation(self, kb_id: str, user_id: str, org_id: str | None = None) -> dict:
         """Shared validation logic for folder creation."""
         pass
 
@@ -4573,8 +4573,11 @@ class IGraphDBProvider(ABC):
         kb_id: str,
         user_id: str,
         transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> str | None:
-        """Get user's permission role on a KB (direct or via team)."""
+        """Get user's permission role on a KB (direct or via team). The user, the KB and any team must be of ``org_id`` (else the
+        request's bound org); with none the answer is None."""
         pass
 
 
@@ -8002,7 +8005,8 @@ class IGraphDBProvider(ABC):
     async def _validate_folder_creation(
         self,
         kb_id: str,
-        user_id: str
+        user_id: str,
+        org_id: str | None = None,
     ) -> dict:
         """
         Validate user permissions for folder creation.

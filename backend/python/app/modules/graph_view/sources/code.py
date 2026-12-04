@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.code_graph.neighbours import (
     Walk,
+    _override_closure,
     _resolve_anchors,
     walk_neighbours,
 )
@@ -16,6 +17,7 @@ from app.agents.actions.code_graph.ops import (
     _readable_blocks,
     _unwrap,
 )
+from app.agents.actions.code_graph.path import _bfs_edges, constructor_target
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
 from app.modules.code_graph.build_state import BuildStateStore, graph_status
@@ -28,7 +30,7 @@ if TYPE_CHECKING:
     from app.agents.actions.code_graph.ops import RecordAccess
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-    from ..models import ExpandQuery, ResolveRequest
+    from ..models import ExpandQuery, PathRequest, ResolveRequest
 
 # Ranked low to high: a response says the least ready state among its repos.
 _STATUS_ORDER = ("ready", "stale", "waiting_on_indexing", "building", "retrying",
@@ -44,6 +46,7 @@ def _node(block: dict[str, Any]) -> GraphNode:
         id=node_id(BLOCK, block.get("_key") or block.get("id")), kind=block.get("kind"),
         label=block.get("name") or block.get("qualifiedName"), recordId=block.get("recordId"),
         file=block.get("filePath"), line=block.get("startLine"),
+        qualifiedName=block.get("qualifiedName"), endLine=block.get("endLine"),
     )
 
 
@@ -133,6 +136,58 @@ class CodeSource:
             if not req.qualifiedName:  # a named symbol keeps the order of the match (exact before looser)
                 blocks.sort(key=_file_order)
         return node_id(BLOCK, blocks[0].get("_key") or blocks[0].get("id")) if blocks else None
+
+    async def path(self, req: PathRequest, access: RecordAccess) -> tuple[Candidates | None, bool, bool]:
+        """The code-graph tool's own search between two readable blocks (calls, imports and heritage the way
+        they point, containment to step in and out of a class), then the other way round.
+
+        Returns the hops, whether they run from ``toId`` to ``fromId``, and whether a search stopped at its
+        frontier or row cap (then ``None`` is "none found within what was searched", not "none").
+        """
+        keys = [p[1] for nid in (req.fromId, req.toId) if (p := parse_id(nid)) and p[0] == BLOCK]
+        if len(keys) != 2:
+            return None, False, False
+        start, end = keys
+        ends = await _readable_blocks(self._graph, self._org_id, access, keys)
+        if start not in ends or end not in ends:
+            return None, False, False
+        if start == end:
+            # A symbol reaches itself in no hops: the answer is the symbol alone, as the tool gives it.
+            return Candidates(nodes=[_node(ends[start])], edges=[], anchors=[node_id(BLOCK, start)]), False, False
+
+        def implementations(found: list[str]):  # noqa: ANN202 -- the search's own callback shape
+            return _override_closure(self._graph, self._org_id, access, found, "inbound")
+
+        reversed_ = False
+        # As the tool does: a path to a constructor is a path to its class, then the step down into it.
+        target, constructor_hop = await constructor_target(self._graph, self._org_id, access, ends[end])
+        if start == target:
+            edges, limited = [], False
+        else:
+            edges, limited = await _bfs_edges(self._graph, start, target, max_depth=req.maxDepth,
+                                              org_id=self._org_id, access=access, implementations=implementations)
+        if edges is not None and constructor_hop:
+            edges = [*edges, constructor_hop]
+        if edges is None:
+            edges, back_limited = await _bfs_edges(self._graph, end, start, max_depth=req.maxDepth,
+                                                   org_id=self._org_id, access=access, implementations=implementations)
+            reversed_ = edges is not None
+            limited = limited or back_limited
+        if edges is None:
+            return None, False, limited
+        on_path = sorted({k for e in edges for k in (e["from"], e["to"])} | {start, end})
+        blocks = await _readable_blocks(self._graph, self._org_id, access, on_path,
+                                        connector_id=ends[start].get("connectorId"))
+        if any(k not in blocks for k in on_path):
+            return None, False, False
+        hops = []
+        for e in edges:
+            # A hop records the way it was walked; the edge is drawn the way it points.
+            src, dst = (e["to"], e["from"]) if e.get("direction") == "inbound" else (e["from"], e["to"])
+            a, b = node_id(BLOCK, src), node_id(BLOCK, dst)
+            hops.append(GraphEdge(id=edge_id(a, b, e["relation"], None), from_=a, to=b, type=e["relation"]))
+        ids = [node_id(BLOCK, k) for k in on_path]
+        return Candidates(nodes=[_node(blocks[k]) for k in on_path], edges=hops, anchors=ids), reversed_, False
 
     async def _status(self, group_ids: set[str | None]) -> str:
         store = BuildStateStore(self._graph)

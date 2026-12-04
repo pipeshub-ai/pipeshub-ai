@@ -17,6 +17,9 @@ MAX_NEW_NODES = 100
 MAX_REVALIDATE_IDS = 5000
 # The most rows one read takes, which bounds a cursor's offset.
 MAX_READ_ROWS = 5000
+# The most edges a counted read reads to count one group: past it the count says "at least".
+COUNT_CAP = 1000
+MAX_PATH_DEPTH = 8
 
 # Shape only; an id that names nothing is judged by the policy, never by the schema.
 _Id = Annotated[str, StringConstraints(min_length=1, max_length=200)]
@@ -31,6 +34,18 @@ class ExpandRequest(BaseModel):
     includeTests: bool = False
     limit: int = Field(default=50, ge=1, le=MAX_NEW_NODES)
     cursor: Annotated[str, StringConstraints(max_length=256)] | None = None
+    # Count each anchor's edges (up to COUNT_CAP) on the first page, so a client can say "1,004" and not "11+".
+    count: bool = False
+
+
+class PathRequest(BaseModel):
+    """How one symbol reaches another: the hops, as nodes and edges a graph explorer can draw."""
+
+    source: Literal["code"]
+    fromId: _Id
+    toId: _Id
+    includeTests: bool = False
+    maxDepth: int = Field(default=6, ge=1, le=MAX_PATH_DEPTH)
 
 
 class ResolveRequest(BaseModel):
@@ -63,6 +78,9 @@ class GraphNode(BaseModel):
     recordId: str | None = None
     file: str | None = None
     line: int | None = None
+    # The owner-qualified name ("method:Emitter.fire"), so two `fire`s can be told apart.
+    qualifiedName: str | None = None
+    endLine: int | None = None
 
 
 class GraphEdge(BaseModel):
@@ -79,6 +97,8 @@ class GraphEdge(BaseModel):
 class Anchor(BaseModel):
     id: NodeId
     total: int
+    # Set on a counted read: true when the count stopped at COUNT_CAP or the scan budget, so `total` is a floor.
+    atLeast: bool | None = None
 
 
 class Page(BaseModel):
@@ -106,6 +126,7 @@ class ExpandQuery:
     limit: int
     offset: int
     rows: int = 0  # how many readable rows the source reads; the service sets it
+    count: bool = False
 
 
 @dataclass

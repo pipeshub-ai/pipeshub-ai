@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, TypeVar
+import contextvars
+import functools
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from app.core.org_context import spawn_in_request
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from concurrent.futures import Executor
 
 _T = TypeVar("_T")
+_P = ParamSpec("_P")
 
 
 async def to_thread_settled(fn: Callable[[], _T]) -> _T:
@@ -36,10 +40,16 @@ async def _in_thread(fn: Callable[[], _T]) -> _T:
     return await asyncio.to_thread(fn)
 
 
-async def to_thread_timed_from_start(fn: Callable[[], _T], timeout_s: float) -> _T:
+async def to_thread_in(executor: Executor | None, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
+    """``asyncio.to_thread`` on ``executor`` (None: the loop's default one), with the caller's context vars."""
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    return await asyncio.get_running_loop().run_in_executor(executor, call)
+
+
+async def to_thread_timed_from_start(fn: Callable[[], _T], timeout_s: float, executor: Executor | None = None) -> _T:
     """``asyncio.to_thread`` under a timeout that starts when a thread picks the call up.
 
-    The loop's default executor is shared by every ``to_thread`` in the process, so a call can wait there behind other
+    The executor (the loop's default one unless ``executor`` is given) is shared, so a call can wait there behind other
     work; that wait is not the call's own time. ``TimeoutError`` once ``fn`` has run ``timeout_s`` (its thread runs on, as
     with ``wait_for``). Cancelled while queued, the call is dropped before it starts; the caller's own deadline bounds that
     wait.
@@ -58,4 +68,4 @@ async def to_thread_timed_from_start(fn: Callable[[], _T], timeout_s: float) -> 
             loop.call_soon_threadsafe(start_clock, loop.time() + timeout_s)
             return fn()
 
-        return await asyncio.to_thread(run)
+        return await to_thread_in(executor, run)

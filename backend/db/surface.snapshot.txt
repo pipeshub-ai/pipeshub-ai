@@ -170,6 +170,7 @@ column conversation.chat_sessions.created_at type=timestamp with time zone notnu
 column conversation.chat_sessions.deleted_at type=bigint notnull=false identity= generated= default=-
 column conversation.chat_sessions.deleted_by type=conversation.oid24 notnull=false identity= generated= default=-
 column conversation.chat_sessions.erasure_requested_at type=bigint notnull=false identity= generated= default=-
+column conversation.chat_sessions.expires_at type=timestamp with time zone notnull=false identity= generated= default=-
 column conversation.chat_sessions.fail_reason type=text notnull=false identity= generated= default=-
 column conversation.chat_sessions.failed_run_by type=conversation.oid24 notnull=false identity= generated= default=-
 column conversation.chat_sessions.harness_ledger type=jsonb notnull=false identity= generated= default=-
@@ -181,6 +182,7 @@ column conversation.chat_sessions.is_archived type=boolean notnull=true identity
 column conversation.chat_sessions.is_deleted type=boolean notnull=true identity= generated= default=false
 column conversation.chat_sessions.is_pinned type=boolean notnull=true identity= generated= default=false
 column conversation.chat_sessions.is_shared type=boolean notnull=true identity= generated= default=false
+column conversation.chat_sessions.is_temporary type=boolean notnull=true identity= generated= default=false
 column conversation.chat_sessions.last_activity_at type=timestamp with time zone notnull=false identity= generated= default=-
 column conversation.chat_sessions.metadata type=jsonb notnull=false identity= generated= default=-
 column conversation.chat_sessions.model_info type=jsonb notnull=true identity= generated= default='{"chatMode": "quick"}'::jsonb
@@ -2048,7 +2050,7 @@ func graph.system_orgs(boolean,boolean,text,text,integer) owner=pipeshub_vetted_
 func graph.ticket_sites(text,text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5b5b0d0a31e868c7aad82a9470d6b9f1 ext=-
 func graph.user_by_user_id(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=06aa7f0e52fbe10f39035dc887d816dc ext=-
 func graph.value_mentions_by_records(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=2b9b901ead6fbde52bb4cdc8db310454 ext=-
-func graph.virtual_record_ids_in_use(text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5876d946e0cada3bac5bbbb6fa93663f ext=-
+func graph.virtual_record_ids_in_use(text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=cb606584700a97d7797c26adce208702 ext=-
 func identity.copied_org_slug_claim(text,text) owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=5d6ee3c3dd21f6abf35e87522d0847f6 ext=-
 func identity.deleted_orgs(text,integer) owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=bd0fab05c11e70ba8b4c859c1b320a4b ext=-
 func identity.gauge_auth_configs() owner=pipeshub_vetted_identity secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, identity, pg_temp;standard_conforming_strings=on body=3552003eb4695b7ca0cab3eeae5e9e09 ext=-
@@ -2113,7 +2115,9 @@ func kg.w_app_cross_set(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof
 func kg.w_app_facts_set(bigint,boolean,boolean) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e81274fd2cfe9af69cd104b6ffe729dd ext=-
 func kg.w_changes_ack(integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f702fefb33f1933c0798a2858ed2ba7c ext=-
 func kg.w_changes_delete(bigint[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=737a31c3452c58c01cdf988f546c231c ext=-
+func kg.w_class_literals_delete(bigint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=657698f66a90fbbe4bd7652e51b94cdc ext=-
 func kg.w_class_literals_set(bigint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=728f7dcc6df209ed77f031357df684c7 ext=-
+func kg.w_classes_delete(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=dad207488d8142ab00de5e5117698b07 ext=-
 func kg.w_classes_set(bigint[],bigint[],bigint[],jsonb[],bytea[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=92026c685bb557cbb85215fb74fa6c08 ext=-
 func kg.w_closure_delete(bigint[],bigint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=825bb285be0d5e32b91be5b362cc038e ext=-
 func kg.w_closure_set(bigint[],bigint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7672cf64c7dbee24a7eee45c5b40a796 ext=-
@@ -2128,8 +2132,10 @@ func kg.w_kb_listing_set(bigint[],smallint[],text[],smallint[],text[],text[],big
 func kg.w_links_delete(bigint[],smallint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b4800faebf9f38aef5e58ab82bceea22 ext=-
 func kg.w_links_set(bigint[],smallint[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ef3ae30c837f6999f0ddab9dce7ee6ff ext=-
 func kg.w_listing_set(bigint[],smallint[],text[],smallint[],boolean[],boolean[],boolean[],bytea[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=58d45b7348cfb4f6dae5b61cd99c4a13 ext=-
+func kg.w_node_keys_delete(smallint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=0c6537e0ba05c7abccfec19d4fccc00d ext=-
 func kg.w_nodes_upsert(smallint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=0f381a3498555b22c046a4a923628dfd ext=-
 func kg.w_pc_top_set(bigint[],smallint[],text[],smallint[],boolean[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ef62934777bf0a90bfc1a97b5b1da7a9 ext=-
+func kg.w_projection_delete(bigint) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e1887072e246bfd25c931c90dc4d2b7c ext=-
 func kg.w_projection_set(bigint,integer,text,text,text,timestamp with time zone) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=2e71bdff7589756a237e177947d0fdcf ext=-
 func kg.w_queue_add(bigint,bigint,text,text,boolean) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b05070a103e3b9bc5ebba0ff7a18b405 ext=-
 func kg.w_queue_done(bigint,integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e79518d50eda22eeb8850fe69258e68a ext=-
@@ -2335,7 +2341,9 @@ funcacl kg.w_app_cross_set(bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_app_facts_set(bigint,boolean,boolean) pipeshub_connectors EXECUTE
 funcacl kg.w_changes_ack(integer) pipeshub_connectors EXECUTE
 funcacl kg.w_changes_delete(bigint[],integer) pipeshub_connectors EXECUTE
+funcacl kg.w_class_literals_delete(bigint[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_class_literals_set(bigint[],bigint[]) pipeshub_connectors EXECUTE
+funcacl kg.w_classes_delete(bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_classes_set(bigint[],bigint[],bigint[],jsonb[],bytea[]) pipeshub_connectors EXECUTE
 funcacl kg.w_closure_delete(bigint[],bigint[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_closure_set(bigint[],bigint[],bigint[],text[]) pipeshub_connectors EXECUTE
@@ -2350,8 +2358,10 @@ funcacl kg.w_kb_listing_set(bigint[],smallint[],text[],smallint[],text[],text[],
 funcacl kg.w_links_delete(bigint[],smallint[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_links_set(bigint[],smallint[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_listing_set(bigint[],smallint[],text[],smallint[],boolean[],boolean[],boolean[],bytea[]) pipeshub_connectors EXECUTE
+funcacl kg.w_node_keys_delete(smallint[],text[]) pipeshub_connectors EXECUTE
 funcacl kg.w_nodes_upsert(smallint[],text[]) pipeshub_connectors EXECUTE
 funcacl kg.w_pc_top_set(bigint[],smallint[],text[],smallint[],boolean[]) pipeshub_connectors EXECUTE
+funcacl kg.w_projection_delete(bigint) pipeshub_connectors EXECUTE
 funcacl kg.w_projection_set(bigint,integer,text,text,text,timestamp with time zone) pipeshub_connectors EXECUTE
 funcacl kg.w_queue_add(bigint,bigint,text,text,boolean) pipeshub_connectors EXECUTE
 funcacl kg.w_queue_done(bigint,integer) pipeshub_connectors EXECUTE
@@ -2449,6 +2459,7 @@ index conversation.chat_sessions_pkey on conversation.chat_sessions unique=true 
 index conversation.chat_sessions_project_list on conversation.chat_sessions unique=false exclusion=false valid=true def=e6aa89c83bfacc3695d51defa474ff8d
 index conversation.chat_sessions_project_visible on conversation.chat_sessions unique=false exclusion=false valid=true def=650bb0e6fa607a916f66ed8dc0042578
 index conversation.chat_sessions_purge on conversation.chat_sessions unique=false exclusion=false valid=true def=d1e6bf2eefdb8bc79326c93bc71d127c
+index conversation.chat_sessions_temporary_expiry on conversation.chat_sessions unique=false exclusion=false valid=true def=09b7bea8772146fc959c02d65b6f1391
 index conversation.citations_by_record on conversation.citations unique=false exclusion=false valid=true def=f9f27dd2a2aaa58c3648b3cd80feb917
 index conversation.citations_pkey on conversation.citations unique=true exclusion=false valid=true def=8f02c27f26f0949a121c4e016e775334
 index conversation.semantic_search_members_by_user on conversation.semantic_search_members unique=false exclusion=false valid=true def=fd291ddc6642d1c25a3c67a3f93aae05
@@ -2956,7 +2967,9 @@ pin kg.w_app_cross_set(bigint[]) kg.projection_state upsert key=- set=cross_app 
 pin kg.w_app_facts_set(bigint,boolean,boolean) kg.projection_state upsert key=- set=opens,has_group_level,facts_set txn=- max=5000
 pin kg.w_changes_ack(integer) kg.graph_changes delete key=- set=- txn=txid max=5000
 pin kg.w_changes_delete(bigint[],integer) kg.graph_changes delete key=id set=- txn=- max=5000
+pin kg.w_class_literals_delete(bigint[],bigint[]) kg.class_literals delete key=anchor_sk,class_id set=- txn=- max=5000
 pin kg.w_class_literals_set(bigint[],bigint[]) kg.class_literals upsert key=- set= txn=- max=5000
+pin kg.w_classes_delete(bigint[]) kg.scope_classes delete key=id set=- txn=- max=5000
 pin kg.w_classes_set(bigint[],bigint[],bigint[],jsonb[],bytea[]) kg.scope_classes upsert key=- set= txn=- max=5000
 pin kg.w_closure_delete(bigint[],bigint[],bigint[]) kg.principal_closure delete key=user_sk,principal_sk,app_sk set=- txn=- max=5000
 pin kg.w_closure_set(bigint[],bigint[],bigint[],text[]) kg.principal_closure upsert key=- set=via txn=- max=5000
@@ -2971,8 +2984,10 @@ pin kg.w_kb_listing_set(bigint[],smallint[],text[],smallint[],text[],text[],bigi
 pin kg.w_links_delete(bigint[],smallint[],bigint[]) kg.links delete key=parent_sk,kind,child_sk set=- txn=- max=5000
 pin kg.w_links_set(bigint[],smallint[],bigint[]) kg.links upsert key=- set= txn=- max=5000
 pin kg.w_listing_set(bigint[],smallint[],text[],smallint[],boolean[],boolean[],boolean[],bytea[]) kg.records upsert key=- set=folder,hide_children,alien,name_sort txn=- max=5000
+pin kg.w_node_keys_delete(smallint[],text[]) kg.node_keys delete key=coll,id set=- txn=- max=5000
 pin kg.w_nodes_upsert(smallint[],text[]) kg.node_keys upsert key=- set= txn=- max=5000
 pin kg.w_pc_top_set(bigint[],smallint[],text[],smallint[],boolean[]) kg.records upsert key=- set=pc_top txn=- max=5000
+pin kg.w_projection_delete(bigint) kg.projection_state delete key=app_sk set=- txn=- max=5000
 pin kg.w_projection_set(bigint,integer,text,text,text,timestamp with time zone) kg.projection_state upsert key=- set=code_epoch,mode,verify_digest,backfill_cursor,verified_at txn=- max=5000
 pin kg.w_queue_add(bigint,bigint,text,text,boolean) kg.restamp_queue upsert key=- set= txn=- max=5000
 pin kg.w_queue_done(bigint,integer) kg.restamp_queue delete key=id set=- txn=- max=5000
@@ -4927,6 +4942,7 @@ relacl kg.class_literals pipeshub_connectors SELECT grantable=false
 relacl kg.class_literals pipeshub_indexing SELECT grantable=false
 relacl kg.class_literals pipeshub_query SELECT grantable=false
 relacl kg.class_literals pipeshub_restore INSERT grantable=false
+relacl kg.class_literals pipeshub_vetted_kg DELETE grantable=false
 relacl kg.class_literals pipeshub_vetted_kg INSERT grantable=false
 relacl kg.class_literals pipeshub_vetted_kg SELECT grantable=false
 relacl kg.class_literals pipeshub_vetted_kg UPDATE grantable=false
@@ -4967,6 +4983,7 @@ relacl kg.node_keys pipeshub_connectors SELECT grantable=false
 relacl kg.node_keys pipeshub_indexing SELECT grantable=false
 relacl kg.node_keys pipeshub_query SELECT grantable=false
 relacl kg.node_keys pipeshub_restore INSERT grantable=false
+relacl kg.node_keys pipeshub_vetted_kg DELETE grantable=false
 relacl kg.node_keys pipeshub_vetted_kg INSERT grantable=false
 relacl kg.node_keys pipeshub_vetted_kg SELECT grantable=false
 relacl kg.node_keys pipeshub_vetted_kg UPDATE grantable=false
@@ -4985,6 +5002,7 @@ relacl kg.projection_state pipeshub_connectors SELECT grantable=false
 relacl kg.projection_state pipeshub_indexing SELECT grantable=false
 relacl kg.projection_state pipeshub_query SELECT grantable=false
 relacl kg.projection_state pipeshub_restore INSERT grantable=false
+relacl kg.projection_state pipeshub_vetted_kg DELETE grantable=false
 relacl kg.projection_state pipeshub_vetted_kg INSERT grantable=false
 relacl kg.projection_state pipeshub_vetted_kg SELECT grantable=false
 relacl kg.projection_state pipeshub_vetted_kg UPDATE grantable=false
@@ -5011,6 +5029,7 @@ relacl kg.scope_classes pipeshub_connectors SELECT grantable=false
 relacl kg.scope_classes pipeshub_indexing SELECT grantable=false
 relacl kg.scope_classes pipeshub_query SELECT grantable=false
 relacl kg.scope_classes pipeshub_restore INSERT grantable=false
+relacl kg.scope_classes pipeshub_vetted_kg DELETE grantable=false
 relacl kg.scope_classes pipeshub_vetted_kg INSERT grantable=false
 relacl kg.scope_classes pipeshub_vetted_kg SELECT grantable=false
 relacl kg.scope_classes pipeshub_vetted_kg UPDATE grantable=false

@@ -28,6 +28,7 @@ import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/c
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import type { Tx } from '../../../../src/libs/repositories/uow'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import type {
   IAIModel,
@@ -583,6 +584,41 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(citationSave.firstCall.args[1]).to.deep.equal({ session: mongoSession })
       expect((ChatSession.updateOne as sinon.SinonStub).firstCall.args[2]).to.deep.equal({ session: mongoSession })
       expect(((findById.firstCall.args as unknown[])[2] as { session: unknown }).session).to.equal(mongoSession)
+    })
+
+    describe('a failed removal of the stale cards beside the replaced answer', () => {
+      const regenerate = async (tx: Tx | null) => {
+        const conversation = makeConversation()
+        const messageId = new mongoose.Types.ObjectId()
+        sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 1 } as never)
+        sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ toObject: () => ({ _id: messageId }) } as never)
+        stubCitationSave()
+        useDocumentAsSession(asDoc(conversation))
+        const { getConversationRepository } = await import('../../../../src/libs/repositories/conversation')
+        const failure = new Error('could not serialize access')
+        sinon.stub(getConversationRepository(), 'retireMessages').rejects(failure)
+        const out = await (utilsModule.handleRegenerationSuccess as any)(
+          completeAnswer(),
+          asDoc(conversation),
+          messageId.toString(),
+          new mongoose.Types.ObjectId().toString(),
+          tx,
+          undefined,
+          undefined,
+          [new mongoose.Types.ObjectId()],
+        ).then(() => 'saved', (error: unknown) => error)
+        return { out, failure }
+      }
+
+      it('in a PostgreSQL transaction, fails the write with its own error, so the unit can retry', async () => {
+        const { out, failure } = await regenerate({ store: 'postgres' } as Tx)
+        expect(out).to.equal(failure)
+      })
+
+      it('with no transaction, is only logged: the answer is saved', async () => {
+        const { out } = await regenerate(null)
+        expect(out).to.equal('saved')
+      })
     })
 
     it('fails without saving the conversation when the message to replace is gone', async () => {
