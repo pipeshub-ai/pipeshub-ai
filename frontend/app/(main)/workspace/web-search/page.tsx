@@ -1,7 +1,7 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Box, Callout, Flex, Text, Heading, Button, IconButton, Switch } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -63,6 +63,8 @@ export default function WebSearchPage() {
   const [isSetUp, setIsSetUp] = useState<boolean | undefined>(undefined);
   const [enabled, setEnabled] = useState(true);
   const [isTogglingEnabled, setIsTogglingEnabled] = useState(false);
+  // Moves when the switch is changed and again when that settles: a read begun before it holds the old value.
+  const enabledRevision = useRef(0);
 
   const [isLoading, setIsLoading] = useState(true);
   // Only a failed first read (or retry): a failed background reload keeps the rows already shown.
@@ -116,13 +118,16 @@ export default function WebSearchPage() {
     async (showLoading = true) => {
       if (showLoading) setIsLoading(true);
       const loadStartedAt = beginLoad();
+      const enabledAt = enabledRevision.current;
       try {
         const config = await WebSearchApi.getConfig();
         setLoadFailed(false);
         setConfiguredProviders(config.providers);
         setInherited(config?.inherited ?? false);
-        setIsSetUp(config.configured);
-        setEnabled(config.enabled !== false);
+        if (enabledRevision.current === enabledAt) {
+          setIsSetUp(config.configured);
+          setEnabled(config.enabled !== false);
+        }
         applyLoaded(config.settings, loadStartedAt);
         // Chat reads the same setting to decide whether its web search switch can be turned on.
         revalidateSwrNamespace(SWR_NS.webSearchConfig);
@@ -130,6 +135,8 @@ export default function WebSearchPage() {
       } catch {
         // The API client's toast already gives the reason.
         if (showLoading) setLoadFailed(true);
+        // Whether it is set up is unknown now: do not keep the answer read while web search was off.
+        setIsSetUp(undefined);
       } finally {
         if (showLoading) setIsLoading(false);
       }
@@ -140,6 +147,7 @@ export default function WebSearchPage() {
   const handleEnabledToggle = useCallback(
     async (next: boolean) => {
       setIsTogglingEnabled(true);
+      enabledRevision.current += 1;
       try {
         await WebSearchApi.setEnabled(next);
         setEnabled(next);
@@ -153,6 +161,7 @@ export default function WebSearchPage() {
       } catch (error) {
         onImageSettingsFailed(error);
       } finally {
+        enabledRevision.current += 1;
         setIsTogglingEnabled(false);
       }
     },

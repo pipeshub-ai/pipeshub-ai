@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -104,6 +104,41 @@ describe('Web search page: the enable switch', () => {
     expect(screen.queryByText(NOT_SET_UP)).toBeNull();
     expect(screen.queryByText(OFF_NOTICE)).toBeNull();
     expect(api.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('does not keep the "not set up" notice when the read after turning it on fails', async () => {
+    api.getConfig.mockResolvedValueOnce(config(false)).mockRejectedValue(new Error('down'));
+    const toggle = await renderPage();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(screen.queryByText(NOT_SET_UP)).toBeNull();
+  });
+
+  it('ignores a read that began before the switch was changed and answers after it', async () => {
+    let answerStale!: (value: ReturnType<typeof config>) => void;
+    api.getConfig
+      .mockResolvedValueOnce(config(true))
+      .mockReturnValueOnce(new Promise((resolve) => { answerStale = resolve; }))
+      .mockResolvedValue(config(false));
+    api.setDefaultProvider.mockResolvedValue({});
+    const toggle = await renderPage();
+
+    // A provider action reads the config; the admin turns web search off before that read answers.
+    fireEvent.click(screen.getAllByRole('button', { name: /set as default/i })[0]);
+    await waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+    expect(screen.getByText(OFF_NOTICE)).toBeTruthy();
+
+    await act(async () => {
+      answerStale(config(true));
+    });
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText(OFF_NOTICE)).toBeTruthy();
   });
 
   it('a refused switch says so and leaves the switch where it was', async () => {
