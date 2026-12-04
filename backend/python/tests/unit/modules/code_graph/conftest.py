@@ -5,6 +5,8 @@ resolution ladder can be exercised without a database.
 """
 from collections.abc import Awaitable, Callable
 
+import logging
+
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
@@ -300,3 +302,14 @@ def c_repo(index_file) -> Callable[[dict[str, bytes]], Awaitable[None]]:
         for i, (path, source) in enumerate(files.items()):
             await index_file(f"r{i}", path, source, "cpp" if path.endswith((".cpp", ".hpp")) else "c")
     return _repo
+
+
+@pytest.fixture(autouse=True)
+def _quiet_builder_warnings():
+    """The builder's per-file warnings are noise in these tests; they are muted for each test and put back after it."""
+    before = logging.root.manager.disable
+    logging.disable(logging.WARNING)
+    try:
+        yield
+    finally:
+        logging.disable(before)
