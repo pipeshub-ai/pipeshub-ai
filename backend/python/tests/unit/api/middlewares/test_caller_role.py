@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import jwt
 import pytest
+from starlette.datastructures import Headers
 
 from app.api.middlewares import caller_role
 from app.api.middlewares.caller_role import (
@@ -17,6 +18,7 @@ from app.api.middlewares.caller_role import (
     CallerRoleStatus,
     fetch_caller_role,
     normalize_auth_role,
+    repeats_a_credential_header,
 )
 from app.config.constants.service import (
     DefaultEndpoints,
@@ -415,3 +417,39 @@ class TestFetchOwnIdentity:
         config_service.get_config = AsyncMock(return_value={})
         with _node(lambda _request: pytest.fail("no request expected")), pytest.raises(RuntimeError):
             await caller_role.fetch_own_identity(config_service, "o1", "u1", "/api/v1/org/internal")
+
+
+class TestRepeatsACredentialHeader:
+    """Raw pairs, as a server delivers them: ASGI header names are lower case."""
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [],
+            [("authorization", "Bearer a")],
+            [("x-pipeshub-mcp-relay", "r")],
+            [("authorization", "Bearer a"), ("x-pipeshub-mcp-relay", "r")],
+            [("authorization", "Bearer a"), ("accept", "a/b"), ("accept", "c/d")],
+            [("cookie", "a=1"), ("cookie", "b=2")],
+        ],
+        ids=["none", "one_authorization", "one_relay", "one_of_each", "other_header_repeated", "cookie_repeated"],
+    )
+    def test_each_credential_header_at_most_once_is_not_a_repeat(self, pairs) -> None:
+        assert repeats_a_credential_header(_headers(pairs)) is False
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [("authorization", "Bearer a"), ("authorization", "Bearer b")],
+            [("authorization", "Bearer a"), ("authorization", "Bearer a")],
+            [("authorization", "Bearer a"), ("authorization", "")],
+            [("authorization", "Bearer a"), ("x-pipeshub-mcp-relay", "r1"), ("x-pipeshub-mcp-relay", "r2")],
+        ],
+        ids=["two_values", "same_value_twice", "second_copy_empty", "relay_twice"],
+    )
+    def test_a_credential_header_sent_twice_is_a_repeat(self, pairs) -> None:
+        assert repeats_a_credential_header(_headers(pairs)) is True
+
+
+def _headers(pairs: list[tuple[str, str]]) -> Headers:
+    return Headers(raw=[(name.encode(), value.encode()) for name, value in pairs])

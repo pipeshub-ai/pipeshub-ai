@@ -300,3 +300,18 @@ def test_a_file_limit_breach_git_reports_only_as_invalid_index_pack_output_is_a_
     text = "fatal: fetch-pack: invalid index-pack output"
     assert classify_failure(text, 128, hit_file_limit=True) == GitFailure("disk")
     assert classify_failure(text, 128) == GitFailure("other")
+
+
+def test_imports_where_the_platform_has_no_sigxfsz(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows has no SIGXFSZ: the module must still import (it crashed every service there), and a git killed by
+    signal 25 is still a disk breach. A fresh copy is loaded, so the module the other tests imported is untouched."""
+    import importlib.util
+    import signal
+
+    monkeypatch.delattr(signal, "SIGXFSZ", raising=False)
+    spec = importlib.util.spec_from_file_location("git_cli_without_sigxfsz", git_cli.__file__)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    assert module.classify_failure("", -25) == module.GitFailure("disk")

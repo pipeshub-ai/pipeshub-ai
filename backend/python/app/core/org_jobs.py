@@ -50,3 +50,14 @@ def of_org(docs: list[dict] | None, org_id: str) -> list[dict]:
     so the work done on it must be idempotent.
     """
     return [d for d in docs or [] if d.get("orgId") in (org_id, None)]
+
+
+async def all_org_ids(graph_provider: IGraphDBProvider, job: str) -> list[str]:
+    """The id of every org, active or not, read under ``system(job)``; a failed read raises.
+
+    An external organization (an account a connector files under an org) is a node inside its org and owns no data of its own, so it
+    is never listed: work under its id finds nothing, and a write under it fails (PostgreSQL refuses an id that is not an org's).
+    """
+    with system(job):
+        orgs = await graph_provider.get_all_orgs(active=False, raise_on_error=True) or []
+    return sorted({str(key) for org in orgs if (key := org.get("_key") or org.get("id"))})

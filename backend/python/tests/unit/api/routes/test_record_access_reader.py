@@ -176,6 +176,24 @@ async def test_deleted_ids_are_said_apart_from_the_ones_the_reader_may_not_open(
 
 
 @pytest.mark.asyncio
+async def test_another_orgs_live_record_reads_as_an_id_that_names_nothing() -> None:
+    """The deleted lookup is the reader's org's. Another org's live record, folder or app reads as gone, as an
+    id that names nothing does, so the answer never tells whether an id of another org exists."""
+    graph = Graph(
+        LIVE,
+        opens=set(),
+        records={"mine": False},
+        elsewhere={"records": {"theirs": False, "theirs-deleted": True}, "recordGroups": {"their-folder": False},
+                   "apps": {"their-app": False}},
+    )
+    ids = ["mine", "theirs", "theirs-deleted", "their-folder", "their-app", "nowhere"]
+    out = await check_viewer_record_access(_request({"recordIds": ids}), graph, VIEWER)
+    assert out["accessible"] == []
+    # Only the reader's own live record is one they may not open; everything else answers as "nowhere" does.
+    assert out["deleted"] == ["theirs", "theirs-deleted", "their-folder", "their-app", "nowhere"]
+
+
+@pytest.mark.asyncio
 async def test_a_lookup_of_deleted_records_that_fails_excuses_none() -> None:
     graph = Graph(LIVE, opens=set())
     graph.get_nodes_by_field_in = AsyncMock(side_effect=RuntimeError("down"))  # type: ignore[method-assign]
