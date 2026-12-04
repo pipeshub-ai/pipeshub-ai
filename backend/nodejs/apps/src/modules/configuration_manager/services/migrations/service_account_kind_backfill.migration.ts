@@ -127,9 +127,8 @@ export class ServiceAccountKindBackfillMigration {
         () => users.listServiceAccounts(org),
       );
       for (const account of accounts) {
-        userIds.push(String(account._id));
-        if (account.isDisabled === true)
-          disabledUserIds.push(String(account._id));
+        userIds.push(account._id);
+        if (account.isDisabled === true) disabledUserIds.push(account._id);
       }
       if (userIds.length > MAX_STAGED_ACCOUNTS) {
         this.logger.error(
