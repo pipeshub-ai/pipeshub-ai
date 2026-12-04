@@ -8147,27 +8147,26 @@
       "unexpected": "Něco se pokazilo.",
       "ambiguous": "Více repozitářů má tento název. Vyberte repozitář ve vyhledávacím poli.",
       "full": "Toto zobrazení je plné. Otevřením uzlu začněte nové.",
-      "revoked": "Položka, kterou jste si prohlíželi, již není dostupná."
+      "revoked": "Položka, kterou jste si prohlíželi, již není dostupná.",
+      "partial": "Některé skupiny vazeb se nepodařilo načíst. Zkuste to znovu."
     },
     "title": "Graf kódu",
     "ui": {
       "back": "Zpět",
       "forward": "Vpřed",
       "fit": "Přizpůsobit zobrazení",
-      "showTable": "Zobrazit jako tabulku",
+      "showTable": "Zobrazit jako seznam",
       "showGraph": "Zobrazit jako graf",
       "direction": {
         "any": "Obojí",
-        "inbound": "Volající",
-        "outbound": "Volaní"
+        "inbound": "Používá ho",
+        "outbound": "Používá"
       },
       "includeTests": "Zahrnout testy",
-      "showMore": "Zobrazit více",
-      "expand": "Rozbalit",
-      "open": "Otevřít",
+      "expand": "Zobrazit jeho vazby",
+      "open": "Vycentrovat sem",
       "nothingSelected": "Vyberte uzel, abyste viděli jeho podrobnosti.",
       "details": "Podrobnosti",
-      "links": "Vazby: {{n}}",
       "table": {
         "caption": "Uzly v tomto zobrazení",
         "name": "Název",
@@ -8175,13 +8174,12 @@
         "file": "Soubor",
         "actions": "Akce",
         "moreRows": "Zobrazit další řádky",
-        "callersShown": "Zobrazení volající",
-        "calleesShown": "Zobrazení volaní",
-        "focus": "Střed"
+        "focus": "Střed",
+        "relationship": "Vztah"
       },
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
-      "legendInferred": "Čárkované čáry jsou vazby odvozené podle názvu.",
+      "legendInferred": "Přerušovaná čára: odvozená vazba",
       "disabled": "Graf kódu není povolen.",
       "search": {
         "repo": "Repozitář",
@@ -8202,20 +8200,27 @@
       "loading": "Načítá se…",
       "legend": {
         "functions": "Funkce a metody",
-        "classes": "Třídy a rozhraní",
-        "focus": "Střed tohoto zobrazení"
+        "classes": "Třídy a rozhraní"
       },
-      "openHint": "Otevřít: udělá z toho střed nového zobrazení.",
-      "expandHint": "Rozbalit: zobrazí sousedy zde a zachová to, co je na obrazovce.",
+      "openHint": "Vycentrovat sem: udělá z této položky střed nového zobrazení.",
+      "expandHint": "Zobrazí jeho vazby zde a ponechá to, co už je na obrazovce.",
       "announce": {
         "opened": "Zobrazeno položek: {{n}}.",
         "added": "Přidáno položek: {{n}}."
       },
-      "canvasHint": "Obrázek grafu není čtečkám obrazovky k dispozici. Tlačítkem „Zobrazit jako tabulku“ si můžete přečíst a používat každý uzel.",
+      "canvasHint": "Obrázek grafu není čtečkám obrazovky k dispozici. Tlačítkem „Zobrazit jako seznam“ si můžete přečíst a používat každý uzel.",
       "selectionGone": "Vybraná položka již není dostupná.",
       "viewGraph": "Zobrazit graf",
       "viewGraphOf": "Zobrazit graf {{repo}}",
-      "fillerNode": "{{kind}} v {{file}}"
+      "fillerNode": "{{kind}} v {{file}}",
+      "topLevelNode": "{{file}} · nejvyšší úroveň",
+      "line": "řádek {{n}}",
+      "relationships": "Vztahy",
+      "relationshipsHint": "Kliknutím na jeden zobrazíte jen tyto vazby.",
+      "familiesLabel": "Zobrazené vazby",
+      "moreRow": "Zobrazit další",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "Obrázek ukazuje jen část tohoto zobrazení. Tabulka uvádí vše.",
     "crowded": "Toto zobrazení se zaplňuje. Zúžte ho filtry.",
@@ -8223,7 +8228,88 @@
       "testsOff": "Testovací soubory jsou skryté. Je-li položka v testovacím kódu, zapněte „Zahrnout testy“."
     },
     "nothingNew": "U tohoto uzlu není co dalšího zobrazit.",
-    "tableOnly": "Zobrazuje se jen tabulka, aby vše zůstalo plynulé."
+    "tableOnly": "Zobrazuje se jen tabulka, aby vše zůstalo plynulé.",
+    "edge": {
+      "title": "Vazba",
+      "found": "Zjištěno",
+      "where": "Kde",
+      "inferredNote": "Odvozené vazby se párují podle typu nebo názvu, ne podle vyřešeného odkazu. Obvykle jsou správné; pro jistotu zkontrolujte kód."
+    },
+    "confidence": {
+      "EXTRACTED": "Přečteno z kódu",
+      "INFERRED": "Odvozeno z typů nebo názvů",
+      "none": "Ze struktury souboru"
+    },
+    "family": {
+      "calls": "Volání",
+      "types": "Dědičnost",
+      "imports": "Importy",
+      "members": "Členové"
+    },
+    "group": {
+      "in": {
+        "calls": "Volá ho",
+        "types": "Podtypy a přepsání",
+        "imports": "Importuje ho",
+        "members": "Patří do"
+      },
+      "out": {
+        "calls": "Volá",
+        "types": "Rozšiřuje, implementuje, přepisuje",
+        "imports": "Importuje",
+        "members": "Členové"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "volá",
+        "in": "volán z"
+      },
+      "INDIRECT_CALL": {
+        "out": "volá nepřímo",
+        "in": "volán nepřímo z"
+      },
+      "INHERITS": {
+        "out": "rozšiřuje",
+        "in": "rozšířen v"
+      },
+      "IMPLEMENTS": {
+        "out": "implementuje",
+        "in": "implementován v"
+      },
+      "OVERRIDES": {
+        "out": "přepisuje",
+        "in": "přepsán v"
+      },
+      "IMPORTS": {
+        "out": "importuje",
+        "in": "importován v"
+      },
+      "IMPORTS_FROM": {
+        "out": "importuje z",
+        "in": "importován v"
+      },
+      "EXPORTS": {
+        "out": "exportuje",
+        "in": "exportován v"
+      },
+      "RE_EXPORTS": {
+        "out": "znovu exportuje",
+        "in": "znovu exportován v"
+      },
+      "METHOD": {
+        "out": "má metodu",
+        "in": "metoda třídy"
+      },
+      "DEFINES": {
+        "out": "definuje",
+        "in": "definován v"
+      },
+      "CONTAINS": {
+        "out": "obsahuje",
+        "in": "uvnitř"
+      }
+    }
   },
   "accessNotice": {
     "permissions_updating": "Některé zdroje aktualizují oprávnění, takže několik minut může chybět část výsledků.",
