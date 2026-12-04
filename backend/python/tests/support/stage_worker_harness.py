@@ -16,7 +16,7 @@ from app.modules.pipeline.models import (
 )
 from app.modules.pipeline.pause_budget import PauseLimits, PauseState
 from app.modules.pipeline.pause_judge import PauseJudge
-from app.modules.pipeline.pause_store import PauseStore
+from app.modules.pipeline.pause_store import PauseStore, PauseStoreUnavailable
 from app.modules.pipeline.policy import DEFAULT_POLICY
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.worker import StageJobHandler
@@ -46,7 +46,12 @@ def make_job(**overrides: object) -> StageJob:
         "priority": Priority.BULK, "trigger": "embed", "text_digest": "t", "blocks_digest": "b",
         "text_chars": 10, "has_tables": False, "has_images": False,
     }
+    # Each record carries its own content unless a test says two share it (the budget is kept per content).
     fields.update(overrides)
+    if overrides.get("text_digest") is None:
+        fields["text_digest"] = f"t-{fields['virtual_record_id']}"
+    if overrides.get("blocks_digest") is None:
+        fields["blocks_digest"] = f"b-{fields['virtual_record_id']}"
     return StageJob.model_validate(fields)
 
 
@@ -100,12 +105,12 @@ def charged_pause(**overrides: object) -> StageResult:
 class BudgetHarness(WorkerHarness):
     """The worker with a pause budget on the fleet Redis, and a coordinator that shares its store."""
 
-    def __init__(self, fleet: FleetRedis) -> None:
+    def __init__(self, fleet: FleetRedis, *, recovery_epochs: int = 0) -> None:
         super().__init__()
         fleet.clock_ms = self.clock
         self.fleet = fleet
         self.store = PauseStore()
-        self.judge = PauseJudge(self.store, clock_ms=self.clock, limits=PauseLimits())
+        self.judge = PauseJudge(self.store, clock_ms=self.clock, limits=PauseLimits(recovery_epochs=recovery_epochs))
         self.coordinator = Coordinator(
             self.registry, self.states, self.headlines, self.producer,  # type: ignore[arg-type]
             policy_for=lambda _org: DEFAULT_POLICY, logger=logging.getLogger("t"), clock_ms=self.clock,
@@ -117,4 +122,15 @@ class BudgetHarness(WorkerHarness):
         )
 
     async def pause_state(self, job: StageJob) -> PauseState | None:
-        return await self.store.get(job.state_key)
+        return await self.store.get(job.budget_key)
+
+    async def deliver(self, job: StageJob, *, early: bool = False) -> list[IndexingEvent]:
+        """The broker delivers a requeued job when it is due: the clock moves to the job's due time first. ``early`` is a
+        redelivery, a restart or a sweep that gets it sooner."""
+        try:
+            state = await self.pause_state(job)
+        except PauseStoreUnavailable:
+            state = None
+        if not early and state is not None and state.due_ms > self.clock():
+            self.clock.advance(state.due_ms - self.clock() + 1)
+        return await super().deliver(job)

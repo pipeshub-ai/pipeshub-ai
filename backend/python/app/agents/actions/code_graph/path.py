@@ -111,21 +111,8 @@ async def find_symbol_path_impl(
     if start_key == end_key:
         return {"found": True, "hops": []}
 
-    # `Foo()` is an edge to the class, and a path does not step from a class it
-    # reached into its members: a path to a constructor is a path to its class,
-    # then the one step down into it.
-    target_key, constructor_hop = end_key, None
-    if not undirected and end.get("name") in _CONSTRUCTORS and end.get("parentBlockId"):
-        # Only the one row asked about is kept, so other members of a big class cannot crowd it out.
-        rows, _, _ = await _readable_neighbour_rows(
-            graph_provider, org_id, access, [end["parentBlockId"]], list(STRUCTURAL_RELATIONS), "outbound",
-            page=_FRONTIER_LIMIT, budget=_FRONTIER_SCAN_LIMIT, want=1, accept=lambda r: r.get("key") == end_key,
-        )
-        relation = next((r.get("relationshipType") for r in rows), None)
-        if relation:
-            target_key = end["parentBlockId"]
-            constructor_hop = {"from": target_key, "to": end_key, "relation": relation,
-                               "direction": "outbound"}
+    target_key, constructor_hop = (end_key, None) if undirected else await constructor_target(
+        graph_provider, org_id, access, end)
 
     def implementations(keys: list[str]) -> Awaitable[tuple[dict[str, str], bool]]:
         return _override_closure(graph_provider, org_id, access, keys, "inbound")
@@ -244,6 +231,29 @@ async def _unproven_note(
     return (reason + "Before answering that it is not reached, read the calls the first symbol "
             "makes and follow them; a call counts even when it sits in a branch only some "
             "arguments take.")
+
+
+async def constructor_target(
+    graph_provider: IGraphDBProvider, org_id: str, access: RecordAccess, end: dict[str, Any],
+) -> tuple[str, dict[str, str] | None]:
+    """Where a directed search to ``end`` should aim, and the hop to add after it.
+
+    `Foo()` is an edge to the class, and a path does not step from a class it reached into its members: a path to a
+    constructor is a path to its class, then the one step down into it. Anything else is aimed at as it is.
+    """
+    end_key = end.get("_key") or end.get("id")
+    if end.get("name") not in _CONSTRUCTORS or not end.get("parentBlockId"):
+        return end_key, None
+    # Only the one row asked about is kept, so other members of a big class cannot crowd it out.
+    rows, _, _ = await _readable_neighbour_rows(
+        graph_provider, org_id, access, [end["parentBlockId"]], list(STRUCTURAL_RELATIONS), "outbound",
+        page=_FRONTIER_LIMIT, budget=_FRONTIER_SCAN_LIMIT, want=1, accept=lambda r: r.get("key") == end_key,
+    )
+    relation = next((r.get("relationshipType") for r in rows), None)
+    if not relation:
+        return end_key, None
+    return end["parentBlockId"], {"from": end["parentBlockId"], "to": end_key, "relation": relation,
+                                  "direction": "outbound"}
 
 
 async def _bfs_edges(

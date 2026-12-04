@@ -33,11 +33,20 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    note_token_accepted,
+    notify_init_failed,
+    notify_reconnect,
+    renew_access_token,
+    switched_off_after_rejection,
+)
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -83,6 +92,8 @@ from app.connectors.sources.linear.api_gateway import (
     LinearGateway,
     LinearNotFound,
     LinearRateLimited,
+    LinearTransientError,
+    classify,
 )
 from app.connectors.sources.linear.common.apps import LinearApp
 from app.connectors.sources.linear.listing_checkpoint import (
@@ -454,7 +465,10 @@ class LinearConnector(BaseConnector):
 
         # Collaborators: one talks to Linear, one removes records, one compares both sides.
         self._api = LinearGateway(
-            lambda: self._get_fresh_datasource(), logger, sleep=lambda seconds: self._sleep(seconds))
+            lambda: self._get_fresh_datasource(), logger, sleep=lambda seconds: self._sleep(seconds),
+            renew=lambda refused: self._renew_refused_token(refused),
+        )
+        self._renew_lock = asyncio.Lock()
         self._remover = RecordRemover(data_entities_processor, connector_id, logger)
         self._reconciler = SourceReconciler(
             self._api, data_entities_processor, self._remover, self.reconcile_sync_point,
@@ -462,6 +476,8 @@ class LinearConnector(BaseConnector):
         )
         # Per-run state
         self._full_member_emails: set[str] = set()
+        # This run's user listing, for the authenticator's link; None until the user sync builds one.
+        self._user_listing: SourceUserListing | None = None
         self._refreshed_issue_ids: set[str] = set()
         self._refreshed_project_ids: set[str] = set()
         self._team_visibility: dict[str, str] = {}
@@ -505,7 +521,11 @@ class LinearConnector(BaseConnector):
 
             # Validate connection by fetching organization info
             org_response = await self._with_transient_retry("organization", self.data_source.organization)
+            if not org_response.success and isinstance(classify(org_response), LinearAuthError):
+                org_response = await self._organization_with_renewed_token(org_response)
             if not org_response.success:
+                if isinstance(rejected := classify(org_response), LinearAuthError):
+                    raise rejected
                 raise Exception(f"Failed to connect to Linear: {org_response.message}")
 
             org_data = org_response.data.get("organization", {}) if org_response.data else {}
@@ -522,6 +542,57 @@ class LinearConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize Linear client: {e}")
             raise ConnectorInitError(str(e)) from e
+
+    async def _organization_with_renewed_token(self, refused: GraphQLResponse) -> GraphQLResponse:
+        """The organization, asked again after renewing the token Linear refused at start-up. Renewing goes
+        through the token refresh service, which counts a refused refresh token towards turning sync off."""
+        try:
+            why = await renew_access_token(self)
+        except Exception as e:
+            # A renewal that may work next time is no reason to ask the owner to reconnect.
+            raise Exception(f"Linear refused the stored token ({refused.message}), and it could not be renewed now: {e}") from e
+        if why is not None:
+            raise LinearAuthError(
+                f"Linear refused the stored token ({refused.message}), and {why}", HttpStatusCode.UNAUTHORIZED.value
+            )
+        self.data_source = await self._get_fresh_datasource()
+        return await self._with_transient_retry("organization", self.data_source.organization)
+
+    async def _renew_refused_token(self, refused: LinearAuthError) -> None:
+        """After Linear refused the token mid-run: return with a new one in use, or raise why there is none.
+        Renewing goes through the token refresh service, which counts a refused refresh token towards turning
+        sync off."""
+        sent_with = self._token_in_use()
+        # Requests refused together renew once: the rest find the new token and retry with it.
+        async with self._renew_lock:
+            await self._get_fresh_datasource()
+            if self._token_in_use() != sent_with:
+                return  # saved or renewed since the request was sent
+            try:
+                why = await renew_access_token(self)
+            except Exception as e:
+                # A renewal that may work next time is no reason to ask the owner to reconnect.
+                raise LinearTransientError(
+                    f"Linear refused the stored token ({refused}), and it could not be renewed now: {type(e).__name__}"
+                ) from e
+            if why is not None:
+                raise LinearAuthError(
+                    f"Linear refused the stored token ({refused}), and {why}", HttpStatusCode.UNAUTHORIZED.value
+                )
+            await self._get_fresh_datasource()
+
+    def _token_in_use(self) -> str | None:
+        token = self.external_client.get_client().get_token() if self.external_client else None
+        return token if isinstance(token, str) else None
+
+    async def on_background_init_failed(self, error: Optional[Exception]) -> None:
+        # A dead token stops every run at start-up, so it is told and counted the way a run's own 401 is.
+        rejected = getattr(error, "__cause__", None)
+        if isinstance(rejected, LinearAuthError):
+            if not await switched_off_after_rejection(self, rejected):
+                await notify_reconnect(self, self._sync_failure_message(rejected))
+            return
+        await notify_init_failed(self, "Linear", error)
 
     async def _with_transient_retry(
         self,
@@ -577,7 +648,7 @@ class LinearConnector(BaseConnector):
             fresh_token = auth_config.get("apiToken", "")
 
         if not fresh_token:
-            raise Exception("No access token available")
+            raise LinearAuthError("No access token available")
 
         # Get current token from client
         internal_client = self.external_client.get_client()
@@ -689,6 +760,8 @@ class LinearConnector(BaseConnector):
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         if not self.data_source:
             return
         viewer = {}
@@ -704,7 +777,8 @@ class LinearConnector(BaseConnector):
             return
         email = viewer.get("email")
         await self.register_authenticated_source_user(
-            email.strip() if isinstance(email, str) else None, viewer.get("id")
+            email.strip() if isinstance(email, str) else None, viewer.get("id"),
+            listing=self._user_listing,
         )
 
     async def run_sync(self) -> None:
@@ -717,17 +791,18 @@ class LinearConnector(BaseConnector):
         token or exhausting the rate limit stops the sync (the next run resumes where
         this one stopped); any other failure is reported and the remaining steps run.
         """
+        self._user_listing = None
         try:
+            # Needs no client: a run that cannot start still removes a link it should not keep.
+            await self.drop_authenticator_link_if_listed()
+
             self.logger.info(f"🚀 Starting Linear sync for connector {self.connector_id}")
 
             if not self.data_source:
                 init_error = RuntimeError(
                     f"Linear connector {self.connector_id} not initialized. Call init() first."
                 )
-                init_error._notification_sent = True
                 raise init_error
-
-            await self._register_authenticated_identity()
 
             # Load sync and indexing filters (loaded in run_sync to ensure latest values)
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -749,12 +824,14 @@ class LinearConnector(BaseConnector):
                 return
 
             # Step 2: Fetch and sync Linear users
-            linear_users = await self._fetch_users()
-            if linear_users:
-                await self.data_entities_processor.on_new_app_users(linear_users)
-                self.logger.info(f"👥 Synced {len(linear_users)} Linear users")
-            # Also when nobody is eligible: everyone stored then loses the connector.
-            await self._withdraw_absent_app_users(linear_users)
+            async with self.removing_listed_authenticator_link_on_failure():
+                linear_users = await self._fetch_users()
+                if linear_users:
+                    await self.data_entities_processor.on_new_app_users(linear_users)
+                    self.logger.info(f"👥 Synced {len(linear_users)} Linear users")
+                # Also when nobody is eligible: everyone stored then loses the connector.
+                await self._withdraw_absent_app_users(linear_users)
+            await self._register_authenticated_identity()
 
             # Step 3: Get team_ids filter and fetch teams
             team_ids = None
@@ -872,7 +949,12 @@ class LinearConnector(BaseConnector):
 
         except Exception as e:
             self.logger.error(f"❌ Error during Linear sync: {e}", exc_info=True)
-            if not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
+            if isinstance(e, LinearAuthError):
+                if not await switched_off_after_rejection(self, e):
+                    await notify_reconnect(self, self._sync_failure_message(e))
+            elif isinstance(e, LinearRateLimited):
+                pass  # the next run continues where the limit stopped this one
+            elif not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -880,6 +962,7 @@ class LinearConnector(BaseConnector):
                     message=self._sync_failure_message(e),
                 )
             raise
+        note_token_accepted(self)
 
     @staticmethod
     def _sync_failure_message(error: Exception) -> str:
@@ -887,11 +970,6 @@ class LinearConnector(BaseConnector):
             return (
                 "Linear rejected the connector's credentials, so nothing could be synced. "
                 "Reconnect Linear (or replace the API key) in the connector's settings."
-            )
-        if isinstance(error, LinearRateLimited):
-            return (
-                "Linear's rate limit was reached and did not clear in time. The sync stopped "
-                "where it was and the next run continues from there."
             )
         return (
             f"The sync stopped due to an error: {str(error)[:200]}. Recent Linear changes "
@@ -904,6 +982,8 @@ class LinearConnector(BaseConnector):
         """Retrying the next step cannot help when the token is dead or the hourly
         allowance is spent; every other failure is local to the step that hit it."""
         return isinstance(error, (LinearAuthError, LinearRateLimited))
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped something after an error (a team, a page, a step) did
@@ -992,16 +1072,25 @@ class LinearConnector(BaseConnector):
             raise ValueError("DataSource not initialized")
 
         all_users: List[Dict[str, Any]] = []
+        # Suspended users are listed too (includeDisabled), so a person the listing leaves out has no account.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         try:
             async for users_list, _, _ in self._api.pages(
                 "users", ["users"], page_size=50,
-                fetch=lambda ds, first, after: ds.users(first=first, after=after),
+                fetch=lambda ds, first, after: ds.users(first=first, after=after, includeDisabled=True),
+                explicit_end=True,
             ):
+                for user in users_list:
+                    # A row without an email may be anyone: an unidentified row.
+                    email = user.get("email")
+                    listing.add_row(email if isinstance(email, str) else None, user.get("id"))
                 all_users.extend(users_list)
         except LinearApiError as e:
             if self._stops_the_sync(e):
                 raise
             raise RuntimeError(f"Failed to fetch users: {e}") from e
+        # pages() raises unless Linear says the list ends, so a return is the end.
+        listing.finish()
 
         # Convert Linear users to AppUser objects
         app_users: List[AppUser] = []
@@ -5357,6 +5446,8 @@ class LinearConnector(BaseConnector):
                 self.logger.error(f"❌ Connection test failed: {response.message if hasattr(response, 'message') else 'Unknown error'}")
                 return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}", exc_info=True)
             return False
 

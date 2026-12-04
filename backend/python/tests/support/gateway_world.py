@@ -40,7 +40,7 @@ from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.worker import StageFailed, StageJobHandler, StagePaused
 from app.services.llm_gateway import gateway as gateway_module
 from app.services.llm_gateway import wire
-from app.services.llm_gateway.gateway import LLMGateway
+from app.services.llm_gateway.gateway import PROBE_MESSAGE, LLMGateway
 from app.services.messaging.config import IndexingEvent, StreamMessage
 from app.services.resource_governor.models import ParseTier
 from app.utils.llm import LLMUnavailableError
@@ -58,7 +58,9 @@ if TYPE_CHECKING:
     from tests.support.spend_world import SimClock
 
 OUTAGE_KINDS = ("503", "529", "hang", "reset", "blackhole")
-LATENCY_S = {"503": 2.0, "529": 2.0, "hang": 600.0, "reset": 3.0, "blackhole": 10.0}
+LATENCY_S = {"503": 2.0, "529": 2.0, "429": 1.0, "hang": 600.0, "reset": 3.0, "blackhole": 10.0}
+# The gateway's synthetic health request reaches the fake under this name: counted apart from every document.
+PROBE_DOC = "__probe__"
 
 
 class FakeProvider:
@@ -71,24 +73,43 @@ class FakeProvider:
         self.outage_until_s: float = 0.0
         self.t0 = clock()
         self.poison: set[str] = set()
+        # How a poison document fails: "hang" (the gateway's ceiling ends it), "503", "429" or "reset".
+        self.poison_kind = "hang"
+        self.retry_after_s: float | None = None
+        # A wrapper that refuses the health probe before anything is sent (a parameter it does not take).
+        self.refuse_probe = False
+        # The keyword arguments each request of the health probe was made with.
+        self.probe_kwargs: list[dict] = []
         self.requests: Counter[str] = Counter()
+        # When (simulated ms) each request of a document reached the provider.
+        self.request_times: dict[str, list[int]] = {}
         self.model_name = "fake-model"
 
     def fails(self, doc: str) -> bool:
         if doc.startswith("bg-"):  # other traffic on the same key keeps being served
             return False
+        if doc == PROBE_DOC:
+            return (self.clock() - self.t0) / 1000.0 < self.outage_until_s
         return doc in self.poison or (self.clock() - self.t0) / 1000.0 < self.outage_until_s
 
     async def ainvoke(self, value, /, **kwargs) -> str:
         doc = str(value)
+        if doc == PROBE_DOC:
+            self.probe_kwargs.append(dict(kwargs))
+            if self.refuse_probe:
+                raise TypeError("unexpected keyword argument 'max_tokens'")
         self.requests[doc] += 1
+        self.request_times.setdefault(doc, []).append(self.clock())
         wire.note_request_sent()
         if not self.fails(doc):
             self.clock.advance_s(0.5)
             wire.note_response(200)
             return "answer"
-        kind = "hang" if doc in self.poison else self.kind
+        kind = self.poison_kind if doc in self.poison else self.kind
         self.clock.advance_s(LATENCY_S[kind])
+        if kind == "429":
+            wire.note_response(429, self.retry_after_s)
+            raise RuntimeError("rate limit exceeded (429)")
         if kind == "503":
             wire.note_response(503)
             raise RuntimeError("a wrapper's own exception type")
@@ -154,7 +175,8 @@ class _Doc:
         self._provider, self._doc = provider, doc
 
     async def ainvoke(self, value, /, **kwargs):  # noqa: ANN202
-        return await self._provider.ainvoke(self._doc, **kwargs)
+        # The gateway's health probe is a request of its own, not of the document.
+        return await self._provider.ainvoke(PROBE_DOC if str(value).startswith(PROBE_MESSAGE) else self._doc, **kwargs)
 
 
 @dataclass
@@ -167,7 +189,7 @@ class Outcome:
 
 class GatewayWorld:
     def __init__(
-        self, fleet: FleetRedis, clock: SimClock, *, workers: int = 1, seed: int = 1, est_chars: int = 0,
+        self, fleet: FleetRedis, clock: SimClock, *, workers: int = 1, seed: int = 1, est_chars: int = 0, recovery_epochs: int = 0,
         stage_factory: Callable[[LLMGateway], Any] | None = None,
     ) -> None:
         self.fleet = fleet
@@ -189,7 +211,7 @@ class GatewayWorld:
             registry = StageRegistry()
             registry.register_external("embed")
             registry.register(stage_factory(gateway) if stage_factory else ModelStage(gateway, self.provider, est_chars=est_chars))
-            judge = PauseJudge(self.store, clock_ms=clock, limits=PauseLimits(), rng=random.Random(self.rng.random()))
+            judge = PauseJudge(self.store, clock_ms=clock, limits=PauseLimits(recovery_epochs=recovery_epochs), rng=random.Random(self.rng.random()))
             coordinator = Coordinator(
                 registry, self.states, self.headlines, self.producer,  # type: ignore[arg-type]
                 policy_for=lambda _org: DEFAULT_POLICY, logger=logging.getLogger("gw"), clock_ms=clock, pause_store=self.store,
@@ -206,11 +228,13 @@ class GatewayWorld:
         self.queue: list[tuple[float, int, str]] = []
         self.seq = 0
 
-    def add_job(self, doc: str, *, arrive_s: float = 0.0) -> None:
+    def add_job(self, doc: str, *, arrive_s: float = 0.0, vrid: str | None = None, content: str | None = None) -> None:
+        """``vrid``: the virtual record id (default the doc name); ``content``: what the parsed blocks are (default the doc),
+        so two records of one file share a budget."""
         job = StageJob.model_validate({
-            "stage": "classify", "stage_version": 1, "org_id": "org-1", "virtual_record_id": doc, "rev": "rev-a",
+            "stage": "classify", "stage_version": 1, "org_id": "org-1", "virtual_record_id": vrid or doc, "rev": "rev-a",
             "record_ids": (f"rec-{doc}",), "connector_id": "conn-1", "tier": ParseTier.LIGHT, "priority": Priority.BULK,
-            "trigger": "embed", "text_digest": "t", "blocks_digest": "b", "text_chars": 10, "has_tables": False,
+            "trigger": "embed", "text_digest": f"t-{content or doc}", "blocks_digest": f"b-{content or doc}", "text_chars": 10, "has_tables": False,
             "has_images": False,
         })
         self.jobs[doc] = job
@@ -286,3 +310,4 @@ class GatewayWorld:
 def patch_gateway_ceiling(monkeypatch, seconds: float = 0.02) -> None:
     """The fake advances the simulated clock by a hang's 600 s itself; the real ceiling just has to end it."""
     monkeypatch.setattr(gateway_module, "CALL_TIMEOUT_S", seconds)
+    monkeypatch.setattr(gateway_module, "PROBE_TIMEOUT_S", seconds)

@@ -13,9 +13,11 @@ First set up the integration suite as [integration-tests/README.md](../../README
 [prerequisites](../../README.md#prerequisites) and the PipesHub login, organization, admin account and graph
 database settings in its [environment variables](../../README.md#environment-variables-reference). Then:
 
+The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
+
 ```bash
 cd deployment/docker-compose
-docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.gitlab-sim.yml up -d
+docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.gitlab-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/gitlab_sim.env; set +a
 pytest -m gitlab_sim -v

@@ -93,6 +93,10 @@ EDITED = {
         "clear_retry_tracking",
         # A Docling 429 holds only the records that call Docling (F57f): read and dispatch decisions, no gate or memory charge.
         "downstream_read_pause", "read_pausing_services", "held_pools", "held_downstream",
+        # A planned stop releases the records its drain cut short and lets their attempts finish (TS2-1B): crash
+        # bookkeeping in a consumer's stop and a record's way out; no gate, permit or memory charge.
+        "finish_attempt", "_finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
+        "RecordTasks.__init__", "RecordTasks.track", "RecordTasks._cancel_and_wait", "RecordTasks.release",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",

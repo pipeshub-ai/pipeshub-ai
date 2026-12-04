@@ -17,7 +17,10 @@ installMemoryStorage();
 
 vi.mock('@/config', async () => {
   const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
-  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
+  const { defaultChatExtension } = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>(
+    '@/app/(main)/chat/chat-extension',
+  );
+  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn(), chatExtension: defaultChatExtension };
 });
 
 const { useAuthStore } = await import('@/config');
@@ -415,6 +418,22 @@ describe('choosing', () => {
     await expect(controller.chooseAnswer(primarySlotId, 'primary')).resolves.toBe(false);
     expect(turn()?.chooseError).toBe('failed');
   });
+
+  it("keeps the server's reason for a refused choice, so the columns can say why", async () => {
+    enableCompare();
+    await runToCompletion();
+    fakeApi({
+      'POST /api/v1/conversations/conv-1/compare/choose': {
+        status: 403,
+        data: { error: { code: 'HTTP_FORBIDDEN', message: 'Only the owner of this chat can keep an answer', requestId: 'req-c1' } },
+      },
+    });
+    await expect(controller.chooseAnswer(primarySlotId, 'primary')).resolves.toBe(false);
+    expect(turn()).toMatchObject({
+      chooseError: 'failed',
+      chooseReason: 'Only the owner of this chat can keep an answer. Reference: req-c1',
+    });
+  });
 });
 
 describe('leaving the comparison', () => {
@@ -718,6 +737,22 @@ describe('with Compare off, a send is the same as before', () => {
     expect(Object.keys(flagOff).sort()).toEqual(
       expect.arrayContaining(['query', 'modelKey', 'modelName', 'chatMode', 'conversationId']),
     );
+  });
+
+  it('never compares in a chat others read, even with Compare left on: the send is answered as usual', () => {
+    enableCompare();
+    const request = () => ({ query: 'q', chatMode: 'agent:auto', modelKey: 'x', modelName: 'x', modelFriendlyName: 'x', filters: { apps: [], kb: [] } });
+    for (const slot of [
+      { sharedWith: [{ userId: 'u2', accessLevel: 'read' }] },
+      { isOwner: false },
+      { projectVisibility: 'project' },
+    ]) {
+      useChatStore.getState().updateSlot(primarySlotId, { isOwner: true, sharedWith: [], projectVisibility: 'private', ...slot } as never);
+      expect(controller.applyCompareToRequest(primarySlotId, request() as never, 'q')).toBe(false);
+    }
+    expect(turn()).toBeUndefined();
+    useChatStore.getState().updateSlot(primarySlotId, { isOwner: true, sharedWith: [], projectVisibility: 'private' });
+    expect(controller.applyCompareToRequest(primarySlotId, request() as never, 'q')).toBe(true);
   });
 
   it('falls back to a normal send for a saved agent, a missing model and one picked model', async () => {

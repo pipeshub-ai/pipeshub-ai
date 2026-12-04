@@ -36,6 +36,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     raise_for_stream_fetch,
 )
 from app.connectors.core.base.sync_point.sync_point import (
@@ -480,6 +481,8 @@ class BookStackConnector(BaseConnector):
             self.logger.info("BookStack connection test successful.")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"BookStack connection test failed: {e}", exc_info=True)
             return False
 
@@ -1316,6 +1319,8 @@ class BookStackConnector(BaseConnector):
             connector_id=self.connector_id,
             record_type=RecordType.FILE.value,
             external_record_group_id=parent,
+            # The processor needs the type to create the group when the page is written before it.
+            record_group_type=_GROUP_TYPES[parent.partition("/")[0]],
             origin=OriginTypes.CONNECTOR.value,
             org_id=self.data_entities_processor.org_id,
             source_updated_at=updated_ms,
@@ -1683,6 +1688,8 @@ class BookStackConnector(BaseConnector):
             self._kept_unnoted_access = True
             return False
         return True
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped anything, or left access as stored without noting it as seen, did not read
