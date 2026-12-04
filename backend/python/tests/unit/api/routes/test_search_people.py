@@ -677,7 +677,7 @@ def test_the_lookup_reads_no_readable_set() -> None:
         assert name not in source, name
 
 
-# ---- SCALE-1b: the email widening, one read per batch ---------------------------------------------------------------
+# ---- The email widening, one read per batch ---------------------------------------------------------------
 async def test_the_email_widening_reads_many_addresses_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The users sharing a listed person's email are read ``EMAILS_PER_READ`` addresses a read, never one read each,
     and still join that person: Priya's second account (no "priya" in its name or email) is listed with her."""

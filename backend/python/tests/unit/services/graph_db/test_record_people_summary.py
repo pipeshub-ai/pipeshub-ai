@@ -5,7 +5,11 @@ import itertools
 
 import pytest
 
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, LAST_MODIFIED_FACET_ROLES, edge_types_for
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    LAST_MODIFIED_FACET_ROLES,
+    edge_types_for,
+)
 from app.services.graph_db.common.record_people_summary import (
     RECORDS_PEOPLE_SUMMARY_MAX_IDS,
     check_people_summary_args,

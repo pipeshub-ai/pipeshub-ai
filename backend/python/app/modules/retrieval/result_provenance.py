@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from app.agents.actions.knowledge_graph.location import resolve_ancestor_trails, shown_location
+from app.agents.actions.knowledge_graph.location import (
+    resolve_ancestor_trails,
+    shown_location,
+)
 from app.models.source_dates import epoch_ms
 from app.modules.retrieval.person_roles import (
     AUTHOR_FACET_ROLES,
@@ -16,8 +19,12 @@ from app.modules.retrieval.person_roles import (
     edge_types_for,
 )
 from app.modules.retrieval.selection_scope import connection_bound_scope
-from app.services.graph_db.common.record_people_summary import RECORDS_PEOPLE_SUMMARY_MAX_IDS
-from app.services.graph_db.interface.graph_db_provider import CONNECTION_BOUND_FILTER_KEYS
+from app.services.graph_db.common.record_people_summary import (
+    RECORDS_PEOPLE_SUMMARY_MAX_IDS,
+)
+from app.services.graph_db.interface.graph_db_provider import (
+    CONNECTION_BOUND_FILTER_KEYS,
+)
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:

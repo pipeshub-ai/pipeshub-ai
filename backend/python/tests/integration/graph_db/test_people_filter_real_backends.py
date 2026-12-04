@@ -1,4 +1,5 @@
-"""Against real servers: ``resolve_people_scope`` gives the reference model's answer on Neo4j 5.26 and ArangoDB 3.12.
+"""Against real servers: the people filter (the clauses' people, then the record-filter engine) gives the reference
+model's answer on Neo4j 5.26 and ArangoDB 3.12.
 
 The oracle's worlds are written through the provider (``seed_into``); the cases are in ``people_filter_support``. The
 PostgreSQL provider runs the same cases in ``postgres/test_people_filter.py``.
@@ -18,14 +19,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.modules.retrieval.people_filter import PeopleScope, resolve_people_scope
-from app.services.graph_db.arango import arango_http_provider as arango_module
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db import people_filter_support as cases
 from tests.support import it_backends
-from tests.unit.modules.retrieval.people_oracle import _group, app_of, department_key, seed_into, space_group, token
+from tests.unit.modules.retrieval.people_oracle import (
+    _group,
+    app_of,
+    department_key,
+    seed_into,
+    space_group,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -117,8 +121,8 @@ class Store:
     async def clear(self, world: World) -> None:
         await self._clear(world)
 
-    async def scope(self, world: World, org: str, user: str, clauses: list[dict], accessible: dict[str, str]) -> PeopleScope:
-        return await resolve_people_scope(self.provider, org_id=org, user_id=token(user), clauses=clauses, accessible=accessible)
+    async def scope(self, world: World, org: str, user: str, clauses: list[dict], accessible: dict[str, str]) -> cases.PeopleScope:
+        return await cases.engine_answer(self.provider, org, user, clauses)
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -130,7 +134,6 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         provider = await _open_arango()
         clear = lambda w: _clear_arango(provider, w)  # noqa: E731
     opened = Store(provider, clear)
-    opened.cap_module = neo4j_module if request.param == "neo4j" else arango_module  # type: ignore[attr-defined]
     try:
         yield opened
     finally:
@@ -144,7 +147,7 @@ async def test_matches_oracle_on_spec_world(store: Store) -> None:
 
 
 async def test_unreadable_only_person_matches_nothing(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store.cap_module, "ENTITY_CANDIDATE_SCAN_CAP", TEST_CAP)  # type: ignore[attr-defined]
+    monkeypatch.setenv("RECORD_FILTER_K", str(TEST_CAP))
     await cases.check_unreadable_only_person_matches_nothing(store, TEST_CAP)
 
 

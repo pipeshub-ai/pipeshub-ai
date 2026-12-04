@@ -182,13 +182,14 @@ def summary(response: dict[str, Any]) -> dict[str, Any]:
 
 async def search(store: Store, w: World, filter_groups: dict[str, Any], *, reader: str = MEI, caller: str | None = None,
                  shared: bool = False, limit: int = 1, time_range: dict[str, int] | None = None,
-                 demo_excluded: bool = False, demo_off: tuple[str, ...] | None = None) -> tuple[dict[str, Any], RankedIndex]:
-    """``demo_excluded``: the reader switched the demo connector (``demo_app``) off. ``demo_off``: instead, the people
+                 demo_excluded: bool = False, demo_off: tuple[str, ...] | None = None,
+                 publications_on: bool | None = None) -> tuple[dict[str, Any], RankedIndex]:
+    """``publications_on`` defaults to on for a delegated search. ``demo_excluded``: the reader switched the demo connector (``demo_app``) off. ``demo_off``: instead, the people
     (reader, caller) who did, each read under their own exclusion."""
     excluded = frozenset({demo_app(store)}) if demo_excluded else frozenset()
     per_person = None if demo_off is None else {token(p): frozenset({demo_app(store)}) for p in demo_off}
     retrieval, index = retrieval_for(
-        store, w, publications_on=caller is not None, excluded_apps=excluded, excluded_for=per_person,
+        store, w, publications_on=caller is not None if publications_on is None else publications_on, excluded_apps=excluded, excluded_for=per_person,
     )
     with store.scope(ORG), search_trace.recording():
         response = await retrieval.search_with_filters(
@@ -325,19 +326,18 @@ async def check_only_unreadable_records_answer_as_none(store: Store, which: str)
 
 
 async def check_too_broad_counts_only_readable_records(store: Store, which: str, monkeypatch: Any) -> None:  # noqa: ANN401
-    """With the people cap lowered to two and the entity cap to one, the org-wide scans exceed them (the ``elsewhere`` records), so
-    each filter recounts inside the reader's scope. The restricted page must not count (R28-3); a second readable
+    """With the people filter's bound lowered to one readable match (``RECORD_FILTER_K``) and the entity cap to one, the
+    org-wide records exceed them (the ``elsewhere`` records), so each filter counts inside the reader's scope. The restricted page must not count (R28-3); a second readable
     record must (the control: the count still works)."""
     from app.modules.named_entities import graph_ops
-    from app.modules.retrieval import people_filter
     from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
     from app.services.graph_db.postgres import entity_reads
 
     store_module = sys.modules[type(store.provider).__module__] if store.kind != "postgres" else sys.modules[
         "app.services.graph_db.postgres.entity_access"]
-    # A scan of the people filter is capped once it has read the cap (scanned >= cap); the entity filter's when it
-    # holds more than the cap.
-    monkeypatch.setattr(people_filter, "ENTITY_CANDIDATE_SCAN_CAP", 2)
+    # The people filter is too broad past ``RECORD_FILTER_K`` readable matches; the entity filter's scan when it holds
+    # more than the cap.
+    monkeypatch.setenv("RECORD_FILTER_K", "1")
     monkeypatch.setattr(store_module, "ENTITY_CANDIDATE_SCAN_CAP", 2)
     monkeypatch.setattr(graph_ops, "_SCAN_CAP", 1)
     monkeypatch.setattr(entity_reads, "_SCAN_CAP", 1)
@@ -605,16 +605,22 @@ async def check_demo_copy_stays_excluded(store: Store) -> None:
 
 async def check_three_copies_authors(store: Store) -> None:
     """R28F2-2. r2 (Sam's) and r3 (Priya's) both readable: a search for either author answers the same whether r1
-    (Priya's, unreadable) exists or not, and cites at most r2."""
+    (Priya's, unreadable) exists or not. The record-filter engine decides a content by its smallest readable copy that
+    the filter matches, so each author's search cites that author's own readable copy, never r1. (The removed allow-list
+    path decided by the smallest readable copy first, r2, and then matched the filter on it alone.)"""
     w = copies_world([
         (_copy("RP-c3-r1", V_COPY, readable=False), PRIYA),
         (_copy("RP-c3-r2", V_COPY, readable=True), SAM_HERE),
         (_copy("RP-c3-r3", V_COPY, readable=True), PRIYA),
     ])
-    for flt in ({"people": AUTHOR_PRIYA}, {"people": [{"roles": ["author"], "ids": [SAM_HERE]}]}):
+    authors = {e.src: e.dst for e in w.edges if e.src_coll == "records" and e.edge_type == "AUTHORED_BY"}
+    readable_by_mei = set(readable_part(w).records)
+    for flt, cited in (({"people": AUTHOR_PRIYA}, "RP-c3-r3"), ({"people": [{"roles": ["author"], "ids": [SAM_HERE]}]}, "RP-c3-r2")):
         got, without = await _with_and_without(store, w, flt)
         assert got == without, (flt, got, without)
-        assert got["records"] in ([], ["RP-c3-r2"]), got
+        assert got["records"] == [cited], got
+        # the cited copy is one the reader may read and one the people filter matches
+        assert cited in readable_by_mei and authors[cited] == flt["people"][0]["ids"][0], (cited, authors)
 
 
 def generated_copies_world(seed: int, *, arjun_reads_all: bool = False) -> World:
@@ -720,6 +726,86 @@ async def check_generated_delegated_copies_answer_as_without_unreadable_records(
             assert got == answers[1][key], (
                 f"seed {seed} filter {COPY_FILTERS[key[0]]} limit {key[1]} demo_off {DEMO_OFF[key[2]]}: {got} != {answers[1][key]}"
             )
+
+
+# Who may read a copy in the two-party worlds: B both, M Mei only, A Arjun only (a grant), R a RESTRICTED page of the
+# space only Arjun opens (both enumerations list it), N a RESTRICTED page neither opens, X another org's.
+_TWO_PARTY_KINDS = ("B", "M", "A", "R", "N", "X")
+
+
+def two_party_world(seed: int) -> World:
+    """1-5 contents, each with 1-4 copies of random kinds (``_TWO_PARTY_KINDS``), types, dates, departments,
+    connectors (main or demo) and authors. Arjun's agent answers Mei: a copy may decide only when both may read it."""
+    rng = random.Random(30_000 + seed)
+    w = world(restricted=False, readable=False)
+    w.users[SAM_HERE] = {"id": SAM_HERE, "org": ORG, "email": "sam@rp-acme.test"}
+    w.grants.append({"kind": "space", "user": SAM, "space": OTHER_SPACE})
+    contents = []
+    for c in range(rng.randint(1, 5)):
+        v = f"v-RP-tp{seed}-{c}"
+        contents.append(v)
+        for n in range(rng.randint(1, 4)):
+            kind = rng.choices(_TWO_PARTY_KINDS, weights=[4, 3, 3, 3, 1, 1])[0]
+            rid = f"RP-tp{seed}-{c}-{n}{kind}"
+            rec = _copy(rid, v, readable=kind in "BMA", ext=rng.choice(["pdf", "pdf", "txt"]),
+                        created=1000 + rng.randint(0, 5000), departments=tuple(rng.sample(["Legal", "Sales"], rng.randint(0, 2))),
+                        app=DEMO if kind != "X" and rng.random() < 0.2 else None, org=OTHER_ORG if kind == "X" else ORG)
+            if rng.random() < 0.5:
+                rec["mentions"] = [FALCON]
+            rec["party"] = kind
+            w.records[rid] = rec
+            author = SAM if kind == "X" else rng.choice([PRIYA, PRIYA, SAM_HERE, None])
+            if author is not None:
+                w.edges.append(Edge("records", rid, "users", author, "AUTHORED_BY"))
+            grants = {"B": (MEI, ARJUN), "M": (MEI,), "A": (ARJUN,), "R": (ARJUN,), "N": (), "X": (SAM,)}[kind]
+            w.grants += [{"kind": "user", "user": u, "record": rid} for u in grants]
+    rng.shuffle(contents)
+    w.rank = tuple(r for v in contents for r in sorted(w.records) if w.records[r]["vrid"] == v)  # type: ignore[attr-defined]
+    return w
+
+
+def both_readable_part(w: World) -> World:
+    """``w`` without every record either Mei or Arjun cannot read."""
+    hidden = {r for r, rec in w.records.items() if rec.get("party") != "B"}
+    out = World(
+        orgs=list(w.orgs), users=dict(w.users), person_nodes=dict(w.person_nodes),
+        records={r: rec for r, rec in w.records.items() if r not in hidden},
+        edges=[e for e in w.edges if e.src not in hidden and e.dst not in hidden],
+        grants=[g for g in w.grants if g.get("record") not in hidden],
+    )
+    out.rank = tuple(r for r in getattr(w, "rank", ()) if r not in hidden)  # type: ignore[attr-defined]
+    return out
+
+
+async def check_generated_two_party_delegated_answers(store: Store, seeds: range) -> None:
+    """Delegated generated worlds where Mei and Arjun each read their own part: for each seed, filter, limit 1 and 4,
+    who switched the demo connector off and publications on or off (off is the default: the caller's own check still
+    bounds the people search), every record cited is one both may read and the
+    filter's people wrote, and the full answer equals the answer in the world without every record either cannot
+    read."""
+    for seed in seeds:
+        w = two_party_world(seed)
+        answers: list[dict[tuple[int, int, int, bool], dict[str, Any]]] = []
+        for one in (w, both_readable_part(w)):
+            await store.clear(w)
+            await store.load(one)
+            answers.append({
+                (f, limit, d, pub): (await search(
+                    store, one, flt, reader=ARJUN, caller=MEI, limit=limit, time_range=window, demo_off=DEMO_OFF[d],
+                    publications_on=pub,
+                ))[0]
+                for f, (flt, window) in enumerate(COPY_FILTERS) for limit in (1, 4) for d in (0, 1)
+                for pub in (True, False)
+            })
+            await store.clear(one)
+        authors = {e.src: e.dst for e in w.edges if e.src_coll == "records" and e.edge_type == "AUTHORED_BY"}
+        for key, got in answers[0].items():
+            where = f"seed {seed} filter {COPY_FILTERS[key[0]]} limit {key[1]} demo_off {DEMO_OFF[key[2]]} pub {key[3]}"
+            assert got["status"] != Status.INVALID_FILTER.value, (where, got)
+            for rid in got["records"]:
+                assert w.records[rid]["party"] == "B", (where, rid, got)
+                assert authors.get(rid) in COPY_FILTERS[key[0]][0]["people"][0]["ids"], (where, rid, got)
+            assert got == answers[1][key], f"{where}: {got} != {answers[1][key]}"
 
 
 async def check_copies_enumeration_keeps_every_passing_record(store: Store) -> None:

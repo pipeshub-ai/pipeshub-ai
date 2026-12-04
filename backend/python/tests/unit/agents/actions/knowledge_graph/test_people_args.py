@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.agents.actions.knowledge_graph.ops import entity_filters, people_args
+from app.agents.actions.knowledge_graph.ops import entity_filters
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
 from app.agents.actions.knowledge_graph.ops.people_args import (
     MAX_PEOPLE_ARGS,
@@ -331,3 +331,32 @@ async def test_every_readable_user_of_a_matched_email_is_kept(world: Any) -> Non
     out = await resolve_people_args(w.state(), [{"person": "Asha Raman", "roles": ["author"]}])
     assert out.reply is None and out.clauses == [{"roles": ["author"], "ids": ["u-1", "u-2"]}]
     assert [c.args[1] for c in w.probe.await_args_list] == ["asha", "ar@x.io"]
+
+
+@pytest.mark.parametrize("bound", ["publications_off", "caller_check_fails", "caller_is_the_reader"])
+async def test_on_a_callers_behalf_the_lookup_is_bounded_by_the_caller_as_the_search_is(world: Any, bound: str) -> None:  # noqa: ANN401
+    """For the person lookup: with publications off the people search is bounded by the caller's own check, so
+    the lookup is too. A person known only through a record the caller cannot read is never named; a failed caller
+    check is an error, never "no one"; with no other caller nothing more is asked."""
+    w = world([PRIYA], readable={"u-p": 0})
+    w.retrieval.allowed_scope.return_value = Scope(checked={"vr-1": "r-1"}, publication_scope=None)
+    if bound == "caller_check_fails":
+        w.retrieval._within_caller_access = AsyncMock(side_effect=RuntimeError("store down"))
+    else:
+        w.retrieval._within_caller_access = AsyncMock(return_value={})
+    caller = "user-1" if bound == "caller_is_the_reader" else "u-caller"
+    state = w.state(user_info={"userId": "user-1", "orgId": "org-1", "callerUserId": caller})
+    if bound == "caller_check_fails":
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await resolve_people_args(state, [{"person": "Priya", "roles": ["author"]}])
+        return
+    if bound == "caller_is_the_reader":
+        args = await resolve_people_args(state, [{"person": "Priya", "roles": ["author"]}])
+        assert args.clauses and args.clauses[0]["ids"] == ["u-p"]
+        w.retrieval._within_caller_access.assert_not_awaited()
+        return
+    out = await resolve_people_args(state, [{"person": "Priya", "roles": ["author"]}])
+    assert out.clauses is None and out.reply and "Priya" not in out.reply
+    w.probe.assert_not_awaited()
+    kw = w.retrieval._within_caller_access.await_args
+    assert kw.args == ({"vr-1": "r-1"}, "u-caller", "org-1") and kw.kwargs == {"record_exact": True}

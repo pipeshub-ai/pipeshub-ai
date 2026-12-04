@@ -19,17 +19,23 @@ A kind added to the registry gets a combo here (one entry: how to build it for a
 from __future__ import annotations
 
 import random
+import zlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-
-import zlib
-from collections.abc import Callable
 
 from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
 from app.modules.retrieval.entity_permissions import _person_ref
 from app.modules.retrieval.person_roles import edge_types_for
-from app.modules.retrieval.record_filter.engine import Engine, RecordFilterTooBroad, engine_input
+from app.modules.retrieval.record_filter.engine import (
+    Engine,
+    RecordFilterTooBroad,
+    engine_input,
+)
 from app.modules.retrieval.record_filter.kinds import RECORD_FILTER_KINDS, PeopleKind
+from app.modules.retrieval.retrieval_service import (
+    PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    SEARCH_TIMED_OUT_MESSAGE,
+)
 from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from tests.integration.graph_db.search_under_filters_support import Case, run_case
 from tests.support.membership_kind import Membership, MembershipKind
@@ -37,6 +43,8 @@ from tests.unit.modules.retrieval.people_oracle import app_of, token
 from tests.unit.modules.retrieval.people_world import Edge, World, _rec, _user
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tests.integration.graph_db.title_store_support import Store
 
 ORG, OTHER = "org-rf-a", "org-rf-b"
@@ -148,9 +156,9 @@ def generated(spec: Spec) -> World:
 def _readable(world: World, user: str) -> set[str]:
     out = set()
     for g in world.grants:
-        if g["kind"] == "user" and g["user"] == user or g["kind"] == "org" and g["org"] == world.users[user]["org"]:
-            if world.records[g["record"]]["org"] == world.users[user]["org"]:
-                out.add(g["record"])
+        if (g["kind"] == "user" and g["user"] == user or g["kind"] == "org" and g["org"] == world.users[user]["org"]) \
+                and world.records[g["record"]]["org"] == world.users[user]["org"]:
+            out.add(g["record"])
     return out
 
 
@@ -193,6 +201,11 @@ def expected(world: World, q: Query, reader: str = READER) -> dict[str, Any]:
 def outcome(summary: dict[str, Any]) -> dict[str, Any]:
     if summary.get("message") == TOO_BROAD_MESSAGE:
         return {"outcome": TOO_BROAD}
+    # An outage or a timeout is never an empty "ok": the model never expects one, so it shows as itself.
+    if summary.get("message") == PERMISSION_CHECK_UNAVAILABLE_MESSAGE:
+        return {"outcome": "unavailable"}
+    if summary.get("message") == SEARCH_TIMED_OUT_MESSAGE:
+        return {"outcome": "timed_out"}
     return {"outcome": "ok", "vrids": summary["vrids"], "records": summary["records"]}
 
 
@@ -210,7 +223,7 @@ async def check_world(
 ) -> dict[str, dict[str, Any]]:
     """Run every query on the world and on its deleted twin; returns ``{query: {"full", "deleted", "model"}}``. With
     ``require_engine``, the store must report the record-filter indexes ready once the world is loaded: otherwise the
-    search would stay on the enumeration and the engine run would prove nothing."""
+    engine would walk the reader's readable set and the kind driver would go unproved."""
     world = generated(spec)
     twin = deleted(world, READER)
     out: dict[str, dict[str, Any]] = {}
@@ -232,18 +245,22 @@ async def check_world(
     return out
 
 
-async def assert_oracle(store: Store, spec: Spec, engine: str, monkeypatch: Any) -> None:  # noqa: ANN401
-    """The deleted-world equality on both paths; the model on the engine (``engine == "on"``)."""
-    monkeypatch.setenv("RECORD_FILTER_ENGINE", "1" if engine == "on" else "0")
+async def assert_oracle(store: Store, spec: Spec, indexes: str, monkeypatch: Any) -> None:  # noqa: ANN401
+    """The deleted-world equality and the model, on the engine (the only path under people). ``indexes == "building"``:
+    the store reports its record-filter indexes not ready, so the engine walks the reader's readable set itself."""
     monkeypatch.setenv("RECORD_FILTER_K", str(TEST_K))
-    got = await check_world(store, spec, require_engine=engine == "on")
+    if indexes == "building":
+        async def not_ready() -> bool:
+            return False
+        monkeypatch.setattr(store.provider, "record_filter_indexes_ready", not_ready)
+    got = await check_world(store, spec, require_engine=indexes == "ready")
     diffs = []
     for name, r in got.items():
         if r["full"] != r["deleted"]:
             diffs.append(f"{name}: deleted-world differs: {r['full']} != {r['deleted']}")
-        if engine == "on" and outcome(r["full"]) != r["model"]:
+        if outcome(r["full"]) != r["model"]:
             diffs.append(f"{name}: model differs: {outcome(r['full'])} != {r['model']}")
-    assert not diffs, f"{store.kind} {spec.name} engine={engine}:\n" + "\n".join(diffs)
+    assert not diffs, f"{store.kind} {spec.name} indexes={indexes}:\n" + "\n".join(diffs)
 
 
 # ---- the engine with kinds from the registry and the test-only membership kind ---------------------------------
@@ -333,7 +350,8 @@ async def run_kinds(store: Store, world: World, combo: KindCombo) -> dict[str, A
         user = await store.provider.get_user_by_user_id(token(READER), raise_on_error=True, org_id=org)
         user_key = str((user or {}).get("_key") or (user or {}).get("id") or "")
         inp = await engine_input(store.provider, org_id=org, user_key=user_key, kinds=combo.build(world, store),
-                                 filters={}, time_range=combo.time_range, scopes=(), excluded=frozenset())
+                                 filters={}, time_range=combo.time_range, scopes=(), excluded=frozenset(),
+                                 user_id=token(READER))
         try:
             matched = await Engine(store.provider, inp).run()
         except RecordFilterTooBroad:

@@ -12,7 +12,11 @@ import pytest
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.allowed_scope import ScopeFlights, frozen_scope
-from app.modules.retrieval.retrieval_service import RetrievalService, _PublicationScope, _RecordCopies
+from app.modules.retrieval.retrieval_service import (
+    RetrievalService,
+    _PublicationScope,
+    _RecordCopies,
+)
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 pytestmark = pytest.mark.asyncio
@@ -52,12 +56,11 @@ def _copies(enumerated: dict[str, Any]) -> _RecordCopies:
     return _RecordCopies({v: (r,) if isinstance(r, str) else tuple(sorted(r)) for v, r in enumerated.items()})
 
 
-def _scope_inputs(service: RetrievalService, enumerated: dict[str, Any] | None = None, *, people: list[str] | None = None) -> None:
-    """The enumeration and the people narrowing, as the graph would answer them."""
+def _scope_inputs(service: RetrievalService, enumerated: dict[str, Any] | None = None) -> None:
+    """The enumeration, as the graph would answer it (an empty people list takes the record-level path)."""
     service._resolve_search_scope = AsyncMock(return_value=(None, _copies(ENUMERATED if enumerated is None else enumerated), {"_key": "k-reader"}))  # type: ignore[method-assign]
     service._notice_app_ids = AsyncMock(return_value=[])  # type: ignore[method-assign]
     service._notice_apps = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    service._people_filter_virtual_ids = AsyncMock(return_value=(people, None))  # type: ignore[method-assign]
 
 
 async def test_vector_query_receives_checked_not_the_map() -> None:
@@ -79,29 +82,7 @@ async def test_vector_query_receives_checked_not_the_map() -> None:
     assert sent[0]["must"]["virtualRecordId"] == ["v-readable"]
 
 
-async def test_checked_is_the_reader_check_of_the_whole_map_and_feeds_the_filters() -> None:
-    service = _service()
-    _scope_inputs(service, people=["v-readable"])
-    service._entity_filter_virtual_ids = AsyncMock(return_value=(["v-readable", "v-other"], None))  # type: ignore[method-assign]
-    scope = await service.allowed_scope(
-        "u1", ORG, {"people": [{"roles": ["author"], "ids": ["p"]}], "entityFilters": {"kinds": ["person"]}},
-    )
-    assert scope.early is None
-    assert dict(scope.checked) == {"v-readable": "r-readable"}
-    # the whole enumerated map is checked once, for the reader's graph key, before either filter runs
-    (call,) = service.graph_provider.check_access.await_args_list
-    assert call.args[:2] == ("k-reader", ORG)
-    # by record, every enumerated copy, never by virtual record id (which would admit through any copy)
-    assert sorted(call.kwargs["node_ids"]) == sorted(ENUMERATED.values())
-    assert not call.kwargs.get("virtual_record_ids")
-    assert call.kwargs["indexed_only"] is True
-    readable = {"v-readable": "r-readable", "v-other": "r-other"}
-    assert service._entity_filter_virtual_ids.await_args.args[5] == readable
-    assert service._people_filter_virtual_ids.await_args.args[3] == readable
-
-
 @pytest.mark.parametrize(("groups", "status"), [
-    ({"people": [{"roles": ["author"], "ids": ["p"]}]}, Status.ACCESSIBLE_RECORDS_NOT_FOUND),
     ({"people": []}, Status.ACCESSIBLE_RECORDS_NOT_FOUND),
 ])
 async def test_nothing_readable_answers_as_an_empty_map(groups: dict, status: Status) -> None:
@@ -116,9 +97,26 @@ async def test_nothing_readable_answers_as_an_empty_map(groups: dict, status: St
     assert got.early["status"] == status.value
 
 
-async def test_entity_narrowing_to_nothing_after_people_says_the_entity_filter() -> None:
+async def test_entity_narrowing_to_nothing_after_people_says_the_entity_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The people filter is the record-filter engine's (here replaced by its answer: one readable match); the entity
+    filter then narrows that to nothing and the answer says so."""
+    from app.modules.retrieval import retrieval_service as rs
+
+    class OneMatch:
+        def __init__(self, *_a: Any, **_k: Any) -> None:  # noqa: ANN401
+            pass
+
+        async def run(self) -> dict[str, str]:
+            return {"v-readable": "r-readable"}
+
+    monkeypatch.setattr(rs, "resolve_people_refs", AsyncMock(return_value=[{"userIds": ["p"], "personIds": [], "outTypes": ["AUTHOR"], "inTypes": []}]))
+    monkeypatch.setattr(rs, "engine_input", AsyncMock(return_value=object()))
+    monkeypatch.setattr(rs, "Engine", OneMatch)
     service = _service()
-    _scope_inputs(service, people=["v-readable"])
+    _scope_inputs(service)
+    service.graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
+    service._get_user_cached = AsyncMock(return_value={"_key": "k-reader"})  # type: ignore[method-assign]
+    service._excluded_demo_apps = AsyncMock(return_value=frozenset())  # type: ignore[method-assign]
     service._entity_filter_virtual_ids = AsyncMock(return_value=(["v-other"], None))  # type: ignore[method-assign]
     scope = await service.allowed_scope(
         "u1", ORG, {"people": [{"roles": ["author"], "ids": ["p"]}], "entityFilters": {"kinds": ["person"]}},
@@ -199,16 +197,16 @@ def _copy_world(service: RetrievalService, unreadable: set[str]) -> None:
 
 @pytest.mark.parametrize("unreadable_present", [True, False])
 async def test_shared_vrid_is_decided_by_the_smallest_readable_copy(unreadable_present: bool) -> None:
-    """r-1 (unreadable) and r-2, r-3 (readable) all passed the enumeration for v-shared. The smallest readable copy
-    decides whether r-1 exists or not, and the people filter reads that copy: the answer is the world without r-1."""
+    """r-1 (unreadable) and r-2, r-3 (readable) all passed the enumeration for v-shared, on the record-level path an empty
+    people list keeps. The smallest readable copy decides whether r-1 exists or not: the answer is the world without r-1.
+    (A people filter takes the record-filter engine, whose decider rule is pinned in ``test_record_filter_engine.py``.)"""
     service = _service()
     _copy_world(service, {"r-1"})
     copies = ("r-1", "r-2", "r-3") if unreadable_present else ("r-2", "r-3")
-    _scope_inputs(service, {"v-shared": copies, "v-readable": "r-readable"}, people=None)
-    scope = await service.allowed_scope("u1", ORG, {"people": [{"roles": ["author"], "ids": ["p"]}]})
+    _scope_inputs(service, {"v-shared": copies, "v-readable": "r-readable"})
+    scope = await service.allowed_scope("u1", ORG, {"people": []})
     want = {"v-shared": "r-2", "v-readable": "r-readable"}
     assert dict(scope.checked) == want
-    assert service._people_filter_virtual_ids.await_args.args[3] == want
     # Scope.allowed names the decider too, never the enumerated record
     assert scope.allowed == want
 
@@ -216,7 +214,7 @@ async def test_shared_vrid_is_decided_by_the_smallest_readable_copy(unreadable_p
 async def test_shared_vrid_with_only_unreadable_copies_is_dropped() -> None:
     service = _service()
     _copy_world(service, {"r-1", "r-2"})
-    _scope_inputs(service, {"v-shared": ("r-1", "r-2"), "v-readable": "r-readable"}, people=None)
+    _scope_inputs(service, {"v-shared": ("r-1", "r-2"), "v-readable": "r-readable"})
     scope = await service.allowed_scope("u1", ORG, {"people": []})
     assert dict(scope.checked) == {"v-readable": "r-readable"}
 
@@ -425,7 +423,7 @@ def test_shared_copies_fails_closed_on_a_one_record_caller_map() -> None:
 async def test_scope_accessible_holds_the_decider_under_people_or_types() -> None:
     """``Scope.accessible`` never names an enumerated copy nobody checked: under people it is the deciders."""
     service = _service()
-    _scope_inputs(service, {"v-shared": ("r-1", "r-2"), "v-gone": ("r-x",), "v-readable": "r-readable"}, people=None)
+    _scope_inputs(service, {"v-shared": ("r-1", "r-2"), "v-gone": ("r-x",), "v-readable": "r-readable"})
     _copy_world(service, {"r-1", "r-x"})
     scope = await service.allowed_scope("u1", ORG, {"people": []})
     assert dict(scope.accessible) == {"v-shared": "r-2", "v-readable": "r-readable"}
@@ -459,3 +457,25 @@ async def test_search_under_people_or_types_runs_the_caller_backstop_record_exac
     service._within_caller_access = AsyncMock(return_value={})  # type: ignore[method-assign]
     await service.search_with_filters(["q"], "u-agent", ORG, filter_groups={"people": []}, caller_user_id="u-caller")
     assert service._within_caller_access.await_args.kwargs["record_exact"] is True
+
+
+async def test_on_a_callers_behalf_a_people_hit_the_caller_lost_since_the_decision_is_not_cited() -> None:
+    """Publications off, the engine decided V's copy r-3 with the caller's own check, then the caller lost r-3
+    before the hit came back. The hit-time caller check still runs, record exact, and the hit is not cited."""
+    service = _service()
+    scope = frozen_scope(
+        accessible={"V": "r-3"}, checked={"V": "r-3"}, record_level=True,
+        user={"_key": "k-reader"}, trace_path=("record_id", False), publication_scope=None, caller_checked=True,
+    )
+    service.allowed_scope = AsyncMock(return_value=scope)  # type: ignore[method-assign]
+    service._execute_parallel_searches = AsyncMock(  # type: ignore[method-assign]
+        return_value=[{"metadata": {"virtualRecordId": "V", "recordId": "r-3"}, "content": "x", "score": 1.0}],
+    )
+    service._keep_permitted_hits = AsyncMock(return_value={"V": "r-3"})  # type: ignore[method-assign]
+    service._within_caller_access = AsyncMock(return_value={})  # type: ignore[method-assign]
+    out = await service.search_with_filters(
+        ["q"], "u-agent", ORG, filter_groups={"people": [{"emails": ["p@x.io"]}]}, caller_user_id="u-caller",
+    )
+    service._within_caller_access.assert_awaited_once()
+    assert service._within_caller_access.await_args.kwargs["record_exact"] is True
+    assert "r-3" not in repr(out.get("searchResults")) and not out.get("searchResults")

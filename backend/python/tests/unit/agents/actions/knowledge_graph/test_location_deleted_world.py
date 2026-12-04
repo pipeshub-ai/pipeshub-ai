@@ -15,7 +15,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agents.actions.knowledge_graph.location import resolve_ancestor_trails, shown_location
+from app.agents.actions.knowledge_graph.location import (
+    resolve_ancestor_trails,
+    shown_location,
+)
 
 ORG, USER = "org-1", "u-reader"
 
@@ -136,9 +139,7 @@ def _world(seed: int) -> tuple[Graph, list[str]]:
         groups.append(f"G{i}")
     records: list[str] = []
     for i in range(rng.randint(2, 8)):
-        edges = []
-        for p in rng.sample(records, k=min(len(records), rng.randint(0, 2))):
-            edges.append(("nodeRelations", p))
+        edges = [("nodeRelations", p) for p in rng.sample(records, k=min(len(records), rng.randint(0, 2)))]
         edges.append(("belongsTo", rng.choice(groups)) if rng.random() < 0.85 else ("belongsTo", "A"))
         name = "root" if rng.random() < 0.15 else f"Folder {i}"
         g.node(f"R{i}", "record", name, *edges)

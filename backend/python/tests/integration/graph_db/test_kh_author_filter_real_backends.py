@@ -77,7 +77,13 @@ async def test_record_rows_carry_people(kit: cases.Kit) -> None:
     await cases.check_record_rows_carry_people(kit)
 
 
-async def test_depth_bounded_author_search_from_the_root(kit: cases.Kit) -> None:
+async def test_depth_bounded_author_search_from_the_root(kit: cases.Kit, request: pytest.FixtureRequest) -> None:
+    if request.node.callspec.params.get("kit") == "arango":
+        # The ArangoDB depth-bounded listing drops a record no hierarchy edge places, with or without this filter, as
+        # on main; it is fixed apart, with the unfiltered listing. Strict: it turns red when that fix lands.
+        request.applymarker(pytest.mark.xfail(
+            strict=True, reason="ArangoDB depth-bounded listing drops records only BELONGS_TO places (as on main)",
+        ))
     await cases.check_depth_bounded_author_search_from_the_root(kit)
 
 

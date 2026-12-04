@@ -1,30 +1,23 @@
-"""Resolve a request's ``filters.people`` clauses into the records the caller may see that match them.
+"""Resolve a request's ``filters.people`` clauses into the people they name, for the record-filter engine.
 
 A clause names people (graph node ids, emails, or ``self``) and roles; a record matches it when one of those people
-holds one of those roles on it. Clauses are ANDed. Every lookup is scoped to the token's org, and both the answer and
-the "too broad" recount are cut to ``accessible``. The search passes the records the reader-side access check admitted
-(``Scope.checked`` before any narrowing), never the enumerated map, which can hold a page the caller cannot open; so
-neither a match nor "too broad" depends on a record the caller cannot read. The people themselves are never returned or
-logged.
+holds one of those roles on it. Clauses are ANDed. Every lookup is scoped to the token's org; ``self`` is only the
+token's user. Which records match, inside what the reader may read, is the engine's (``record_filter``): this module
+never reads a person's records. ``readable_people_named`` names people only through records the reader already passed
+the access check for. The people themselves are never logged.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
 from app.modules.retrieval.entity_permissions import _person_ref
 from app.modules.retrieval.person_roles import ROLE_NAMES, edge_types_for
-from app.services.graph_db.common.utils import (
-    ENTITY_CANDIDATE_SCAN_CAP,
-    PERSON_ENTITY_TYPE,
-    is_full_address,
-)
+from app.services.graph_db.common.utils import is_full_address
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Mapping
@@ -44,59 +37,6 @@ _NODE_KEY = re.compile(r"[A-Za-z0-9_\-:.@()+,=;$!*'%]{1,254}")
 
 Node = tuple[str, str]
 _T = TypeVar("_T")
-
-
-@dataclass(frozen=True)
-class PeopleScope:
-    """``virtual_ids`` is None when there is no people filter; otherwise the matching virtual record ids the caller may
-    read (possibly none). ``error`` is set, and ``virtual_ids`` None, when the filter cannot be answered in full."""
-
-    virtual_ids: frozenset[str] | None
-    error: str | None = None
-
-
-NO_PEOPLE_FILTER = PeopleScope(virtual_ids=None)
-
-
-async def resolve_people_scope(
-    graph_provider: IGraphDBProvider,
-    *,
-    org_id: str,
-    user_id: str,
-    clauses: list[dict],
-    accessible: Mapping[str, str],
-    reader_user_id: str | None = None,
-) -> PeopleScope:
-    """The virtual record ids of ``accessible`` (the caller's access-checked virtual record id -> record id map, see
-    the module docstring) that every clause matches. ``clauses`` are validated (``filter_schema.validate_people_clauses``); ``user_id`` is the token's user,
-    the only one ``self`` can name. ``reader_user_id`` (default: ``user_id``) is the user the search reads as: the
-    "too broad" recount walks as them, inside ``accessible``. Their graph user must exist in the org, checked before
-    any count, so "unavailable" never depends on how many records a person has.
-
-    Raises:
-        ValueError: ``org_id`` or ``user_id`` is empty, a clause is malformed or names an unknown role (all before any
-            query).
-        PermissionVerificationUnavailableError: a graph read failed. Never answered as no match.
-    """
-    if not org_id:
-        raise ValueError("org_id is required to resolve a people filter")
-    if not user_id:
-        raise ValueError("user_id is required to resolve a people filter")
-    # Checked before the empty test: a falsy non-list (``{}``, ``""``) is a malformed filter, not "no filter".
-    if not isinstance(clauses, list):
-        raise ValueError("people clauses must be a list")
-    if not clauses:
-        return NO_PEOPLE_FILTER
-    _check_clauses(clauses)
-    edge_types = [edge_types_for(clause["roles"]) for clause in clauses]
-    if not accessible:
-        return PeopleScope(virtual_ids=frozenset())
-    try:
-        return await _Resolver(graph_provider, org_id, user_id, accessible, reader_user_id).resolve(clauses, edge_types)
-    except PermissionVerificationUnavailableError:
-        raise
-    except Exception as exc:
-        raise PermissionVerificationUnavailableError() from exc
 
 
 async def resolve_people_refs(
@@ -119,7 +59,7 @@ async def resolve_people_refs(
     _check_clauses(clauses)
     edge_types = [edge_types_for(clause["roles"]) for clause in clauses]
     try:
-        nodes = await _Resolver(graph_provider, org_id, user_id, {})._clause_nodes(clauses)
+        nodes = await _Resolver(graph_provider, org_id, user_id)._clause_nodes(clauses)
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     if not all(nodes):
@@ -232,82 +172,19 @@ def _named_persons(rows: list[dict[str, Any]], wanted: str) -> list[dict[str, An
     return _exact_or_prefix(rows, exact, prefix)
 
 
-async def readable_person_nodes(
-    graph_provider: IGraphDBProvider,
-    *,
-    org_id: str,
-    user_id: str,
-    nodes: list[Node],
-    edge_types: list[str],
-    accessible: Mapping[str, str],
-) -> set[Node]:
-    """The ``nodes`` (user or person, each on its own: not widened by email) linked by ``edge_types`` to a record of
-    ``accessible``, the reader-checked map a search with people reads (see the module docstring). Decided from that
-    side only: a node's records outside ``accessible`` neither show nor hide it, and a node with at least the scan cap
-    of readable matches counts as linked. ``user_id`` is the reader: the recount at the scan cap walks as them, and
-    their graph user must exist in the org (checked before any count).
-
-    Raises:
-        ValueError: ``org_id`` or ``user_id`` is empty (before any read).
-        PermissionVerificationUnavailableError: a graph read failed. Never answered as "not linked".
-    """
-    if not org_id:
-        raise ValueError("org_id is required to resolve a people filter")
-    if not user_id:
-        raise ValueError("user_id is required to resolve a people filter")
-    wanted = list(dict.fromkeys(n for n in nodes if n[1]))
-    if not wanted or not accessible:
-        return set()
-    resolver = _Resolver(graph_provider, org_id, user_id, accessible)
-    try:
-        await resolver._reader_key()
-        connector_ids = await resolver._connector_ids()
-        if not connector_ids:
-            return set()
-        found = await asyncio.gather(*(
-            resolver._bounded(resolver._matches({**_person_ref([node], edge_types), "connectorIds": connector_ids}))
-            for node in wanted
-        ))
-    except PermissionVerificationUnavailableError:
-        raise
-    except Exception as exc:
-        raise PermissionVerificationUnavailableError() from exc
-    # None: at least the scan cap of matches inside ``accessible``, so linked.
-    return {node for node, matched in zip(wanted, found, strict=True) if matched is None or matched}
-
-
 class _Resolver:
-    def __init__(
-        self, graph: IGraphDBProvider, org_id: str, user_id: str, accessible: Mapping[str, str],
-        reader_user_id: str | None = None,
-    ) -> None:
-        self.graph, self.org_id, self.user_id, self.accessible = graph, org_id, user_id, accessible
-        self.reader_user_id = reader_user_id or user_id
+    """The clause nodes of one request: every id, email and the caller read once, at most ``_READ_CONCURRENCY`` at a
+    time."""
+
+    def __init__(self, graph: IGraphDBProvider, org_id: str, user_id: str) -> None:
+        self.graph, self.org_id, self.user_id = graph, org_id, user_id
         self._caller: tuple[str | None, str] | None = None
-        self._reader: str | None = None
         self._users: dict[str, tuple[str | None, str]] = {}
         self._slots = asyncio.Semaphore(_READ_CONCURRENCY)
 
     async def _bounded(self, read: Awaitable[_T]) -> _T:
         async with self._slots:
             return await read
-
-    async def resolve(self, clauses: list[dict], edge_types: list[list[str]]) -> PeopleScope:
-        await self._reader_key()
-        nodes = await self._clause_nodes(clauses)
-        if not all(nodes):
-            return PeopleScope(virtual_ids=frozenset())
-        connector_ids = await self._connector_ids()
-        if not connector_ids:
-            return PeopleScope(virtual_ids=frozenset())
-        matches = await asyncio.gather(
-            *(self._matches({**_person_ref(n, e), "connectorIds": connector_ids}) for n, e in zip(nodes, edge_types, strict=True))
-        )
-        if any(m is not None and not m for m in matches):
-            return PeopleScope(virtual_ids=frozenset())
-        if any(m is None for m in matches):
-            return PeopleScope(virtual_ids=None, error=TOO_BROAD_MESSAGE)
-        return PeopleScope(virtual_ids=frozenset.intersection(*matches))
 
     async def _clause_nodes(self, clauses: list[dict]) -> list[set[Node]]:
         """Each clause's nodes: its ids, its emails and (for ``self``) the token's user, each widened to the org's
@@ -366,49 +243,6 @@ class _Resolver:
             self._users[user_id] = (str(key), _email(user)) if key else (None, "")
         return self._users[user_id]
 
-    async def _reader_key(self) -> str:
-        """The reader's graph key in this org, read once. No such user is an outage, whatever is counted after."""
-        if self._reader is None:
-            key, _ = await self._read_user(self.reader_user_id)
-            if key is None:
-                raise PermissionVerificationUnavailableError()
-            self._reader = key
-        return self._reader
-
-    async def _connector_ids(self) -> list[str]:
-        # The connector gate of the candidate query is not the access check: ``accessible`` is. So every connector of
-        # the org is named, and a record of any of them that the caller cannot read is dropped below.
-        apps = await self.graph.get_org_apps(self.org_id, active_only=False, raise_on_error=True)
-        return sorted({str(a.get("_key") or a.get("id")) for a in apps or () if a.get("_key") or a.get("id")})
-
-    async def _matches(self, ref: dict[str, Any]) -> frozenset[str] | None:
-        """The ref's virtual record ids inside ``accessible``, or None when its matches there reach the scan cap. At the
-        cap counts as too broad: one scan cannot tell exactly the cap from more, and a cut list would drop matches."""
-        key = (PERSON_ENTITY_TYPE, ref["id"])
-        found = await self.graph.get_entity_candidate_records([ref], self.org_id, limit_per_entity=ENTITY_CANDIDATE_SCAN_CAP)
-        rows = found.get(key)
-        if rows is None:
-            raise PermissionVerificationUnavailableError()
-        if getattr(rows, "capped", False):
-            # Cut across the whole org: count again within the reader-checked records, walking as the reader (never
-            # the token's user, who may read other records or have no graph user).
-            within = [{"apps": [], "groups": [], "records": sorted(set(self.accessible.values()))}]
-            found = await self.graph.get_permitted_entity_records(
-                [ref], self.org_id, await self._reader_key(), app_level_connector_ids=ref["connectorIds"],
-                limit_per_entity=ENTITY_CANDIDATE_SCAN_CAP, window=ENTITY_CANDIDATE_SCAN_CAP, within=within,
-            )
-            rows = found.get(key)
-            if rows is None:
-                raise PermissionVerificationUnavailableError()
-            if getattr(rows, "capped", False):
-                return None
-        # A virtual record id counts only through the record the caller reads it by: another copy of the same
-        # content, in a place they cannot read, is not theirs to match.
-        return frozenset(
-            vid for row in rows
-            if (vid := str(row.get("virtualRecordId") or "")) and self.accessible.get(vid) == row.get("_key")
-        )
-
 
 def _check_clauses(clauses: object) -> None:
     """Refuse a malformed clause list as the caller's error, before any read: a shape the store cannot take must not
@@ -441,7 +275,4 @@ def _email(doc: dict[str, Any]) -> str:
     return str(doc.get("email") or "").strip().lower()
 
 
-__all__ = [
-    "NO_PEOPLE_FILTER", "PeopleScope", "readable_people_named", "readable_person_nodes", "resolve_people_refs",
-    "resolve_people_scope",
-]
+__all__ = ["readable_people_named", "resolve_people_refs"]

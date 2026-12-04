@@ -56,7 +56,10 @@ from app.modules.retrieval.filter_schema import (
     TAXONOMY_FILTER_KEYS,
     validate_request_filters,
 )
-from app.modules.retrieval.retrieval_service import SEARCH_TIMED_OUT_MESSAGE, RetrievalService
+from app.modules.retrieval.retrieval_service import (
+    SEARCH_TIMED_OUT_MESSAGE,
+    RetrievalService,
+)
 from app.modules.retrieval.selection_scope import (
     limits_rows,
     resolve_request_scopes,

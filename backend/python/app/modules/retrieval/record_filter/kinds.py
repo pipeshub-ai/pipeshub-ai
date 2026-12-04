@@ -8,8 +8,10 @@ store reads and indexes it needs); ``README.md`` in this folder is the guide and
   - ``pages``: the org's records it may match, inside the search's connectors, in pages behind an opaque cursor (each
     store keys it as its indexes allow). A page may hold records the reader cannot read and records ``matching`` then
     rejects; it must leave none out.
-  - ``matching``: the predicate on each of a bounded list of records, each read alone (its own fields and edges and
-    the nodes above it), never decided by another copy of the same content.
+  - ``matching``: the predicate on each of a bounded list of records, each read alone (its own fields and edges, and
+    the record groups and connector above it), never decided by another copy of the same content nor by a record
+    above it: a folder that is a record has its own permissions, and a value on a hidden one would make a readable
+    child match only where that folder exists.
 
 A kind holds no caps, refusals or messages: those are the engine's, decided on readable matches only.
 """
@@ -17,11 +19,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
-from app.services.graph_db.common.record_filter_spec import PeopleSpec, RecordFilterSpec
-
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection, Sequence
 
+    from app.services.graph_db.common.record_filter_spec import (
+        PeopleSpec,
+        RecordFilterSpec,
+    )
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 

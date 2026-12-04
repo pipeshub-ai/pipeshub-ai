@@ -652,7 +652,7 @@ def mock_graph_provider():
     provider = AsyncMock()
     provider.get_accessible_virtual_record_ids = AsyncMock(return_value={})
 
-    async def _copies(user_id, org_id, filters=None, time_range=None, *, exclude_app_ids=frozenset(), **typed):
+    async def _copies(user_id, org_id, filters=None, time_range=None, *, exclude_app_ids=frozenset(), **typed) -> dict:
         # Every enumerated vrid has one record here: what a test stubs on the one-record map. A test of shared
         # virtual record ids stubs this itself.
         found = await provider.get_accessible_virtual_record_ids(

@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -19,6 +18,9 @@ from fastapi import HTTPException
 from app.api.routes import chatbot
 from app.api.routes.chatbot import check_viewer_record_access
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 ORG = "org-1"
 OTHER_ORG = "org-2"
@@ -158,7 +160,7 @@ async def test_a_removed_viewer_gets_no_answer_and_no_provenance_read() -> None:
 async def test_a_slow_provenance_read_is_dropped_within_the_budget_and_the_answer_stands() -> None:
     world = _world()
 
-    async def slow(*_a: Any, **_k: Any) -> dict:
+    async def slow(*_a: Any, **_k: Any) -> dict:  # noqa: ANN401
         await asyncio.sleep(5)
         return {"rec-ok": {"location": ["late"]}}
 
@@ -178,11 +180,11 @@ async def test_the_provenance_read_gets_only_what_the_access_check_left_of_the_b
     graph = world.graph()
     real_check = graph.check_access.side_effect
 
-    async def slow_check(*a: Any, **k: Any) -> AccessCheck:
+    async def slow_check(*a: Any, **k: Any) -> AccessCheck:  # noqa: ANN401
         await asyncio.sleep(0.25)
         return await real_check(*a, **k)
 
-    async def provenance(*_a: Any, **_k: Any) -> dict:
+    async def provenance(*_a: Any, **_k: Any) -> dict:  # noqa: ANN401
         await asyncio.sleep(0.2)
         return {"rec-ok": {"location": ["late"]}}
 
@@ -200,11 +202,11 @@ async def _timed_ask(body: dict, provenance_seconds: float) -> tuple[dict, float
     graph = world.graph()
     real_check = graph.check_access.side_effect
 
-    async def check(*a: Any, **k: Any) -> AccessCheck:
+    async def check(*a: Any, **k: Any) -> AccessCheck:  # noqa: ANN401
         await asyncio.sleep(0.1)
         return await real_check(*a, **k)
 
-    async def provenance(*_a: Any, **_k: Any) -> dict:
+    async def provenance(*_a: Any, **_k: Any) -> dict:  # noqa: ANN401
         await asyncio.sleep(provenance_seconds)
         return {"rec-ok": {"location": ["Drive"]}}
 

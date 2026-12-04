@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import entity_filters
-from app.agents.actions.knowledge_graph.ops.people_args import author_ids_for, resolve_people_args
+from app.agents.actions.knowledge_graph.ops.people_args import (
+    author_ids_for,
+    resolve_people_args,
+)
 from app.modules.retrieval.allowed_scope import Scope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.turn_filters import token_user_id_of
@@ -44,6 +47,11 @@ class _Retrieval:
         assert org_id == "org-1" and groups["people"] == []
         readable = READS[user_id] & (READS[caller_user_id] if caller_user_id else READS[user_id]) & self.records
         return Scope(checked={f"v-{r}": r for r in sorted(readable)})
+
+    async def _within_caller_access(self, permitted: dict, caller: str, org_id: str, *, record_exact: bool) -> dict:
+        """The caller's own check on each cited record (the people search's bound with publications off)."""
+        assert org_id == "org-1" and record_exact
+        return {v: r for v, r in permitted.items() if r in READS[caller]}
 
 
 def _state(users: list[dict], records: set[str]) -> dict[str, Any]:

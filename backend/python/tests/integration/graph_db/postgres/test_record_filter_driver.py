@@ -1,0 +1,74 @@
+"""PostgreSQL: the record-filter engine's reader driver (cases in ``record_filter_driver_support``). Needs a migrated
+database: PG_CORE_URL, PG_POOLER=none."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.core.org_context import MissingOrgContext
+from tests.integration.graph_db import record_filter_access_paths_support as paths
+from tests.integration.graph_db import record_filter_driver_support as drivers
+from tests.integration.graph_db import record_filter_oracle_support as oracle
+from tests.integration.graph_db.postgres.title_pg_store import PgStore
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
+
+
+@pytest.fixture
+def store(pg_provider: PostgresGraphProvider, org_ctx: Callable[[str], AbstractContextManager]) -> PgStore:
+    return PgStore(pg_provider, org_ctx)
+
+
+async def test_the_readable_walk_equals_the_copies_enumeration(store: PgStore) -> None:
+    await drivers.check_readable_equals_the_copies_walk(store, range(4))
+
+
+async def test_the_readable_walk_without_an_org_raises(pg_provider: PostgresGraphProvider) -> None:
+    with pytest.raises(MissingOrgContext):
+        await pg_provider.record_filter_readable("tok-anyone", "org-none", connector_ids=["app-x"], filters={},
+                                                 time_range=None, ceiling=10)
+    with pytest.raises(MissingOrgContext):
+        await pg_provider.record_filter_readable("tok-anyone", "org-none", connector_ids=[], filters={},
+                                                 time_range=None, ceiling=10)
+
+
+async def test_a_reach_wider_than_the_answer_is_complete(store: PgStore) -> None:
+    await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
+
+
+@pytest.mark.parametrize("family", drivers.FAMILIES)
+async def test_both_drivers_give_the_same_full_answer(store: PgStore, family: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    await drivers.check_drivers_agree(store, family, monkeypatch)
+
+
+@pytest.mark.parametrize("spec", oracle.SPECS, ids=lambda s: s.name)
+async def test_every_kind_driven_from_the_reader_equals_the_deleted_world(
+    store: PgStore, spec: oracle.Spec, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await drivers.check_kinds_with_the_reader_driver(store, spec, monkeypatch)
+
+
+@pytest.mark.parametrize("spec", oracle.SPECS, ids=lambda s: s.name)
+async def test_the_delete_unreadable_oracle_holds_with_the_reader_driver(
+    store: PgStore, spec: oracle.Spec, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECORD_FILTER_DRIVER", "reader")
+    spy = drivers.WalkSpy(store, monkeypatch)
+    await oracle.assert_oracle(store, spec, "ready", monkeypatch)
+    assert spy.complete > 0
+
+
+@pytest.mark.parametrize("variant", paths.VARIANTS)
+async def test_every_access_path_gives_the_same_answer_on_both_drivers(
+    store: PgStore, variant: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group, role, org, user-app relation, app-level, access limits, a creator with only a user-app relation: both
+    drivers equal check_access's model and the deleted world, and the walk holds every record check_access admits."""
+    print(await paths.check_access_path(store, variant, monkeypatch))

@@ -17,7 +17,10 @@ from app.config.constants.arangodb import (
 )
 from app.core.org_context import current_org_id
 from app.models.entities import Person
-from app.services.graph_db.common.record_people_summary import check_people_summary_args, pick_people_summary
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
+)
 from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
 

@@ -294,7 +294,7 @@ def _with_many_unreadable(world: World, count: int) -> World:
 async def check_no_match_unreadable_and_other_org_alike(store: Store, rounds: int = 15) -> dict[str, float]:
     """TS-ISO-02 / TS-ISO-04 / R1-1: no match, a random name, a person with only unreadable records (30, and 1,000)
     and another org's person all answer the same (empty). The time may differ: the lookup probes the named people's
-    records under one deadline, and the owner ruled a deadline counts as timing (scale review R1-10). Returns the
+    records under one deadline, and a deadline counts as timing (scale review R1-10). Returns the
     medians, for the report."""
     world = _with_many_unreadable(lookup_world(), 1000)
     await _load(store, world)
@@ -564,7 +564,7 @@ MIXED = "u-mixed"
 
 
 async def check_any_order_probe_decides_as_the_ordered_one(store: Store) -> None:
-    """SCALE-1b on a real store. The people lookup's probe reads each person's first candidates in whatever order the
+    """On a real store. The people lookup's probe reads each person's first candidates in whatever order the
     store finds them (``any_order``), then walks newest first only for those it could not decide. Its answer for every
     node of the world equals the newest-first probe's: Mallory Many, whose one readable record is her oldest behind 60
     nobody reads, is found, Hidra (only unreadable for Arjun) is not. An any-order window never reads past its size,
@@ -661,7 +661,7 @@ async def _load_in_chunks(store: Store, world: World) -> None:
 
 
 async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10) -> list[dict]:
-    """SCALE-1b bench on a real store: at each size, the broad prefix "person" (every one of the 200 people), a rare
+    """Bench on a real store: at each size, the broad prefix "person" (every one of the 200 people), a rare
     name, the hidden-only person and no match, through the route; each answer checked, then the median and worst of
     ``rounds`` calls. The broad prefix must answer (never the 503) and lists the first 20 people by name. Hidden Heavy's
     unreadable records sit in an app the reader reaches, so past the scan cap the lookup may only fail closed (503)."""

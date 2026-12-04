@@ -41,7 +41,10 @@ from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.retrieval.filter_schema import PEOPLE_FILTER_KEY
-from app.modules.retrieval.people_filter import readable_people_named, resolve_people_refs
+from app.modules.retrieval.people_filter import (
+    readable_people_named,
+    resolve_people_refs,
+)
 from app.modules.retrieval.person_roles import PERSON_ROLES, ROLE_NAMES, edge_types_for
 from app.modules.retrieval.turn_filters import token_user_id_of
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
@@ -239,7 +242,17 @@ async def _readable_map(state: ChatState) -> dict[str, str]:
         raise PermissionVerificationUnavailableError()
     if scope.checked is None:
         raise PermissionVerificationUnavailableError()
-    return dict(scope.checked)
+    checked = dict(scope.checked)
+    caller = caller_user_id_of(state.get("user_info"))
+    if checked and caller and caller != knowledge_user_id_of(state) and scope.publication_scope is None:
+        # With publications off the record-level scope is the reader's alone, while the people search is bounded by
+        # the caller's own check (copy and hit): the lookup is bounded the same way, so it never names a person known
+        # only through a record the caller cannot read.
+        try:
+            checked = await retrieval._within_caller_access(checked, caller, _org_of(state), record_exact=True)
+        except Exception as exc:
+            raise PermissionVerificationUnavailableError() from exc
+    return checked
 
 
 async def _readable_people(

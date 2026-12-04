@@ -138,6 +138,8 @@ on:
       # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
       - 'backend/python/app/modules/retrieval/retrieval_service.py'
       - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
+      - 'backend/python/app/modules/retrieval/record_filter/**'
       # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'

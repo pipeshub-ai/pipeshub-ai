@@ -1,4 +1,4 @@
-"""PostgreSQL: ``resolve_people_scope`` gives the reference model's answer.
+"""PostgreSQL: the people filter (the clauses' people, then the record-filter engine) gives the reference model's answer.
 
 The same cases as ``tests/integration/graph_db/test_people_filter_real_backends.py`` (Neo4j, ArangoDB), on the
 oracle's worlds written through the provider. Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login`
@@ -13,8 +13,7 @@ import pytest
 
 from app.core.org_context import MissingOrgContext
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.modules.retrieval.people_filter import PeopleScope, resolve_people_scope
-from app.services.graph_db.postgres import entity_access
+from app.modules.retrieval.people_filter import resolve_people_refs
 from tests.integration.graph_db import people_filter_support as cases
 from tests.integration.graph_db.people_candidates_support import with_org_ids
 from tests.unit.modules.retrieval.people_oracle import seed_into, token
@@ -44,10 +43,10 @@ class Store:
     async def clear(self, world: World) -> None:
         """Nothing to clear: the next load writes into orgs of its own."""
 
-    async def scope(self, world: World, org: str, user: str, clauses: list[dict], accessible: dict[str, str]) -> PeopleScope:
+    async def scope(self, world: World, org: str, user: str, clauses: list[dict], accessible: dict[str, str]) -> cases.PeopleScope:
         org_id = self.org_ids[org]
         with self.org_ctx(org_id):
-            return await resolve_people_scope(self.provider, org_id=org_id, user_id=token(user), clauses=clauses, accessible=accessible)
+            return await cases.engine_answer(self.provider, org_id, user, clauses)
 
 
 @pytest.fixture
@@ -60,7 +59,7 @@ async def test_matches_oracle_on_spec_world(store: Store) -> None:
 
 
 async def test_unreadable_only_person_matches_nothing(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entity_access, "ENTITY_CANDIDATE_SCAN_CAP", TEST_CAP)
+    monkeypatch.setenv("RECORD_FILTER_K", str(TEST_CAP))
     await cases.check_unreadable_only_person_matches_nothing(store, TEST_CAP)
 
 
@@ -70,8 +69,8 @@ async def test_a_call_without_a_bound_org_raises(store: Store) -> None:
     org_id = store.org_ids[cases.ORG_A]
     # the store refuses a read with no org bound; the filter reports it as an outage, never as no match
     with pytest.raises(PermissionVerificationUnavailableError) as raised:
-        await resolve_people_scope(store.provider, org_id=org_id, user_id=token(cases.PRIYA),
-                                   clauses=[{"roles": ["author"], "self": True}], accessible=cases.readable(world, cases.ORG_A, cases.PRIYA))
+        await resolve_people_refs(store.provider, org_id=org_id, user_id=token(cases.PRIYA),
+                                  clauses=[{"roles": ["author"], "self": True}])
     assert isinstance(raised.value.__cause__, MissingOrgContext)
 
 

@@ -6,17 +6,27 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from app.services.graph_db.common.record_filter_indexes import POSTGRES_RECORD_FILTER_INDEXES
+from app.services.graph_db.common.record_filter_indexes import (
+    POSTGRES_RECORD_FILTER_INDEXES,
+)
 from app.services.graph_db.common.utils import people_param
+from app.services.graph_db.dated_scope import READ_BUDGET_FACTOR
+from app.services.graph_db.interface.graph_db_provider import record_filter_scope
+from app.services.graph_db.postgres.access import ReachOverflow
 from app.services.graph_db.postgres.base import PgBase, _j
 from app.services.graph_db.postgres.entity_access import _PEOPLE_FILTER, _bound
-from app.services.graph_db.postgres.permissions import _DATE_FILTER, _META_FILTERS, _SEARCHABLE_GATE, _date_params
+from app.services.graph_db.postgres.permissions import (
+    _DATE_FILTER,
+    _META_FILTERS,
+    _SEARCHABLE_GATE,
+    _date_params,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from app.services.graph_db.common.record_filter_spec import PeopleSpec
     from app.core.db import Tx
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
 
 # A record the search may read: the bound org's, live, indexed (or holding an indexed copy), with a virtual record id.
 _RECORD = """r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1 AND <gate>
@@ -145,6 +155,35 @@ class RecordFilterMixin(PgBase):
         clause = _j(people_param([spec.as_ref()]))
         rows = await self._q(lambda tx: tx.fetch(_MATCHING_SQL, org, ids, clause), None)
         return {str(r["id"]) for r in rows}
+
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """See ``IGraphDBProvider.record_filter_readable``: ``get_accessible_virtual_record_copies``'s read (``_accessible_records``) with
+        each of its reads before the access check cut a row past ``READ_BUDGET_FACTOR * ceiling`` and the answer a vrid past ``ceiling``.
+        Raises with no org bound (``_accessible_records`` reads the bound org)."""
+        _bound(org_id)
+        if not connector_ids:
+            return [], True
+        if not await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id):
+            return [], False
+        try:
+            found = await self._accessible_records(  # type: ignore[attr-defined]
+                user_id, org_id, record_filter_scope(filters, connector_ids), dict(time_range) if time_range else None,
+                raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True,
+                cap=READ_BUDGET_FACTOR * max(1, int(ceiling)), result_cap=max(1, int(ceiling)),
+            )
+        except ReachOverflow:
+            return [], False
+        return sorted(found), True
 
     async def get_vrid_copies(
         self,

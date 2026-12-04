@@ -2,8 +2,9 @@
 reference model, on generated worlds where hidden records crowd the readable ones. Cases in
 ``record_filter_oracle_support``; PostgreSQL in ``postgres/test_record_filter_oracle.py``.
 
-The deleted-world equality is asserted on both search paths (the enumeration and the record-filter engine); the model
-is asserted on the engine, whose rules it states (its "too broad" counts readable matches only)."""
+The deleted-world equality and the model are asserted on the record-filter engine (the only path under people), with
+the store's indexes ready and building (the engine then walks the reader's readable set itself); the model states the
+engine's rules (its "too broad" counts readable matches only)."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -25,12 +26,12 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         yield opened
 
 
-@pytest.mark.parametrize("engine", ["off", "on"])
+@pytest.mark.parametrize("indexes", ["ready", "building"])
 @pytest.mark.parametrize("spec", oracle.SPECS, ids=lambda s: s.name)
 async def test_record_filters_equal_the_deleted_world(
-    store: GraphStore, spec: oracle.Spec, engine: str, monkeypatch: pytest.MonkeyPatch,
+    store: GraphStore, spec: oracle.Spec, indexes: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await oracle.assert_oracle(store, spec, engine, monkeypatch)
+    await oracle.assert_oracle(store, spec, indexes, monkeypatch)
 
 
 @pytest.mark.parametrize("spec", oracle.SPECS, ids=lambda s: s.name)

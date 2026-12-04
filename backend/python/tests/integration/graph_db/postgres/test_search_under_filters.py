@@ -30,6 +30,10 @@ async def test_search_with_filters_golden_parity(store: PgStore) -> None:
     await cases.check_search_with_filters_golden_parity(store)
 
 
+async def test_the_engine_runs_only_under_people(store: PgStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_the_engine_runs_only_under_people(store, monkeypatch)
+
+
 @pytest.fixture
 def harness(store: PgStore, monkeypatch: pytest.MonkeyPatch, tmp_path) -> search_e2e.Harness:
     return search_e2e.Harness(store, search_e2e.e2e_world(), str(tmp_path), monkeypatch)

@@ -138,7 +138,11 @@ class VectorIndex:
         world_org = orgs.get(org_id)
         return sorted(
             rec.get("vrid") or vrid(r) for r, rec in self.world.records.items()
-            if rec["org"] == world_org and (rec.get("status") or "COMPLETED") == "COMPLETED"
+            # Indexed content: a COMPLETED copy, or one that keeps an earlier indexed copy (``hasIndexedCopy``). Keyed on
+            # COMPLETED alone, a hidden COMPLETED copy supplied the vector of a vrid whose readable copy is only
+            # ``indexedCopy``, and the deleted world lost it.
+            if rec["org"] == world_org
+            and ((rec.get("status") or "COMPLETED") == "COMPLETED" or rec.get("indexedCopy") is True)
             and (self.only is None or r in self.only)
         )
 
@@ -181,6 +185,7 @@ class Case:
     publications_on: bool = False
     time_range: dict[str, int] | None = None
     scan_cap: int | None = None
+    people_k: int | None = None
     # The org the search runs in: the reader's own, as the route binds it from the token.
     org: str = ORG_A
 
@@ -201,7 +206,7 @@ def parity_cases(store: Store) -> list[Case]:
         Case("people", filter_groups={"people": AUTHOR_PRIYA}),
         Case("people_nobody", filter_groups={"people": [{"roles": ["author"], "ids": ["u-nobody"]}]}),
         Case("dates_only", time_range={"source_created_after_ms": 2400}),
-        Case("too_broad", filter_groups={"people": AUTHOR_PRIYA}, scan_cap=1),
+        Case("too_broad", filter_groups={"people": AUTHOR_PRIYA}, scan_cap=1, people_k=1),
         Case("people_with_apps", filter_groups={"people": AUTHOR_PRIYA, "apps": [app]}),
     ]
 
@@ -249,11 +254,29 @@ def _scan_cap(store: Store, cap: int | None) -> Iterator[None]:
         module.ENTITY_CANDIDATE_SCAN_CAP = saved
 
 
+@contextlib.contextmanager
+def _people_k(k: int | None) -> Iterator[None]:
+    """The people filter's bound (``RECORD_FILTER_K``: past it the record-filter engine answers too broad), set to ``k``
+    for one search."""
+    if k is None:
+        yield
+        return
+    saved = os.environ.get("RECORD_FILTER_K")
+    os.environ["RECORD_FILTER_K"] = str(k)
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("RECORD_FILTER_K", None)
+        else:
+            os.environ["RECORD_FILTER_K"] = saved
+
+
 async def run_case(store: Store, world: World, case: Case, *, shared: bool = False) -> dict[str, Any]:
     publications = Publications(store, world, case.published, on=case.publications_on)
     retrieval = retrieval_for(store, world, publications)
     groups = json.loads(json.dumps(case.filter_groups))
-    with store.scope(case.org), _scan_cap(store, case.scan_cap), search_trace.recording() as trace:
+    with store.scope(case.org), _scan_cap(store, case.scan_cap), _people_k(case.people_k), search_trace.recording() as trace:
         response = await retrieval.search_with_filters(
             queries=["report"], user_id=token(case.reader), org_id=store.org(case.org), filter_groups=groups, limit=50,
             time_range=case.time_range, caller_user_id=token(case.caller) if case.caller else None,
@@ -281,15 +304,46 @@ async def check_search_with_filters_golden_parity(store: Store) -> None:
     # the goldens must be able to fail: some cases list records and the filtered ones list fewer
     assert golden["unfiltered"]["vrids"] and golden["people"]["vrids"]
     assert set(golden["people"]["vrids"]) < set(golden["unfiltered"]["vrids"])
-    for name, summary in got.items():
-        assert summary == golden[name], f"{store.kind} {name}: {summary} != {golden[name]}"
+    # every case is compared before failing, so one run names every case that differs
+    differ = [f"{store.kind} {name}: {summary} != {golden[name]}" for name, summary in got.items() if summary != golden[name]]
+    assert not differ, "\n".join(differ)
     # The same answers with the scope taken from a tool call's shared flights (under people).
     for case in parity_cases(store):
         shared = await run_case(store, world, case, shared=True)
         assert shared == golden[case.name], f"{store.kind} {case.name} (shared scope): {shared} != {golden[case.name]}"
 
 
+async def check_the_engine_runs_only_under_people(store: Store, monkeypatch: Any) -> None:  # noqa: ANN401
+    """The record-filter engine sits on top of the permission model and changes nothing without a people filter: every
+    parity case without ``people`` builds no engine (and so takes the pre-feature path its golden pins), and every case
+    with ``people`` builds one (the count is not vacuous)."""
+    from app.modules.retrieval import retrieval_service
+
+    built: list[str] = []
+    real = retrieval_service.Engine
+
+    class CountingEngine(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *a: Any, **k: Any) -> None:  # noqa: ANN401
+            built.append("engine")
+            super().__init__(*a, **k)
+
+    monkeypatch.setattr(retrieval_service, "Engine", CountingEngine)
+    world = search_world()
+    await store.load(world)
+    runs: dict[str, int] = {}
+    for case in parity_cases(store):
+        before = len(built)
+        await run_case(store, world, case)
+        runs[case.name] = len(built) - before
+    with_people = {c.name for c in parity_cases(store) if "people" in c.filter_groups}
+    assert with_people, "no case with people: the check proves nothing"
+    # A people filter naming no one resolves to no person, so it may answer before an engine is built.
+    wrong = {n: c for n, c in runs.items()
+             if (n not in with_people and c > 0) or (n in with_people and n != "people_nobody" and c == 0)}
+    assert not wrong, f"{store.kind}: engine runs per case {runs} (people cases {sorted(with_people)})"
+
+
 __all__ = [
     "AUTHOR_LENA", "AUTHOR_PRIYA", "M1", "O1", "Q1", "X1", "Case", "Publications", "VectorIndex",
-    "check_search_with_filters_golden_parity", "parity_cases", "retrieval_for", "run_case", "search_world", "vrid",
+    "check_search_with_filters_golden_parity", "check_the_engine_runs_only_under_people", "parity_cases", "retrieval_for", "run_case", "search_world", "vrid",
 ]

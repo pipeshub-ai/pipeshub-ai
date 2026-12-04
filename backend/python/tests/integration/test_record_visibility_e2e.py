@@ -483,6 +483,7 @@ EXERCISED_HERE: dict[str, str] = {
     "check_record_access_with_details": "test_access_check",
     "get_accessible_virtual_record_ids": "test_public_search_permission_map",
     "get_accessible_virtual_record_copies": "test_public_search_permission_map",
+    "record_filter_readable": "test_public_search_permission_map",
     "filter_accessible_virtual_record_ids": "test_search_permission_checks",
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
@@ -941,6 +942,12 @@ async def test_public_search_permission_map(world: _World) -> None:
     assert world.ids["live_shared"] in copies[world.shared_vrid]
     trashed_ids = {world.ids[n] for n in (*TRASHED_CONNECTOR, "kb_trashed", "kb_child_trashed")}
     assert not trashed_ids & {r for ids in copies.values() for r in ids}, copies
+    # The record-filter engine's bounded readable walk: the same vrids, so no trashed-only one.
+    readable, complete = await world.graph.record_filter_readable(
+        world.user_id, world.org_id, connector_ids=[world.connector_id, world.kb_id], filters={}, time_range=None,
+        ceiling=1000,
+    )
+    assert complete and set(readable) == set(got), readable
 
 
 async def test_search_permission_checks(world: _World) -> None:

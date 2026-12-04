@@ -104,7 +104,7 @@ async def test_matching_parity_with_the_lookup_it_replaces(store: Store) -> None
 
 
 async def test_any_order_probe_decides_as_the_ordered_one(store: Store) -> None:
-    """SCALE-1b: the existence probe's answer equals the newest-first walk's; its window reads no more than its size."""
+    """The existence probe's answer equals the newest-first walk's; its window reads no more than its size."""
     await cases.check_any_order_probe_decides_as_the_ordered_one(store)
 
 
@@ -122,6 +122,6 @@ async def test_generated_worlds(store: Store) -> None:
 @pytest.mark.stress
 @pytest.mark.timeout(7200)
 async def test_broad_prefix_at_scale(store: Store) -> None:
-    """SCALE-1b bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
+    """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]
     await cases.check_broad_prefix_at_scale(store, sizes)

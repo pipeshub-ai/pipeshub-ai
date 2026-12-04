@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -22,7 +23,6 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Collection, Mapping, Sequence
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
@@ -53,7 +53,6 @@ from app.config.constants.arangodb import (
     RecordRelations,
     RecordTypes,
 )
-from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
@@ -71,6 +70,7 @@ if TYPE_CHECKING:
     )
 
     from app.services.cache.interface import IAccessibleRecordsCache
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
     EDGE_COLLECTION_TO_RELATIONSHIP,
@@ -243,7 +243,9 @@ from app.services.graph_db.conditions import (
     check_conditions,
 )
 from app.services.graph_db.dated_scope import (
+    READ_BUDGET_FACTOR,
     DatedRow,
+    bounded_vrids,
     copies_of,
     frozen_filters,
     read_within,
@@ -281,7 +283,9 @@ from app.services.graph_db.interface.graph_db_provider import (
     MoveDestinationMissing,
     _distinct_connector_types,
     _unsupported_container_filters,
+    gate_opens_every_record,
     promoted_duplicate_extraction_status,
+    record_filter_scope,
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
@@ -961,7 +965,8 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
 _VRID_COPIES_INDEX = "record_virtual_record_id"
-_VRID_COPIES_HINT = "USING INDEX r:Record(virtualRecordId)"
+_VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
+_VRID_COPIES_HINT_WARNING = "The virtual-record copies index %s is not ready; reading the copies without it until it is: %s"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
@@ -9173,12 +9178,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector with all permission paths.
 
         With ``with_dates``, every row the walk reached instead, with the dates
-        its time bounds read, for a shared timeline walk (``dated_scope``).
+        its time bounds read, for a shared timeline walk (``dated_scope``);
+        with ``limit`` too, at most that many rows (``record_filter_readable``).
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate. A prefilter:
@@ -9271,6 +9278,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               {metadata_filter_clause}{time_range_filter_clause}
             RETURN {"r.virtualRecordId AS virtualId, r.id AS recordId" + _DATED_COLUMNS if with_dates else "collect([r.virtualRecordId, r.id]) AS pairs"}
             """
+            if with_dates and limit is not None:
+                query += "LIMIT $rowLimit\n"
+                parameters["rowLimit"] = int(limit)
 
             parameters.update(metadata_parameters)
 
@@ -9305,10 +9315,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
-        With ``with_dates``, every row instead, with its dates (``dated_scope``).
+        With ``with_dates``, every row instead, with its dates (``dated_scope``); with ``limit`` too, at most that many.
 
         Args:
             user_id: The userId field value
@@ -9391,6 +9402,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE pair IS NOT NULL AND pair.virtualId IS NOT NULL AND pair.recordId IS NOT NULL
             RETURN {"pair.virtualId AS virtualId, pair.recordId AS recordId" + _DATED_PAIR_COLUMNS if with_dates else "collect([pair.virtualId, pair.recordId]) AS pairs"}
             """
+            if with_dates and limit is not None:
+                query += "LIMIT $rowLimit\n"
+                parameters["rowLimit"] = int(limit)
 
             parameters.update(metadata_parameters)
 
@@ -10020,6 +10034,66 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             exclude_app_ids=exclude_app_ids, copies=True,
         )
 
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
+        one at a time, each with ``LIMIT READ_BUDGET_FACTOR * ceiling + 1``, and, for every Collection or app-level
+        connector of the search the user passes the gate of (``_kh_gate_cypher``), every record of it
+        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        if not connector_ids:
+            return [], True
+        user = await self._asking_user(user_id, org_id, raise_on_error=True)
+        if not user:
+            return [], False
+        row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
+        tr = dict(time_range) if time_range else None
+        found = await self._accessible_virtual_ids(
+            user_id, org_id, record_filter_scope(filters, connector_ids), tr, raise_on_error=True,
+            exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+        )
+        if found is None:
+            return [], False
+        wide = gate_opens_every_record(
+            await self.get_gated_apps(str(user.get("id") or user.get("_key") or ""), org_id), connector_ids, exclude_app_ids)
+        members = await bounded_vrids(
+            [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
+             for app_id in wide for filed in (False, True)], tr, row_limit)
+        if members is None:
+            return [], False
+        found = set(found) | members
+        if len(found) > ceiling:
+            return [], False
+        return sorted(found), True
+
+    async def _app_member_rows(self, org_id: str, app_id: str, time_range: dict[str, Any] | None, limit: int,
+                               *, filed: bool = False) -> list[DatedRow]:
+        """Every searchable record of ``app_id``, at most ``limit`` rows, with its dates: what ``check_access`` admits of an
+        app that opens every record to whoever passes its gate. Its own records (its connector id), or with ``filed`` the
+        records of other connectors filed under it (BELONGS_TO)."""
+        parameters: dict[str, Any] = {"org_id": org_id, "appId": app_id, "rowLimit": int(limit),
+                                      "completedStatus": ProgressStatus.COMPLETED.value}
+        dates = self._build_time_range_conditions(time_range, parameters)
+        source = ("MATCH (:App {id: $appId})<-[:BELONGS_TO]-(r:Record) WHERE r.connectorId <> $appId WITH r" if filed
+                  else "MATCH (r:Record {connectorId: $appId})")
+        query = f"""
+            {source}
+            WHERE {self._RF_RECORD}
+              {dates}
+            RETURN r.virtualRecordId AS virtualId, r.id AS recordId{_DATED_COLUMNS}
+            LIMIT $rowLimit
+        """
+        return _dated_rows(await self.client.execute_query(query, parameters=parameters))
+
     async def _accessible_virtual_ids(
         self,
         user_id: str,
@@ -10030,7 +10104,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
         copies: bool = False,
-    ) -> dict[str, Any]:
+        row_limit: int | None = None,
+    ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
 
@@ -10148,6 +10223,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             shared = scope_for(time_range) if not use_cache else None
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_virtual_ids_for_connector(  # type: ignore[return-value]
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
                 if copies:
                     return rows_within(
                         shared,
@@ -10179,6 +10259,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
                 if copies:
                     return rows_within(
                         shared,
@@ -10248,6 +10333,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 self.logger.warning("No tasks to execute")
                 return {}
 
+            if row_limit is not None:
+                # Bounded (record_filter_readable): one walk at a time, so at most one walk's rows are held.
+                return await bounded_vrids(tasks, time_range, row_limit)
             self.logger.debug(f"Executing {len(tasks)} parallel queries...")
             results = await asyncio.gather(*tasks, return_exceptions=True)
             failed = next((r for r in results if isinstance(r, Exception)), None)
@@ -16684,9 +16772,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         index: str,
         run: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
+        warning: str | None = None,
     ) -> list[dict[str, Any]]:
         """Run *hinted*; if its hinted *index* is not ready, run *unhinted* and log that once per index. ``run``: what runs a statement
-        (the client's, or the knowledge hub's ``_kh_query``)."""
+        (the client's, or the knowledge hub's ``_kh_query``). ``warning``: the caller's description of the fallback; the log line
+        is the static event with the index, so it is not logged here."""
         run = run or self.client.execute_query
         try:
             rows = await run(hinted, parameters=parameters, txn_id=transaction)
@@ -26668,30 +26758,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         limit: int,
     ) -> list[tuple[str, str, str, str]]:
         """See :meth:`IGraphDBProvider.get_vrid_copies`. Reads by the virtual record id index."""
-        wanted = sorted({v for v in vrids if v})
+        after_v, after_id = after or ("", "")
+        # The cursor cuts the list here: a range test on ``v`` in the statement let the planner scan the whole
+        # virtual record id index once per vrid (10M index rows for 1,000 vrids at 10k records) instead of seeking.
+        wanted = sorted({v for v in vrids if v and v >= after_v})
         if not wanted:
             return []
         metadata_clause, parameters = self._metadata_filter(dict(metadata_filters or {}))
         parameters = dict(parameters)
         dates = self._build_time_range_conditions(dict(time_range) if time_range else None, parameters)
-        after_v, after_id = after or ("", "")
         parameters.update({"vrids": wanted, "org_id": org_id, "completedStatus": ProgressStatus.COMPLETED.value,
                            "after_v": after_v, "after_id": after_id, "limit": max(1, int(limit))})
         def query(hint: str) -> str:
             return f"""
             UNWIND $vrids AS v
-            WITH v WHERE v >= $after_v
             MATCH (r:Record {{virtualRecordId: v}})
             {hint}
             WHERE {self._RF_RECORD} AND coalesce(r.isPlaceholder, false) = false
               AND coalesce(r.isInternal, false) = false{metadata_clause}
               {dates}
-              AND (v > $after_v OR r.id > $after_id)
+              AND (v <> $after_v OR r.id > $after_id)
             WITH r ORDER BY r.virtualRecordId, r.id LIMIT $limit
             RETURN r.id AS id, r.virtualRecordId AS vrid, r.connectorId AS connectorId, r.origin AS origin
             """
 
-        rows = await self._execute_hinted(query(_VRID_COPIES_HINT), query(""), parameters, None, index=_VRID_COPIES_INDEX)
+        rows = await self._execute_hinted(
+            query(_VRID_COPIES_HINT), query(""), parameters, None, index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
+        )
         return [(str(r["id"]), str(r["vrid"]), str(r.get("connectorId") or ""), str(r.get("origin") or "")) for r in rows or []]
 
     async def get_entity_candidate_records(

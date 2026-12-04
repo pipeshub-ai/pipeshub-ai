@@ -12,7 +12,11 @@ from unittest.mock import patch
 
 import pytest
 
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, LAST_MODIFIED_FACET_ROLES, edge_types_for
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    LAST_MODIFIED_FACET_ROLES,
+    edge_types_for,
+)
 from tests.unit.modules.retrieval.people_world import ORG_A, ORG_B, Edge, World, _rec
 
 if TYPE_CHECKING:

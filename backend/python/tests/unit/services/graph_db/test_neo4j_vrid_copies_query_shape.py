@@ -23,9 +23,36 @@ async def test_copies_are_sought_by_the_virtual_record_id_index() -> None:
     await provider.get_vrid_copies("org-1", ["v1", "v2"], metadata_filters=None, time_range=None, after=None, limit=10)
     (call,) = provider.client.execute_query.await_args_list
     query = call.args[0]
-    assert "USING INDEX r:Record(virtualRecordId)" in query
+    assert "USING INDEX SEEK r:Record(virtualRecordId)" in query
     assert "MATCH (r:Record {virtualRecordId: v})" in query
     assert call.kwargs["parameters"]["vrids"] == ["v1", "v2"]
+
+
+@pytest.mark.asyncio
+async def test_the_cursor_cuts_the_vrid_list_before_the_statement() -> None:
+    """A range test on the unwound vrid (``WITH v WHERE v >= $after_v``) let the planner scan the whole virtual record
+    id index once per vrid: 10M index rows for 1,000 vrids on a 10k-record org, 1.5 s a call. The list is cut in
+    Python and the statement only tests equality on ``v``."""
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider.client = AsyncMock()
+    provider.client.execute_query = AsyncMock(return_value=[])
+    await provider.get_vrid_copies("org-1", ["v1", "v2", "v3", ""], metadata_filters=None, time_range=None,
+                                   after=("v2", "r5"), limit=10)
+    (call,) = provider.client.execute_query.await_args_list
+    query = " ".join(call.args[0].split())
+    assert call.kwargs["parameters"]["vrids"] == ["v2", "v3"]
+    assert "v >=" not in query and "v >" not in query and "WITH v WHERE" not in query
+    assert "(v <> $after_v OR r.id > $after_id)" in query
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_past_every_vrid_reads_nothing() -> None:
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider.client = AsyncMock()
+    provider.client.execute_query = AsyncMock(return_value=[])
+    rows = await provider.get_vrid_copies("org-1", ["v1"], metadata_filters=None, time_range=None, after=("v2", ""), limit=10)
+    assert rows == []
+    provider.client.execute_query.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -60,3 +87,14 @@ async def test_people_reads_expand_from_the_person_before_testing_records(read: 
     records = query.index("WHERE e.edgeType IN $edge_types RETURN r } WITH r WHERE")
     assert expand < records < query.index("r.orgId = $org_id")
     assert query.count("MATCH") == 2
+
+
+@pytest.mark.asyncio
+async def test_the_copies_read_names_its_fallback_warning() -> None:
+    """The hinted copies read passes ``warning=``: a provider whose ``_execute_hinted`` requires one must not fail the
+    read (a failed copies read fails the people filter closed, to an empty answer)."""
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider._execute_hinted = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    await provider.get_vrid_copies("org-1", ["v1"], metadata_filters=None, time_range=None, after=None, limit=10)
+    (call,) = provider._execute_hinted.await_args_list
+    assert "%s" in call.kwargs["warning"]

@@ -217,6 +217,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "record_filter_estimate": (
         Rule.ALL, "a bounded count that only picks which filter drives a search; it returns no record",
     ),
+    "record_filter_readable": (Rule.LIVE, "the reader's readable records, the record-filter engine's other driver"),
     "record_filter_matching": (
         Rule.ALL, "tests the live copies get_vrid_copies returned against a filter; it adds no record",
     ),

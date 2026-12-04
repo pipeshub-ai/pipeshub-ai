@@ -31,6 +31,7 @@ from harness_core.knowledge.publications import ReadGrant
 from tests.integration.graph_db.search_under_filters_support import (
     Publications,
     VectorIndex,
+    _people_k,
     _scan_cap,
     retrieval_for,
 )
@@ -271,7 +272,7 @@ async def check_union_of_three_paths(h: Harness) -> None:
 async def check_too_broad_renders_no_titles_or_grep(h: Harness) -> None:
     """A people filter too broad to resolve answers that it is too broad, and nothing else comes in beside it."""
     await h.load()
-    with _scan_cap(h.store, 1):
+    with _scan_cap(h.store, 1), _people_k(1):
         text = await h.search(filters={"people": AUTHOR_PRIYA},
                               extra={"entity_vector_store": title_vectors(h.world, [TITLE, TITLE_X])})
     assert listed(h.world, text) == set(), text

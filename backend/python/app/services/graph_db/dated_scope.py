@@ -193,6 +193,33 @@ async def rows_within(
     return [r for r in rows if r.virtual_id and r.record_id and (not time_range or row_in_time_range(r, time_range))]
 
 
+# ``record_filter_readable`` lets its reads before the access check and the date test (rows, nodes reached, candidates) run to this many times
+# its ceiling before it answers incomplete, and answers incomplete past the ceiling in vrids: those reads count copies, groups and records the reader
+# cannot open or the search drops (not indexed, out of the dates or filters, restricted). Bounded for memory: 100k rows or reached nodes are about
+# 25 MB.
+READ_BUDGET_FACTOR = 2
+
+
+async def bounded_vrids(
+    walks: list[Callable[[], Awaitable[list[DatedRow]]]],
+    time_range: Mapping[str, Any] | None,
+    row_limit: int,
+) -> set[str] | None:
+    """The virtual record ids of every row ``time_range`` admits, from walks that each read at most ``row_limit`` rows,
+    run one after another so one walk's rows are held at a time; None (incomplete) as soon as a walk returns
+    ``row_limit`` rows (it may have been cut) or the ids reach ``row_limit``. Raises on a failed walk."""
+    found: set[str] = set()
+    for walk in walks:
+        rows = await walk()
+        if len(rows) >= row_limit:
+            return None
+        found.update(r.virtual_id for r in rows
+                     if r.virtual_id and r.record_id and (not time_range or row_in_time_range(r, time_range)))
+        if len(found) >= row_limit:
+            return None
+    return found
+
+
 def copies_of(parts: list[list[DatedRow]]) -> dict[str, tuple[str, ...]]:
     """``{virtualRecordId: (recordId, ...)}``, sorted, of every row of every part."""
     grouped: dict[str, set[str]] = {}

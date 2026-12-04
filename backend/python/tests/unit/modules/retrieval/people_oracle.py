@@ -167,7 +167,6 @@ async def seed_into(
     scope = org_scope or (lambda _org: contextlib.nullcontext())
     # Every org's nodes first: an edge may end in another org's node, and stores that match existing ends drop it otherwise.
     for org in world.orgs:
-        app = f"app-{org}"
         mine = {i: r for i, r in world.records.items() if r["org"] == org}
         users = [u for u in world.users.values() if u["org"] == org]
         group_ids = sorted({g["group"] for g in world.grants if g["kind"] == "group" and world.records[g["record"]]["org"] == org}

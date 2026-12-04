@@ -3,7 +3,7 @@
 Each probe was a counter-example against the round-0 lookup (the bounded listing probe, the directory caps and the
 email-group naming). They run the real ``lookup_readable_people`` over the store-like fake graph
 (``people_lookup_fakes``). The answer equals the deleted world's. The time and the number of reads may differ: the
-lookup is read from the name's side under one deadline, and the owner ruled a deadline counts as timing, with the
+lookup is read from the name's side under one deadline, and a deadline counts as timing, with the
 generic "try again" error past it (scale review R1-10).
 """
 from __future__ import annotations

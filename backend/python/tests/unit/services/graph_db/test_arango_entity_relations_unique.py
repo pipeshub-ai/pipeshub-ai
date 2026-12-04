@@ -8,7 +8,9 @@ import pytest
 
 from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.common.record_filter_indexes import ARANGO_RECORD_FILTER_INDEXES
+from app.services.graph_db.common.record_filter_indexes import (
+    ARANGO_RECORD_FILTER_INDEXES,
+)
 
 pytestmark = pytest.mark.asyncio
 

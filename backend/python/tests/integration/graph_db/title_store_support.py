@@ -54,8 +54,8 @@ if TYPE_CHECKING:
 
     import pytest
 
-    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     from tests.unit.modules.retrieval.people_world import World
 
 

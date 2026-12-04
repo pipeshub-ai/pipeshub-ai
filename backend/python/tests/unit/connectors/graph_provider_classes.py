@@ -24,6 +24,8 @@ READS = frozenset("""
     count_kb_owners count_legacy_kb_record_groups count_nodes_by_filters filter_accessible_record_ids
     get_record_ids_matching get_accessible_virtual_record_copies
     find_named_nodes find_nodes_by_emails
+    record_filter_indexes_ready record_filter_estimate record_filter_page record_filter_access record_filter_readable
+    record_filter_matching get_vrid_copies
     filter_accessible_virtual_record_ids filter_linked_record_ids filter_nodes_with_permission_role find_blocks_by_external_ref_prefix find_duplicate_records
     find_file_by_name_in_parent find_folder_by_name_in_parent find_legacy_taxonomy_nodes find_merged_taxonomy_nodes_with_edges find_named_entities
     find_named_entities_by_alias find_named_entities_by_key_prefix find_next_queued_duplicate find_organizations find_orphan_named_entities find_people

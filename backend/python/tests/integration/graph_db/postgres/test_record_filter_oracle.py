@@ -23,12 +23,12 @@ def store(pg_provider: PostgresGraphProvider, org_ctx: Callable[[str], AbstractC
     return PgStore(pg_provider, org_ctx)
 
 
-@pytest.mark.parametrize("engine", ["off", "on"])
+@pytest.mark.parametrize("indexes", ["ready", "building"])
 @pytest.mark.parametrize("spec", oracle.SPECS, ids=lambda s: s.name)
 async def test_record_filters_equal_the_deleted_world(
-    store: PgStore, spec: oracle.Spec, engine: str, monkeypatch: pytest.MonkeyPatch,
+    store: PgStore, spec: oracle.Spec, indexes: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await oracle.assert_oracle(store, spec, engine, monkeypatch)
+    await oracle.assert_oracle(store, spec, indexes, monkeypatch)
 
 
 @pytest.mark.parametrize("spec", oracle.SPECS, ids=lambda s: s.name)

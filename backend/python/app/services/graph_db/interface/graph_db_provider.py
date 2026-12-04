@@ -21,6 +21,7 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     OriginTypes,
+    PermissionModel,
     ProgressStatus,
     RecordRelations,
 )
@@ -296,6 +297,33 @@ def promoted_duplicate_extraction_status(
     return ProgressStatus.FAILED.value
 
 
+def record_filter_scope(filters: "Mapping[str, Any] | None", connector_ids: "Iterable[str]") -> dict[str, Any]:
+    """``filters`` with its scope keys replaced by ``connector_ids``: what ``record_filter_readable`` reads the
+    enumeration with. The engine's connectors are already the ones the enumeration would read for the search (the
+    scope, the gated apps, the demo exclusion, a Collection named or not hidden), so naming them as the scope keeps
+    the enumeration's own rules and only narrows its walks to those connectors."""
+    out = {k: v for k, v in (filters or {}).items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
+    out["apps"] = sorted({str(c) for c in connector_ids if c})
+    return out
+
+
+def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector_ids: "Iterable[str]",
+                            exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
+    """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
+    every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
+    set (written app-level). ``check_access`` admits any record of those, whichever grant passed the gate, so
+    ``record_filter_readable`` reads them whole."""
+    wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
+    out: set[str] = set()
+    for app in gated_apps or ():
+        app_id = str(app.get("_key") or app.get("id") or "")
+        if app_id in wanted and (app.get("type") == Connectors.KNOWLEDGE_BASE.value
+                                 or app.get("permissionModel") == PermissionModel.APP_LEVEL.value
+                                 or app.get("accessLimit") is not None):
+            out.add(app_id)
+    return sorted(out)
+
+
 def requested_scope_ids(filters: "Mapping[str, Any] | None") -> tuple[str, ...] | None:
     """The app ids a request is scoped to, or None when it is unscoped.
 
@@ -437,7 +465,6 @@ def _containers_from_row(
     )
 
 if TYPE_CHECKING:
-    from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
     from fastapi import Request
 
     from app.models.entities import (
@@ -450,6 +477,7 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
+    from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
         PermittedEntityRows,
@@ -9272,8 +9300,8 @@ class IGraphDBProvider(ABC):
 
     async def record_filter_indexes_ready(self) -> bool:
         """Whether the indexes the record-filter pages read are built and serving on this store
-        (``common.record_filter_indexes``). False keeps a filtered search on the enumeration, which is exact but reads
-        the reader's whole readable set; a store that has not implemented the reads below answers False."""
+        (``common.record_filter_indexes``). False makes the engine walk the reader's readable records itself, which is
+        exact but slower; a store that has not implemented the reads below answers False."""
         return False
 
     async def record_filter_estimate(
@@ -9307,6 +9335,35 @@ class IGraphDBProvider(ABC):
         each check read the grants it needs itself. It must hold no list that grows with the user's grants where the
         store can test a grant from the node instead (``check_access``'s ``probe``)."""
         return None
+
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """The virtual record ids of ``get_accessible_virtual_record_copies(user_id, org_id, filters, time_range,
+        exclude_app_ids=...)`` restricted to ``connector_ids`` (the connectors and Collections the search reads), read by
+        a walk that stops past ``ceiling``: ``(sorted vrids, True)`` when there are at most ``ceiling``, ``([], False)``
+        otherwise. The same access semantics as that enumeration (gated apps, permission models, record-group and
+        Collection inheritance, group, team and org grants, the source accounts a user authenticated as, the stores'
+        handling of restricted pages, the metadata filters and dates); only the read is bounded: each sub-walk reads at
+        most ``ceiling + 1`` rows, and a sub-walk that reaches that answers incomplete. The user is the one of
+        ``user_id`` in ``org_id``; ``filters``' own scope keys are replaced by ``connector_ids``.
+
+        The record-filter engine drives from it when every filter is too wide to drive from: it lists every record
+        a readable copy could decide by, and the engine's access check still decides each one.
+
+        Raises:
+            GraphQueryError or the store's error: the read failed (never answered as nothing readable). On PostgreSQL,
+            a call with no org bound raises.
+        """
+        raise NotImplementedError
 
     async def record_filter_matching(
         self, org_id: str, spec: "RecordFilterSpec", record_ids: Sequence[str],

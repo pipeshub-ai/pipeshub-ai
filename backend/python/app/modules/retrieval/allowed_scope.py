@@ -55,6 +55,9 @@ class Scope:
     # delegated, the caller's), after the entity and people narrowing, under people only; None otherwise. Every later decision and the vector query read it,
     # so a record the enumeration admits but the reader cannot read never decides an answer or takes a top-k place.
     checked: Mapping[str, str] | None = None
+    # A search under people on a caller's behalf: each hit is checked for the caller again when it is cited, as a
+    # publication scope's caller is (the engine checked them when it decided; access may change in between).
+    caller_checked: bool = False
     early: Mapping[str, Any] | None = None
     early_notices: tuple[dict[str, str], ...] = ()
 

@@ -62,13 +62,20 @@ async def test_generated_delegated_copies_answer_as_without_unreadable_records(s
     await cases.check_generated_delegated_copies_answer_as_without_unreadable_records(store, range(seed, seed + 4))
 
 
+async def test_generated_two_party_delegated_answers(store: GraphStore) -> None:
+    """Unreadable-records property (delegated, publications on): only copies both people may read decide and are cited; full equals the world
+    without every record either cannot read. Fresh seeds nightly (``RESTRICTED_WORLD_SEED_BASE``)."""
+    seed = int(os.environ.get("RESTRICTED_WORLD_SEED_BASE") or 0)
+    await cases.check_generated_two_party_delegated_answers(store, range(seed, seed + 6))
+
+
 async def test_generated_worlds_show_the_same_provenance(store) -> None:  # noqa: ANN001
     """Unreadable-records property: a hit's dates, trail and people are those of the world without the records the reader cannot open."""
     seed = int(os.environ.get("RESTRICTED_WORLD_SEED_BASE") or 0)
     await provenance_cases.check_generated_worlds_show_the_same_provenance(store, range(seed, seed + 4))
 
 
-async def test_shared_vrid_shows_the_readable_copys_people(store) -> None:  # noqa: ANN001
+async def test_shared_vrid_shows_the_readable_copys_people(store) -> None:
     await provenance_cases.check_shared_vrid_shows_the_readable_copys_people(store)
 
 
@@ -85,6 +92,6 @@ async def test_two_viewers_see_their_own_trails(store) -> None:  # noqa: ANN001
 
 
 @pytest.mark.parametrize("case", provenance_cases.CUT_OFF_CASES)
-async def test_cut_off_trail_starts_at_the_app(store, case: str) -> None:  # noqa: ANN001
+async def test_cut_off_trail_starts_at_the_app(store, case: str) -> None:
     """A file shared out of a folder or a drive the reader cannot read: the trail still starts at its own app."""
     await provenance_cases.check_cut_off_trail_starts_at_the_app(store, case)

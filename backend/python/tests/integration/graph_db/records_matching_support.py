@@ -13,10 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import pytest
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
-from app.modules.retrieval.people_filter import (
-    resolve_people_refs,
-    resolve_people_scope,
-)
+from app.modules.retrieval.people_filter import resolve_people_refs
 from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
 from tests.unit.modules.retrieval.people_oracle import (
     _clause_nodes,
@@ -261,9 +258,10 @@ async def check_deleted_placeholder_internal_never_match(store: Store) -> None:
     assert not {U_STUB, U_INTERNAL, U_DELETED} & got
 
 
-async def check_differential_against_resolve_people_scope_on_indexed_records(store: Store, seeds: range) -> None:
-    """On indexed records the two people readers agree: the record-side probe (a) with the refs the code resolves, and
-    the candidate query behind ``resolve_people_scope``."""
+async def check_record_side_probe_on_generated_worlds(store: Store, seeds: range) -> None:
+    """On generated worlds the record-side probe, with the refs the code resolves, matches the model on every record the
+    user reads. (It was a differential against the candidate scan of the removed allow-list path; the engine that
+    replaced it is held to the model in ``record_filter_oracle_support``.)"""
     for seed in seeds:
         world = generated_world(seed)
         await store.load(world)
@@ -272,23 +270,17 @@ async def check_differential_against_resolve_people_scope_on_indexed_records(sto
             for user in sorted(world.users):
                 org = world.users[user]["org"]
                 readable = sorted(_readable(world, org, user))
-                accessible = {f"v-{r}": r for r in readable}
                 for _ in range(2):
                     people = random_people(world, rng)
                     if people is None:
                         continue
                     with store.scope(org):
-                        scope = await resolve_people_scope(store.provider, org_id=store.org(org), user_id=token(user),
-                                                           clauses=people, accessible=accessible)
                         resolved = await resolve_people_refs(store.provider, org_id=store.org(org), user_id=token(user), clauses=people)
                         got: set[str] = set()
                         if resolved is not None:
                             for i in range(0, len(readable), RECORDS_MATCHING_MAX_IDS):
                                 got |= await store.provider.get_record_ids_matching(
                                     readable[i:i + RECORDS_MATCHING_MAX_IDS], store.org(org), people=resolved)
-                    if scope.virtual_ids is None:
-                        continue  # too broad: the scope gives no set to compare
-                    assert got == {accessible[v] for v in scope.virtual_ids}, (seed, user, people)
                     assert got == matching(world, org, user, readable, people=people), (seed, user, people)
         finally:
             await store.clear(world)

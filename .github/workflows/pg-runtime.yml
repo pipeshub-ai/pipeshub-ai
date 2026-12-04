@@ -87,6 +87,11 @@ on:
       - 'backend/python/tests/integration/graph_db/kh_author_support.py'
       - 'backend/python/app/connectors/sources/localKB/**'
       - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # postgres/test_record_filter_{oracle,driver,review}.py run the record-filter engine and both its drivers, on cases shared
+      # with the Neo4j and ArangoDB suites, and the test-only membership kind
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      - 'backend/python/tests/integration/graph_db/record_filter_*_support.py'
+      - 'backend/python/tests/support/membership_kind.py'
       - 'backend/python/app/harness/knowledge/read_gate.py'
       - 'backend/python/app/modules/retrieval/people_filter.py'
       - 'backend/python/tests/unit/modules/retrieval/people_*.py'

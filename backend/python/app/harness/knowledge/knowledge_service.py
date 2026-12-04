@@ -262,7 +262,9 @@ class KnowledgeService:
         return session
 
     async def search(self, call: KnowledgeCall, request: SearchRequest) -> str | list[Part]:
-        from app.agents.actions.knowledge_graph.ops.people_args import people_clauses_or_answer
+        from app.agents.actions.knowledge_graph.ops.people_args import (
+            people_clauses_or_answer,
+        )
         from app.agents.actions.knowledge_graph.ops.search import execute_search
 
         state = self._state(call)

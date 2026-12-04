@@ -37,7 +37,7 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable
 
     from app.core.db import Tx
 
@@ -919,8 +919,12 @@ class PermissionsMixin(PgBase):
 
     async def _accessible_records(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None, time_range: dict[str, int] | None, *,
                                   raise_on_error: bool, exclude_app_ids: frozenset[str],
-                                  copies: bool = False) -> dict[str, Any]:
-        """``{virtualRecordId: recordId}`` of what the user may open; with ``copies``, ``{virtualRecordId: (recordId, ...)}`` of every such record."""
+                                  copies: bool = False, cap: int | None = None, result_cap: int | None = None) -> dict[str, Any]:
+        """``{virtualRecordId: recordId}`` of what the user may open; with ``copies``, ``{virtualRecordId: (recordId, ...)}`` of every such record.
+        With ``cap`` (``record_filter_readable``'s read budget), every read before the access check that could grow past it is cut a row past it
+        and raises ``access.ReachOverflow`` when it reaches that row; a result of more than ``result_cap`` (default ``cap``) virtual record ids
+        raises too. The reads count what the walk reaches (groups, records not indexed, out of the dates or filters, restricted), so the budget is
+        larger than the result cap: a reader whose reach is a little wider than what they may open still gets a complete answer."""
         org = current_org_id()
         if org_id != org:
             if raise_on_error:
@@ -966,10 +970,12 @@ class PermissionsMixin(PgBase):
                       SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
                       WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
                   {dates}
-                ORDER BY r.id""".replace("{cols}", _CANDIDATE_COLUMNS).replace("{gate}", gate).replace("{dates}", _DATE_FILTER), org, wide, kbs, *scope)) if wide or kbs else []
+                ORDER BY r.id{limit}""".replace("{cols}", _CANDIDATE_COLUMNS).replace("{gate}", gate).replace("{dates}", _DATE_FILTER)
+                .replace("{limit}", "" if cap is None else f" LIMIT {int(cap) + 1}"), org, wide, kbs, *scope)) if wide or kbs else []
+            access_sql.over_cap(cap, len(rows))
             have = {r["id"] for r in rows}
-            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access)
-            reached, below = await access_sql.reachable_records(tx, org, access, walked_apps) if walked_apps else (set(), {})
+            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=cap)
+            reached, below = await access_sql.reachable_records(tx, org, access, walked_apps, cap=cap) if walked_apps else (set(), {})
             for a, (sure, undecided) in by_class.items():
                 below[a] = sure      # admitted by its class in this snapshot: what the access check answers for it
                 reached |= sure | undecided
@@ -985,7 +991,7 @@ class PermissionsMixin(PgBase):
             whole = [a for a in (*kbs, *wide) if a in sizes and 2 * found[a] >= sizes[a]]
             for a in whole:
                 if a in wide:
-                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True)
+                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(cap) + 2)
             walked = [i for i in sorted(reached) if i not in have]
             for i in range(0, len(walked), _CHECK_CHUNK * 5):
                 rows += await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id, {cols} FROM graph.nodes r
@@ -1015,6 +1021,7 @@ class PermissionsMixin(PgBase):
             for c in kept:
                 if c["id"] in ok:
                     grouped.setdefault(c["vrid"], []).append(c["id"])
+            access_sql.over_cap(cap if result_cap is None else result_cap, len(grouped))
             return {v: tuple(sorted(ids)) for v, ids in grouped.items()}
         out: dict[str, str] = {}
         for c in kept:
@@ -1030,7 +1037,8 @@ _KG_ADMITTED = f"""/* pipeshub:kg.accessible_records */ SELECT r.id FROM kg.reco
     AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))"""
 
 
-async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
+async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any], *,
+                       cap: int | None = None) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
     """For each record-level connector kg serves in this snapshot: the records its classes admit, and the few rows no class decides (the access check's). Every other
     connector, and one with more undecided rows or classes than a listing evaluates, is left to the walk (the second value)."""
     if not kg_read.enabled() or current_or_system().kind == "system":
@@ -1048,6 +1056,8 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
             rest.append(a)
             continue
         own = sorted(access["by_connector"].get(a) or [])
-        admitted = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own)
+        admitted = await tx.fetch(_KG_ADMITTED + ("" if cap is None else f" LIMIT {int(cap) + 1}"), org, sk, unvouched, sorted(sets["plain"]),
+                                  sorted(sets["own"]), own)
+        access_sql.over_cap(cap, len(admitted))
         out[a] = ({r["id"] for r in admitted}, set(undecided))
     return out, rest

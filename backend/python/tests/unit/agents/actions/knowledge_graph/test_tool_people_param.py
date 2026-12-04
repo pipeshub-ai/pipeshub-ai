@@ -23,14 +23,24 @@ from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR, BoundMethodTool
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL, entity_filters
-from app.agents.actions.knowledge_graph.ops.outside_dates import DATE_FILTER_SAFETY_NET_ENV_VAR
-from app.agents.actions.knowledge_graph.ops.people_args import MAX_PEOPLE_ARGS, PeopleArgsError, parse_people_args
+from app.agents.actions.knowledge_graph.ops.outside_dates import (
+    DATE_FILTER_SAFETY_NET_ENV_VAR,
+)
+from app.agents.actions.knowledge_graph.ops.people_args import (
+    MAX_PEOPLE_ARGS,
+    PeopleArgsError,
+    parse_people_args,
+)
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_SUMMARIES_ENV_VAR
 from app.core.org_context import OrgContext, bind
 from app.modules.retrieval.allowed_scope import Scope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, PERSON_ROLES, ROLE_NAMES
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    PERSON_ROLES,
+    ROLE_NAMES,
+)
 
 _TOOLS = ("search", "search_timeline", "summarize", "navigate")
 _FIXTURES = Path(__file__).parent / "fixtures" / "people_tool_calls.json"
@@ -264,14 +274,18 @@ def _refused(result: object) -> str:
 
 def _get_nodes_mock() -> Any:  # noqa: ANN401
     """The listing navigate calls, specced from the real method: a call with an argument it does not take fails."""
-    from app.connectors.sources.localKB.handlers.knowledge_hub_service import KnowledgeHubService
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
 
     return create_autospec(KnowledgeHubService.get_nodes, return_value=_hub_response())
 
 
 def test_the_listing_takes_author_ids_by_keyword() -> None:
     """The listing navigate calls takes the author filter by keyword, as navigate passes it."""
-    from app.connectors.sources.localKB.handlers.knowledge_hub_service import KnowledgeHubService
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
 
     real = inspect.signature(KnowledgeHubService.get_nodes).parameters
     assert "author_ids" in real, "KnowledgeHubService.get_nodes has no author_ids yet"

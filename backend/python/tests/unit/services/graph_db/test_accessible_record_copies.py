@@ -12,7 +12,12 @@ import pytest
 from app.config.constants.arangodb import PermissionModel
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.dated_scope import DatedRow, copies_of, rows_within, shared_dated_scope
+from app.services.graph_db.dated_scope import (
+    DatedRow,
+    copies_of,
+    rows_within,
+    shared_dated_scope,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 pytestmark = pytest.mark.asyncio
@@ -159,7 +164,7 @@ async def test_rows_within_without_a_scope_reads_the_range_itself() -> None:
     load.assert_awaited_once_with(None)
 
 
-def _walk_providers() -> list[tuple[str, Any, list[str]]]:  # noqa: ANN401
+def _walk_providers() -> list[tuple[str, Any, list[str]]]:
     """Each store's provider with its real walks and a client that records the query text, and the text that only
     shapes the returned rows (the dated columns and the one-record dedup), which the comparison removes."""
     from app.services.graph_db.arango import arango_http_provider as arango_mod

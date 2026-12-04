@@ -1,7 +1,12 @@
 """Under people, nothing the reader sees depends on a record they cannot read: the entity filter's message,
 the empty-map answer (status and code) and the people filter's "too broad" decision are each the same with and
 without a record the enumeration admits but the access check denies (a RESTRICTED page seen by a member of its
-space). Each test runs one search in both worlds and compares what the reader sees."""
+space). Each test runs one search in both worlds and compares what the reader sees.
+
+A people filter is answered by the record-filter engine, whose deleted-world rule (and "too broad" on readable matches
+only) is pinned in ``test_record_filter_engine.py`` and ``test_record_filter_engine_review.py`` and on real stores in
+``tests/integration/graph_db/test_record_filter_*``; the cases here run on the record-level path an empty people list
+keeps."""
 from __future__ import annotations
 
 import logging
@@ -10,9 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.retrieval import people_filter as pf
 from app.modules.retrieval.retrieval_service import RetrievalService, _RecordCopies
-from app.services.graph_db.common.utils import EntityCandidateRows, PermittedEntityRows
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 pytestmark = pytest.mark.asyncio
@@ -82,66 +85,6 @@ async def test_entity_filter_message_does_not_tell_an_unreadable_match() -> None
     assert _seen(a) == _seen(b)
     # the entity filter never saw the page
     assert with_page._entity_filter_virtual_ids.await_args.args[5] == {"v-readable": "r-readable"}
-
-
-async def test_people_only_all_unreadable_answers_as_no_records() -> None:
-    """people only, under a time range: the map holds only a page the reader cannot open."""
-    groups = {"people": [{"roles": ["author"], "ids": ["u-priya"]}]}
-    with_page = _service({"v-restricted": "r-restricted"}, set())
-    with_page._people_filter_virtual_ids = AsyncMock(return_value=(["v-restricted"], None))  # type: ignore[method-assign]
-    without = _service({}, set())
-    without._people_filter_virtual_ids = AsyncMock(return_value=([], None))  # type: ignore[method-assign]
-    kw: dict[str, Any] = {"filter_groups": groups, "limit": 1, "time_range": {"gte": 1, "lte": 2}}
-    a = await with_page.search_with_filters(["falcon"], "u-mei", ORG, **kw)
-    b = await without.search_with_filters(["falcon"], "u-mei", ORG, **kw)
-    assert _seen(a) == _seen(b)
-    assert a["status_code"] == 404
-    with_page._people_filter_virtual_ids.assert_not_awaited()
-
-
-class _PeopleGraph(MagicMock):
-    """Answers as the stores do: the org-wide candidate scan is capped, and the recount admits every candidate in a
-    connector of ``app_level_connector_ids`` within ``within`` (the rule of the PostgreSQL entity access read)."""
-
-    async def get_document(self, key: str, coll: str, raise_on_error: bool = False) -> dict | None:
-        return {"_key": key, "id": key, "orgId": ORG, "email": "priya@x.test"} if key == "u-priya" and coll == "users" else None
-
-    async def find_users(self, *_a: Any, **_k: Any) -> list:  # noqa: ANN401
-        return [{"id": "u-priya", "email": "priya@x.test"}]
-
-    async def find_people(self, *_a: Any, **_k: Any) -> list:  # noqa: ANN401
-        return []
-
-    async def get_org_apps(self, *_a: Any, **_k: Any) -> list:  # noqa: ANN401
-        return [{"_key": "app-confluence"}]
-
-    async def get_user_by_user_id(self, *_a: Any, **_k: Any) -> dict:  # noqa: ANN401
-        return {"_key": "k-mei", "orgId": ORG, "email": "mei@x.test"}
-
-    async def get_entity_candidate_records(self, refs: list, _org: str, **_k: Any) -> dict:  # noqa: ANN401
-        return {("person", refs[0]["id"]): EntityCandidateRows([], capped=True)}
-
-    async def get_permitted_entity_records(self, refs: list, _org: str, _user: str, *, app_level_connector_ids: list,
-                                           within: list, **_k: Any) -> dict:  # noqa: ANN401
-        recs = within[0]["records"]
-        rows = [{"_key": r, "virtualRecordId": r.replace("r-", "v-"), "connectorId": "app-confluence"} for r in recs]
-        cap = pf.ENTITY_CANDIDATE_SCAN_CAP
-        return {("person", refs[0]["id"]): PermittedEntityRows(rows[:cap], capped=len(rows) >= cap)}
-
-
-async def test_people_too_broad_counts_only_readable_records(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pf, "ENTITY_CANDIDATE_SCAN_CAP", 2)
-    groups = {"people": [{"roles": ["author"], "ids": ["u-priya"]}]}
-    with_page = _service(WITH_PAGE, {"v-readable"}, _PeopleGraph())
-    without = _service(WITHOUT_PAGE, {"v-readable"}, _PeopleGraph())
-    a = await with_page.allowed_scope("u-mei", ORG, groups, people_self_user_id="u-mei")
-    b = await without.allowed_scope("u-mei", ORG, groups, people_self_user_id="u-mei")
-    assert a.early == b.early is None
-    assert dict(a.checked) == dict(b.checked) == {"v-readable": "r-readable"}
-    # the same map, one record short of the cap, says "too broad" once a readable record fills it
-    both_readable = _service(WITH_PAGE, {"v-readable", "v-restricted"}, _PeopleGraph())
-    c = await both_readable.allowed_scope("u-mei", ORG, groups, people_self_user_id="u-mei")
-    assert c.early is not None and c.early["message"] == pf.TOO_BROAD_MESSAGE
 
 
 async def test_entity_match_counts_only_through_the_record_the_map_names() -> None:

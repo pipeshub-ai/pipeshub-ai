@@ -61,15 +61,9 @@ from app.modules.retrieval.lexical_search import (
     LexicalSearchResult,
     LexicalSearchUnavailableError,
 )
-from app.modules.retrieval.people_filter import resolve_people_refs, resolve_people_scope
-from app.modules.retrieval.record_filter import budget as record_filter_budget
-from app.modules.retrieval.record_filter.engine import (
-    Engine,
-    RecordFilterTimedOut,
-    RecordFilterTooBroad,
-    engine_input,
+from app.modules.retrieval.people_filter import (
+    resolve_people_refs,
 )
-from app.modules.retrieval.record_filter.kinds import PeopleKind
 from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_cut import (
     RecordCut,
@@ -79,6 +73,14 @@ from app.modules.retrieval.record_cut import (
     passages_per_record,
     point_record_id,
 )
+from app.modules.retrieval.record_filter.engine import (
+    Deadline,
+    Engine,
+    RecordFilterTimedOut,
+    RecordFilterTooBroad,
+    engine_input,
+)
+from app.modules.retrieval.record_filter.kinds import PeopleKind
 from app.modules.retrieval.result_merging import (
     CollectionResults,
     ResultMerger,
@@ -221,6 +223,20 @@ def _batches_of_records(vrids: Sequence[str], copies: Mapping[str, tuple[str, ..
         size += n
     if run:
         yield run
+
+
+def _caller_copies(caller_own: Mapping[str, Any] | None) -> frozenset[str] | None:
+    """The record ids of the copies a caller's enumeration passed (``_publication_scope``'s ``caller_own``, read with
+    copies): what bounds a search under people on that caller's behalf. ``None``: no caller bounds it. An empty map
+    admits nothing. A map without copies cannot bound by record: raises ``PermissionVerificationUnavailableError``."""
+    if caller_own is None:
+        return None
+    if not caller_own:
+        return frozenset()
+    theirs = getattr(caller_own, "copies", None)
+    if theirs is None:
+        raise PermissionVerificationUnavailableError()
+    return frozenset(i for ids in theirs.values() for i in ids)
 
 
 def _shared_copies(
@@ -1019,17 +1035,31 @@ class RetrievalService:
                 filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
                 filters["apps"] = sorted(selection.connector_ids)
 
-        if (
-            people_clauses and record_filter_budget.engine_enabled()
-            and await self._publication_scope(
-                user_id, org_id, caller_user_id, filters, time_range, record_level=True,
-            ) is None
-            and await self.graph_provider.record_filter_indexes_ready()
-        ):
+        if people_clauses is not None and (people_clauses or not isinstance(people_clauses, list)):
+            # The record-filter engine is the only way a search under people is answered (a malformed value too: its
+            # people lookup refuses it as an invalid filter). On a caller's behalf the caller's own access check on
+            # each copy bounds it, whether or not publications are on, and with publications on the caller's own
+            # enumerated copies too (people admit nothing published: ``_publication_scope``).
+            caller_key: str | None = None
+            delegated = bool(caller_user_id) and caller_user_id != user_id
+            try:
+                publication_scope = await self._publication_scope(
+                    user_id, org_id, caller_user_id, filters, time_range, record_level=True,
+                )
+                caller_copies = _caller_copies(publication_scope.caller_own) if publication_scope is not None else None
+                if delegated:
+                    caller = await self._get_user_cached(caller_user_id, org_id)
+                    caller_key = str((caller or {}).get("_key") or (caller or {}).get("id") or "")
+            except Exception as exc:  # an unreadable bound is an outage, never "no bound"
+                log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
+                return early(self._create_empty_response(
+                    PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
+                ))
             return await self._engine_scope(
                 user_id, org_id, filters, selection, scopes, time_range, people_clauses,
                 token_user_id=people_self_user_id or caller_user_id or user_id, entity_filters=entity_filters,
-                virtual_record_ids_from_tool=virtual_record_ids_from_tool,
+                virtual_record_ids_from_tool=virtual_record_ids_from_tool, caller_copies=caller_copies,
+                caller_key=caller_key, caller_checked=delegated,
             )
 
         published_via: dict[str, Publication] = {}
@@ -1181,21 +1211,9 @@ class RetrievalService:
                 if not virtual_record_ids_from_tool:
                     return nothing_matched(ENTITY_FILTER_NO_MATCH_MESSAGE)
 
-        # The people filter runs inside the same scope, after the entity filter: the two intersect.
+        # A people filter never reaches here: the engine answers it above. An empty people list names no one and narrows
+        # nothing, but keeps the record-level scope.
         people_filtered = False
-        if people_clauses is not None:
-            people_vids, early_response = await self._people_filter_virtual_ids(
-                org_id, people_self_user_id or caller_user_id or user_id, people_clauses, scope_map,
-                reader_user_id=user_id,
-            )
-            if early_response is not None:
-                return early(early_response)
-            if people_vids is not None:
-                people_filtered = True
-                virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, people_vids)
-                if not virtual_record_ids_from_tool:
-                    # An empty list would read as "no restriction" below: answer before any vector query.
-                    return nothing_matched(NO_RELEVANT_DOCUMENTS_MESSAGE)
 
         if reader_checked is not None:
             if virtual_record_ids_from_tool is not None:
@@ -1226,6 +1244,9 @@ class RetrievalService:
         token_user_id: str,
         entity_filters: Any,  # noqa: ANN401
         virtual_record_ids_from_tool: list[str] | None,
+        caller_copies: frozenset[str] | None = None,
+        caller_key: str | None = None,
+        caller_checked: bool = False,
     ) -> Scope:
         """``allowed_scope`` under people, through the record-filter engine (``record_filter.engine``): the matches
         are found from the people's own records, never by enumerating what the reader can read. Each vrid is decided by
@@ -1249,28 +1270,39 @@ class RetrievalService:
             return unavailable()
         try:
             with nullcontext() if bound is not None else org_context.for_org(org_id, job="search.people_filter"):
-                excluded = await self._excluded_demo_apps(user_id, org_id)
-                user = await self._get_user_cached(user_id, org_id)
+                # Every read that builds the engine's input runs under the engine's own deadline.
+                deadline = Deadline()
+                excluded = await deadline.within(self._excluded_demo_apps(user_id, org_id))
+                user = await deadline.within(self._get_user_cached(user_id, org_id))
                 user_key = str((user or {}).get("_key") or (user or {}).get("id") or "")
                 if not user_key:
                     return unavailable()
-                notice_apps = await self._notice_apps(
-                    await self._notice_app_ids(None, user, org_id, filters), user_id, org_id,
-                )
+                notice_apps = await deadline.within(self._notice_apps(
+                    await deadline.within(self._notice_app_ids(None, user, org_id, filters)), user_id, org_id,
+                ))
                 try:
-                    refs = await resolve_people_refs(
+                    refs = await deadline.within(resolve_people_refs(
                         self.graph_provider, org_id=org_id, user_id=token_user_id, clauses=people_clauses,
-                    )
+                    ))
                 except ValueError:
                     return early(self._create_empty_response(PEOPLE_FILTER_INVALID_MESSAGE, Status.INVALID_FILTER))
                 matched: dict[str, str] = {}
                 if refs is not None:
-                    engine = Engine(self.graph_provider, await engine_input(
+                    ready = bool(await deadline.within(self.graph_provider.record_filter_indexes_ready()))
+                    engine = Engine(self.graph_provider, await deadline.within(engine_input(
                         self.graph_provider, org_id=org_id, user_key=user_key,
                         kinds=[PeopleKind(PeopleSpec.from_ref(ref)) for ref in refs],
-                        filters=filters, time_range=time_range, scopes=scopes, excluded=excluded,
-                    ))
+                        filters=filters, time_range=time_range, scopes=scopes, excluded=excluded, user_id=user_id,
+                        indexes_ready=ready, caller_copies=caller_copies, caller_key=caller_key,
+                    )), deadline=deadline)
                     matched = await engine.run()
+                entity_answer: tuple[list[str] | None, dict[str, Any] | None] = (None, None)
+                if matched and entity_filters is not None:
+                    # Inside the org binding and the engine's deadline, over the readable matches only: no org-wide
+                    # lookup whose cost or failure could depend on records the reader cannot read.
+                    entity_answer = await deadline.within(self._entity_filter_virtual_ids(
+                        org_id, user_id, entity_filters, filters, time_range, matched, record_exact=True, within_only=True,
+                    ))
         except RecordFilterTooBroad:
             return early(self._create_empty_response(TOO_BROAD_MESSAGE, Status.INVALID_FILTER))
         except RecordFilterTimedOut:
@@ -1297,9 +1329,7 @@ class RetrievalService:
         if not matched:
             return nothing_matched()
         if entity_filters is not None:
-            entity_vids, early_response = await self._entity_filter_virtual_ids(
-                org_id, user_id, entity_filters, filters, time_range, matched, record_exact=True,
-            )
+            entity_vids, early_response = entity_answer
             if early_response is not None:
                 return early(early_response)
             if entity_vids is not None:
@@ -1316,7 +1346,7 @@ class RetrievalService:
             accessible=matched, user=user, published_via={}, publication_scope=None, notice_apps=notice_apps,
             record_level=True, entity_filtered=entity_filtered, people_filtered=True,
             narrowed_tool_vrids=virtual_record_ids_from_tool, memo_key=narrow_access_memo.key(org_id, user_id, filters),
-            trace_path=trace_path, checked=checked,
+            trace_path=trace_path, checked=checked, caller_checked=caller_checked,
         )
 
     async def _reader_checked(
@@ -1470,6 +1500,7 @@ class RetrievalService:
             user = scope.user
             published_via = dict(scope.published_via)
             publication_scope = scope.publication_scope
+            caller_checked = scope.caller_checked
             notice_apps = list(scope.notice_apps)
             entity_filtered, people_filtered = scope.entity_filtered, scope.people_filtered
             virtual_record_ids_from_tool = (
@@ -1534,7 +1565,7 @@ class RetrievalService:
                     scope_ids=requested_scope_ids(filters),
                     scope_virtual_ids=scope_virtual_ids,
                 )
-                if knowledge_search and publication_scope is None
+                if knowledge_search and publication_scope is None and not caller_checked
                 else None
             )
             enumerated_map: dict[str, str] | None = None
@@ -1643,7 +1674,7 @@ class RetrievalService:
                         scopes=scopes,
                         record_exact=scope.checked is not None,
                     )
-                    if publication_scope is not None and publication_scope.caller_own is not None:
+                    if caller_checked or (publication_scope is not None and publication_scope.caller_own is not None):
                         accessible_virtual_id_to_record_id = await self._within_caller_access(
                             accessible_virtual_id_to_record_id, caller_user_id, org_id,
                             record_exact=scope.checked is not None,
@@ -2403,9 +2434,15 @@ class RetrievalService:
         accessible: dict[str, str] | None,
         *,
         record_exact: bool = False,
+        within_only: bool = False,
     ) -> tuple[list[str] | None, dict[str, Any] | None]:
         """Virtual record ids the entity filter matches among records this user may
         read (None when it constrains nothing), or a response to return instead.
+
+        ``within_only`` (under people, where ``accessible`` is the engine's readable
+        matches): the match reads only those records, never the org-wide lookup first,
+        and a failed read raises to the caller instead of answering here, so it takes
+        the people filter's one unavailable or timed-out answer.
 
         ``accessible`` is the map the search scopes to: the reader-checked map under
         people (then ``record_exact``: a hit counts only through the very
@@ -2416,6 +2453,16 @@ class RetrievalService:
         broad" never reflects what the user cannot read.
         """
         resolver = EntityFilterResolver(self.graph_provider)
+        if within_only:
+            match = await resolver.match(org_id, raw, within=list(dict.fromkeys((accessible or {}).values())))
+            if match.error:
+                return None, self._create_empty_response(match.error, Status.INVALID_FILTER)
+            if not match.constrained:
+                return None, None
+            return list(dict.fromkeys(
+                hit.virtual_record_id for hit in match.hits
+                if hit.virtual_record_id and (accessible or {}).get(hit.virtual_record_id) == hit.record_id
+            )), None
         try:
             match = await resolver.match(org_id, raw)
             if match.error == TOO_BROAD_MESSAGE:
@@ -2446,56 +2493,6 @@ class RetrievalService:
         if accessible is not None:
             vids = [vid for vid in vids if vid in accessible]
         return vids, None
-
-    async def _people_filter_virtual_ids(
-        self,
-        org_id: str,
-        token_user_id: str,
-        clauses: object,
-        accessible: dict[str, str],
-        *,
-        reader_user_id: str | None = None,
-    ) -> tuple[list[str] | None, dict[str, Any] | None]:
-        """The virtual record ids of ``accessible`` the people filter matches (None when it constrains nothing), or a
-        response to return instead.
-
-        ``token_user_id`` is the caller's token user, the only one ``self`` names; ``reader_user_id`` is the user the
-        search reads as, whom the "too broad" recount walks as. The lookups run with the token's
-        org bound: on PostgreSQL every read is scoped to the bound org, and under another org they would answer empty.
-        """
-        if not org_id or not token_user_id:
-            # A search with no token org or user is a caller bug: say the check could not run, never "invalid filter".
-            self.logger.error("search.people_filter_identity_missing")
-            return None, self._create_empty_response(
-                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
-            )
-        bound = org_context.bound_org_id()
-        if bound is not None and bound != org_id:
-            self.logger.error("search.people_filter_org_mismatch org_id=%s", org_id)
-            return None, self._create_empty_response(
-                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
-            )
-        try:
-            # Binding ``org_id`` here adds no reach: it is the org every other read of this search (the access map
-            # above included) was made for, and on PostgreSQL that map is empty unless this org is the bound one.
-            with nullcontext() if bound is not None else org_context.for_org(org_id, job="search.people_filter"):
-                scope = await resolve_people_scope(
-                    self.graph_provider, org_id=org_id, user_id=token_user_id,
-                    clauses=clauses, accessible=accessible,  # type: ignore[arg-type]
-                    reader_user_id=reader_user_id,
-                )
-        except ValueError:
-            return None, self._create_empty_response(PEOPLE_FILTER_INVALID_MESSAGE, Status.INVALID_FILTER)
-        except PermissionVerificationUnavailableError as exc:
-            log_failure(self.logger, "search.people_filter_unavailable", exc, include_error_text=False)
-            return None, self._create_empty_response(
-                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
-            )
-        if scope.error:
-            return None, self._create_empty_response(scope.error, Status.INVALID_FILTER)
-        if scope.virtual_ids is None:
-            return None, None
-        return sorted(v for v in scope.virtual_ids if v in accessible), None
 
     async def _resolve_selection(
         self,
@@ -3435,6 +3432,7 @@ class RetrievalService:
         graph_provider: IGraphDBProvider,
         time_range: dict[str, int] | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
         copies: bool = False,
     ) -> dict[str, str]:
         """

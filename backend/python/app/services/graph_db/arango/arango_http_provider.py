@@ -21,7 +21,7 @@ import time
 import unicodedata
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar, override
@@ -200,8 +200,6 @@ from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
-from app.services.graph_db.common.record_filter_indexes import ARANGO_RECORD_FILTER_INDEXES
-from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -214,6 +212,9 @@ from app.services.graph_db.common.full_sync_unlink import (
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.record_filter_indexes import (
+    ARANGO_RECORD_FILTER_INDEXES,
+)
 from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
@@ -290,7 +291,9 @@ from app.services.graph_db.conditions import (
     check_conditions,
 )
 from app.services.graph_db.dated_scope import (
+    READ_BUDGET_FACTOR,
     DatedRow,
+    bounded_vrids,
     copies_of,
     frozen_filters,
     read_within,
@@ -326,7 +329,9 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     _distinct_connector_types,
     _unsupported_container_filters,
+    gate_opens_every_record,
     promoted_duplicate_extraction_status,
+    record_filter_scope,
     requested_scope_ids,
 )
 from app.services.graph_db.push_claim import (
@@ -377,6 +382,8 @@ from app.utils.user_messages import action_failed, folder_in_trash
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
 
 
 
@@ -1166,6 +1173,15 @@ _AQL_DEDUPED_RETURN = """COLLECT virtualRecordId = pair.virtualRecordId INTO gro
                 FILTER recordId != null
                 RETURN {virtualRecordId: virtualRecordId, recordId: recordId}"""
 _AQL_DATED_RETURN = "RETURN pair"
+
+
+def _aql_row_limit(bind_vars: dict[str, Any], limit: int | None) -> str:
+    """A bounded walk's cut, inside the loop: only rows the walk returns count toward it (a record without a virtual
+    record id is dropped after the loop), so a walk that returns fewer than ``limit`` rows was not cut."""
+    if limit is None:
+        return ""
+    bind_vars["rowLimit"] = int(limit)
+    return "FILTER record.virtualRecordId != null\n                        LIMIT @rowLimit"
 
 
 def _dated_rows(results: list[dict] | None) -> list[DatedRow]:
@@ -24375,12 +24391,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     def _rf_metadata_aql(self, metadata_filters: Mapping[str, list[str]] | None, bind_vars: dict[str, Any], var: str) -> str:
         """The enumeration's metadata conditions (``get_accessible_virtual_record_ids``) on record ``var``."""
         lines: list[str] = []
-        for key, edge, field, param in self._RF_METADATA:
+        for key, edge, prop, param in self._RF_METADATA:
             values = (metadata_filters or {}).get(key)
             if not values:
                 continue
             collection = getattr(CollectionNames, edge).value
-            lines.append(f"FILTER LENGTH(FOR m IN OUTBOUND {var}._id {collection} FILTER m.{field} IN @{param} LIMIT 1 RETURN 1) > 0")
+            lines.append(f"FILTER LENGTH(FOR m IN OUTBOUND {var}._id {collection} FILTER m.{prop} IN @{param} LIMIT 1 RETURN 1) > 0")
             bind_vars[param] = list(values)
         return "\n".join(lines)
 
@@ -27715,9 +27731,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector covering all permission paths.
+        With ``with_dates`` and ``limit``, at most ``limit`` dated rows (``record_filter_readable``).
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate. A prefilter:
@@ -27826,6 +27844,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             live_record = aql_live_record("record")
+            row_limit_clause = _aql_row_limit(bind_vars, limit if with_dates else None)
             granted_here = (
                 f'FILTER (IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", granted)'
                 f' OR IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", granted))'
@@ -27898,6 +27917,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER {aql_searchable_record("record")}
                         FILTER {live_record}
                         {metadata_filter_clause}
+                        {row_limit_clause}
                         RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
             )
             FOR pair IN allPairs
@@ -27938,9 +27958,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
+        With ``with_dates`` and ``limit``, at most ``limit`` dated rows from each of the direct and team paths.
 
         Args:
             user_id: The userId field value
@@ -28058,6 +28080,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             live_record = aql_live_record("record")
+            row_limit_clause = _aql_row_limit(bind_vars, limit if with_dates else None)
             query = f"""
             LET userDoc = FIRST(
                 FOR user IN @@users
@@ -28076,6 +28099,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER {aql_searchable_record("record")}
                     FILTER {live_record}
                     {metadata_filter_clause}
+                    {row_limit_clause}
                     RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
             )
 
@@ -28094,6 +28118,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER {aql_searchable_record("record")}
                     FILTER {live_record}
                     {metadata_filter_clause}
+                    {row_limit_clause}
                     RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
             )
 
@@ -28323,6 +28348,76 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             exclude_app_ids=exclude_app_ids, copies=True,
         )
 
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
+        one at a time, each cut at ``READ_BUDGET_FACTOR * ceiling + 1`` rows inside its loop, and, for every Collection
+        or app-level connector of the search the user passes the gate of (``get_gated_apps``), every record of it
+        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        if not connector_ids:
+            return [], True
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        if not user:
+            return [], False
+        row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
+        tr = dict(time_range) if time_range else None
+        found = await self._accessible_virtual_ids(
+            user_id, org_id, record_filter_scope(filters, connector_ids), tr,
+            raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+        )
+        if found is None:
+            return [], False
+        wide = gate_opens_every_record(
+            await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id), connector_ids, exclude_app_ids)
+        members = await bounded_vrids(
+            [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
+             for app_id in wide for filed in (False, True)], tr, row_limit)
+        if members is None:
+            return [], False
+        found = set(found) | members
+        if len(found) > ceiling:
+            return [], False
+        return sorted(found), True
+
+    async def _app_member_rows(self, org_id: str, app_id: str, time_range: dict[str, Any] | None, limit: int,
+                               *, filed: bool = False) -> list[DatedRow]:
+        """Every searchable record of ``app_id``, at most ``limit`` rows, with its dates: what ``check_access`` admits of an
+        app that opens every record to whoever passes its gate. Its own records (its connector id), or with ``filed`` the
+        records of other connectors filed under it (belongsTo)."""
+        bind_vars: dict[str, Any] = {"org_id": org_id, "rowLimit": int(limit), "completedStatus": ProgressStatus.COMPLETED.value}
+        dates = self._append_source_created_time_filters("", time_range, bind_vars, var="r")
+        if filed:
+            bind_vars.update({"app_handle": f"{CollectionNames.APPS.value}/{app_id}", "app_id": app_id})
+            source = f"""FOR e IN {CollectionNames.BELONGS_TO.value}
+                FILTER e._to == @app_handle AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", e._from)
+                LET r = DOCUMENT(e._from)
+                FILTER r.connectorId != @app_id"""
+        else:
+            bind_vars["app_id"] = app_id
+            source = f"FOR r IN {CollectionNames.RECORDS.value} FILTER r.connectorId == @app_id"
+        rows = await self.execute_query(
+            f"""
+            {source}
+                FILTER {self._rf_record_aql("r")}
+                {dates}
+                LIMIT @rowLimit
+                RETURN {{virtualRecordId: r.virtualRecordId, recordId: r._key, created: r.sourceCreatedAtTimestamp,
+                         updated: r.sourceLastModifiedTimestamp, origin: r.{SOURCE_TIMESTAMP_ORIGIN_FIELD}}}
+            """,
+            bind_vars=bind_vars,
+        )
+        return _dated_rows(rows)
+
     async def _accessible_virtual_ids(
         self,
         user_id: str,
@@ -28333,7 +28428,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
         copies: bool = False,
-    ) -> dict[str, Any]:
+        row_limit: int | None = None,
+    ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
 
@@ -28435,6 +28531,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             shared = scope_for(time_range)
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_virtual_ids_for_connector(  # type: ignore[return-value]
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
                 if copies:
                     return rows_within(
                         shared,
@@ -28461,6 +28562,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
                 if copies:
                     return rows_within(
                         shared,
@@ -28520,6 +28626,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 self.logger.warning(f"No queries to execute for user {user_id} with filters {filters}")
                 return {}
 
+            if row_limit is not None:
+                # Bounded (record_filter_readable): one walk at a time, so at most one walk's rows are held.
+                return await bounded_vrids(tasks, time_range, row_limit)
             results = await asyncio.gather(*tasks, return_exceptions=True)
             failed = next((r for r in results if isinstance(r, Exception)), None)
             if raise_on_error and failed is not None:

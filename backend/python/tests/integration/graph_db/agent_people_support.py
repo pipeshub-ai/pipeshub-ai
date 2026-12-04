@@ -21,12 +21,20 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 from app.agents.actions.knowledge_graph.ops import people_args
-from app.agents.actions.knowledge_graph.ops.people_args import PeopleArgsError, resolve_people_args
-from app.modules.retrieval import entity_permissions, people_filter
+from app.agents.actions.knowledge_graph.ops.people_args import (
+    PeopleArgsError,
+    resolve_people_args,
+)
+from app.modules.retrieval import entity_permissions
 from app.modules.retrieval.entity_permissions import get_entity_access_context
 from app.modules.retrieval.person_roles import ROLE_NAMES, edge_types_for
 from tests.integration.graph_db.people_filter_support import readable
-from tests.integration.graph_db.search_under_filters_support import Publications, _scan_cap, retrieval_for
+from tests.integration.graph_db.search_under_filters_support import (
+    Publications,
+    _people_k,
+    _scan_cap,
+    retrieval_for,
+)
 from tests.unit.modules.retrieval.people_oracle import token
 from tests.unit.modules.retrieval.people_world import (
     ARJUN,
@@ -113,9 +121,9 @@ def without_unreadable(world: World, org: str, reader: str, *also: str) -> World
 
 @contextlib.contextmanager
 def small_bounds(store: Store, cap: int) -> Iterator[None]:
-    """The candidate scan cap at ``cap`` on the store and in the people filter, and no time for the listing probe: no
-    bound may decide who is shown."""
-    with _scan_cap(store, cap), patch.object(people_filter, "ENTITY_CANDIDATE_SCAN_CAP", cap), \
+    """The candidate scan cap at ``cap`` on the store, the people filter's bound (``RECORD_FILTER_K``) at ``cap``, and
+    no time for the listing probe: no bound may decide who is shown."""
+    with _scan_cap(store, cap), _people_k(cap), \
             patch.object(entity_permissions, "LISTING_DEADLINE_SECONDS", 0.0), \
             patch.object(entity_permissions, "PROBE_ROUND_BUDGET", 1):
         yield
@@ -172,7 +180,10 @@ _RUNS = ((MEI, None, False), (ARJUN, None, False), (PRIYA, None, False), (MEI, A
 
 
 def _bound_by(reader: str, caller: str | None, publications: bool) -> tuple[str, ...]:
-    return (reader, caller) if caller and publications else (reader,)
+    """Who bounds a people search: the reader, and on someone's behalf the caller too, with publications on or off
+    (``publications`` no longer changes the bound under people)."""
+    del publications
+    return (reader, caller) if caller else (reader,)
 
 
 async def check_answer_ignores_records_the_reader_cannot_read(store: Store) -> None:
@@ -266,8 +277,8 @@ async def check_no_bound_decides_who_is_shown(store: Store) -> None:
 
 async def check_no_bound_decides_who_is_shown_on_behalf(store: Store) -> None:
     """R2-1 and R1-6: the agent reads as Mei and Arjun (the token user) chats with it. Quinn has more records than the
-    scan cap, and BR, his one readable record, is readable only by Mei. With publications off the search reads as Mei,
-    so Quinn is found and BR searched; with them on it is bounded by Arjun, who reads none of Quinn's records. Each
+    scan cap, and BR, his one readable record, is readable only by Mei. With publications on or off the people search
+    is bounded by Arjun too (his own check on every copy and every hit), who reads none of Quinn's records. Each
     answer equals the one for the world with every record outside that bound, and every orphan person, deleted: the
     recount at the cap never reads the token user's own permissions."""
     world = bounded_world()
@@ -283,10 +294,7 @@ async def check_no_bound_decides_who_is_shown_on_behalf(store: Store) -> None:
             await store.clear(w)
         assert out[0] == out[1], (pubs, out)
         for got in out[0]:
-            if pubs:
-                assert got[0] == "reply" and "Quinn" not in got[1] and "big@outside" not in got[1], got
-            else:
-                assert got[0] == "search" and got[2] == ["v-BR"], got
+            assert got[0] == "reply" and "Quinn" not in got[1] and "big@outside" not in got[1], (pubs, got)
 
 
 def _authored_only_unreadable(records: int) -> World:
@@ -317,7 +325,9 @@ async def check_missing_token_user_never_depends_on_the_count(store: Store) -> N
             )
         await store.clear(world)
         out.append(sorted(scope.checked or {}) if scope.early is None else (scope.early.get("status"), scope.early.get("message")))
-    from app.modules.retrieval.retrieval_service import PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+    from app.modules.retrieval.retrieval_service import (
+        PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    )
 
     assert out[0] == out[1], out
     # Not vacuous: the answer is "no match", not the outage reply both would give if the reader's lookup failed.
@@ -415,7 +425,9 @@ async def _tool_answer(h: Any, people: list[dict]) -> str:  # noqa: ANN401
     """The text ``knowledgegraph__search`` returns for ``people``: resolved as ``KnowledgeService.search`` resolves it,
     then the real ``execute_search``. Load-specific ids (vrids, org ids) are read back as the world's."""
     from app.agents.actions.knowledge_graph.ops import search as search_ops
-    from app.agents.actions.knowledge_graph.ops.people_args import people_clauses_or_answer
+    from app.agents.actions.knowledge_graph.ops.people_args import (
+        people_clauses_or_answer,
+    )
     from tests.integration.graph_db.search_e2e_support import QUERY
 
     with h.running():
@@ -436,7 +448,11 @@ async def _tool_answer(h: Any, people: list[dict]) -> str:  # noqa: ANN401
 def tool_world() -> World:
     """The end-to-end search world (``search_e2e_support``) with Priya named, and a namesake of hers who authored only
     records Mei cannot open."""
-    from tests.integration.graph_db.search_e2e_support import HIDDEN, add_unreadable, e2e_world
+    from tests.integration.graph_db.search_e2e_support import (
+        HIDDEN,
+        add_unreadable,
+        e2e_world,
+    )
 
     world = e2e_world()
     add_unreadable(world)
@@ -498,9 +514,8 @@ async def _other_tool_answer(h: Any, tool: str, people: list[dict], *, caller: s
     import json
 
     from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
-    from tests.integration.graph_db.search_e2e_support import QUERY
-
     from app.core.org_context import OrgContext, bind, bound_org_id
+    from tests.integration.graph_db.search_e2e_support import QUERY
 
     seen = _SeenSummarizer()
     with h.running(), patch("app.harness.quarantine.summarizer_in", return_value=seen), \
@@ -624,7 +639,9 @@ async def check_twin_vrid_people_lookup_ignores_the_unreadable_copy(store: Store
 async def check_twin_vrid_search_answer_ignores_the_unreadable_copy(store: Store) -> None:
     """R3-1, the search the tool runs: the people argument resolved for Mei, then the search under those clauses.
     The hits (or the reply) equal those of the world with TW_A deleted."""
-    from app.agents.actions.knowledge_graph.ops.people_args import people_clauses_or_answer
+    from app.agents.actions.knowledge_graph.ops.people_args import (
+        people_clauses_or_answer,
+    )
     from tests.integration.graph_db import restricted_page_support as rp
 
     out = []

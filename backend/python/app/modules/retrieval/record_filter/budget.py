@@ -62,13 +62,15 @@ def default_deadline_seconds() -> float:
     return value if value > 0 else _DEFAULT_DEADLINE_SECONDS
 
 
-def engine_enabled() -> bool:
-    """``RECORD_FILTER_ENGINE``: on, a search under people, types or dates takes the engine where its store's indexes
-    are ready; off (the default), the enumeration."""
-    return os.getenv("RECORD_FILTER_ENGINE", "").strip().lower() in ("1", "true", "on", "yes")
+def driver_override() -> str:
+    """``RECORD_FILTER_DRIVER``: ``kind`` never drives from the reader's readable walk, ``reader`` drives from it
+    whenever the walk is complete; anything else (the default) chooses by the estimates. The driver changes the work
+    and the time, never the answer, so this is an operational switch, not a behaviour."""
+    raw = os.getenv("RECORD_FILTER_DRIVER", "").strip().lower()
+    return raw if raw in ("kind", "reader") else "auto"
 
 
 __all__ = [
-    "default_deadline_seconds", "engine_enabled", "estimate_ceiling", "inflight", "k", "memo_max", "neo4j_window",
+    "default_deadline_seconds", "driver_override", "estimate_ceiling", "inflight", "k", "memo_max", "neo4j_window",
     "page_size",
 ]

@@ -7,7 +7,7 @@ own fields and its own edges only, never another record's).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -37,6 +37,6 @@ class PeopleSpec:
 
 
 # One member today; a later kind (types, dates, tags) adds its spec here.
-RecordFilterSpec = Union[PeopleSpec]
+RecordFilterSpec = PeopleSpec
 
 __all__ = ["PeopleSpec", "RecordFilterSpec"]

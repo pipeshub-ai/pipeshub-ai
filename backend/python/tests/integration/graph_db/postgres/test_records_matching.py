@@ -59,8 +59,8 @@ async def test_deleted_placeholder_internal_never_match(store: PgStore) -> None:
 
 @pytest.mark.slow
 @pytest.mark.timeout(3600)
-async def test_differential_against_resolve_people_scope_on_indexed_records(store: PgStore) -> None:
-    await cases.check_differential_against_resolve_people_scope_on_indexed_records(store, SEEDS)
+async def test_record_side_probe_on_generated_worlds(store: PgStore) -> None:
+    await cases.check_record_side_probe_on_generated_worlds(store, SEEDS)
 
 
 async def test_over_cap_raises_and_empty_reads_nothing(store: PgStore) -> None:

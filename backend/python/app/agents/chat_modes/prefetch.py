@@ -66,6 +66,8 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.EMBEDDING_RATE_LIMITED.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
+    # A record filter that ran out of time: what it found so far is not the answer.
+    Status.SEARCH_TIMED_OUT.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."

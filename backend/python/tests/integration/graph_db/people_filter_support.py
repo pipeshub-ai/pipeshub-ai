@@ -1,23 +1,34 @@
-"""The cases of ``resolve_people_scope`` on a real store, one body for every store, held to the reference model.
+"""The people filter on a real store, one body for every store, held to the reference model.
 
 Each ``check_*`` takes a ``Store``: ``load(world)`` writes an oracle world through the provider (``seed_into``) and
-``scope(world, org, user, clauses, accessible)`` runs ``resolve_people_scope`` against it for that org and token user.
-``accessible`` is the caller's readable map as the reference model computes it (``v-<record>`` -> record): the access
-check has suites of its own, and these cases hold the people resolution and its cut to that map.
+``scope(world, org, user, clauses, accessible)`` answers the filter for that org and token user as a search does:
+``resolve_people_refs`` names the people, and the record-filter engine (``engine_answer``) finds their records inside
+what the store's own access check lets the user read. ``accessible`` is the caller's readable map as the reference
+model computes it (``v-<record>`` -> record); the engine does not take it, so every answer is also a check that the
+store and the model agree on what the user reads.
 """
 from __future__ import annotations
 
 import os
 import random
-from typing import TYPE_CHECKING, Protocol
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
-from app.modules.retrieval.people_filter import PeopleScope
+from app.modules.retrieval.people_filter import resolve_people_refs
+from app.modules.retrieval.record_filter.engine import (
+    Engine,
+    RecordFilterTooBroad,
+    engine_input,
+)
+from app.modules.retrieval.record_filter.kinds import PeopleKind
+from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from tests.unit.modules.retrieval.people_oracle import (
     ROLE_EDGES,
     allowed,
     build_spec_world,
     generated_world,
+    token,
 )
 from tests.unit.modules.retrieval.people_world import (
     ARJUN,
@@ -50,6 +61,33 @@ HIDDEN = "p-hidden"
 WORLD_COUNT = int(os.environ.get("PEOPLE_WORLD_SEEDS") or 3)
 # The first seed; the nightly run sets a fresh one, a pull request runs the same worlds every time.
 FIRST_SEED = int(os.environ.get("PEOPLE_WORLD_SEED_BASE") or 0)
+
+
+@dataclass(frozen=True)
+class PeopleScope:
+    """A people filter's answer: the matching virtual record ids the user reads, or ``error`` (too broad)."""
+
+    virtual_ids: frozenset[str] | None
+    error: str | None = None
+
+
+async def engine_answer(provider: Any, org_id: str, user: str, clauses: list[dict]) -> PeopleScope:  # noqa: ANN401
+    """The people filter as a search answers it: the clauses' people, then the engine as ``user`` (a graph key; its
+    token id is ``people_oracle.token``) in ``org_id``. The caller binds the org where the store needs it."""
+    refs = await resolve_people_refs(provider, org_id=org_id, user_id=token(user), clauses=clauses)
+    if refs is None:
+        return PeopleScope(frozenset())
+    reader = await provider.get_user_by_user_id(token(user), raise_on_error=True, org_id=org_id)
+    user_key = str((reader or {}).get("_key") or (reader or {}).get("id") or "")
+    inp = await engine_input(
+        provider, org_id=org_id, user_key=user_key, kinds=[PeopleKind(PeopleSpec.from_ref(r)) for r in refs], filters={},
+        time_range=None, scopes=(), excluded=frozenset(), user_id=token(user),
+        indexes_ready=bool(await provider.record_filter_indexes_ready()),
+    )
+    try:
+        return PeopleScope(frozenset(await Engine(provider, inp).run()))
+    except RecordFilterTooBroad:
+        return PeopleScope(None, TOO_BROAD_MESSAGE)
 
 
 class Store(Protocol):
@@ -137,7 +175,8 @@ async def check_matches_oracle_on_spec_world(store: Store) -> None:
 
 
 async def check_unreadable_only_person_matches_nothing(store: Store, cap: int) -> None:
-    """``cap`` is the store's scan cap for this case. The hidden person's records number past it, all unreadable."""
+    """``cap`` is the engine's too-broad bound for this case (``RECORD_FILTER_K``). The hidden person's records number
+    past it, all unreadable."""
     world = hidden_world(cap + 2)
     await store.load(world)
     for clause in ({"roles": ["author"], "ids": [HIDDEN]}, {"roles": ["author"], "emails": ["hidden@outside.test"]},
@@ -148,9 +187,11 @@ async def check_unreadable_only_person_matches_nothing(store: Store, cap: int) -
         assert await store.scope(world, ORG_A, MEI, [clause], readable(world, ORG_A, MEI)) == PeopleScope(vids({K2}), None)
     # Lena's readable P2 is found though her unreadable records run past the cap
     assert await store.scope(world, ORG_A, ARJUN, [{"roles": ["author"], "ids": [LENA]}], readable(world, ORG_A, ARJUN)) == PeopleScope(vids({"P2"}), None)
-    # past the cap inside what the caller reads is "too broad"
+    # past the cap inside what the caller reads is "too broad" (the engine reads the store: reload the grants)
+    await store.clear(world)
     for n in range(cap + 2):
         world.grants.append({"kind": "user", "user": ARJUN, "record": f"H{n:03d}"})
+    await store.load(world)
     got = await store.scope(world, ORG_A, ARJUN, [{"roles": ["author"], "ids": [HIDDEN]}], readable(world, ORG_A, ARJUN))
     assert got == PeopleScope(virtual_ids=None, error=TOO_BROAD_MESSAGE)
 

@@ -25,3 +25,7 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 async def test_search_with_filters_golden_parity(store: GraphStore) -> None:
     await cases.check_search_with_filters_golden_parity(store)
+
+
+async def test_the_engine_runs_only_under_people(store: GraphStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_the_engine_runs_only_under_people(store, monkeypatch)

@@ -199,9 +199,9 @@ async def test_replayed_people_filter_matches_only_readable(
     logger, mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store,
 ) -> None:
     """TS-ISO-07: a turn replays the people filter copied from another person's conversation. The search runs as
-    the replayer, and the allow-list is cut to what the replayer can read: a record the copied people match that
-    only the other person reads never reaches the vector query."""
-    from app.modules.retrieval.people_filter import PeopleScope
+    the replayer, and the record-filter engine (here its contract: the matches the replayer can read) reads as the
+    replayer: a record the copied people match that only the other person reads never reaches the vector query."""
+    from tests.unit.modules.retrieval.test_retrieval_service import _engine_with
 
     service = _real_retrieval(logger, mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store)
     mock_graph_provider.get_user_by_user_id.return_value = {"_key": "replayer-key", "email": "r@example.com"}
@@ -212,19 +212,20 @@ async def test_replayed_people_filter_matches_only_readable(
         records_by_vrid={v: "rec-mine" for v in virtual_record_ids if v == "vr-mine"},
     ))
     copied = [{"roles": ["author"], "ids": ["person-from-their-chat"]}]
-    resolve = AsyncMock(return_value=PeopleScope(virtual_ids=frozenset({"vr-mine", "vr-theirs"}), error=None))
+    resolve = AsyncMock(return_value=[{"userIds": ["person-from-their-chat"], "personIds": [], "outTypes": ["AUTHOR"], "inTypes": []}])
+    resolve.vids = frozenset({"vr-mine", "vr-theirs"})
+    resolve.error = None
+    mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
 
     state = _state(service, {"apps": [], "kb": [], "people": copied}, user_id="replayer",
                    user_info={"userId": "replayer", "orgId": "o1"})
-    with patch("app.modules.retrieval.retrieval_service.resolve_people_scope", resolve), \
+    with _engine_with(resolve, readable={"vr-mine": "rec-mine"}) as inputs, \
             patch("app.agents.actions.knowledge_graph.ops.search.run_pattern_match_with_llm_grep") as grep:
         await execute_search(state, "renewal terms")
 
-    accessed = mock_graph_provider.get_accessible_virtual_record_ids.await_args
-    assert "replayer" in (*accessed.args, *accessed.kwargs.values())
+    assert [i["user_id"] for i in inputs] == ["replayer"]
     assert resolve.await_args.kwargs["user_id"] == "replayer"
     assert resolve.await_args.kwargs["clauses"] == copied
-    assert dict(resolve.await_args.kwargs["accessible"]) == {"vr-mine": "rec-mine"}
     must = mock_vector_db_service.filter_collection.await_args.kwargs["must"]
     assert must["virtualRecordId"] == ["vr-mine"]
     assert must["orgId"] == "o1"
@@ -256,7 +257,7 @@ async def test_service_agent_self_is_the_token_user_not_the_service_identity(
 ) -> None:
     """A service-account agent reads knowledge as its own identity, yet ``self`` names the person asking: the token
     user, never the agent's account or creator. No ``callerUserId`` is set, as on every route today."""
-    from app.modules.retrieval.people_filter import PeopleScope
+    from tests.unit.modules.retrieval.test_retrieval_service import _engine_with
 
     service = _real_retrieval(logger, mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store)
     mock_graph_provider.get_user_by_user_id.return_value = {"_key": "svc-key", "email": "svc@example.com"}
@@ -265,12 +266,15 @@ async def test_service_agent_self_is_the_token_user_not_the_service_identity(
         node_ids=frozenset(n for n in node_ids if n == "rec-1"), node_ids_in_scope=frozenset(n for n in node_ids if n == "rec-1"),
         records_by_vrid={v: "rec-1" for v in virtual_record_ids if v == "vr-1"},
     ))
-    resolve = AsyncMock(return_value=PeopleScope(virtual_ids=frozenset({"vr-1"}), error=None))
+    resolve = AsyncMock(return_value=[{"userIds": ["person-1"], "personIds": [], "outTypes": ["AUTHOR"], "inTypes": []}])
+    resolve.vids = frozenset({"vr-1"})
+    resolve.error = None
+    mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
     state = _state(
         service, {"apps": [], "kb": [], "people": [{"roles": ["author"], "self": True}]},
         user_id="person-1", knowledge_user_id="service-1", user_info={"userId": "person-1", "orgId": "o1"},
     )
-    with patch("app.modules.retrieval.retrieval_service.resolve_people_scope", resolve), \
+    with _engine_with(resolve, readable={"vr-1": "rec-1"}) as inputs, \
             patch("app.agents.actions.knowledge_graph.ops.search.run_pattern_match_with_llm_grep"):
         if tool == "search":
             await execute_search(state, "my notes")
@@ -279,6 +283,5 @@ async def test_service_agent_self_is_the_token_user_not_the_service_identity(
 
     resolve.assert_awaited()
     assert {call.kwargs["user_id"] for call in resolve.await_args_list} == {"person-1"}
-    accessed = mock_graph_provider.get_accessible_virtual_record_ids.await_args
     # Knowledge is still read as the service identity.
-    assert "service-1" in (*accessed.args, *accessed.kwargs.values())
+    assert inputs and {i["user_id"] for i in inputs} == {"service-1"}

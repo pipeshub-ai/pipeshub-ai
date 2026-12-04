@@ -1,9 +1,9 @@
 """A membership-style record filter kind, for tests only: it proves a new kind plugs into the record-filter engine
 (``app.modules.retrieval.record_filter``) through the kind interface alone, with no change to the engine.
 
-Its shape is the one a label or collection filter has: values sit on nodes (a connector, a folder, a record) and a
-record is a member when it or any node above it (folder, then connector) carries one of the asked values; several
-values match any (OR within the kind); the engine ANDs it with every other kind.
+Its shape is the one a label or collection filter has: values sit on nodes (a connector, a record group, a record) and a
+record is a member when it or any node above it (a record group, then the connector; never a record) carries one of
+the asked values; several values match any (OR within the kind); the engine ANDs it with every other kind.
 
 Its membership data lives in the test (``Membership``), not in the store: candidates are every record under a node that
 carries a value (hidden records included, as a store's index would list them), and ``matching`` reads each record's own
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class Membership:
-    """``chain[record] = (record id, folder id, connector id)``; ``values[node] = the values it carries``;
+    """``chain[record] = (record id, record group id, connector id)``; ``values[node] = the values it carries``;
     ``vrid[record]`` and ``org[record]`` as the store holds them."""
 
     chain: dict[str, tuple[str, ...]] = field(default_factory=dict)

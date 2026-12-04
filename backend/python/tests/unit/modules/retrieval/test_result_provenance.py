@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.modules.retrieval.result_provenance import attach_provenance, people_view, read_provenance
+from app.modules.retrieval.result_provenance import (
+    attach_provenance,
+    people_view,
+    read_provenance,
+)
 
 ORG = "org-1"
 VIEWER = "u-mei"
@@ -298,7 +302,10 @@ def test_a_nameless_trail_is_none_not_empty() -> None:
 
 
 def test_drive_root_segment_dropped() -> None:
-    from app.agents.actions.knowledge_graph.location import display_location, shown_location
+    from app.agents.actions.knowledge_graph.location import (
+        display_location,
+        shown_location,
+    )
     trail = [{"id": "app-1", "type": "app", "name": "SharePoint"},
              {"id": "d", "type": "recordGroup", "groupType": "DRIVE", "name": "Documents"},
              {"id": "root-1", "type": "record", "name": "root"},
@@ -315,7 +322,10 @@ async def test_root_hidden_when_a_limit_starts_the_trail_at_it() -> None:
     ``root`` name is still not shown, though the group it sits under is cut away."""
     from types import SimpleNamespace
 
-    from app.agents.actions.knowledge_graph.location import render_trail, resolve_ancestor_trails
+    from app.agents.actions.knowledge_graph.location import (
+        render_trail,
+        resolve_ancestor_trails,
+    )
     from app.modules.retrieval.selection_scope import SelectionScope
     nodes = {"app-1": {"id": "app-1", "type": "app", "name": "SharePoint"},
              "d": {"id": "d", "type": "recordGroup", "groupType": "DRIVE", "name": "Documents"},
