@@ -945,7 +945,10 @@ export const webSearchSettingsSchema = z
   })
   .superRefine((settings, ctx) => {
     // An enable-only update leaves the image settings as stored.
-    if (settings.includeImages === undefined && settings.enabled === undefined) {
+    if (
+      settings.includeImages === undefined &&
+      settings.enabled === undefined
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['includeImages'],
