@@ -760,7 +760,7 @@ class TestPurgeConnectorByMembership:
         assert pipeline._forget_virtual_record_mappings.await_args.args[0] == []
 
     @pytest.mark.asyncio
-    async def test_absence_is_proven_however_many_points_the_live_ones_hold(self):
+    async def test_absence_is_proven_however_many_points_the_live_ones_hold(self) -> None:
         """98 live VRIDs of 2,000 points each fill the matched set far past the
         walk's point bound. Narrowing the filter after every hit still proves
         the 2 empty ones absent, in at most one page per VRID plus one."""
@@ -774,7 +774,7 @@ class TestPurgeConnectorByMembership:
         per_vrid = 2_000
         calls = []
 
-        async def _scroll(**kw):
+        async def _scroll(**kw: object) -> ScrollResult:
             # Honours the filter, in VRID-major point order, offset = position.
             wanted = set(kw["scroll_filter"]["must"]["virtualRecordId"])
             calls.append(len(wanted))
