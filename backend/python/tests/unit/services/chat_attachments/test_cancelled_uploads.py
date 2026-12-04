@@ -135,10 +135,10 @@ class _Carried:
 
 
 def _ctx(graph: _Graph, kv: _Kv, *, now: int = NOW, dry_run: bool = False, cursor: dict | None = None,
-         attempts: AttemptLedger | None = None) -> JanitorContext:
+         attempts: AttemptLedger | None = None, retention: dict | None = None) -> JanitorContext:
     return JanitorContext(
         app_container=None, graph_provider=graph, config_service=kv, raw_config_service=kv,
-        settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
+        settings=RetentionSettings.from_config(retention or {}, env={}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
         attempts=attempts if attempts is not None else AttemptLedger(TaskState(), now_ms=now), now_ms=now,
         logger=MagicMock(),
     )
@@ -400,6 +400,39 @@ async def test_a_marker_past_its_expiry_is_swept_once_more_then_dropped_and_logg
     [line] = [r for r in caplog.records if "upload_marker_expired" in r.getMessage()]
     assert line.levelno == logging.WARNING
     assert "r1" not in line.getMessage() and "doc1" not in line.getMessage() and "v1" not in line.getMessage()
+
+
+async def test_a_marker_past_its_expiry_keeps_a_record_a_client_may_still_send(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A tracked record is not one the abandoned-upload sweep discovers: dropped now, the marker strands it."""
+    caplog.set_level(logging.WARNING, logger="app.services.chat_attachments.cancelled")
+    kv, graph = _Kv(), _Graph()
+    blobs = _Blobs(graph.calls)
+    await _upload(kv, graph, blobs, 1, at=NOW - MARKER_EXPIRY_MS)
+    graph.attachment(1)
+    month = {"abandonedUploadHours": 30 * 24}
+
+    for n in range(3):
+        results = await _pass(_task(blobs), graph, kv, now=NOW + n * SETTLE_MS, retention=month)
+        assert sum(r.deleted for r in results) == 0
+    assert len(kv.values) == 1 and "r1" in graph.nodes[RECORDS] and blobs.documents == {"doc1", "v1"}
+    assert not [r for r in caplog.records if "upload_marker_expired" in r.getMessage()]
+
+
+async def test_a_kept_expired_marker_goes_once_its_record_can_no_longer_be_sent() -> None:
+    kv, graph = _Kv(), _Graph()
+    blobs = _Blobs(graph.calls)
+    created = NOW - MARKER_EXPIRY_MS
+    await _upload(kv, graph, blobs, 1, at=created)
+    graph.attachment(1)
+    month = {"abandonedUploadHours": 30 * 24}
+    await _pass(_task(blobs), graph, kv, retention=month)
+    assert len(kv.values) == 1
+
+    results = await _pass(_task(blobs), graph, kv, now=created + 30 * 24 * HOUR_MS, retention=month)
+    assert kv.values == {} and sum(r.deleted for r in results) == 1
+    assert graph.nodes == {RECORDS: {}, FILES: {}, MAPPING: {}} and blobs.documents == set()
 
 
 async def test_a_marker_past_its_expiry_whose_erase_fails_is_kept_for_a_later_pass() -> None:
