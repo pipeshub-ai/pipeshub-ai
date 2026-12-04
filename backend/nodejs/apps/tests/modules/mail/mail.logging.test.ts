@@ -333,18 +333,18 @@ describe('mail and notification logging', function () {
       }
     }
 
-    it('a recipient rejected: 500 as on main, classed upstream_5xx at WARNING, no text', async () => {
+    it('a recipient rejected: 502 (the SMTP server refused), classed upstream_5xx at WARNING, no text', async () => {
       const { status, body, line } = await post(sinon.stub().rejects(smtpError(SMTP_550, 550)));
-      expect(status).to.equal(500);
+      expect(status).to.equal(502);
       expect(body.error.message).to.include('send that email');
       expect(level(line)).to.equal('warn');
       expect(line.error_class).to.equal('upstream_5xx');
       assertTextFree();
     });
 
-    it('a temporary refusal is unavailable', async () => {
+    it('a temporary refusal is unavailable, answered 503', async () => {
       const { status, line } = await post(sinon.stub().rejects(smtpError(SMTP_421, 421)));
-      expect(status).to.equal(500);
+      expect(status).to.equal(503);
       expect(line.error_class).to.equal('unavailable');
     });
 
