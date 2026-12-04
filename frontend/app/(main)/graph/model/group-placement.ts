@@ -20,8 +20,10 @@ export interface Group {
   /** The server's count: exact when `exact`, otherwise a lower bound. */
   total: number;
   exact: boolean;
+  /** The count came from a counted read (the true number up to 1,000), so later pages do not change it. */
+  counted?: boolean;
   /** Continues this group's read, with the anchors the read was made for. Absent when there is no more. */
-  more?: { cursor: string; anchors: NodeId[] };
+  more?: { cursor: string; anchors: NodeId[]; types?: string[]; includeTests?: boolean };
   /** The heading's cell and the "more" cell, once laid out. */
   head?: Cell;
   tail?: Cell;

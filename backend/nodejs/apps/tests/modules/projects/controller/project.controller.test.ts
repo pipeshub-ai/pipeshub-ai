@@ -741,7 +741,7 @@ describe('project.controller', () => {
 
       const filter = findStub.firstCall.args[0] as any
       expect(Object.keys(filter)).to.deep.equal(['$and'])
-      expect(filter.$and[0]).to.equal(listFilter)
+      expect(filter.$and[0]).to.deep.equal({ $and: [listFilter, { isTemporary: { $ne: true } }] })
       const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
       expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
       expect(countStub.firstCall.args[0]).to.equal(filter)

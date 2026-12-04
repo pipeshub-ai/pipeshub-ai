@@ -955,6 +955,7 @@
     "clearSearch": "Clear search",
     "rowActions": {
       "open": "Open",
+      "details": "Details",
       "preview": "Preview",
       "goToParent": "Go to parent",
       "goToNamed": "Go to {{name}}",
@@ -1219,6 +1220,14 @@
     "failedToLoad": "Failed to load",
     "generatingTitle": "Generating chat…",
     "newChat": "New chat",
+    "temporaryChat": "Temporary chat",
+    "temporaryChatToggleAria": "Start a temporary or incognito chat",
+    "temporaryChatTooltip": "Start a temporary chat. It isn't saved to your history or search.",
+    "temporaryChatClose": "Close temporary chat",
+    "temporaryChatDeleted": "Temporary chat deleted",
+    "temporaryChatNoticeSaved": "It won't appear in your chat history or search, and it can't be shared, pinned or forked.",
+    "temporaryChatNoticeDeleted": "It's deleted when you close it, and in any case after 24 hours. A refresh keeps it.",
+    "temporaryChatPlaceholder": "Ask anything. This chat won't be saved",
     "startChat": "Start a chat",
     "backToAgents": "All agents",
     "agentSidebarLabel": "Agent",
@@ -1248,6 +1257,7 @@
     "sidebarRunning": "Working in the background",
     "sidebarRunningOpen": "Working",
     "pinFailed": "Could not pin the chat",
+    "answerInProgressSidebar": "Wait for the answer to finish, or press Stop first.",
     "unpinFailed": "Could not unpin the chat",
     "export": {
       "menuItem": "Export",
@@ -4047,8 +4057,11 @@
       "refreshAllInstances": "Refresh all",
       "refreshInstance": "Refresh instance details",
       "saveConfig": "Save configuration",
-      "continueToConfiguration": "Continue to configuration →",
+      "continueToConfiguration": "Continue to configuration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Finish signing in with your provider…",
+      "oauthNotConfirmed": "We could not confirm the sign-in. If you closed the window, select Sign in to try again. If you finished signing in, close this panel and reopen it to check if it says Connected.",
+      "oauthTimedOut": "Sign-in timed out after 5 minutes. Select Sign in to try again.",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",
       "backFromConfigure": "Back",
@@ -4463,10 +4476,12 @@
         "authenticateForOptions": "Complete authentication and save the connector to load options for this filter.",
         "manualIndexingInfo": "About manual indexing",
         "manualIndexingTooltip": "OFF (default): Records are automatically indexed based on the indexing filters below.\n\nON: No records are automatically indexed. You manually choose which records to index from the knowledge base.",
-        "title": "Indexing & sync filters",
-        "description": "Indexing filters always apply—toggle booleans or adjust values as needed. For sync filters, add only what you need; list and date filters use an operator and value, and you can clear a sync filter when you do not want that constraint.",
+        "title": "What to sync and index",
+        "description": "Choose what PipesHub imports from this app (sync) and which of it becomes searchable by AI (index). The defaults work for most setups, so you can leave these as they are.",
         "syncTitle": "Sync filters",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Indexing filters",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Add filter",
         "incomplete": "Finish operator and value for each filter below to see a summary here.",
         "empty": "No filters yet. Use \"Add filter\" to choose one of the supported filters.",
@@ -5681,6 +5696,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Couldn't load the saved prompts"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -7058,6 +7076,7 @@
     "chatLabelNoName": "Agent version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Your browser did not allow full screen.",
     "sections": {
       "documentSummary": "Summary",
       "documentFields": "Document",
@@ -7380,7 +7399,9 @@
       "showPassword": "Show password",
       "hidePassword": "Hide password",
       "accountDisabled": "Your account has been disabled.",
-      "tooManyIncorrectCredentials": "You have entered incorrect credentials too many times"
+      "tooManyIncorrectCredentials": "You have entered incorrect credentials too many times",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Sign-in sent to PipesHub",
@@ -8035,6 +8056,7 @@
         "results": "Search results",
         "noRepos": "No code repositories you can read.",
         "noMatches": "No matches.",
+        "noneShown": "No match you can open among the first ones searched. Type more of the name to narrow the search.",
         "chooseFirst": "Choose a repository first",
         "minChars": "Type at least 2 characters.",
         "more": "Showing the first matches. Type more to narrow the search."
@@ -8155,6 +8177,25 @@
         "out": "contains",
         "in": "inside"
       }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Loading the code…",
+      "failed": "The code couldn't be loaded.",
+      "open": "Open in the repository",
+      "atLine": "The code at line {{n}}"
+    },
+    "path": {
+      "start": "Find how it connects",
+      "startHint": "Find how this symbol reaches another one.",
+      "picking": "Finding how {{name}} connects. Search for the other symbol above, or select it in the graph.",
+      "cancel": "Cancel",
+      "toHere": "Find path to here",
+      "title": "How {{from}} reaches {{to}}",
+      "reversed": "{{to}} does not reach {{from}}, so this path runs the other way.",
+      "none": "No path of up to 6 steps joins these two in the code you can see.",
+      "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
+      "back": "Back to the graph"
     }
   },
   "accessNotice": {

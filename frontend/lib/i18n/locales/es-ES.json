@@ -879,6 +879,7 @@
     "clearSearch": "Borrar búsqueda",
     "rowActions": {
       "open": "Abrir",
+      "details": "Details",
       "preview": "Vista previa",
       "goToParent": "Ir a la carpeta superior",
       "goToNamed": "Ir a {{name}}",
@@ -1148,6 +1149,14 @@
     "failedToLoad": "Error al cargar",
     "generatingTitle": "Generando chat…",
     "newChat": "Nuevo chat",
+    "temporaryChat": "Chat temporal",
+    "temporaryChatToggleAria": "Iniciar un chat temporal o de incógnito",
+    "temporaryChatTooltip": "Inicia un chat temporal. No se guarda en tu historial ni en la búsqueda.",
+    "temporaryChatClose": "Cerrar chat temporal",
+    "temporaryChatDeleted": "Chat temporal eliminado",
+    "temporaryChatNoticeSaved": "No aparecerá en tu historial ni en la búsqueda, y no se puede compartir, fijar ni bifurcar.",
+    "temporaryChatNoticeDeleted": "Se elimina al cerrarlo y, en cualquier caso, a las 24 horas. Si actualizas la página, se mantiene.",
+    "temporaryChatPlaceholder": "Pregunta lo que quieras. Este chat no se guardará",
     "startChat": "Iniciar un chat",
     "backToAgents": "Todos los agentes",
     "agentSidebarLabel": "Agente",
@@ -1392,6 +1401,7 @@
     "sidebarRunning": "Procesando en segundo plano",
     "sidebarRunningOpen": "Procesando",
     "pinFailed": "No se pudo fijar el chat",
+    "answerInProgressSidebar": "Espera a que termine la respuesta o pulsa Detener primero.",
     "unpinFailed": "No se pudo desfijar el chat",
     "export": {
       "menuItem": "Exportar",
@@ -3912,8 +3922,11 @@
       "refreshAllInstances": "Actualizar todo",
       "refreshInstance": "Actualizar detalles de la instancia",
       "saveConfig": "Guardar configuración",
-      "continueToConfiguration": "Continuar a la configuración →",
+      "continueToConfiguration": "Continuar a la configuración",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Termine de iniciar sesión con su proveedor…",
+      "oauthNotConfirmed": "No pudimos confirmar el inicio de sesión. Si cerró la ventana, seleccione Iniciar sesión para volver a intentarlo. Si terminó de iniciar sesión, cierre este panel y vuelva a abrirlo para comprobar si indica Conectado.",
+      "oauthTimedOut": "El inicio de sesión caducó después de 5 minutos. Seleccione Iniciar sesión para volver a intentarlo.",
       "authRequiredBeforeConfig": "Complete la autorización OAuth antes de configurar la sincronización y los filtros",
       "backToCredentials": "Volver a credenciales",
       "backFromConfigure": "Atrás",
@@ -4332,7 +4345,9 @@
         "title": "Filtros de indexación y sincronización",
         "description": "Los filtros de indexación se aplican siempre: active o desactive los booleanos o ajuste los valores según necesite. En los filtros de sincronización, añada solo los que necesite; los filtros de lista y de fecha usan un operador y un valor, y puede borrar un filtro de sincronización cuando no quiera esa restricción.",
         "syncTitle": "Filtros de sincronización",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtros de indexación",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Añadir filtro",
         "incomplete": "Complete el operador y el valor de cada filtro de abajo para ver aquí un resumen.",
         "empty": "Aún no hay filtros. Use \"Añadir filtro\" para elegir uno de los filtros admitidos.",
@@ -5349,6 +5364,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "No se pudieron cargar los prompts guardados"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -7052,6 +7070,7 @@
     "chatLabelNoName": "Versión del agente {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Su navegador no permitió la pantalla completa.",
     "sections": {
       "documentSummary": "Resumen",
       "documentFields": "Documento",
@@ -7325,7 +7344,9 @@
       "showPassword": "Mostrar contraseña",
       "hidePassword": "Ocultar contraseña",
       "accountDisabled": "Su cuenta se ha deshabilitado.",
-      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces"
+      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Inicio de sesión enviado a PipesHub",
@@ -8075,6 +8096,7 @@
         "results": "Resultados de búsqueda",
         "noRepos": "No hay repositorios de código que puedas leer.",
         "noMatches": "Sin coincidencias.",
+        "noneShown": "Ninguna de las primeras coincidencias buscadas se puede abrir. Escribe más del nombre para acotar la búsqueda.",
         "chooseFirst": "Elige primero un repositorio",
         "minChars": "Escribe al menos 2 caracteres.",
         "more": "Se muestran las primeras coincidencias. Escribe más para acotar la búsqueda."
@@ -8195,6 +8217,25 @@
         "out": "contiene",
         "in": "dentro de"
       }
+    },
+    "code": {
+      "title": "Código",
+      "loading": "Cargando el código…",
+      "failed": "No se pudo cargar el código.",
+      "open": "Abrir en el repositorio",
+      "atLine": "El código en la línea {{n}}"
+    },
+    "path": {
+      "start": "Ver cómo se conecta",
+      "startHint": "Ver cómo este símbolo llega a otro.",
+      "picking": "Buscando cómo se conecta {{name}}. Busca el otro símbolo arriba o selecciónalo en el grafo.",
+      "cancel": "Cancelar",
+      "toHere": "Buscar camino hasta aquí",
+      "title": "Cómo {{from}} llega a {{to}}",
+      "reversed": "{{to}} no llega a {{from}}, así que este camino va en sentido contrario.",
+      "none": "Ningún camino de hasta 6 pasos une estos dos en el código que puedes ver.",
+      "limited": "La búsqueda se detuvo antes de revisar todos los enlaces y no encontró ningún camino en lo que revisó. Puede que los dos estén unidos más allá.",
+      "back": "Volver al grafo"
     }
   },
   "accessNotice": {

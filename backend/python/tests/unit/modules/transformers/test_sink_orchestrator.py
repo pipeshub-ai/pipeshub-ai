@@ -1263,3 +1263,151 @@ class TestRecordTrashedWhileIndexed:
         orch.graph_provider.update_node_fields_if.return_value = False
 
         assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+
+class TestStoreWritesOutlastACancel:
+    """Store writes run in tasks of their own, so a cancelled run waits for a write the store already holds."""
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_waits_for_the_blob_write_it_interrupts(self) -> None:
+        import asyncio
+        import contextlib
+
+        order: list[str] = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blob_write(_ctx: object) -> None:
+            started.set()
+            await release.wait()
+            order.append("written")
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.blob_storage.apply = AsyncMock(side_effect=blob_write)
+        ctx = _make_ctx()
+        ctx.settings = {"sink_only": True}
+        run = asyncio.create_task(orch.index(ctx))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert not run.done()
+            release.set()
+
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+            order.append("cancel seen")
+        finally:
+            release.set()
+            if not run.done():
+                run.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run
+
+        assert order == ["written", "cancel seen"]
+        orch.graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_outlasts_the_deadline_is_cancelled_and_the_cancel_goes_on(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A write that keeps trickling would hold a shutdown for ever: past the deadline it is stopped, not left
+        running behind the undo, and the line says which write without anything it carried."""
+        import asyncio
+        import contextlib
+        import logging
+
+        from app.modules.transformers import sink_orchestrator
+        from app.utils.logger import log_record_fields
+        from tests.support.log_capture import assert_text_free
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+        caplog.set_level(logging.WARNING, logger="app.modules.transformers.sink_orchestrator")
+        started = asyncio.Event()
+        write_cancelled = asyncio.Event()
+
+        async def trickling_write(payload: str) -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                write_cancelled.set()
+                raise
+
+        run = asyncio.create_task(sink_orchestrator._landed(trickling_write("secret-board-minutes")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            done, _ = await asyncio.wait({run}, timeout=5)
+            assert run in done and run.cancelled()
+            await asyncio.wait_for(write_cancelled.wait(), 5)
+        finally:
+            if not run.done():
+                run.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run
+
+        [line] = [r for r in caplog.records if r.getMessage() == "sink.store_write"]
+        assert line.levelno == logging.WARNING
+        fields = log_record_fields(line)
+        assert fields["outcome"] == "outlasted_cancel"
+        assert fields["handed_to_undo"] is False
+        assert "trickling_write" in str(fields["write"])
+        assert_text_free(caplog.records, "secret-board-minutes")
+
+    @pytest.mark.asyncio
+    async def test_a_write_past_the_deadline_goes_on_to_the_caller_that_undoes_the_run(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancelling it would not stop a store that already holds it; the caller undoes again once it lands."""
+        import asyncio
+        import contextlib
+
+        from app.modules.transformers import sink_orchestrator
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_write() -> str:
+            started.set()
+            await release.wait()
+            return "landed"
+
+        with sink_orchestrator.collecting_late_writes() as late:
+            run = asyncio.create_task(sink_orchestrator._landed(slow_write()))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                run.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(run, 5)
+                [write] = late
+                assert not write.done()
+                release.set()
+                assert await asyncio.wait_for(write, 5) == "landed"
+            finally:
+                release.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await run
+        assert sink_orchestrator._late_writes.get() is None
+
+    @pytest.mark.asyncio
+    async def test_a_finished_swap_ends_in_the_run_that_began_it(self) -> None:
+        from app.modules.indexing import keep_old_copy
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.swap = MagicMock()
+        orch.swap.commit = AsyncMock(return_value=True)
+        orch.swap.finish = AsyncMock(side_effect=lambda *_a, **_k: keep_old_copy.end_swap())
+        ctx = _make_ctx()
+        ctx.record.virtual_record_id = "vr-new"
+        ctx.settings = {"sink_only": True}
+        keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-001", "org-1", "vr-old", "vr-new"))
+        try:
+            await orch.index(ctx)
+
+            orch.swap.finish.assert_awaited_once()
+            assert keep_old_copy.current_swap() is None
+        finally:
+            keep_old_copy.end_swap()

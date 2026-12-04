@@ -3964,19 +3964,19 @@ class TestGetUserKbPermission:
     @pytest.mark.asyncio
     async def test_has_permission(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["OWNER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "OWNER"
 
     @pytest.mark.asyncio
     async def test_no_permission(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [None]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_empty_result(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -3984,7 +3984,7 @@ class TestGetUserKbPermission:
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
         # None means "no access"; a failed read must not look like that.
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "u1")
+            await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
 
 # ---------------------------------------------------------------------------
@@ -9807,6 +9807,7 @@ class TestCreateKbPermissions:
 
     @pytest.mark.asyncio
     async def test_users_and_teams_are_inserted_in_one_write(self, connected_provider):
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": ["t1"]}])   # the team is of the collection's org
         with patch.object(connected_provider, "batch_create_edges", new_callable=AsyncMock) as write:
             result = await connected_provider.create_kb_permissions("kb1", "u1", ["u2", "u3"], ["t1"], "READER")
         assert result["success"] is True and result["grantedCount"] == 3
@@ -11643,17 +11644,7 @@ class TestValidateFolderExistsInKbExtended:
 class TestCreateKbPermissionsExtended:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
-        query_result = {
-            "is_valid": True,
-            "requester_found": True,
-            "kb_exists": True,
-            "user_operations": [],
-            "team_operations": [],
-            "users_to_insert": [{"user_key": "u2", "user_id": "u2"}],
-            "users_to_update": [],
-            "teams_to_insert": [],
-        }
-        connected_provider.execute_query = AsyncMock(return_value=[query_result])
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": []}])
         connected_provider.batch_create_edges = AsyncMock()
         result = await connected_provider.create_kb_permissions(
             "kb1", "u1", ["u2"], [], "READER"
@@ -11663,12 +11654,7 @@ class TestCreateKbPermissionsExtended:
 
     @pytest.mark.asyncio
     async def test_with_teams(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=[{
-            "is_valid": True, "requester_found": True, "kb_exists": True,
-            "user_operations": [], "team_operations": [],
-            "users_to_insert": [],
-            "teams_to_insert": [{"team_key": "t1", "team_id": "t1"}],
-        }])
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": ["t1"]}])
         connected_provider.batch_create_edges = AsyncMock()
         result = await connected_provider.create_kb_permissions(
             "kb1", "u1", [], ["t1"], "READER"
@@ -13293,19 +13279,19 @@ class TestGetUserAppIds:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=["app1", "app2"])
-        result = await connected_provider.get_user_app_ids("uk1")
+        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == ["app1", "app2"]
 
     @pytest.mark.asyncio
     async def test_empty(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider.get_user_app_ids("uk1")
+        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_none(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=None)
-        result = await connected_provider.get_user_app_ids("uk1")
+        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == []
 
 
@@ -13441,16 +13427,16 @@ class TestGetKnowledgeHubContextPermissions:
         assert "permission_role" in q
 
     @pytest.mark.asyncio
-    async def test_empty_rows_returns_reader_default(self, connected_provider):
-        """Typed query runs; no RETURN row (e.g. missing doc) → default READER with false flags."""
+    async def test_empty_rows_returns_no_access(self, connected_provider):
+        """Typed query runs; no RETURN row (a missing doc, or one outside the request's org) → no role and false flags."""
         mock_aql = AsyncMock(return_value=[])
         connected_provider.http_client.execute_aql = mock_aql
         result = await connected_provider.get_knowledge_hub_context_permissions(
             "uk1", "org1", "rk", parent_type="record"
         )
-        assert result["role"] == "READER"
+        assert result["role"] is None
         assert result["canUpload"] is False
-        assert mock_aql.await_count == 1
+        assert mock_aql.await_count == 2        # the typed query, then the check that the node is of the request's org
 
 
 # ---------------------------------------------------------------------------

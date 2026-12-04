@@ -785,6 +785,14 @@ class TestAuthenticateRequests:
         auth.assert_not_awaited()
         assert len(inner.calls) == 1 and sent[0]["status"] == 200
 
+    async def test_every_path_under_the_harness_prefix_skips_auth(self) -> None:
+        """The harness routes check the worker credential themselves."""
+        inner = _InnerApp()
+        with patch("app.query_main.authMiddleware", new_callable=AsyncMock) as auth:
+            sent = await _run_asgi(self._middleware(inner), _http_scope("/api/v1/harness/x"))
+        auth.assert_not_awaited()
+        assert len(inner.calls) == 1 and sent[0]["status"] == 200
+
     async def test_authenticated_request_reaches_the_route_with_its_state(self) -> None:
         """The route sees request.state.user as set by authMiddleware."""
         inner = _InnerApp()

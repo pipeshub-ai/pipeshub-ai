@@ -6,6 +6,7 @@ type Fake = {
   revoked: Set<number>;
   outage: boolean;
   latencyMs: number;
+  searchReadCap: number;
   status: string;
   incomplete: boolean;
   hubs: string[];
@@ -44,6 +45,8 @@ export const fileOfId = (id: string) => Math.floor(Number(id.replace('block:b', 
 export const FOCUS_BADGE: string = en.graph.ui.table.focus;
 /** The explorer's own words for its controls, so a rewording cannot break the specs. */
 export const UI = {
+  title: en.graph.title,
+  beta: en.common.beta.label,
   open: en.graph.ui.open,
   expand: en.graph.ui.expand,
   more: en.graph.ui.moreRow,
