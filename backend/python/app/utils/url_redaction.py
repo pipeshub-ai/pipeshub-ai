@@ -112,6 +112,18 @@ def is_sensitive_query_key(key: str) -> bool:
     )
 
 
+def _not_a_host(hostinfo: str) -> bool:
+    """True when ``host[:port]`` cannot be one: a port that is not a number or a ``%`` in the
+    host. A parser ends the authority at the first ``/``, ``?`` or ``#``, so for
+    ``user:password?x@host`` (or a user name with an encoded delimiter) what it calls the host
+    is the start of the credentials."""
+    if hostinfo.startswith("["):  # bracketed IPv6, whose zone id may be encoded
+        _, _, port = hostinfo.partition("]")
+        return bool(port) and not (port.startswith(":") and (port[1:].isdigit() or port == ":"))
+    host, _, port = hostinfo.partition(":")
+    return "%" in host or bool(port) and not port.isdigit()
+
+
 def redact_url(url: str) -> str:
     """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens."""
     try:
@@ -122,6 +134,8 @@ def redact_url(url: str) -> str:
         return "<redacted-url>"
     # Drop userinfo (`user:pass@`) while keeping host/port, including bracketed IPv6.
     netloc = parsed.netloc.rsplit("@", 1)[-1]
+    if _not_a_host(netloc):
+        return "<redacted-url>"
     return urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
 
 
