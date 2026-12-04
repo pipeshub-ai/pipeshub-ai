@@ -2235,9 +2235,11 @@ class TestIndexingSwitchesReachUnchangedRecords:
         assert [r.external_record_id for r, _ in db.permission_updates] == ["i1"], "stored grants are still replaced"
         assert db.content_updates == [] and db.metadata_updates == []
 
-    async def test_an_unchanged_file_parked_while_the_connector_was_off_is_left_to_its_requeue(
+    async def test_an_unchanged_file_parked_while_the_connector_was_off_is_saved_once_indexing_is_allowed(
         self, connector, api, db,
     ) -> None:
+        # The requeue on enable leaves a parked record to this full sync when the indexing filters changed while the
+        # connector was off, so this save is its only indexing event.
         stored = seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1")
         stored.indexing_status, stored.reason = OFF, CONNECTOR_OFF
         delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
@@ -2246,7 +2248,18 @@ class TestIndexingSwitchesReachUnchangedRecords:
 
         await sync_site(connector)
 
-        assert db.record_batches == [], "turning the connector on queues it; a save beside that would index it twice"
+        (saved,), = db.record_batches
+        assert saved.external_record_id == "i1" and saved.indexing_status != OFF, "the save decides indexing again"
+
+    async def test_an_unchanged_file_the_requeue_already_queued_is_not_saved_again(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = ProgressStatus.QUEUED.value
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        assert db.record_batches == [], "its indexing event is already sent"
 
     async def test_an_unchanged_file_stays_unsaved_while_manual_indexing_is_on(self, connector, api, db) -> None:
         seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF

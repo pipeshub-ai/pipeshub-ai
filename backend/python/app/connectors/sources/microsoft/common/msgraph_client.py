@@ -85,7 +85,6 @@ class RecordUpdate:
     # The indexing status stored for the record before this run (None for a new one), so a caller that skips the
     # save of an unchanged record can tell when the save would now index it.
     stored_indexing_status: Optional[str] = None
-    stored_reason: Optional[str] = None
 
 @dataclass
 class DeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
