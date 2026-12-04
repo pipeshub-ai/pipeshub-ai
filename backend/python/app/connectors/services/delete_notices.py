@@ -73,6 +73,8 @@ class DeleteNotices:
 
     async def rescheduled(self, intent: dict[str, Any]) -> None:
         """A failed attempt was counted on ``intent``, which still holds the count from before it."""
+        # shortcut: a newer delete request restarts the count (it gets its own grace, by design), so a removal that
+        # is requested again after its third failure can send this notice once more; store a sent flag if that matters.
         if int(intent.get("attempts") or 0) + 1 != STUCK_AT_ATTEMPTS or not intent.get("connectorType"):
             return
         name = _name(intent)
