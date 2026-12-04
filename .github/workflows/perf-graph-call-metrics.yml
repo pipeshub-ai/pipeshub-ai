@@ -85,6 +85,7 @@ jobs:
       issues: write
     steps:
       - name: Open or update the issue
+        continue-on-error: true      # the run is already red (the job it reports on failed); a refused issue call must not be a second failure
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
@@ -99,19 +100,28 @@ jobs:
               'This issue is updated by the workflow rather than duplicated.',
             ].join('\n');
 
-            const existing = await github.rest.issues.listForRepo({
-              owner: context.repo.owner, repo: context.repo.repo,
-              state: 'open', labels: label,
-            });
+            const { owner, repo } = context.repo;
+
+            // The label may not exist yet: create it, and if that is refused, file the issue without it (a missing label must not stop the
+            // report, and the label is how the next run finds this issue, so it is best-effort).
+            let labelled = true;
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch (error) {
+              try {
+                await github.rest.issues.createLabel({ owner, repo, name: label, color: 'b60205' });
+              } catch (createError) {
+                labelled = false;
+                core.warning(`could not create the label ${label}: ${createError.message}`);
+              }
+            }
+
+            const existing = labelled
+              ? await github.rest.issues.listForRepo({ owner, repo, state: 'open', labels: label })
+              : { data: [] };
 
             if (existing.data.length) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner, repo: context.repo.repo,
-                issue_number: existing.data[0].number, body,
-              });
+              await github.rest.issues.createComment({ owner, repo, issue_number: existing.data[0].number, body });
             } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner, repo: context.repo.repo,
-                title, body, labels: [label],
-              });
+              await github.rest.issues.create({ owner, repo, title, body, ...(labelled ? { labels: [label] } : {}) });
             }
