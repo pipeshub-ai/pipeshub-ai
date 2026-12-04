@@ -23,7 +23,12 @@ from app.modules.indexing.run import IndexingPipeline
 from app.services.vector_db.const.const import PAYLOAD_KEYWORD_INDEXES
 from app.services.vector_db.models import VectorPoint
 from app.services.vector_db.strategy import DeleteAction, DeleteContext, DeleteScope
-from tests.integration.vector_db.helpers import make_collection_config, make_dense, org_filter, strict_service
+from tests.integration.vector_db.helpers import (
+    make_collection_config,
+    make_dense,
+    org_filter,
+    strict_service,
+)
 from tests.support.vector_db import make_collection_registry
 from tests.support.vrid_race_world import bind_leases
 
@@ -106,7 +111,7 @@ async def test_a_scroll_is_not_blocked_while_a_large_connector_is_purged(qdrant,
             stop.set()
             await reading
 
-        print(  # noqa: T201 - the bench's output
+        print(
             f"\npurge of {POINTS} points: {took:.1f} s; reader scrolls {len(latencies)}, "
             f"max {max(latencies):.3f} s, p99 {sorted(latencies)[int(len(latencies) * 0.99)]:.3f} s"
         )
