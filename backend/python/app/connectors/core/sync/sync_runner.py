@@ -40,6 +40,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
+from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
@@ -879,9 +880,10 @@ def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
 
 
 def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
-    """Whether a full sync with this coverage lists everything the source holds: no date window, no partial listing.
-    Only such a sync rewrites the access of every record the connector keeps."""
-    return coverage.window_start_ms is None and coverage.lists_everything
+    """Whether a full sync with this coverage can account for the access of every record the connector keeps: the
+    source lists everything it holds. A date window is fine: a record outside it loses its grants in the unlink, and
+    its shares the source does not confirm before the limit lifts (``settle_shares_outside_window``)."""
+    return coverage.lists_everything
 
 
 async def _unlink_what_full_sync_missed(
@@ -952,9 +954,14 @@ async def _unlink_what_full_sync_missed(
 
 
 async def _lift_access_limit(
-    connector: "BaseConnector", processor: DataSourceEntitiesProcessor, connector_id: str, logger: logging.Logger
+    connector: "BaseConnector",
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    graph_provider: IGraphDBProvider,
+    seen: FullSyncSeen,
+    logger: logging.Logger,
 ) -> None:
-    """After a full sync with a licence that read the whole source: it rewrote the access of everything it holds, so
+    """After a full sync with a licence that accounted for the access of everything it holds (``_reads_whole_source``), so
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
@@ -962,15 +969,13 @@ async def _lift_access_limit(
     if not coverage.complete:
         return
     if not _reads_whole_source(coverage):
-        # A record outside a date window, or one the source no longer lists, kept grants this run did not rewrite;
-        # one the source withdrew while the connector was unlicensed would read again once the limit goes.
-        logger.warning(
-            "Full sync with a licence read only part of the source (a date filter); the connector's access limit "
-            "stays until a full sync without the date filter runs"
-        )
+        # A record the source no longer lists kept grants this run did not rewrite.
         return
     # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
     if getattr(connector, "kept_unread_access", False) is True:
+        return
+    # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
+    if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):
         return
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
 
@@ -1200,7 +1205,7 @@ async def run_sync_task(
                 )
                 # Not after one that wrote nothing: that most likely failed without saying so.
                 if lifts_limit and not unlink_failed and incomplete is None and seen.count():
-                    await _lift_access_limit(connector, gate, connector_id, logger)
+                    await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger)
             else:
                 # Also leaves the access limit on: the full sync it owes is the one that lifts it.
                 logger.warning(

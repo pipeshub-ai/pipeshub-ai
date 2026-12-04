@@ -1944,8 +1944,8 @@ class DataSourceEntitiesProcessor:
         (``limit_unlicensed``); a stored limit has its refreshes run again, so one that failed after the write
         committed is made good by the next attempt. Licensed while still limited: it owes a full sync, and only that one may lift the
         limit (``lift_access_limit``); content that changed while it was limited has no fresh permissions until then.
-        ``can_lift`` False (its full sync reads only a date window of the source): none is owed, since none would lift
-        the limit; it stays until the window is cleared.
+        ``can_lift`` False (a source that lists only part of what it holds): none is owed, since none would lift the
+        limit.
 
         Returns whether this run is that full sync. Raises when the licence, the app or a write cannot be read or
         written, so the sync does not start. A processor not yet initialized has no licence to read and changes
