@@ -295,6 +295,27 @@ def test_someone_else_in_a_role_that_holds_many_people_does_not_rule_out_a_hit_i
     assert evaluate_all(found, row, recall=True).value is True
 
 
+def test_two_people_in_a_one_person_role_rule_no_one_out_in_recall() -> None:
+    """Edges written before the writer held a one-person role to one person: the role then says nothing about who
+    else may hold it, so it decides only by an exact match."""
+    row = _ticket("a", people=[{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"},
+                               {"role": "AUTHORED_BY", "id": "bob", "name": "Bob"}])
+    asked = q(where=[{"person": {"role": "author", "ids": ["priya"]}}]).where
+    assert evaluate_all(asked, row, recall=True).value is None
+    assert evaluate_all(asked, row).value is False
+    assert evaluate_all(q(where=[{"person": {"role": "author", "ids": ["bob"]}}]).where, row, recall=True).value is True
+
+
+def test_the_one_person_roles_are_the_ones_the_writer_holds_to_one_person() -> None:
+    from app.connectors.core.base.data_processor.record_people import (
+        SINGLE_PERSON_EDGES,
+    )
+    from app.modules.retrieval.record_fields import ROLE_EDGES, SINGLE_PERSON_ROLES
+
+    assert SINGLE_PERSON_ROLES == {"reporter", "creator", "author", "editor", "lead"}
+    assert {e for r in SINGLE_PERSON_ROLES for e in ROLE_EDGES[r]} == {e.value for e in SINGLE_PERSON_EDGES}
+
+
 class TestRoleCarriers:
     from app.modules.retrieval.record_query.evaluate import ROLE_CARRIERS
 

@@ -15,6 +15,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import EntityRelations
+from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
 from app.models.entities import DeliveryStatus, Priority, Status
 from app.models.work_state import StateCategory
 
@@ -165,10 +166,12 @@ ROLE_EDGES: dict[str, tuple[str, ...]] = {
     "mentioned": (EntityRelations.MENTIONED_IN.value,),
     "involved": (EntityRelations.INVOLVED_IN.value,),
 }
-# Roles a record holds one person in: the connectors' writers (``record_people``) link at most one person per
-# record in each. Someone else in one of them rules a person out; in any other role (several assignees,
-# recipients, reviewers, owners, people shared with, and the 100-edge cap) it does not.
-SINGLE_PERSON_ROLES: frozenset[str] = frozenset({"reporter", "creator", "author", "editor", "lead"})
+# Roles a record holds one person in: the connectors' writer (``record_people.SINGLE_PERSON_EDGES``) links at most
+# one person per record in each. Someone else in one of them rules a person out; in any other role (several
+# assignees, recipients, reviewers, owners, people shared with, and the 100-edge cap) it does not.
+SINGLE_PERSON_ROLES: frozenset[str] = frozenset(
+    role for role, edges in ROLE_EDGES.items() if all(EntityRelations(e) in SINGLE_PERSON_EDGES for e in edges)
+)
 # Other names a question may use for a role.
 ROLE_ALIASES: dict[str, str] = {"participant": "involved"}
 # Edges stored person -> record (Slack threads, extracted mentions); every

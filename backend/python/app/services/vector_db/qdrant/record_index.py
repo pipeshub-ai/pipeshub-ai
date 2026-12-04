@@ -240,6 +240,28 @@ class QdrantRecordIndex(RecordIndex):
         )
         return self._outcome(response, len(record_ids))
 
+    async def delete_org(self, org_id: str) -> WriteOutcome:
+        if not org_id:
+            raise ValueError("delete_org needs an org_id")
+        if not await self._service.collection_exists(self._collection):
+            return WriteOutcome(completed=True, status=COMPLETED)
+        response = await self._request(
+            "POST", f"/collections/{self._collection}/points/delete?wait=true&timeout={WRITE_WAIT_SECONDS}",
+            {"filter": {"must": [{"key": ORG_FIELD, "match": {"value": org_id}}]}},
+        )
+        return self._outcome(response, 0)
+
+    async def count_org(self, org_id: str) -> int:
+        if not org_id:
+            raise ValueError("count_org needs an org_id")
+        if not await self._service.collection_exists(self._collection):
+            return 0
+        result = await self._client.count(
+            collection_name=self._collection, exact=True,
+            count_filter=Filter(must=[FieldCondition(key=ORG_FIELD, match=MatchValue(value=org_id))]),
+        )
+        return int(result.count)
+
     async def count(self, query: RecordIndexQuery) -> int:
         result = await self._client.count(collection_name=self._collection, count_filter=query_filter(query), exact=True)
         return int(result.count)

@@ -176,3 +176,53 @@ def test_the_collection_gets_one_optimizer_thread_and_the_hnsw_flag_follows_the_
         assert all(s["on_disk"] for s in schemas)
         asyncio.run(index.ensure_collection())
         assert service.version_reads == 1, "and only once per index"
+
+
+class _Counted:
+    def __init__(self, n: int) -> None:
+        self.count = n
+
+
+def test_an_orgs_erase_deletes_and_counts_by_its_org_field_alone() -> None:
+    service = _Service("completed")
+    service.collection_exists = _exists(True)  # type: ignore[method-assign]
+    counted: list[Any] = []
+
+    async def count(**kw: Any) -> _Counted:  # noqa: ANN401
+        counted.append(kw)
+        return _Counted(4)
+
+    service.client.count = count  # type: ignore[attr-defined]
+    index = qri.QdrantRecordIndex(service)  # type: ignore[arg-type]
+    done = asyncio.run(index.delete_org("org"))
+    assert done.completed
+    method, url, body = service.client.http.client.requests[0]
+    assert method == "POST" and "/points/delete?wait=true" in url and f"timeout={qri.WRITE_WAIT_SECONDS}" in url
+    assert body == {"filter": {"must": [{"key": "orgId", "match": {"value": "org"}}]}}
+    assert asyncio.run(index.count_org("org")) == 4
+    assert counted[0]["exact"] is True
+    assert _dump(counted[0]["count_filter"]) == {"must": [{"key": "orgId", "match": {"value": "org"}}]}
+
+
+def test_an_orgs_erase_of_a_collection_never_made_has_nothing_to_do() -> None:
+    service = _Service("completed")
+    index = qri.QdrantRecordIndex(service)  # type: ignore[arg-type]
+    assert asyncio.run(index.delete_org("org")).completed
+    assert asyncio.run(index.count_org("org")) == 0
+    assert service.client.http.client.requests == []
+
+
+def test_an_orgs_erase_needs_an_org() -> None:
+    import pytest
+
+    index = qri.QdrantRecordIndex(_Service("completed"))  # type: ignore[arg-type]
+    for call in (index.delete_org, index.count_org):
+        with pytest.raises(ValueError):
+            asyncio.run(call(""))
+
+
+def _exists(value: bool) -> Any:  # noqa: ANN401
+    async def exists(name: str) -> bool:
+        return value
+
+    return exists

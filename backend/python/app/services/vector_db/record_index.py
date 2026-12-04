@@ -186,6 +186,16 @@ class RecordIndex(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def delete_org(self, org_id: str) -> WriteOutcome:
+        """Every document of ``org_id``, for the org's erase. An index whose collection was never made holds none."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def count_org(self, org_id: str) -> int:
+        """How many documents of ``org_id`` the index holds, whoever may read them: the erase's residual check."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def count(self, query: RecordIndexQuery) -> int:
         """The exact number of matching records the scope admits."""
         raise NotImplementedError

@@ -26,9 +26,10 @@ class _Projector:
     """``groups`` are the record groups each container stamp was decided on; by default the one ``_doc`` gives."""
 
     def __init__(self, fields: dict[str, ScopeFields] | None = None, *, refused: set[str] = frozenset(),
-                 skipped: set[str] = frozenset(), fail: bool = False, groups: dict[str, tuple[str, ...]] | None = None) -> None:
+                 skipped: set[str] = frozenset(), fail: bool = False, groups: dict[str, tuple[str, ...]] | None = None,
+                 roots: dict[str, tuple[str, ...]] | None = None) -> None:
         self.fields, self.refused, self.skipped, self.fail = fields or {}, refused, skipped, fail
-        self.groups = groups or {}
+        self.groups, self.roots = groups or {}, roots or {}
 
     async def project(self, org_id: str, app_id: str, record_ids: list[str]) -> dict[str, Projection]:
         if self.fail:
@@ -40,7 +41,8 @@ class _Projector:
             elif rid in self.refused:
                 out[rid] = Projection(rid, ScopeFields.legacy(), refused=True, reason="rule: nope")
             else:
-                out[rid] = Projection(rid, self.fields.get(rid, ScopeFields.container()), groups=self.groups.get(rid, ("g1",)))
+                out[rid] = Projection(rid, self.fields.get(rid, ScopeFields.container()), groups=self.groups.get(rid, ("g1",)),
+                                      roots=self.roots.get(rid, ("g1",)))
         return out
 
 
@@ -145,6 +147,17 @@ def test_a_container_stamp_decided_on_other_groups_than_the_membership_read_is_w
     assert out.payloads["r2"]["scopeStamp"] == "container" and "r2" not in out.legacy
 
 
+def test_a_container_stamp_decided_under_another_root_than_the_record_stores_is_written_legacy() -> None:
+    """The thread group g1 moved from the channel c-old to the private c-new between the record read and the projection's:
+    c-old with c-new's container stamp would admit c-old's readers through the root arm."""
+    graph = _Graph([_doc("r1", rootRecordGroupId="c-old"), _doc("r2", rootRecordGroupId="c-new")])
+    projector = _Projector(roots={"r1": ("c-new",), "r2": ("c-new",)})
+    out = _run(resolve_access(graph, ORG, list(graph.docs.values()), projector=projector))
+    assert out.payloads["r1"]["scopeStamp"] == "legacy" and "r1" in out.legacy
+    assert out.payloads["r2"]["scopeStamp"] == "container" and "r2" not in out.legacy
+    assert out.payloads["r2"]["rootRecordGroupIds"] == ["c-new"]
+
+
 def test_a_path_stamp_keeps_its_stamp_whatever_the_groups() -> None:
     fields = ScopeFields(Stamp.OVERRIDE, acl_scope=("r1", "scope-7"))
     graph = _Graph([_doc("r1")])
@@ -201,6 +214,23 @@ def test_a_write_still_applying_keeps_the_checkpoint_and_the_page_is_written_aga
     assert second.status is RunStatus.DONE and set(index.docs) == {"r0", "r1", "r2", "r3"}
 
 
+def test_a_restart_whose_first_page_is_still_applying_is_retried_by_the_next_run() -> None:
+    graph = _Graph([_doc(f"r{i}") for i in range(4)])
+    index, checkpoints = _Index(pending_calls={3}), InMemoryCheckpointStore()
+    job = _backfill(graph, index, checkpoints, page_size=2)
+    assert _run(job.run_connector(ORG, "jira-1")).status is RunStatus.DONE
+    assert checkpoints.saved[(ORG, "jira-1")]["done"] is True
+
+    graph.docs["r0"]["version"] = 3
+    restarted = _run(job.run_connector(ORG, "jira-1", restart=True))
+    assert restarted.status is RunStatus.WRITE_PENDING
+    assert checkpoints.saved[(ORG, "jira-1")] == {"after": None, "done": False}
+
+    retried = _run(job.run_connector(ORG, "jira-1"))
+    assert retried.status is RunStatus.DONE and retried.pages == 2
+    assert index.docs["r0"].record_version == 3
+
+
 def test_documents_carry_the_record_version_and_source_attributes() -> None:
     graph = _Graph([_doc("r1")])
     index = _Index()
@@ -220,17 +250,16 @@ def test_a_deleted_record_loses_its_document_on_a_restart() -> None:
     assert set(index.docs) == {"r1"} and report.deleted == 1
 
 
-def test_a_failed_record_read_deletes_no_document_and_keeps_the_checkpoint() -> None:
+def test_a_failed_record_read_deletes_no_document_and_does_not_advance_the_checkpoint() -> None:
     graph = _Graph([_doc("r1"), _doc("r2")])
     index, checkpoints = _Index(), InMemoryCheckpointStore()
     job = _backfill(graph, index, checkpoints)
     _run(job.run_connector(ORG, "jira-1"))
-    saved = dict(checkpoints.saved[(ORG, "jira-1")])
     graph.record_read_fails = True
     with pytest.raises(ConnectionError):
         _run(job.run_connector(ORG, "jira-1", restart=True))
     assert set(index.docs) == {"r1", "r2"}
-    assert checkpoints.saved[(ORG, "jira-1")] == saved
+    assert checkpoints.saved[(ORG, "jira-1")] == {"after": None, "done": False}  # the restart is still to do
 
 
 def test_without_a_projector_one_is_built_from_the_graphs_stamp_view(monkeypatch: pytest.MonkeyPatch) -> None:

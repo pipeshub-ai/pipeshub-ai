@@ -104,6 +104,10 @@ class RecordIndexBackfill:
         if checkpoint.get("done") and not restart:
             logger.debug("record index backfill %s: connector %s already done", cid, connector_id)
             return report
+        if restart:
+            # Saved first: a restart whose first page fails would otherwise leave the old checkpoint, and a finished
+            # one would answer the next run DONE without retrying that page.
+            await self._checkpoints.save(org_id, connector_id, {"after": None, "done": False})
         logger.info("record index backfill %s: connector %s starts after %s", cid, connector_id, report.after or "the start")
         await self._index.ensure_collection()
         while report.pages < self._max_pages:

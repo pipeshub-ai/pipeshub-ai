@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.services.permissions.projector import ScopeProjector
+from app.services.permissions.projector import Projection, ScopeProjector
 from app.services.permissions.scope_fields import ScopeFields, Stamp
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -49,6 +49,14 @@ class AccessOutcome:
 def _payload(connector_id: str, groups: Sequence[str], root: str | None, fields: ScopeFields) -> dict[str, Any]:
     return {CONNECTOR_IDS_FIELD: [connector_id] if connector_id else [], RECORD_GROUP_IDS_FIELD: list(groups),
             ROOT_RECORD_GROUP_IDS_FIELD: [root] if root else [], **fields.to_payload()}
+
+
+def _moved(m: RecordMembership, p: Projection) -> bool:
+    """Membership and stamp are two reads: a record (or a group above it) moved between them would carry the old groups
+    or root under the new container's stamp, and the container arm admits through both."""
+    if set(p.groups) != set(m.record_group_ids):
+        return True
+    return bool(m.root_record_group_id) and m.root_record_group_id not in p.roots
 
 
 async def resolve_access(
@@ -106,13 +114,11 @@ async def resolve_access(
                 stamps[rid] = p.fields
                 if p.refused or not p.fields.exact:
                     out.legacy.add(rid)
-                elif p.fields.stamp is Stamp.CONTAINER and set(p.groups) != set(memberships[rid].record_group_ids):
-                    # Membership and stamp are two reads: a record moved between them would carry the old groups
-                    # under the new container's stamp, and the container arm admits through those groups.
+                elif p.fields.stamp is Stamp.CONTAINER and _moved(memberships[rid], p):
                     out.legacy.add(rid)
                     moved += 1
     if moved:
-        logger.info("record index %s: %d records changed groups while their access was read; written legacy",
+        logger.info("record index %s: %d records changed groups or root while their access was read; written legacy",
                     correlation_id, moved)
 
     for key, m in memberships.items():
