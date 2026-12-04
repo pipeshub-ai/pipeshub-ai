@@ -56,7 +56,7 @@ const stubAiService = (failing: string): void => {
   })
 }
 
-// The AI models document is stored encrypted; plain JSON under its key is refused as unreadable.
+// The AI models and web search documents are stored encrypted; plain JSON under the AI models key is refused as unreadable.
 const cipher = {
   encrypt: (v: string): string => `aa:bb:${Buffer.from(v).toString('hex')}`,
   decrypt: (v: string): string => Buffer.from(v.split(':')[2] ?? '', 'hex').toString(),
@@ -71,7 +71,7 @@ const mockRes = (): any => {
 
 const mockKvs = (): any => ({
   get: sinon.stub().callsFake(async (key: string) =>
-    key === configPaths.aiModels ? cipher.encrypt(JSON.stringify(aiModels)) : key === configPaths.webSearch ? JSON.stringify(webSearch) : null,
+    key === configPaths.aiModels ? cipher.encrypt(JSON.stringify(aiModels)) : key === configPaths.webSearch ? cipher.encrypt(JSON.stringify(webSearch)) : null,
   ),
   set: sinon.stub().resolves(),
   compareAndSet: sinon.stub().resolves(true),
