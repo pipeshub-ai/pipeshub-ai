@@ -310,6 +310,43 @@ describe('copySessionUpToMessage', () => {
     })
   })
 
+  describe('the people a turn was filtered to', () => {
+    const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
+    const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
+
+    const forkOf = async (forker: 'owner' | 'other') => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const other = oid()
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Shared', sessionType: 'chat' })
+      // Sent by the owner (no sender stored), as the owner's first question.
+      const last = store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
+      const result = await copySessionUpToMessage(
+        source as unknown as ChatSessionDto,
+        String(last._id),
+        String(forker === 'owner' ? owner : other),
+        String(orgId),
+        { sessionType: 'chat' },
+      )
+      return store.messagesOf(result.conversation._id)[0] as any
+    }
+
+    it('the asker forks and keeps their people and place chips', async () => {
+      const copy = await forkOf('owner')
+      expect(copy.appliedFilters.people).to.deep.equal(PEOPLE)
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+
+    it('someone who did not ask forks and gets no people, but keeps the place chips', async () => {
+      const copy = await forkOf('other')
+      expect(copy.appliedFilters).to.not.have.property('people')
+      expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+  })
+
   it('rejects a message that does not belong to the source session', async () => {
     const store = new InMemoryChatStore()
     store.install()

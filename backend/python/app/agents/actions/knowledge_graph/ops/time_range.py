@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "agent_today_start",
+    "date_bounds_error",
     "parse_iso_to_epoch_ms",
     "parse_time_range",
     "time_range_to_kh_filters",
@@ -82,7 +83,7 @@ def _calendar_date(value: str, *, is_upper_bound: bool) -> datetime | None:
 
 
 def parse_iso_to_epoch_ms(
-    value: str, *, is_upper_bound: bool, field_label: str
+    value: str, *, is_upper_bound: bool, field_label: str, quote_value: bool = True
 ) -> tuple[int | None, str | None]:
     """Parse a single ISO 8601 date/datetime string to epoch milliseconds.
 
@@ -94,12 +95,16 @@ def parse_iso_to_epoch_ms(
     be UTC, since that assumption is a common source of off-by-hours bugs
     when the caller actually meant the user's local timezone.
 
+    ``quote_value=False`` leaves the rejected value out of the message, for
+    callers whose message reaches a client that must not get its input back.
+
     Returns (epoch_ms, None) on success, (None, message) on failure.
     """
+    shown = repr(value) if quote_value else "value"
     if _DATE_ONLY_RE.match(value):
         dt = _calendar_date(value, is_upper_bound=is_upper_bound)
         if dt is None:
-            return None, f"{field_label}: invalid calendar date {value!r}."
+            return None, f"{field_label}: invalid calendar date {shown}."
         if is_upper_bound:
             # Not "+1 day -1 ms": that overflows datetime on 9999-12-31.
             dt = dt.replace(hour=23, minute=59, second=59, microsecond=999_000)
@@ -110,14 +115,14 @@ def parse_iso_to_epoch_ms(
         dt = datetime.fromisoformat(normalized)
     except ValueError:
         return None, (
-            f"{field_label}: {value!r} is not a valid ISO 8601 date. "
+            f"{field_label}: {shown} is not a valid ISO 8601 date. "
             "Use 'YYYY-MM-DD' or a full datetime with a timezone offset "
             "(e.g. '2026-01-15T00:00:00Z')."
         )
 
     if dt.tzinfo is None:
         return None, (
-            f"{field_label}: {value!r} has no timezone. Use 'YYYY-MM-DD' or "
+            f"{field_label}: {shown} has no timezone. Use 'YYYY-MM-DD' or "
             "include a timezone offset (e.g. '2026-01-15T08:00:00-07:00' or "
             "'2026-01-15T00:00:00Z')."
         )
@@ -148,6 +153,7 @@ def parse_time_range(
     created_before: str | None = None,
     modified_after: str | None = None,
     modified_before: str | None = None,
+    quote_values: bool = True,
 ) -> tuple[dict[str, int] | None, str | None]:
     """Parse the four LLM-facing date parameters into a graph-provider time_range dict.
 
@@ -180,7 +186,8 @@ def parse_time_range(
             continue
         is_upper_bound = field.endswith("_before")
         epoch_ms, error = parse_iso_to_epoch_ms(
-            value, is_upper_bound=is_upper_bound, field_label=_FIELD_LABELS[field]
+            value, is_upper_bound=is_upper_bound, field_label=_FIELD_LABELS[field],
+            quote_value=quote_values,
         )
         if error is not None:
             return None, _error(error)
@@ -216,6 +223,51 @@ def parse_time_range(
         _TIME_RANGE_KEYS[field]: epoch_ms for field, epoch_ms in epoch_values.items()
     }
     return time_range, None
+
+
+# The parser names the assistant tool's parameters; HTTP requests carry the
+# camelCase fields of the body.
+REQUEST_FIELD_NAMES = {
+    "created_after": "createdAfter",
+    "created_before": "createdBefore",
+    "modified_after": "modifiedAfter",
+    "modified_before": "modifiedBefore",
+}
+_LABEL = "|".join(REQUEST_FIELD_NAMES)
+# Only the parser's labels: the one that opens the message, and the second
+# bound of "x must be on or before y". A rejected value quoted later in the
+# message is left as the caller sent it.
+_LEADING_LABEL = re.compile(rf"^({_LABEL})\b")
+_RANGE_LABEL = re.compile(rf"^(\w+ must be on or before )({_LABEL})( — )")
+
+
+def with_request_field_names(message: str) -> str:
+    message = _LEADING_LABEL.sub(lambda m: REQUEST_FIELD_NAMES[m.group(1)], message)
+    return _RANGE_LABEL.sub(
+        lambda m: m.group(1) + REQUEST_FIELD_NAMES[m.group(2)] + m.group(3), message
+    )
+
+
+def date_bounds_error(
+    created_after: str | None,
+    created_before: str | None,
+    modified_after: str | None,
+    modified_before: str | None,
+) -> str | None:
+    """What is wrong with a request's four date fields, in the request's field
+    names and without the rejected value; None when they are fine."""
+    _, error = parse_time_range(
+        created_after=created_after,
+        created_before=created_before,
+        modified_after=modified_after,
+        modified_before=modified_before,
+        quote_values=False,
+    )
+    if error is None:
+        return None
+    return with_request_field_names(
+        json.loads(error).get("message", "Invalid date filter.")
+    )
 
 
 _LEADING_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")

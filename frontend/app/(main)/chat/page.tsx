@@ -19,8 +19,9 @@ import {
   pickModelInfoFromConversationBundle,
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref } from '@/chat/build-chat-url';
@@ -809,6 +810,7 @@ function ChatContent() {
         if (lastFiltered?.appliedFilters) {
           restoreAppliedFilters(lastFiltered.appliedFilters, Boolean(historyAndShareAgentId), projectId);
         }
+        replayComposerFilters(activeSlotId, messages);
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
@@ -944,6 +946,7 @@ function ChatContent() {
       const store = useChatStore.getState();
       const newSlotId = store.createSlot(null);
       store.setActiveSlot(newSlotId);
+      useComposerFiltersStore.getState().adoptNewChat(newSlotId);
       if (agentId) {
         store.updateSlot(newSlotId, {
           threadAgentId: agentId,

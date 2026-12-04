@@ -200,6 +200,8 @@ from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
+from app.services.graph_db.common.record_filter_indexes import ARANGO_RECORD_FILTER_INDEXES
+from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -212,6 +214,10 @@ from app.services.graph_db.common.full_sync_unlink import (
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
+)
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -235,6 +241,7 @@ from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     CONTAINER_INHERIT_MAX_DEPTH,
     CONTAINMENT_MAX_DEPTH,
+    EMAIL_NODES_MAX,
     ENTITY_CANDIDATE_SCAN_CAP,
     KB_LIST_FOLDERS_CAP,
     KB_MAX_FOLDER_DEPTH,
@@ -249,6 +256,7 @@ from app.services.graph_db.common.utils import (
     PermittedEntityRows,
     ancestor_chain_rows,
     build_connector_stats_response,
+    check_records_matching_ids,
     collapse_repeated_records,
     decode_agent_json_fields,
     dedupe_agents_by_id,
@@ -257,6 +265,9 @@ from app.services.graph_db.common.utils import (
     encode_agent_json_fields,
     is_full_address,
     jira_issue_browse_url_regex,
+    kh_author_edges,
+    linked_people_args,
+    people_param,
     person_query_ref,
     record_created_at_insert_only,
     record_insert_doc,
@@ -280,8 +291,10 @@ from app.services.graph_db.conditions import (
 )
 from app.services.graph_db.dated_scope import (
     DatedRow,
+    copies_of,
     frozen_filters,
     read_within,
+    rows_within,
     scope_for,
 )
 from app.services.graph_db.entity_index_queries import (
@@ -364,6 +377,8 @@ from app.utils.user_messages import action_failed, folder_in_trash
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+
+
 
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
@@ -1189,6 +1204,19 @@ _DELETE_EDGES_TO_AQL = """
             """
 
 
+# Whether record ``kh_n`` has an Author-facet edge (``@kh_author_edges``) to one of ``@kh_author_ids``, a user or a person
+# node of ``@org_id``: what the Knowledge listing's Author filter reads (`_kh_v2_filters_aql`).
+# Every Author read keeps to the same records: no placeholder, no internal record (as the options and the limited root's people probe).
+_KH_AUTHOR_AQL = (
+    "kh_n.isPlaceholder != true AND kh_n.isInternal != true AND "
+    f"LENGTH(FOR kh_ap, kh_ae IN 1..1 OUTBOUND kh_n {CollectionNames.ENTITY_RELATIONS.value}"
+    f" FILTER kh_ae.edgeType IN @kh_author_edges AND kh_ap._key IN @kh_author_ids AND kh_ap.orgId == @org_id"
+    f' AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", kh_ap) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", kh_ap))'
+    " LIMIT 1 RETURN 1) > 0"
+)
+
+
+
 class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider):
     """
     ArangoDB implementation using REST API for fully async operations.
@@ -1754,6 +1782,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 await self.http_client.ensure_persistent_index(
                     spec.collection, [spec.scope_field, "_key"],
                 )
+
+        # The record filters' candidate pages and the vertex-centric person edges (``common.record_filter_indexes``). In the
+        # background: an org with millions of records keeps writing while they build, and a filtered search stays on the
+        # enumeration until they are all present (``record_filter_indexes_ready``).
+        for collection, fields in ARANGO_RECORD_FILTER_INDEXES:
+            if not await self.http_client.ensure_persistent_index(collection, list(fields), in_background=True):
+                self.logger.error("The index %s on collection '%s' was not created", list(fields), collection)
 
         # ==================== RECORD INDEXES (Highest Priority) ====================
         # Records are the most queried entity, especially in permission checks
@@ -20840,6 +20875,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         only_containers: bool = False,
         record_group_ids: list[str] | None = None,
         placeholders_prefiltered: bool = False,
+        author_ids: list[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Filter conditions and their bind parameters, as ``(conditions, params)``,
         matching ``_kh_v2_filters_cypher`` condition for condition.
@@ -20924,6 +20960,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "(node.hasChildren == true "
                 'OR node.nodeType IN ["app", "recordGroup", "folder"])'
             )
+
+        if author_ids:
+            # `khAuthor` is read off the record (`kh_n`) when the slim map is built (`_KH_AUTHOR_AQL`); the slim map is
+            # a projection with no `_id`, and an App's row has no such field, so only a record can match.
+            params["kh_author_ids"] = list(author_ids)
+            params["kh_author_edges"] = kh_author_edges()
+            conditions.append('(node.nodeType == "record" AND node.khAuthor == true)')
 
         return conditions, params
 
@@ -21023,6 +21066,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
         names_only: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        author_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), with the envelope, row shape and paging of
         ``Neo4jProvider.get_knowledge_hub_root_nodes_v2``. It also serves global
@@ -21036,8 +21080,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         conditions, bind_vars = self._kh_v2_filters_aql(
             search_query, node_types, record_types, indexing_status,
             created_at, updated_at, size, origins, connector_ids,
-            only_containers=only_containers,
+            only_containers=only_containers, author_ids=author_ids,
         )
+        # An App's row has no `khAuthor`: the condition rules every App out and reads neither bind (an unused bind fails the query).
+        bind_vars.pop("kh_author_ids", None)
+        bind_vars.pop("kh_author_edges", None)
         row = self._kh_v2_projection_aql(
             node_var="app",
             parent_var="parent",
@@ -22096,6 +22143,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             filters.get("connector_ids"),
             only_containers=bool(filters.get("only_containers")),
             record_group_ids=filters.get("record_group_ids"),
+            author_ids=filters.get("author_ids"),
             # Decided on the node in the slim query, as Neo4j's listing does.
             placeholders_prefiltered=True,
         )
@@ -22424,6 +22472,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # here, before the page is cut. Other listings never filter on it, so
         # they skip the edge reads.
         sidebar = any("node.hasChildren" in c for c in conditions)
+        # Read only when the Author filter asks for it: probed from the record, which the slim map does not carry.
+        author = f",\n                        khAuthor: ({_KH_AUTHOR_AQL})" if any("node.khAuthor" in c for c in conditions) else ""
         kid = _aql_has_child("kh_n")
         # A browse's sidebar keeps a record exactly where its arrow is on, which `sidebar_rows` reads apart (`_kh_v3_page_rows`) for the records
         # that can have one: a hierarchy child, or a record filed in it where the App opens everything (`_aql_kh_filed`). Planning, not
@@ -22481,7 +22531,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         connector: NOT_NULL(kh_n.connector, kh_app.type),
                         connectorId: NOT_NULL(kh_n.connectorId, kh_app._key),
                         isPlaceholder: kh_n.isPlaceholder == true,
-                        hasChildren: {has_children}
+                        hasChildren: {has_children}{author}
                     }}{where}
                     LET sortKey = {key_expr}
                     RETURN [kh_h, node.nodeType, sortKey{probe}]
@@ -23299,7 +23349,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN v._key
             ))
 
-            LET all_keys = UNIQUE(APPEND(seeds, closure_keys))
+            // Each record's own app, so a trail can start at it whatever lies between.
+            LET seed_apps = (
+                FOR seed IN seeds
+                    LET s = DOCUMENT(CONCAT(@records_col, "/", seed))
+                    FILTER s != null AND s.orgId == @org_id AND s.connectorId != null
+                    RETURN s.connectorId
+            )
+
+            LET all_keys = UNIQUE(APPEND(APPEND(seeds, closure_keys), seed_apps))
 
             FOR id IN all_keys
                 LET rec = DOCUMENT(CONCAT(@records_col, "/", id))
@@ -23354,6 +23412,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     id: id,
                     type: ntype,
                     name: nname,
+                    group_type: (rec == null AND rg != null) ? rg.groupType : null,
+                    connector_id: rec != null ? rec.connectorId : null,
                     parents: APPEND(rr_parents, bt_parents)
                 }
         """
@@ -23381,6 +23441,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "id": row_id,
                     "type": row.get("type") or "record",
                     "name": row.get("name") or row_id,
+                    **({"groupType": row["group_type"]} if row.get("group_type") else {}),
+                    **({"connectorId": str(row["connector_id"])} if row.get("connector_id") else {}),
                 }
                 parents[row_id] = row.get("parents") or []
             elapsed = time.perf_counter() - start
@@ -23824,6 +23886,32 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """See :meth:`IGraphDBProvider.get_record_people`."""
         return await self._record_linked_entities(record_id, org_id, EntityType.PERSON.value)
 
+    async def get_records_people_summary(
+        self, record_ids: Sequence[str], org_id: str, *,
+        author_edges: Sequence[str], modifier_edges: Sequence[str],
+    ) -> dict[str, dict[str, dict[str, Any] | None]]:
+        """See :meth:`IGraphDBProvider.get_records_people_summary`."""
+        ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
+        if not ids or not edges:
+            return {}
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR key IN @ids
+                LET rec = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", key))
+                FILTER rec != null AND rec.orgId == @org_id
+                FOR p, e IN 1..1 OUTBOUND rec {CollectionNames.ENTITY_RELATIONS.value}
+                    FILTER e.edgeType IN @edges AND p != null AND p.orgId == @org_id
+                        AND (IS_SAME_COLLECTION("{users}", p) OR IS_SAME_COLLECTION("{people}", p))
+                    RETURN {{recordId: rec._key, edgeType: e.edgeType, id: p._key,
+                             collection: IS_SAME_COLLECTION("{users}", p) ? "{users}" : "{people}",
+                             fullName: p.fullName, firstName: p.firstName, lastName: p.lastName,
+                             sourceTimestamp: e.sourceTimestamp}}
+            """,
+            bind_vars={"ids": ids, "org_id": org_id, "edges": edges},
+        )
+        return pick_people_summary((dict(r) for r in rows or [] if r), author_edges, modifier_edges)
+
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""
         return await self._record_linked_entities(record_id, org_id, EntityType.ORGANIZATION.value)
@@ -23901,8 +23989,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         window: int = 200,
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
+        any_order: bool = False,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
+        if any_order and offset:
+            raise ValueError("an any-order window starts at offset 0")
         if not refs or not org_id or not user_key:
             return {}
 
@@ -23931,6 +24022,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 query, bind_vars, query_refs, ref_type,
                 offset=max(0, offset), window=max(1, window), limit=limit,
                 timeout_seconds=timeout_seconds,
+                # The scan stops after the window's candidates, so it reads no more than it returns.
+                scan_cap=max(1, window) if any_order else ENTITY_CANDIDATE_SCAN_CAP,
             )).items():
                 results[(ref_type, key)] = rows
         return results
@@ -23946,6 +24039,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         window: int,
         limit: int,
         timeout_seconds: float | None,
+        scan_cap: int = ENTITY_CANDIDATE_SCAN_CAP,
     ) -> dict[str, PermittedEntityRows]:
         """Run the permitted-records query over ``window`` in chunks of
         ``_PERMITTED_WALK_CHUNK`` candidates, dropping each ref once it has
@@ -23970,7 +24064,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Arango rejects bind vars the query does not reference.
             if not single:
                 binds["window"] = size
-                binds["scan_cap"] = ENTITY_CANDIDATE_SCAN_CAP
+                binds["scan_cap"] = scan_cap
             remaining = None
             if timeout_seconds is not None:
                 remaining = timeout_seconds - (time.monotonic() - started)
@@ -24011,7 +24105,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ref_id: PermittedEntityRows.from_window(
                 ref_hits, limit=limit,
                 window_size=sizes[ref_id] if ref_id in short else max(sizes[ref_id], window),
-                capped=capped[ref_id],
+                capped=capped[ref_id] and scan_cap == ENTITY_CANDIDATE_SCAN_CAP,
             )
             for ref_id, ref_hits in hits.items()
         }
@@ -24137,6 +24231,313 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
+    async def find_named_nodes(
+        self, org_id: str, fragment: str, *, limit: int, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_named_nodes`."""
+        wanted = (fragment or "").lower()
+        if not org_id or not wanted:
+            return []
+        match = """n.orgId == @org_id AND (CONTAINS(LOWER(NOT_NULL(n.fullName, "")), @f)
+                    OR CONTAINS(LOWER(CONCAT(NOT_NULL(n.firstName, ""), " ", NOT_NULL(n.lastName, ""))), @f)
+                    OR CONTAINS(LOWER(NOT_NULL(n.email, "")), @f))"""
+
+        def keyset(coll: str) -> str:
+            return f"(@ac == null OR @ac < @{coll} OR (@ac == @{coll} AND n._key > @aid))"
+
+        rows = await self.execute_query(
+            f"""
+            LET users = (
+                FOR n IN {CollectionNames.USERS.value}
+                    FILTER {match} AND {keyset("users")}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @users, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            LET people = (
+                FOR n IN {CollectionNames.PEOPLE.value}
+                    FILTER {match} AND {keyset("people")}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @people, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            FOR row IN APPEND(users, people)
+                SORT row.collection, row.id
+                LIMIT @limit
+                RETURN row
+            """,
+            bind_vars={
+                "org_id": org_id, "f": wanted, "limit": max(1, limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row and row.get("id")]
+
+    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str]) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_nodes_by_emails`."""
+        wanted = sorted({e for e in emails or () if e})
+        if not org_id or not wanted:
+            return []
+        match = 'n.orgId == @org_id AND LOWER(TRIM(NOT_NULL(n.email, ""))) IN @emails'
+        rows = await self.execute_query(
+            f"""
+            LET users = (
+                FOR n IN {CollectionNames.USERS.value}
+                    FILTER {match}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @users, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            LET people = (
+                FOR n IN {CollectionNames.PEOPLE.value}
+                    FILTER {match}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @people, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            FOR row IN APPEND(users, people)
+                SORT row.collection, row.id
+                LIMIT @limit
+                RETURN row
+            """,
+            bind_vars={
+                "org_id": org_id, "emails": wanted, "limit": EMAIL_NODES_MAX,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row and row.get("id")]
+
+    async def find_people_linked_to_records(
+        self,
+        org_id: str,
+        fragment: str,
+        *,
+        record_ids: Sequence[str],
+        edge_types: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_people_linked_to_records`."""
+        args = linked_people_args(org_id, fragment, record_ids, edge_types)
+        if args is None:
+            return []
+        ids, out_types, in_types, fragment = args
+        records = CollectionNames.RECORDS.value
+        relations = CollectionNames.ENTITY_RELATIONS.value
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        rows = await self.execute_query(
+            f"""
+            LET recs = (
+                FOR rid IN @record_ids
+                    LET rec = DOCUMENT(CONCAT("{records}/", rid))
+                    FILTER rec != null AND rec.orgId == @org_id
+                    RETURN rec._id
+            )
+            LET linked = UNION_DISTINCT(
+                (FOR edge IN {relations}
+                    FILTER edge._from IN recs AND edge.edgeType IN @out_types
+                    RETURN edge._to),
+                (FOR edge IN {relations}
+                    FILTER edge._to IN recs AND edge.edgeType IN @in_types
+                    RETURN edge._from))
+            FOR node_id IN linked
+                LET coll = PARSE_IDENTIFIER(node_id).collection
+                FILTER coll IN ["{users}", "{people}"]
+                LET p = DOCUMENT(node_id)
+                FILTER p != null AND p.orgId == @org_id
+                FILTER @f == ""
+                    OR CONTAINS(LOWER(NOT_NULL(p.fullName, "")), @f)
+                    OR CONTAINS(LOWER(CONCAT(NOT_NULL(p.firstName, ""), " ", NOT_NULL(p.lastName, ""))), @f)
+                    OR CONTAINS(LOWER(NOT_NULL(p.email, "")), @f)
+                SORT coll, p._key
+                RETURN {{id: p._key, collection: coll, fullName: p.fullName, firstName: p.firstName,
+                         lastName: p.lastName, email: p.email}}
+            """,
+            bind_vars={"org_id": org_id, "record_ids": ids, "out_types": out_types, "in_types": in_types, "f": fragment},
+        )
+        return [dict(row) for row in rows or [] if row and row.get("id")]
+
+    # ==================== Record filters (people) ====================
+
+    _RF_METADATA = (
+        ("departments", "BELONGS_TO_DEPARTMENT", "departmentName", "rfDepartments"),
+        ("categories", "BELONGS_TO_CATEGORY", "name", "rfCategories"),
+        ("subcategories1", "BELONGS_TO_CATEGORY", "name", "rfSubcat1"),
+        ("subcategories2", "BELONGS_TO_CATEGORY", "name", "rfSubcat2"),
+        ("subcategories3", "BELONGS_TO_CATEGORY", "name", "rfSubcat3"),
+        ("languages", "BELONGS_TO_LANGUAGE", "name", "rfLanguages"),
+        ("topics", "BELONGS_TO_TOPIC", "name", "rfTopics"),
+    )
+
+    def _rf_record_aql(self, var: str) -> str:
+        return (f"{var} != null AND {var}.orgId == @org_id AND {aql_live_record(var)} AND {aql_searchable_record(var)}"
+                f" AND {var}.virtualRecordId != null")
+
+    def _rf_metadata_aql(self, metadata_filters: Mapping[str, list[str]] | None, bind_vars: dict[str, Any], var: str) -> str:
+        """The enumeration's metadata conditions (``get_accessible_virtual_record_ids``) on record ``var``."""
+        lines: list[str] = []
+        for key, edge, field, param in self._RF_METADATA:
+            values = (metadata_filters or {}).get(key)
+            if not values:
+                continue
+            collection = getattr(CollectionNames, edge).value
+            lines.append(f"FILTER LENGTH(FOR m IN OUTBOUND {var}._id {collection} FILTER m.{field} IN @{param} LIMIT 1 RETURN 1) > 0")
+            bind_vars[param] = list(values)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _rf_branches(spec: PeopleSpec) -> list[tuple[str, str, str]]:
+        """One index range per node, direction and edge type: (direction, node _id, edge type), out (record -> person) first."""
+        nodes = [f"{CollectionNames.USERS.value}/{i}" for i in spec.user_ids] + [
+            f"{CollectionNames.PEOPLE.value}/{i}" for i in spec.person_ids]
+        return [(d, n, t) for d, types in (("out", spec.out_types), ("in", spec.in_types)) for n in nodes for t in types]
+
+    async def record_filter_indexes_ready(self) -> bool:
+        if getattr(self, "_rf_ready", False):
+            return True
+        try:
+            indexes = await self.http_client.get_indexes(CollectionNames.ENTITY_RELATIONS.value)
+        except Exception as exc:  # the enumeration stays exact: unknown readiness keeps the search on it
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
+                                    backend="arango", op="record_filter_indexes_ready")
+            return False
+        built = {tuple(ix.get("fields") or ()) for ix in indexes if not ix.get("isBuilding")}
+        ready = all(tuple(fields) in built for _, fields in ARANGO_RECORD_FILTER_INDEXES)
+        self._rf_ready = ready
+        return ready
+
+    async def record_filter_access(self, user_key: str, org_id: str, connector_id: str) -> dict[str, Any] | None:
+        # No per-node grant probe on this store yet: the grants are read once per search and connector, not per batch.
+        return await self.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
+
+    def _rf_edges_aql(self, direction: str) -> tuple[str, str]:
+        """(edge filter on the person end, the record end's field) for one direction."""
+        return ("e._to == @node", "_from") if direction == "out" else ("e._from == @node", "_to")
+
+    async def record_filter_estimate(
+        self, org_id: str, spec: PeopleSpec, *, connector_ids: Sequence[str], ceiling: int,
+    ) -> int:
+        """See :meth:`IGraphDBProvider.record_filter_estimate`: the person's edges of each type, each counted up to the
+        ceiling from the vertex-centric index (hidden and other connectors' records included: it only picks the driver)."""
+        total = 0
+        relations = CollectionNames.ENTITY_RELATIONS.value
+        for direction, node, edge_type in self._rf_branches(spec):
+            person_end, record_end = self._rf_edges_aql(direction)
+            rows = await self.execute_query(
+                f"""
+                LET p = DOCUMENT(@node)
+                FILTER p != null AND p.orgId == @org_id
+                FOR e IN {relations}
+                    FILTER {person_end} AND e.edgeType == @t
+                    FILTER e.{record_end} > "{CollectionNames.RECORDS.value}/" AND e.{record_end} < "{CollectionNames.RECORDS.value}0"
+                    LIMIT @ceiling
+                    COLLECT WITH COUNT INTO n
+                    RETURN n
+                """,
+                bind_vars={"node": node, "org_id": org_id, "t": edge_type, "ceiling": max(1, ceiling)},
+            )
+            total += int((rows or [0])[0] or 0)
+            if total >= ceiling:
+                return ceiling
+        return total
+
+    async def record_filter_page(
+        self, org_id: str, spec: PeopleSpec, *, connector_ids: Sequence[str], after: object, limit: int,
+    ) -> tuple[list[tuple[str, str]], object]:
+        """See :meth:`IGraphDBProvider.record_filter_page`. One stream per (node, direction, edge type) over the
+        vertex-centric index in record order; the cursor is the last edge end each stream scanned."""
+        cursor: dict[str, str | None] = dict(after) if isinstance(after, dict) else {}
+        relations, records = CollectionNames.ENTITY_RELATIONS.value, CollectionNames.RECORDS.value
+        rows: list[tuple[str, str]] = []
+        window = max(1, int(limit))
+        for direction, node, edge_type in self._rf_branches(spec):
+            key = f"{direction}|{node}|{edge_type}"
+            if key in cursor and cursor[key] is None:
+                continue
+            person_end, record_end = self._rf_edges_aql(direction)
+            bind_vars: dict[str, Any] = {
+                "node": node, "org_id": org_id, "t": edge_type, "after": cursor.get(key) or f"{records}/",
+                "window": window, "connectors": list(connector_ids), "completedStatus": ProgressStatus.COMPLETED.value,
+            }
+            found = await self.execute_query(
+                f"""
+                LET p = DOCUMENT(@node)
+                LET scanned = p == null OR p.orgId != @org_id ? [] : (
+                    FOR e IN {relations}
+                        FILTER {person_end} AND e.edgeType == @t
+                        FILTER e.{record_end} > @after AND e.{record_end} < "{records}0"
+                        SORT e.{record_end}
+                        LIMIT @window
+                        RETURN e.{record_end}
+                )
+                LET hits = (
+                    FOR rid IN scanned
+                        LET r = DOCUMENT(rid)
+                        FILTER {self._rf_record_aql("r")} AND r.connectorId IN @connectors
+                        RETURN [r._key, r.virtualRecordId]
+                )
+                RETURN {{hits: hits, last: LAST(scanned), n: LENGTH(scanned)}}
+                """,
+                bind_vars=bind_vars,
+            )
+            out = (found or [{}])[0] or {}
+            rows.extend((str(h[0]), str(h[1])) for h in out.get("hits") or [])
+            cursor[key] = str(out["last"]) if int(out.get("n") or 0) >= window and out.get("last") else None
+        done = all(v is None for v in cursor.values())
+        return rows, (None if done else cursor)
+
+    async def record_filter_matching(self, org_id: str, spec: PeopleSpec, record_ids: Sequence[str]) -> set[str]:
+        """See :meth:`IGraphDBProvider.record_filter_matching`: each record's own edges, probed from the record."""
+        ids = sorted({i for i in record_ids if i})
+        if not ids:
+            return set()
+        rows = await self.execute_query(
+            f"""
+            FOR key IN @ids
+                LET rec = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", key))
+                FILTER rec != null AND rec.orgId == @org_id
+                {self._people_probe_aql("rec")}
+                RETURN rec._key
+            """,
+            bind_vars={"ids": ids, "org_id": org_id, "people": [spec.as_ref()]},
+        )
+        return {str(r) for r in rows or [] if r}
+
+    async def get_vrid_copies(
+        self,
+        org_id: str,
+        vrids: Sequence[str],
+        *,
+        metadata_filters: Mapping[str, list[str]] | None,
+        time_range: Mapping[str, Any] | None,
+        after: tuple[str, str] | None,
+        limit: int,
+    ) -> list[tuple[str, str, str, str]]:
+        """See :meth:`IGraphDBProvider.get_vrid_copies`. Reads by the virtual record id index."""
+        wanted = sorted({v for v in vrids if v})
+        if not wanted:
+            return []
+        after_v, after_id = after or ("", "")
+        bind_vars: dict[str, Any] = {"vrids": wanted, "org_id": org_id, "completedStatus": ProgressStatus.COMPLETED.value,
+                                     "after_v": after_v, "after_id": after_id, "limit": max(1, int(limit))}
+        metadata = self._rf_metadata_aql(metadata_filters, bind_vars, "r")
+        dates = self._append_source_created_time_filters("", dict(time_range) if time_range else None, bind_vars, var="r")
+        rows = await self.execute_query(
+            f"""
+            FOR v IN @vrids
+                FILTER v >= @after_v
+                FOR r IN {CollectionNames.RECORDS.value}
+                    FILTER r.virtualRecordId == v AND {self._rf_record_aql("r")} AND r.isPlaceholder != true AND r.isInternal != true
+                    FILTER v > @after_v OR r._key > @after_id
+                    {metadata}
+                    {dates}
+                    SORT r.virtualRecordId, r._key
+                    LIMIT @limit
+                    RETURN [r._key, r.virtualRecordId, r.connectorId, r.origin]
+            """,
+            bind_vars=bind_vars,
+        )
+        return [(str(r[0]), str(r[1]), str(r[2] or ""), str(r[3] or "")) for r in rows or []]
+
     async def get_entity_candidate_records(
         self,
         refs: list[dict[str, Any]],
@@ -24192,6 +24593,32 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         row.get("rows") or [], capped=bool(row.get("capped")),
                     )
         return results
+
+    @staticmethod
+    def _plain_unsearchable_aql(var: str) -> str:
+        return f"{var}.isDeleted != true AND {var}.isPlaceholder != true AND {var}.isInternal != true"
+
+    async def get_record_ids_matching(
+        self,
+        record_ids: Sequence[str],
+        org_id: str,
+        *,
+        people: Sequence[dict[str, Any]] | None = None,
+    ) -> frozenset[str]:
+        """See :meth:`IGraphDBProvider.get_record_ids_matching`."""
+        ids = check_records_matching_ids(record_ids)
+        if not ids or not org_id:
+            return frozenset()
+        bind_vars: dict[str, Any] = {"ids": ids, "org_id": org_id, "people": people_param(people)}
+        query = f"""
+            FOR key IN @ids
+                LET rec = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", key))
+                FILTER rec != null AND rec.orgId == @org_id AND {self._plain_unsearchable_aql("rec")}
+                {self._people_probe_aql("rec")}
+                RETURN rec._key
+        """
+        rows = await self.execute_query(query, bind_vars=bind_vars)
+        return frozenset(str(r) for r in rows or [] if r)
 
     async def get_taxonomy_entity_membership(
         self,
@@ -27180,6 +27607,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         metadata_filter_clause: str,
         time_range: dict[str, int] | None,
         bind_vars: dict,
+        var: str = "record",
     ) -> str:
         """Append AQL time filters for source creation and/or last-modification timestamps.
 
@@ -27196,7 +27624,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # An upload dated only by its upload was written at or before that
             # time: an after-bound still rules it out, a before-bound cannot.
             undated = (
-                f' OR record.{SOURCE_TIMESTAMP_ORIGIN_FIELD} == "upload"'
+                f' OR {var}.{SOURCE_TIMESTAMP_ORIGIN_FIELD} == "upload"'
                 if upload_times_undated() and not dated_only
                 else ""
             )
@@ -27211,29 +27639,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if c_after is not None:
                 time_filter_lines.append(
-                    "FILTER record.sourceCreatedAtTimestamp >= @sourceCreatedAfterMs"
+                    f"FILTER {var}.sourceCreatedAtTimestamp >= @sourceCreatedAfterMs"
                 )
                 bind_vars["sourceCreatedAfterMs"] = c_after
             if c_before is not None:
                 time_filter_lines.append(
-                    before("record.sourceCreatedAtTimestamp != null AND record.sourceCreatedAtTimestamp <= @sourceCreatedBeforeMs")
+                    before(f"{var}.sourceCreatedAtTimestamp != null AND {var}.sourceCreatedAtTimestamp <= @sourceCreatedBeforeMs")
                 )
                 bind_vars["sourceCreatedBeforeMs"] = c_before
             if u_after is not None:
                 time_filter_lines.append(
-                    "FILTER record.sourceLastModifiedTimestamp >= @sourceUpdatedAfterMs"
+                    f"FILTER {var}.sourceLastModifiedTimestamp >= @sourceUpdatedAfterMs"
                 )
                 bind_vars["sourceUpdatedAfterMs"] = u_after
             if u_before is not None:
                 time_filter_lines.append(
                     before(
-                        "record.sourceLastModifiedTimestamp != null"
-                        " AND record.sourceLastModifiedTimestamp <= @sourceUpdatedBeforeMs"
+                        f"{var}.sourceLastModifiedTimestamp != null"
+                        f" AND {var}.sourceLastModifiedTimestamp <= @sourceUpdatedBeforeMs"
                     )
                 )
                 bind_vars["sourceUpdatedBeforeMs"] = u_before
             if dated_only:
-                time_filter_lines.append(f'FILTER record.{SOURCE_TIMESTAMP_ORIGIN_FIELD} != "upload"')
+                time_filter_lines.append(f'FILTER {var}.{SOURCE_TIMESTAMP_ORIGIN_FIELD} != "upload"')
 
         if not time_filter_lines:
             return metadata_filter_clause
@@ -27873,6 +28301,39 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str]:
+        """See ``_accessible_virtual_ids``."""
+        return await self._accessible_virtual_ids(
+            user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
+            exclude_app_ids=exclude_app_ids,
+        )
+
+    async def get_accessible_virtual_record_copies(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        exclude_app_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, tuple[str, ...]]:
+        """See :meth:`IGraphDBProvider.get_accessible_virtual_record_copies`: the walks of
+        ``get_accessible_virtual_record_ids`` read live, every record they reach kept. Raises on any failure."""
+        return await self._accessible_virtual_ids(
+            user_id, org_id, filters, time_range, raise_on_error=True,
+            exclude_app_ids=exclude_app_ids, copies=True,
+        )
+
+    async def _accessible_virtual_ids(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        raise_on_error: bool = False,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        copies: bool = False,
+    ) -> dict[str, Any]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
 
@@ -27957,7 +28418,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 except Exception as e:
                     kb_types_known = False
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                            op="get_accessible_virtual_record_ids", step="kb_app_types")
+                                            op="_accessible_virtual_ids", step="kb_app_types")
 
             connector_app_ids = [cid for cid in user_apps_ids if cid not in kb_app_ids]
 
@@ -27974,6 +28435,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             shared = scope_for(time_range)
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
+                if copies:
+                    return rows_within(
+                        shared,
+                        ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
+                        lambda span: self._get_virtual_ids_for_connector(
+                            user_id, org_id, connector_id, metadata_filters, time_range=span,
+                            raise_on_error=True, with_dates=True,
+                        ),
+                        time_range,
+                    )
                 if shared is not None:
                     return read_within(
                         shared,
@@ -27990,6 +28461,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                if copies:
+                    return rows_within(
+                        shared,
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
+                        lambda span: self._get_kb_virtual_ids(
+                            user_id, org_id, kb_filter, metadata_filters, time_range=span,
+                            raise_on_error=True, with_dates=True,
+                        ),
+                        time_range,
+                    )
                 if shared is not None:
                     return read_within(
                         shared,
@@ -28045,6 +28526,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # One source whose permissions could not be read makes the map
                 # incomplete, and nothing downstream could tell.
                 raise failed
+            if copies:
+                return copies_of([r for r in results if not isinstance(r, Exception)])
 
             virtual_id_to_record_id: dict[str, str] = {}
             for i, result in enumerate(results):
@@ -28068,7 +28551,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
-                                    op="get_accessible_virtual_record_ids")
+                                    op="_accessible_virtual_ids")
             return {}
 
     async def get_entity_access_context(

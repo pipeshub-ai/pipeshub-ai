@@ -21,7 +21,9 @@ from app.modules.retrieval.title_hits import (
     MAX_UNINDEXED_MATCHES,
     TITLE_BLOCK_HEADER,
     TITLE_SEARCH_TOP_K,
+    TitleScope,
     UnindexedMatch,
+    find_title_matches,
     find_unindexed_matches,
     render_title_block,
     unindexed_matches,
@@ -263,3 +265,111 @@ class TestTheTitleBlock:
         shortener.get_or_create_short_id = MagicMock(side_effect=lambda rid: f"R-{rid}")
         text, _ = render_title_block(self._matches(1), 10_000, shortener)
         assert "Record ID: R-r0" in text
+
+
+class _Gate:
+    """The read gate's interfaces (``check_access`` by user, publications) over the entity fake: the gate's own rule
+    runs, the entity search keeps the fake's access."""
+
+    def __init__(self, readable: dict[str, set[str]], published: dict[str, dict[str, str]] | None = None) -> None:
+        self.readable, self.published = readable, published or {}
+
+    def install(self, graph: MagicMock) -> MagicMock:
+        entity_check = graph.check_access.side_effect
+        graph.get_user_by_user_id = AsyncMock(side_effect=lambda uid, **_: {"_key": f"key-{uid}"})
+
+        async def check_access(user_key: str, org_id: str, *, node_ids: list[str] = (), **kw: object) -> object:
+            if not user_key.startswith("key-"):
+                return await entity_check(user_key, org_id, node_ids=node_ids, **kw)
+            uid = user_key.removeprefix("key-")
+            return MagicMock(node_ids=[n for n in node_ids if n in self.readable.get(uid, set())])
+
+        graph.check_access = AsyncMock(side_effect=check_access)
+        return graph
+
+    def publications(self, *, on: bool = True) -> MagicMock:
+        from harness_core.knowledge.publications import ReadGrant
+
+        pubs = MagicMock()
+        pubs.enabled = AsyncMock(return_value=on)
+
+        async def read_grants(user_id, org_id, record_ids, *, own):  # noqa: ANN202
+            mine = self.published.get(user_id, {})
+            return {rid: ReadGrant("own") if rid in own else ReadGrant(mine.get(rid, "denied"), "pub-1" if rid in mine else None)
+                    for rid in record_ids}
+
+        pubs.read_grants = AsyncMock(side_effect=read_grants)
+        return pubs
+
+
+def _unindexed(*keys: str) -> tuple[MagicMock, MagicMock]:
+    rows = {k: _row(k, indexingStatus=QUEUED) for k in keys}
+    return _store(*((k, 0.9 - n / 100) for n, k in enumerate(keys))), _graph(rows)
+
+
+class TestADelegatedCallerBoundsTheTitles:
+    """A service-account agent reads as its creator on a caller's behalf: a title the caller could not read is never
+    named, as the content search of the same call never cites it."""
+
+    @pytest.mark.asyncio
+    async def test_a_delegated_search_needs_the_callers_own_access_too(self) -> None:
+        store, graph = _unindexed("a", "b", "c")
+        gate = _Gate({"creator": {"a", "b", "c"}, "caller": {"b"}}, published={"caller": {"c": "published_answer_only"}})
+        gate.install(graph)
+        found = await find_title_matches(
+            store, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller"), publications=gate.publications(),
+        )
+        # b the caller reads; c is published to the caller for answers; a only the creator reads.
+        assert [m.record_id for m in found] == ["b", "c"]
+
+    @pytest.mark.asyncio
+    async def test_the_callers_check_comes_before_the_limit(self) -> None:
+        keys = [f"r{n:02d}" for n in range(TITLE_SEARCH_TOP_K)]
+        store, graph = _unindexed(*keys)
+        gate = _Gate({"creator": set(keys), "caller": {keys[-1]}})
+        gate.install(graph)
+        found = await find_title_matches(
+            store, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller"),
+            limit=1, publications=gate.publications(),
+        )
+        assert [m.record_id for m in found] == [keys[-1]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("caller", [None, "creator"])
+    async def test_no_gate_runs_for_the_reader_itself(self, caller: str | None) -> None:
+        store, graph = _unindexed("a", "b")
+        gate = _Gate({"creator": set()})
+        gate.install(graph)
+        found = await find_title_matches(
+            store, graph, _context(), "plan", TitleScope("creator", caller_user_id=caller), publications=gate.publications(),
+        )
+        assert [m.record_id for m in found] == ["a", "b"]
+        graph.get_user_by_user_id.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_gate_that_cannot_decide_raises(self) -> None:
+        store, graph = _unindexed("a")
+        graph.get_user_by_user_id = AsyncMock(side_effect=RuntimeError("store down"))
+        with pytest.raises(RuntimeError):
+            await find_title_matches(
+                store, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller"),
+                publications=_Gate({}).publications(),
+            )
+
+    @pytest.mark.asyncio
+    async def test_without_an_entity_store_there_is_nothing(self) -> None:
+        _, graph = _unindexed("a")
+        assert await find_title_matches(None, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller")) == []
+
+
+class TestTheGateKnowsWhenTheCallerBounds:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("caller", "on", "bounded"), [
+        ("caller", True, True), ("caller", False, False), (None, True, False), ("creator", True, False),
+    ])
+    async def test_bounded_by_caller(self, caller: str | None, on: bool, bounded: bool) -> None:
+        from app.harness.knowledge.read_gate import RecordReadGate
+
+        gate = RecordReadGate(MagicMock(), ORG, "creator", caller_user_id=caller, publications=_Gate({}).publications(on=on))
+        assert await gate.bounded_by_caller() is bounded
+

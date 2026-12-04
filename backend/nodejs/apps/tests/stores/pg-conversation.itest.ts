@@ -5,6 +5,7 @@
  *   PG_TEST_BINS=… PG_TEST_PGBOUNCER=… PG_TEST_MIGRATE_PYTHON=… npm run test:pg-stores
  */
 import 'reflect-metadata';
+import { expect } from 'chai';
 import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
@@ -41,6 +42,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         stripsNul: true,
         answerShares: false,
         newId,
+        storeRawAppliedFilters: (sessionId, appliedFilters) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'UPDATE conversation.chat_messages SET applied_filters = $2::jsonb WHERE session_id = $1',
+              [sessionId, JSON.stringify(appliedFilters)],
+            );
+            expect(rowCount).to.be.greaterThan(0);
+          }),
       });
     });
 

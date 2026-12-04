@@ -499,6 +499,8 @@ def listing_statements() -> list[str]:
                 kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
     q = kgl.Params([None, None, None])
     out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2))]
+    # what a group hiding its children hides, decided by each row's own ancestors (the hidden-row rule composed into these)
+    out += [kgl.HIDDEN_OF, kgl.HIDES, kgl.AUTHOR_ROWS]
     return out
 
 

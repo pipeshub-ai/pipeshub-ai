@@ -58,6 +58,13 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     transactional: rsAvailable,
     answerShares: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
+    storeRawAppliedFilters: async (sessionId, appliedFilters) => {
+      const { matchedCount } = await ChatSessionMessage.collection.updateMany(
+        { sessionId: new mongoose.Types.ObjectId(sessionId) },
+        { $set: { appliedFilters } },
+      );
+      expect(matchedCount).to.be.greaterThan(0);
+    },
   });
 
   it('clearing the share link removes the stored field', async () => {

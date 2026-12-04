@@ -49,7 +49,7 @@ import {
   RunReservation,
   streamFrameOf,
 } from '../utils/utils';
-import { viewerOf } from '../utils/viewer-redaction';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
@@ -168,7 +168,11 @@ export const followUpStream = (
         finalView: (conversation, answerId) =>
           conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(
+              userId,
+              orgId,
+              'user' in req ? connectionLimitOf(req.user) : undefined,
+            ),
             conversation,
             {
               freshIds: [answerId],

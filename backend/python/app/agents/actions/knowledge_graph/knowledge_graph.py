@@ -44,6 +44,7 @@ from app.modules.agents.qna.chat_state import (
 )
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.named_entities.linking.mentions import MENTION_KIND_HINTS
+from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, ROLE_NAMES
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -54,6 +55,7 @@ from app.utils.chat_helpers import (
     keep_row_summaries_inside_connection,
     resolve_frontend_url,
 )
+from app.utils.error_class import log_failure
 from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
@@ -62,6 +64,8 @@ from .models import NavigationView
 from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
+from .ops.entity_records import LOOKUP_FAILED_MSG
+from .ops.people_args import people_parameter
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
@@ -450,6 +454,10 @@ class KnowledgeGraph:
                 ),
                 required=False,
             ),
+            people_parameter(
+                f"children written by one person (roles: {', '.join(AUTHOR_FACET_ROLES)}; "
+                "for other roles use knowledgegraph__search)"
+            ),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=_navigate_args_summary,
@@ -467,6 +475,7 @@ class KnowledgeGraph:
         modified_before: str | None = None,
         node_types: list[str] | None = None,
         cursor: str | None = None,
+        people: list[dict[str, Any]] | None = None,
     ) -> tuple[bool, str] | ToolOutput:
         """Walk the knowledge graph hierarchy."""
         if not self.state:
@@ -515,6 +524,29 @@ class KnowledgeGraph:
         if time_error is not None:
             return ToolOutput(success=False, error=_time_range_error_message(time_error), error_code=INVALID_CALL)
         created_at, updated_at = time_range_to_kh_filters(time_range)
+
+        author_ids: list[str] | None = None
+        if people:
+            from .ops.people_args import PeopleArgsError, author_ids_for
+
+            if cursor:
+                # A cursor carries its own filters, so people given with one would be dropped without a word.
+                return ToolOutput(
+                    success=False,
+                    error="people cannot be combined with cursor: start again without cursor to filter by people.",
+                    error_code=INVALID_CALL,
+                )
+            try:
+                authors = await author_ids_for(state, people, AUTHOR_FACET_ROLES)
+            except PeopleArgsError as exc:
+                return ToolOutput(success=False, error=str(exc), error_code=INVALID_CALL)
+            except Exception as exc:  # an outage is never read as "no such author"
+                log_failure(logger, "navigate.people_lookup_failed", exc, include_error_text=False)
+                return False, LOOKUP_FAILED_MSG
+            if authors.reply is not None:
+                return True, authors.reply
+            # ``author_ids_for`` never returns an empty or blank id: an empty author list would list everyone.
+            author_ids = [i for clause in authors.clauses or () for i in clause.get("ids", ())]
 
         # TEMPORARY token-savings experiment (opt-in, disabled by default —
         # see `ChatQuery.enableRecordIdShortening`): node_id may be a short
@@ -624,6 +656,7 @@ class KnowledgeGraph:
                 node_types=node_types,
                 app_names=app_names,
                 cursor=cursor,
+                author_ids=author_ids,
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE
@@ -1002,6 +1035,7 @@ class KnowledgeGraph:
                 required=False,
                 enum=list(RESPONSE_FORMATS),
             ),
+            people_parameter("records"),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: (
@@ -1023,6 +1057,7 @@ class KnowledgeGraph:
         modified_before: str | None = None,
         entity_ids: list[str] | None = None,
         response_format: str | None = None,
+        people: list[dict[str, Any]] | None = None,
     ) -> str | list[Part] | tuple[bool, str] | ToolOutput:
         """Semantic search, through the stateless knowledge service (C3.17) as the run's principal and scope."""
         from app.harness.knowledge.knowledge_service import (
@@ -1042,6 +1077,7 @@ class KnowledgeGraph:
             modified_before=modified_before,
             entity_ids=entity_ids,
             response_format=response_format,
+            people=people,
         )
         if not self.state:
             # Answers "Tool state not initialized" as it always did.
@@ -1091,6 +1127,7 @@ class KnowledgeGraph:
                 description="Only records modified at the source on or before this date (ISO 8601, 'YYYY-MM-DD').",
                 required=False,
             ),
+            people_parameter("records"),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: f'Summarized results for "{args.get("query", "")}"' if args.get("query") else None,
@@ -1103,6 +1140,7 @@ class KnowledgeGraph:
         source_ids: list[str] | None = None,
         modified_after: str | None = None,
         modified_before: str | None = None,
+        people: list[dict[str, Any]] | None = None,
     ) -> str:
         """The run's search, read only by its quarantined summarizer (G-58)."""
         from .ops.summarize import execute_summarize
@@ -1116,6 +1154,7 @@ class KnowledgeGraph:
             source_ids=source_ids,
             modified_after=modified_after,
             modified_before=modified_before,
+            people=people,
         )
 
     # -----------------------------------------------------------------------
@@ -1516,10 +1555,7 @@ class KnowledgeGraph:
                 required=False,
                 items={
                     "type": "string",
-                    "enum": [
-                        "assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer",
-                        "recipient", "lead", "mentioned", "involved",
-                    ],
+                    "enum": list(ROLE_NAMES),
                 },
             ),
             ToolParameter(
@@ -1886,6 +1922,7 @@ class KnowledgeGraph:
                 required=False,
                 items={"type": "string"},
             ),
+            people_parameter("records"),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: (
@@ -1905,9 +1942,17 @@ class KnowledgeGraph:
         date_field: str | None = None,
         source_ids: list[str] | None = None,
         entity_ids: list[str] | None = None,
+        people: list[dict[str, Any]] | None = None,
     ) -> str | list[Part] | tuple[bool, str] | ToolOutput:
         """Date-ordered search — calls ops/timeline.py execute_timeline_search."""
+        from .ops.people_args import people_clauses_or_answer
         from .ops.timeline import execute_timeline_search
+
+        clauses: list[dict[str, Any]] | None = None
+        if people and self.state:
+            clauses, answer = await people_clauses_or_answer(self.state, people)
+            if answer is not None:
+                return _failed_if_error(answer)
         return _failed_if_error(await execute_timeline_search(
             self.state,
             query,
@@ -1916,6 +1961,7 @@ class KnowledgeGraph:
             date_field=date_field,
             source_ids=source_ids,
             entity_ids=entity_ids,
+            people=clauses,
         ))
 
     # -----------------------------------------------------------------------

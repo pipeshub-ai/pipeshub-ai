@@ -130,6 +130,7 @@ async def prefetch_retrieval(
     caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    time_range: dict[str, int] | None = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -157,6 +158,9 @@ async def prefetch_retrieval(
     passages and how to read them. `read_in_full` (THOROUGH_RETRIEVAL's
     full-read policy, where the fetch tool takes no `query`) asks for a whole
     read instead; `can_fetch=False` (a turn with no tools) leaves the note out.
+
+    `time_range` is the turn's dates (``turn_filters``). The prefetch searches inside them and runs no search
+    without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -169,6 +173,7 @@ async def prefetch_retrieval(
             user_id=user_id,
             limit=limit,
             filter_groups=filters,
+            time_range=time_range,
             caller_user_id=caller_user_id,
         )
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch

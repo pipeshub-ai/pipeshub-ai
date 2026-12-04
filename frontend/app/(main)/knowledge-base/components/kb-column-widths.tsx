@@ -4,11 +4,12 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Box } from '@radix-ui/themes';
 
 /** The fixed-width columns of the records table; File name takes the rest. */
-export type KbColumn = 'status' | 'source' | 'size' | 'created' | 'updated';
+export type KbColumn = 'status' | 'source' | 'author' | 'size' | 'created' | 'updated';
 
 const DEFAULT_WIDTHS: Record<KbColumn, number> = {
   status: 72,
   source: 72,
+  author: 160,
   size: 96,
   created: 147,
   updated: 146,
@@ -17,6 +18,7 @@ const DEFAULT_WIDTHS: Record<KbColumn, number> = {
 const MIN_WIDTHS: Record<KbColumn, number> = {
   status: 64,
   source: 64,
+  author: 112,
   size: 80,
   created: 120,
   updated: 120,

@@ -39,6 +39,8 @@ import {
 } from './fork-artifacts';
 import { appendMessages } from './utils';
 import { detachCopiedRuns } from './copied-runs';
+import { messageActor } from './viewer-redaction';
+import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   harnessVersionOf,
   pinForkExecutor,
@@ -204,6 +206,26 @@ export function stubCollaboratorTurn(
     citations: [],
     foreignTurn: true,
   } as unknown as IMessage;
+}
+
+/**
+ * The copy of a message holds the people filter only when the forker is who sent it: the ids and names the
+ * sender chose are theirs (the rule a viewer is shown, `appliedFiltersFor`). `owner` is the source's initiator.
+ */
+export function withPeopleOfSenderOnly(
+  message: IMessage,
+  owner: string,
+  forkerId: string,
+): IMessage {
+  if (message.appliedFilters === undefined) return message;
+  const kept = appliedFiltersFor(
+    message.appliedFilters,
+    messageActor(message, owner),
+    forkerId,
+  );
+  return kept === message.appliedFilters
+    ? message
+    : { ...message, appliedFilters: kept };
 }
 
 /** Who sent a stored message (SS2): a collaborator's id, or null for the owner's own turn. */
@@ -563,12 +585,16 @@ export async function copySessionUpToMessage(
         const copied = kept.map((row) =>
           pointMessageAtCopies(
             withExpiredApprovals(
-              stubCollaboratorTurn(
-                detachCopiedRuns(
-                  stripMessageForCopy(
-                    row as unknown as Record<string, unknown>,
+              withPeopleOfSenderOnly(
+                stubCollaboratorTurn(
+                  detachCopiedRuns(
+                    stripMessageForCopy(
+                      row as unknown as Record<string, unknown>,
+                    ),
                   ),
+                  userId,
                 ),
+                idText(source.initiator),
                 userId,
               ),
             ),

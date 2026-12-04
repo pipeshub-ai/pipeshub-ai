@@ -21,7 +21,9 @@ from tests.integration.graph_db import test_code_graph_real_backends as base
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+# The graph_fixed_keys files seed fixed node keys into one shared Neo4j and ArangoDB, so two xdist workers would
+# overwrite each other's world. One group keeps them on one worker under `--dist loadgroup` (CI runs them serially).
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.xdist_group("graph_fixed_keys")]
 
 CLIENT = "src/shop/client.py"
 FILES = {

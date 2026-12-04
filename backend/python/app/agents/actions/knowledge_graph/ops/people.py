@@ -30,7 +30,7 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
 )
 from app.agents.actions.knowledge_graph.views import _read_hint, _trunc
 from app.agents.agent_loop.entity_search_tool import entity_search_offered_in
-from app.config.constants.arangodb import CollectionNames, EntityRelations
+from app.config.constants.arangodb import CollectionNames
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
@@ -38,6 +38,7 @@ from app.modules.retrieval.entity_permissions import (
     parse_cursor,
     readable_person_offsets,
 )
+from app.modules.retrieval.person_roles import ROLE_EDGES
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
@@ -49,20 +50,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-ROLE_EDGES: dict[str, str] = {
-    "assignee": EntityRelations.ASSIGNED_TO.value,
-    "reporter": EntityRelations.REPORTED_BY.value,
-    "creator": EntityRelations.CREATED_BY.value,
-    "author": EntityRelations.AUTHORED_BY.value,
-    "owner": EntityRelations.OWNED_BY.value,
-    "editor": EntityRelations.LAST_MODIFIED_BY.value,
-    "shared_with": EntityRelations.SHARED_WITH.value,
-    "reviewer": EntityRelations.REVIEWED_BY.value,
-    "recipient": EntityRelations.ADDRESSED_TO.value,
-    "lead": EntityRelations.LEAD_BY.value,
-    "mentioned": EntityRelations.MENTIONED_IN.value,
-    "involved": EntityRelations.INVOLVED_IN.value,
-}
 SELF_NAMES = frozenset({"me", "myself", "i"})
 _MAX_LIMIT = 50
 _DEFAULT_LIMIT = 20

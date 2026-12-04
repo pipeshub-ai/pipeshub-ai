@@ -259,7 +259,8 @@ class TestToLlmContext:
 
 
 def _jira_adjacency_payload() -> dict[str, Any]:
-    return _adj(
+    """The providers' shape: the story carries its own app (``connectorId``), which is in the adjacency."""
+    payload = _adj(
         {
             "story": ("record", "Story"),
             "epic": ("record", "Epic"),
@@ -275,6 +276,8 @@ def _jira_adjacency_payload() -> dict[str, Any]:
             "rg1": [("app1", "app", "belongsTo")],
         },
     )
+    payload["nodes"]["story"]["connectorId"] = "app1"
+    return payload
 
 
 @pytest.mark.asyncio
@@ -398,7 +401,7 @@ async def test_a_failed_access_check_is_one_text_free_line_and_trails_lose_names
     assert locs["story"] == "Jira (App ID: app1)"
     assert_text_free(caplog.records, *SENTINELS)
     failure_line(caplog.records, "search.location_access_failed", error_class, level, *SENTINELS,
-                 handler="resolve_ancestor_locations")
+                 handler="resolve_ancestor_trails")
 
 
 @pytest.mark.asyncio
@@ -417,7 +420,7 @@ async def test_a_failed_adjacency_read_is_one_text_free_line_and_the_app_only_fa
     assert locs == {"story": "Jira (App ID: app1)"}
     assert_text_free(caplog.records, *SENTINELS)
     failure_line(caplog.records, "search.location_failed", error_class, level, *SENTINELS,
-                 handler="resolve_ancestor_locations")
+                 handler="resolve_ancestor_trails")
 
 
 @pytest.mark.asyncio

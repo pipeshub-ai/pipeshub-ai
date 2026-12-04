@@ -182,7 +182,8 @@ const res = (): any => {
   return r
 }
 
-/** Stubs the access route: it names `readable` as readable; `null` makes it fail. Returns the calls seen. */
+/** Stubs the access route: it names `readable` as readable; `null` makes it fail. Returns the verdict calls seen (the
+ * provenance pass after them, `include: ['provenance']`, asks readable records again and decides nothing). */
 const askedUrls: string[] = []
 const stubAccess = (readable: string[] | null, unmatched: string[] = []) => {
   askedUrls.length = 0
@@ -190,7 +191,7 @@ const stubAccess = (readable: string[] | null, unmatched: string[] = []) => {
   sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
     if (this.uri.endsWith('/chat/records/access')) {
       const body = this.body ? JSON.parse(this.body) : {}
-      asked.push(body.recordIds ?? [])
+      if (body.include === undefined) asked.push(body.recordIds ?? [])
       askedUrls.push(...(body.webUrls ?? []))
       if (readable === null) throw new Error('access service down')
       return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')), unmatchedUrls: unmatched }, msg: '' } as any
@@ -1669,3 +1670,46 @@ describe('the detail hands the rows the reader check shaped to the detail extens
     expectHandedOver(seen, r.json.firstCall.args[0].conversation.messages)
   })
 })
+
+describe('the people a turn was filtered to', () => {
+  const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
+  const question = () => ({
+    messageType: 'user_query',
+    content: 'what did she write',
+    appliedFilters: {
+      people: PEOPLE,
+      records: [],
+    },
+  })
+
+  afterEach(() => sinon.restore())
+
+  it('another viewer of the conversation gets no people, ids or labels, and keeps the other keys', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), [question()] as any, () => OWNER)
+    expect(out.appliedFilters).to.not.have.property('people')
+    expect(JSON.stringify(out)).to.not.contain('Priya Shah').and.not.contain('person-1')
+    expect(out.appliedFilters.records).to.deep.equal([])
+  })
+
+  it('the person who asked gets their people unchanged, with the other keys', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(OWNER, ORG), [question()] as any, () => OWNER)
+    expect(out.appliedFilters).to.deep.equal(question().appliedFilters)
+  })
+
+  it('a collaborator viewing their own sent message keeps the people', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const sent = { ...question(), senderId: VIEWER }
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), [sent] as any, (m) => String((m as any).senderId))
+    expect(out.appliedFilters.people).to.deep.equal(PEOPLE)
+  })
+
+  it('a message sent by a collaborator is that collaborator\'s: the owner is another viewer of it', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const sent = { ...question(), senderId: VIEWER }
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(OWNER, ORG), [sent] as any, (m) => String((m as any).senderId))
+    expect(out.appliedFilters).to.not.have.property('people')
+  })
+})
+

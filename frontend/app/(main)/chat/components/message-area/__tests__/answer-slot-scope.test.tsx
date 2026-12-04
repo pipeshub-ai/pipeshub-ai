@@ -60,6 +60,8 @@ vi.mock('../../../api', () => ({
 vi.mock('../../../store', () => {
   const useChatStore = (selector: (state: FakeState) => unknown) => selector(store.state);
   useChatStore.getState = () => store.state;
+  // The composer filters prune a slot's filters when the slot goes; this fake store never drops one.
+  useChatStore.subscribe = () => () => undefined;
   return { useChatStore };
 });
 // The card itself is tested on its own; here it only hands back answers.

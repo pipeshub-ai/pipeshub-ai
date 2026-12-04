@@ -21,6 +21,7 @@ export function hasKnowledgeHubFlatteningFilters(
     KnowledgeBaseFilter,
     | 'recordTypes'
     | 'indexingStatus'
+    | 'authorIds'
     | 'sizeRange'
     | 'createdAfter'
     | 'createdBefore'
@@ -33,6 +34,7 @@ export function hasKnowledgeHubFlatteningFilters(
   if (q && q.length >= KB_MIN_SEARCH_QUERY_LENGTH) return true;
   if (filter.recordTypes?.length) return true;
   if (filter.indexingStatus?.length) return true;
+  if (filter.authorIds?.length) return true;
   if (filter.sizeRange) return true;
   if (filter.createdAfter || filter.createdBefore) return true;
   if (filter.updatedAfter || filter.updatedBefore) return true;
@@ -225,6 +227,10 @@ export function buildFilterParams(
     params.connectorIds = filter.connectorIds.join(',');
   }
 
+  if (filter.authorIds?.length) {
+    params.authorIds = filter.authorIds.join(',');
+  }
+
   // Collections need no filter of their own: a collection *is* an App, and
   // connectorIds already matches an App or anything whose connectorId is it.
 
@@ -307,6 +313,10 @@ export function buildAllRecordsFilterParams(
   // Connector IDs (CSV string)
   if (filter.connectorIds?.length) {
     params.connectorIds = filter.connectorIds.join(',');
+  }
+
+  if (filter.authorIds?.length) {
+    params.authorIds = filter.authorIds.join(',');
   }
 
   // Size range

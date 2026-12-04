@@ -7,6 +7,7 @@ import { apiClient, type ProcessedError } from '@/lib/api';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
   KnowledgeHubApiResponse,
+  KnowledgeHubPerson,
   NodeType,
   KnowledgeHubQueryParams,
   RecordDetailsResponse,
@@ -243,6 +244,30 @@ export const KnowledgeHubApi = {
    * @param params - Search query, filters, sorting, pagination
    * @returns Filtered results across all sources
    */
+  /**
+   * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
+   * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
+   * typed into, never with the listing. An empty `q` returns only the caller.
+   */
+  async searchAuthors(
+    params: { q: string; connectorIds?: string[] },
+    signal?: AbortSignal,
+  ): Promise<KnowledgeHubPerson[]> {
+    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+      params: {
+        q: params.q,
+        ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
+        limit: 20,
+      },
+      signal,
+      suppressErrorToast: true,
+    });
+    return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
+      if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
+      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true }];
+    });
+  },
+
   async searchAllRecords(params: KnowledgeHubQueryParams, options?: { suppressErrorToast?: boolean }) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,

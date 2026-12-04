@@ -315,6 +315,7 @@ class GroundingGate:
         not added to the run's citation state: the model never saw them."""
         from app.agents.chat_modes.prefetch import prefetch_retrieval
         from app.harness.knowledge.caller import caller_user_id_of
+        from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 
         chat = self._chat
         assert chat is not None
@@ -335,6 +336,7 @@ class GroundingGate:
                 force=True,
                 caller_user_id=caller_user_id_of(self._context.user_info),
                 can_fetch=False,
+                time_range=query_info.get(TURN_TIME_RANGE_KEY),
             )
         except Exception as exc:
             self._log.warning("grounding.probe_failed", error=type(exc).__name__)

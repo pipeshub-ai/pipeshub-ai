@@ -549,6 +549,7 @@ function RecordsLoadingTable({
         <TableHeaderCell label={t('table.fileName')} flex={1} />
         <TableHeaderCell label={t('table.status')} width={kbCol('status')} minWidth={kbColMin('status')} align="center" />
         {showSourceColumn && <TableHeaderCell label={t('table.source')} width={kbCol('source')} minWidth={kbColMin('source')} align="center" />}
+        {!isMobile && <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} />}
         {!isMobile && <TableHeaderCell label={t('table.size')} width={kbCol('size')} minWidth={kbColMin('size')} align="center" />}
         {!isMobile && <TableHeaderCell label={t('table.created')} width={kbCol('created')} minWidth={kbColMin('created')} align="center" />}
         {!isMobile && <TableHeaderCell label={t('table.updated')} width={kbCol('updated')} minWidth={kbColMin('updated')} align="center" />}
@@ -565,6 +566,7 @@ function RecordsLoadingTable({
             ...(showSourceColumn ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45 }] : []),
             ...(!isMobile
               ? [
+                  { width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 },
                   { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55 },
                   { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7 },
                   { width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7 },
