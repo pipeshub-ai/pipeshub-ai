@@ -655,7 +655,7 @@ export function FilterDropdown({
           {/* An empty list does not scroll, so the scroll handler can never ask for the pages still to come. */}
           {filteredOptions.length === 0 && hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
             <Flex justify="center" style={{ padding: '0 8px 8px' }}>
-              <Button size="1" variant="soft" onClick={onLoadMore}>
+              <Button size="1" variant="soft" className="touch-hit" onClick={onLoadMore}>
                 {t('filterDropdown.loadMore')}
               </Button>
             </Flex>

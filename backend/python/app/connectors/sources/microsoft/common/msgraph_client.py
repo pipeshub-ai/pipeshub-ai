@@ -764,7 +764,9 @@ class MSGraphClient:
 
         if region is None:
             region = "NAM"
-        region = self._search_regions.get(region, region)
+        # A correction is kept under the region the caller asked for, so a later correction replaces it.
+        requested = region
+        region = self._search_regions.get(requested, requested)
 
         async def _execute_search(search_region: str) -> dict:
             if from_offset is not None:
@@ -849,6 +851,6 @@ class MSGraphClient:
                             f"Detected valid region: {extracted_region}. Retrying."
                         )
                         answer = await _execute_search(extracted_region)
-                        self._search_regions[region or ""] = extracted_region
+                        self._search_regions[requested] = extracted_region
                         return answer
             raise

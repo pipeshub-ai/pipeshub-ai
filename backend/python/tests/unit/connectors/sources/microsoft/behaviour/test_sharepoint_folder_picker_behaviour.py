@@ -264,13 +264,37 @@ class TestBudget:
         drive = tenant.add_drive(tenant.add_site(2, "s"), "Documents")
         tenant.tree(drive, 3, 3)
         connector = await connector_for(tenant)
-        clock = iter(range(0, 100_000))
-        # Every look at the clock moves it on a tenth of a second: the page's eight seconds run out part way.
-        monkeypatch.setattr(folder_picker.time, "monotonic", lambda: next(clock) / 10)
+        # Each Graph read takes a second on the picker's own clock (the event loop's is left alone): the page's
+        # eight seconds run out part way.
+        now = [0.0]
+        monkeypatch.setattr(folder_picker, "_now", lambda: now[0])
+        read = folder_picker._Reads._limited
+
+        async def one_second_read(self: Any, call: Any) -> Any:  # noqa: ANN401
+            answer = await read(self, call)
+            now[0] += 1.0
+            return answer
+
+        monkeypatch.setattr(folder_picker._Reads, "_limited", one_second_read)
 
         page = await connector.get_filter_options("folder_ids", limit=20)
 
         assert 0 < len(page.options) < 20 and page.has_more and page.cursor
+
+    async def test_a_throttle_on_the_last_call_answers_the_throttle_and_its_wait(
+        self, instant_waits: list[float],
+    ) -> None:
+        reads = folder_picker._Reads(MagicMock(rate_limiter=contextlib.nullcontext()),
+                                     folder_picker._Budget.start(60, 1))
+
+        async def throttled(_config: object) -> int:
+            raise _api_error(429, {"Retry-After": "2"})
+
+        with pytest.raises(folder_picker.PickerThrottled) as raised:
+            await reads(throttled)
+
+        assert raised.value.retry_after_seconds == 2.0
+        assert instant_waits == [], "no wait for a retry that has no call to make"
 
 
 class TestCursor:
@@ -372,6 +396,61 @@ class TestCursor:
         assert set(ids) <= set(before) | set(tenant.reachable())
 
 
+    async def test_a_cursor_into_a_site_or_library_out_of_scope_restarts_before_any_listing(
+        self, tenant: Tenant,
+    ) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        fresh = await connector.get_filter_options("folder_ids", limit=20)
+        key = folder_picker._query_key("b", [], 20, folder_picker._Scope.of(connector, _no_filters()))
+        personal = tenant.sites[site_id(200)].drives[0]
+        assets = tenant.sites[site_id(2)].hidden_drives[0]
+        forged = {
+            "a OneDrive site": [folder_picker._Frame("t"), folder_picker._Frame("s", site_id(200)),
+                                folder_picker._Frame("d", personal)],
+            "a library the sync never lists": [folder_picker._Frame("t"), folder_picker._Frame("s", site_id(2)),
+                                               folder_picker._Frame("d", assets)],
+            "a library of another site": [folder_picker._Frame("t"), folder_picker._Frame("s", site_id(3)),
+                                          folder_picker._Frame("d", tenant.sites[site_id(2)].drives[0])],
+            "a subsite under a site it is not under": [
+                folder_picker._Frame("t"), folder_picker._Frame("s", site_id(2)),
+                folder_picker._Frame("s", site_id(200)), folder_picker._Frame("d", personal)],
+        }
+        for what, stack in forged.items():
+            tenant.requests.clear()
+            cursor = folder_picker._encode({"v": 2, "m": "b", "k": key, "st": [f.to_json() for f in stack]})
+
+            page = await connector.get_filter_options("folder_ids", limit=20, cursor=cursor)
+
+            assert [o.id for o in page.options] == [o.id for o in fresh.options], what
+            assert not [r for r in tenant.requests if f"/drives/{stack[-1].ident}/" in r.url.path], what
+
+    async def test_a_cursor_into_a_site_the_site_filter_now_leaves_out_restarts(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        set_filters(connector, site_ids=site_filter("in", site_id(4)))
+        fresh = await connector.get_filter_options("folder_ids", limit=2)
+        key = folder_picker._decode(fresh.cursor)["k"]
+        drive = tenant.sites[site_id(2)].drives[0]
+        stack = [folder_picker._Frame("t"), folder_picker._Frame("s", site_id(2)), folder_picker._Frame("d", drive)]
+        cursor = folder_picker._encode({"v": 2, "m": "b", "k": key, "st": [f.to_json() for f in stack]})
+        tenant.requests.clear()
+
+        page = await connector.get_filter_options("folder_ids", limit=2, cursor=cursor)
+
+        assert [o.id for o in page.options] == [o.id for o in fresh.options]
+        assert not [r for r in tenant.requests if f"/drives/{drive}/" in r.url.path]
+
+
+def _api_error(status: int, headers: dict[str, str] | None = None) -> Exception:
+    from kiota_abstractions.api_error import APIError
+
+    error = APIError()
+    error.response_status_code = status
+    error.response_headers = headers or {}
+    return error
+
+
 def _no_filters() -> Any:  # noqa: ANN401
     from app.connectors.core.registry.filters import FilterCollection
 
@@ -462,6 +541,45 @@ class TestRefusals:
         expected = tenant.reachable(skip_libraries={refused_library})
         under = {k for k, v in expected.items() if v.startswith(f"{folder.name}/") and k.startswith(folder.drive)}
         assert dict(options) == {k: v for k, v in expected.items() if k not in under}
+
+    async def test_a_refused_root_site_alone_still_lists_the_site_list(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        tenant.fail["/v1.0/sites/root"] = graph_error(403, "accessDenied")
+
+        options, _ = await scroll(connector)
+
+        assert dict(options) == tenant.reachable(), "Graph's site list repeats the root site"
+
+    async def test_a_listing_that_gives_its_own_page_as_the_next_answers_an_error_not_a_loop(
+        self, tenant: Tenant,
+    ) -> None:
+        tenant.add_root()
+        drive = tenant.add_drive(tenant.add_site(2, "s"), "Documents")
+        tenant.add_folder(drive, "A")
+        connector = await connector_for(tenant)
+
+        def same_page_again(request: httpx.Request) -> httpx.Response:
+            return json_response({"value": [], "@odata.nextLink": str(request.url)})
+
+        tenant.fail[f"re:/v1\\.0/drives/{drive.ident}/items/root/children"] = same_page_again
+
+        status, detail, _ = await asyncio.wait_for(route(connector), 10)
+
+        assert status == 502 and "Could not reach" in detail
+
+    async def test_a_library_list_that_repeats_its_next_link_raises(self) -> None:
+        reads = folder_picker._Reads(MagicMock(rate_limiter=contextlib.nullcontext()),
+                                     folder_picker._Budget.start(60, 100))
+        link = "https://graph.microsoft.com/v1.0/sites/x/drives?$skiptoken=1"
+        builder = MagicMock()
+        builder.with_url.return_value.get = AsyncMock(return_value=types.SimpleNamespace(
+            value=[object()], odata_next_link=link))
+
+        with pytest.raises(folder_picker.PickerPagingError):
+            await folder_picker._all_pages(reads, builder, link)
+
+        assert reads.calls == 1
 
     async def test_a_transient_failure_is_tried_again(self, tenant: Tenant, instant_waits: list[float]) -> None:
         big_tenant(tenant)
@@ -638,6 +756,60 @@ class TestRouteAnswers:
         assert status == 502
 
 
+class TestSiblingReads:
+    async def test_a_failed_saved_label_read_cancels_and_awaits_the_others(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cancelled = asyncio.Event()
+
+        async def read(_connector: object, _reads: object, drive_id: str, _item_id: str) -> object:
+            if drive_id == "d1":
+                await asyncio.sleep(0)
+                raise _api_error(401)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return None
+
+        monkeypatch.setattr(folder_picker, "_read_folder", read)
+
+        with pytest.raises(Exception) as raised:
+            await folder_picker.folder_labels(MagicMock(rate_limiter=contextlib.nullcontext()), ["d1:a", "d2:b"])
+
+        assert folder_picker._status(raised.value) == 401
+        assert cancelled.is_set(), "the other read ended with the request"
+
+    async def test_a_failed_site_read_in_search_cancels_and_awaits_the_others(
+        self, tenant: Tenant, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        started: list[str] = []
+        cancelled: list[str] = []
+
+        async def read(_connector: object, _reads: object, ident: str) -> object:
+            started.append(ident)
+            if len(started) == 1:
+                await asyncio.sleep(0)
+                raise _api_error(401)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(ident)
+                raise
+            return None
+
+        monkeypatch.setattr(folder_picker, "_read_site", read)
+
+        with pytest.raises(Exception) as raised:
+            await connector.get_filter_options("folder_ids", search="F0")
+
+        assert folder_picker._status(raised.value) == 401
+        assert len(started) > 1 and sorted(cancelled) == sorted(started[1:])
+
+
 # ---- searching and typed values --------------------------------------------------------------------------------------
 
 
@@ -675,6 +847,23 @@ class TestSearch:
         assert [label for _, label in notebooks] == ["Team notebook (Documents · site6)"]
         assert private == [] and loop == []
         assert not any("site3)" in label for _, label in site3[0])
+
+    async def test_search_hits_from_more_sites_than_a_page_can_read_are_offered_over_several_pages(
+        self, tenant: Tenant,
+    ) -> None:
+        tenant.add_root()
+        expected = {}
+        for n in range(2, 62):
+            drive = tenant.add_drive(tenant.add_site(n, f"site{n}"), "Documents")
+            folder = tenant.add_folder(drive, f"Alpha {n}")
+            expected[f"{drive.ident}:{folder.ident}"] = f"Alpha {n} (Documents · site{n})"
+        connector = await connector_for(tenant)
+
+        options, pages = await scroll(connector, search="Alpha", limit=100, tenant=tenant)
+
+        assert dict(options) == expected and len(options) == len(expected)
+        assert pages[0].options, "the first page offers the hits whose sites it could read"
+        assert max(p.calls for p in pages) <= folder_picker.PAGE_GRAPH_CALLS
 
     async def test_search_text_is_quoted_away_from_kql(self, tenant: Tenant) -> None:
         big_tenant(tenant)
@@ -738,6 +927,19 @@ class TestTyped:
         page = await connector.get_filter_options("folder_ids", search=f"{drive_id.upper()}:{folder.ident.lower()}")
 
         assert [o.id for o in page.options] == [f"{drive_id}:{folder.ident}"]
+
+    async def test_a_typed_shortcut_gives_no_option_but_a_saved_one_is_still_labelled(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        drive_id = tenant.sites[site_id(6)].drives[0]
+        shortcut = next(i for i in tenant.items.values() if i.drive == drive_id and i.remote)
+        value = f"{drive_id}:{shortcut.ident}"
+
+        page = await connector.get_filter_options("folder_ids", search=value)
+        labels = await connector.get_filter_option_labels("folder_ids", [value])
+
+        assert page.options == []
+        assert [(o.id, o.label) for o in labels] == [(value, "Shortcut to elsewhere (Documents · site6)")]
 
     async def test_text_graph_refuses_as_an_id_gives_no_option_not_an_error(self, tenant: Tenant) -> None:
         big_tenant(tenant)

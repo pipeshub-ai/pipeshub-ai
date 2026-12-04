@@ -14,7 +14,8 @@ The index lags behind new folders, so a typed folder ID or link is read directly
 Every request spends at most ``PAGE_GRAPH_CALLS`` Graph calls and ``PAGE_SECONDS`` of wall-clock time, with at
 most ``READS_AT_ONCE`` reads in flight. When either runs out the page holds what was found and the cursor goes
 on from there. The cursor is opaque, versioned and checked: one that does not decode, belongs to other search
-text, another page size or other site and library filters restarts the listing with a warning.
+text, another page size or other site and library filters, or goes into a site or library the filters leave out
+now, restarts the listing with a warning.
 """
 
 from __future__ import annotations
@@ -75,6 +76,9 @@ if TYPE_CHECKING:
     )
 
 T = TypeVar("T")
+
+# The picker's own clock, so a test can move the page's time without moving the event loop's.
+_now = time.monotonic
 
 GRAPH = "https://graph.microsoft.com/v1.0"
 # Graph calls one options request may make, and the wall-clock time it may take. A page cut short by either
@@ -140,6 +144,14 @@ class SharePointUnreachable(ConnectionError):
     """Graph or Microsoft sign-in could not be reached after the retries; the route answers 502."""
 
 
+class PickerPagingError(SharePointUnreachable):
+    """Graph gave a listing's next link again in the same chain: following it would never end, and stopping there
+    would report a cut listing as whole."""
+
+    def __init__(self) -> None:
+        super().__init__("Microsoft Graph repeated a page link")
+
+
 class _Stop(Exception):
     """The page's budget ran out: answer what was found."""
 
@@ -187,10 +199,31 @@ class _Budget:
 
     @classmethod
     def start(cls, seconds: float, calls: int) -> _Budget:
-        return cls(time.monotonic() + seconds, calls)
+        return cls(_now() + seconds, calls)
 
     def left(self) -> float:
-        return self.deadline - time.monotonic()
+        return self.deadline - _now()
+
+
+async def _settle(tasks: Iterable[asyncio.Future[Any]]) -> None:
+    """Cancel what is still running and wait for it to end, so no read outlives the request that started it."""
+    tasks = list(tasks)
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    for task in tasks:
+        with contextlib.suppress(BaseException):
+            await task
+
+
+async def _all_of(work: Iterable[Awaitable[T]], name: str) -> list[T]:
+    """Every result in the order given. When one fails (or the caller is cancelled) the others are cancelled and
+    awaited before the failure goes up."""
+    tasks = [spawn_in_request(item, name=name) for item in work]
+    try:
+        return list(await asyncio.gather(*tasks))
+    finally:
+        await _settle(tasks)
 
 
 _NO_SDK_RETRY = RequestConfiguration(options=[RetryHandlerOption(delay=0, max_retries=0, should_retry=False)])
@@ -232,8 +265,10 @@ class _Reads:
             except APIError as e:
                 status, wait = _status(e), _retry_after(e)
                 if status == HTTPStatus.TOO_MANY_REQUESTS or (status == HTTPStatus.SERVICE_UNAVAILABLE and wait):
+                    # Waited out only when a call is left to try again: otherwise the throttle and its interval
+                    # are what the caller answers.
                     if wait is not None and wait <= THROTTLE_WAIT_SECONDS and attempt < READ_ATTEMPTS \
-                            and wait < self.budget.left() - 1:
+                            and self.budget.calls_left > 0 and wait < self.budget.left() - 1:
                         await asyncio.sleep(wait)
                         continue
                     raise PickerThrottled(wait) from e
@@ -293,7 +328,7 @@ class PickerCache:
         entry = self._entries.get(key)
         if entry is None:
             return False, None
-        if entry[0] < time.monotonic():
+        if entry[0] < _now():
             del self._entries[key]
             return False, None
         self._entries.move_to_end(key)
@@ -304,7 +339,7 @@ class PickerCache:
         self._entries.pop(key, None)
         while len(self._entries) >= CACHE_ENTRIES:
             self._entries.popitem(last=False)
-        self._entries[key] = (time.monotonic() + CACHE_SECONDS, value)
+        self._entries[key] = (_now() + CACHE_SECONDS, value)
 
 
 @dataclass(frozen=True)
@@ -433,7 +468,11 @@ async def _read_site(connector: SharePointConnector, reads: _Reads, site_id: str
 
 async def _all_pages(reads: _Reads, builder: Any, url: str | None) -> list[Any]:  # noqa: ANN401
     items: list[Any] = []
+    followed: set[str] = set()
     while url:
+        if url in followed:
+            raise PickerPagingError()
+        followed.add(url)
         page = await reads(builder.with_url(url).get)
         items.extend(getattr(page, "value", None) or [])
         url = getattr(page, "odata_next_link", None)
@@ -620,6 +659,9 @@ class _Walk:
         self.options: list[FilterOption] = []
         self.listings: dict[str, asyncio.Future[_Listing]] = {}
         self.skipped = _Counts()
+        # Next links followed in this request, per listing: a cached listing answers without yielding, so a link
+        # Graph repeats would otherwise spin the walk past its deadline.
+        self.followed: set[str] = set()
 
     # -- listings --
 
@@ -685,12 +727,7 @@ class _Walk:
         return True
 
     async def close(self) -> None:
-        for task in self.listings.values():
-            if not task.done():
-                task.cancel()
-        for task in self.listings.values():
-            with contextlib.suppress(BaseException):
-                await task
+        await _settle(self.listings.values())
 
     async def _list(self, frame: _Frame, drive_id: str) -> _Listing:
         if frame.kind == "t":
@@ -710,8 +747,9 @@ class _Walk:
                 root = await self.reads(connector.client.sites.by_site_id("root").with_url(
                     f"{GRAPH}/sites/root?{_SITE_SELECT}").get)
             except APIError as e:
-                # A refused root site is the app's permissions as a whole, as a refused site list is.
-                if _status(e) != HTTPStatus.NOT_FOUND:
+                # As site discovery does, a root site Graph refuses or lacks still leaves the site list to read; a
+                # refusal of the site list itself is raised below.
+                if _status(e) not in _SKIPPED:
                     raise
                 return _Listing([], next_page=first)
             root_id = getattr(root, "id", None) or ""
@@ -838,10 +876,13 @@ class _Walk:
                 return True
         return False
 
-    @staticmethod
-    def _next_page(frame: _Frame, listing: _Listing) -> bool:
+    def _next_page(self, frame: _Frame, listing: _Listing) -> bool:
         if not listing.next_page or not _graph_link(listing.next_page):
             return False
+        followed = f"{frame.kind}|{frame.ident}|{frame.phase}|{listing.next_page}"
+        if listing.next_page == frame.page or followed in self.followed:
+            raise PickerPagingError()
+        self.followed.add(followed)
         frame.page, frame.after_index = listing.next_page, -1
         if not frame.seek:
             # A frame still seeking keeps what it looks for: clearing it restarted the listing at its first entry
@@ -974,6 +1015,38 @@ def _decode_stack(data: dict[str, Any], key: str) -> list[_Frame] | None:
     return stack
 
 
+async def _in_scope(connector: SharePointConnector, scope: _Scope, reads: _Reads, stack: list[_Frame]) -> bool:
+    """Whether a restored stack's sites and library are ones the walk itself would have gone into under the scope
+    now: checked before the walk reads any listing, as the cursor's frames come from the client. Only the stack's
+    sites are read (most from the cache), never a library's or a folder's children."""
+    frames = [frame for frame in stack if frame.kind == "s"]
+    library = next((frame for frame in stack if frame.kind == "d"), None)
+    if not frames:
+        return True
+    if scope.chosen_sites is not None and (len(frames) > 1 or frames[0].ident not in scope.chosen_sites):
+        return False  # under a site filter of In the walk goes into the chosen sites only, never their subsites
+    sites = await _all_of((_read_site(connector, reads, frame.ident) for frame in frames), "sharepoint-folder-site")
+    for index, (frame, site) in enumerate(zip(frames, sites)):
+        if site is None:
+            # A site Graph refuses or lacks is passed over by the walk; nothing may sit under it.
+            if index < len(frames) - 1 or library is not None:
+                return False
+            continue
+        if site.site_id != frame.ident:
+            return False
+        if index == 0 and scope.chosen_sites is None and not scope.discovered(site.web_url):
+            return False
+        parent = sites[index - 1] if index else None
+        if parent is not None and parent.subsites is not None \
+                and frame.ident not in {sub.site_id for sub in parent.subsites}:
+            return False
+    if library is None:
+        return True
+    site = sites[-1]
+    return site is not None and scope.site_listed(site.site_id, site.web_url) \
+        and any(lib.drive_id == library.ident for lib in scope.libraries(site))
+
+
 def _page_of(frame: _Frame, drive_id: str) -> bool:
     """Whether a frame's page link continues that frame's own listing (Graph's next links repeat the listing's path,
     unescaped), so a forged cursor cannot list another library or path."""
@@ -1027,7 +1100,7 @@ async def _search(
         else:
             _restart(connector, "invalid" if data is None else "changed")
     query = search_query(words)
-    started = time.monotonic()
+    started = _now()
     options: list[FilterOption] = []
     seen: set[str] = set()
     skipped = _Counts()
@@ -1042,21 +1115,33 @@ async def _search(
                 request_options=config.options,
             ))
             hits, more = _hits(result)
-            sites = await _sites_of(connector, reads, hits)
-            for index, hit in enumerate(hits):
-                option = _hit_option(scope, sites, hit, skipped)
-                if option is not None and option.id not in seen:
-                    seen.add(option.id)
-                    options.append(option)
-                if len(options) >= limit:
-                    offset += index + 1
-                    more = more or index + 1 < len(hits)
-                    break
-            else:
-                offset += len(hits)
-                if not hits:
-                    more = False
-            if len(options) >= limit or not more:
+            # Each hit is decided as soon as its site is read, in order; the offset moves past decided hits only,
+            # so a page that runs out of calls part way through a batch resumes at the first undecided hit.
+            sites = _site_reads(connector, reads, hits)
+            try:
+                for index, hit in enumerate(hits):
+                    site_id = _hit_site(hit)
+                    try:
+                        site = await sites[site_id] if site_id in sites else None
+                    except (_Stop, PickerThrottled, APIError, SharePointUnreachable) as e:
+                        offset += index
+                        stopped = e
+                        break
+                    option = _hit_option(scope, site, hit, skipped)
+                    if option is not None and option.id not in seen:
+                        seen.add(option.id)
+                        options.append(option)
+                    if len(options) >= limit:
+                        offset += index + 1
+                        more = more or index + 1 < len(hits)
+                        break
+                else:
+                    offset += len(hits)
+                    if not hits:
+                        more = False
+            finally:
+                await _settle(sites.values())
+            if stopped is not None or len(options) >= limit or not more:
                 break
     except (_Stop, PickerThrottled, APIError, SharePointUnreachable) as e:
         stopped = e
@@ -1072,21 +1157,26 @@ async def _search(
     return FilterOptionsResponse(success=True, options=options, page=max(page, 1), limit=limit, has_more=more, cursor=out)
 
 
-async def _sites_of(connector: SharePointConnector, reads: _Reads, hits: list[dict[str, Any]]) -> dict[str, _Site | None]:
-    """The sites of a batch of hits, each read once (most come from the cache after the first page)."""
-    ids = []
+def _hit_site(hit: dict[str, Any]) -> str | None:
+    reference = (hit.get("resource") or {}).get("parentReference") or {}
+    site_id = reference.get("siteId")
+    return site_id if isinstance(site_id, str) and _SITE_ID.fullmatch(site_id) else None
+
+
+def _site_reads(
+    connector: SharePointConnector, reads: _Reads, hits: list[dict[str, Any]],
+) -> dict[str, asyncio.Future[_Site | None]]:
+    """The reads of a batch's sites, each started once and in the order of the hits, so the first hits' sites get
+    the page's calls first (most come from the cache after the first page)."""
+    started: dict[str, asyncio.Future[_Site | None]] = {}
     for hit in hits:
-        reference = (hit.get("resource") or {}).get("parentReference") or {}
-        site_id = reference.get("siteId")
-        if isinstance(site_id, str) and _SITE_ID.fullmatch(site_id) and site_id not in ids:
-            ids.append(site_id)
-    found = await asyncio.gather(*(_read_site(connector, reads, site_id) for site_id in ids))
-    return dict(zip(ids, found))
+        site_id = _hit_site(hit)
+        if site_id is not None and site_id not in started:
+            started[site_id] = spawn_in_request(_read_site(connector, reads, site_id), name="sharepoint-folder-site")
+    return started
 
 
-def _hit_option(
-    scope: _Scope, sites: dict[str, _Site | None], hit: dict[str, Any], skipped: _Counts,
-) -> FilterOption | None:
+def _hit_option(scope: _Scope, site: _Site | None, hit: dict[str, Any], skipped: _Counts) -> FilterOption | None:
     """The option for a search hit, when the walk would offer that folder: its site is one discovery keeps and
     the site filter passes, and its library is one the sync lists."""
     resource = hit.get("resource") or {}
@@ -1094,7 +1184,6 @@ def _hit_option(
     item_id, drive_id, site_id = resource.get("id"), reference.get("driveId"), reference.get("siteId")
     if not all(isinstance(v, str) and v for v in (item_id, drive_id, site_id)):
         return None
-    site = sites.get(site_id)
     if site is None:
         skipped.sites += 1
         return None
@@ -1157,8 +1246,11 @@ async def _option_of(
     *, reachable_only: bool,
 ) -> FilterOption | None:
     """The option for a folder read at the source, as Graph names it; None when it is not a folder of a library,
-    or (``reachable_only``) its site or library is not one the sync reaches."""
+    or (``reachable_only``) it is a shortcut to a folder elsewhere, which browsing never offers, or its site or
+    library is not one the sync reaches. A saved shortcut is still labelled, so it can be found and removed."""
     if item is None or getattr(item, "folder", None) is None or getattr(item, "root", None) is not None:
+        return None
+    if reachable_only and getattr(item, "remote_item", None) is not None:
         return None
     reference = getattr(item, "parent_reference", None)
     drive_id = getattr(reference, "drive_id", None) or drive_id
@@ -1196,7 +1288,8 @@ async def folder_labels(connector: SharePointConnector, values: list[str]) -> li
         return None if option is None else FilterOption(id=value, label=option.label)
 
     try:
-        found = await asyncio.gather(*(label(v) for v in values if isinstance(v, str) and v.strip()))
+        found = await _all_of((label(v) for v in values if isinstance(v, str) and v.strip()),
+                              "sharepoint-folder-label")
     except _Stop as e:
         raise TimeoutError("SharePoint Online did not answer in time") from e
     return [option for option in found if option is not None]
@@ -1235,10 +1328,16 @@ async def _browse(
         stack = _decode_stack(data, key) if data is not None else None
         if stack is None:
             _restart(connector, "invalid" if data is None else "changed")
+    started = _now()
+    try:
+        if stack is not None and not await _in_scope(connector, scope, reads, stack):
+            _restart(connector, "out_of_scope")
+            stack = None
+    except _Stop as e:
+        raise TimeoutError("SharePoint Online did not answer in time") from e
     stack = stack or [_Frame("t")]
     start = _encode_stack(key, stack)
     walk = _Walk(connector, scope, reads, stack)
-    started = time.monotonic()
     stopped: BaseException | None = None
     try:
         await walk.run(limit)
@@ -1279,5 +1378,5 @@ def _log_page(
     any_skipped = skipped.sites or skipped.libraries or skipped.folders
     log_event(connector.logger, "sharepoint.folder_options.page", level=logging.INFO if any_skipped else logging.DEBUG,
               connector_id=connector.connector_id, mode=mode, options=len(options), has_more=has_more,
-              graph_calls=reads.calls, duration_ms=int((time.monotonic() - started) * 1000),
+              graph_calls=reads.calls, duration_ms=int((_now() - started) * 1000),
               skipped_sites=skipped.sites, skipped_libraries=skipped.libraries, skipped_folders=skipped.folders)

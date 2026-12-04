@@ -987,7 +987,7 @@ function ConnectorFilterSelect({
               {dyn.loadingMore ? (
                 <Spinner size={12} />
               ) : (
-                <Button size="1" variant="soft" onClick={dyn.loadMore}>
+                <Button size="1" variant="soft" className="touch-hit" onClick={dyn.loadMore}>
                   {t('filterDropdown.loadMore')}
                 </Button>
               )}
