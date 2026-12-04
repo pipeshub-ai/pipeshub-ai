@@ -179,6 +179,23 @@ async def record_delivery(
     )
 
 
+#: Records per pipeline round trip when a delete forgets its records.
+FORGET_CHUNK = 500
+
+
+async def forget_records(redis: Redis, record_ids: list[str]) -> int:
+    """Drop the replay set of deleted records; returns how many keys went. Raises on a Redis failure; the caller
+    treats it as best effort: a key left behind only lives out its TTL, and a gone record never reaches the replay read."""
+    removed = 0
+    for i in range(0, len(record_ids), FORGET_CHUNK):
+        pipe = redis.pipeline(transaction=False)
+        for record_id in record_ids[i:i + FORGET_CHUNK]:
+            # One command per record: both keys share its hash tag, so it stays on one cluster slot.
+            pipe.execute_command("UNLINK", hash_key(record_id), order_key(record_id))
+        removed += sum(int(n or 0) for n in await pipe.execute())
+    return removed
+
+
 async def read_entries(redis: Redis, record_id: str, payload: Mapping[str, Any]) -> dict[str, StoredDelivery]:
     """The record's entries by event id (at most ``REPLAY_SET_SIZE``); empty when the event has no id, which
     nothing can match. Raises on a Redis failure."""

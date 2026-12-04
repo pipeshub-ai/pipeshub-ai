@@ -2,9 +2,11 @@
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import fakeredis.aioredis
 import pytest
 
 from app.connectors.services.event_service import EventService
+from app.modules.indexing import replay_set
 
 MODULE = "app.connectors.services.event_service"
 
@@ -23,14 +25,16 @@ def _service(result: dict) -> EventService:
     return svc
 
 
-async def _delete(svc: EventService, refresh_service: object) -> bool:
+async def _delete(svc: EventService, refresh_service: object, redis: object = None) -> bool:
+    redis = redis or fakeredis.aioredis.FakeRedis(decode_responses=True)
     startup = MagicMock()
     startup.get_token_refresh_service = MagicMock(return_value=refresh_service)
     with patch(f"{MODULE}.get_coordinator", return_value=MagicMock(cancel_and_wait=AsyncMock())), \
             patch(f"{MODULE}.reindex_task_manager") as rtm, \
             patch(f"{MODULE}.build_connector_cleanup_events", return_value=[]), \
             patch(f"{MODULE}.free_lane_of_deleted_connector", AsyncMock()), \
-            patch("app.connectors.core.base.token_service.startup_service.startup_service", startup):
+            patch("app.connectors.core.base.token_service.startup_service.startup_service", startup), \
+            patch("app.connectors.services.paid_results_cleanup.redis_from_config_service", AsyncMock(return_value=redis)):
         rtm.cancel_by_prefix = AsyncMock()
         return await svc._handle_delete("web", {"orgId": "o1", "connectorId": "c1"})
 
@@ -168,6 +172,33 @@ class TestPaidResultsGoWithTheConnector:
         assert purge.await_args.args[2:] == ("o1", ["r1"])
 
 
+class TestReplaySetGoesWithTheConnector:
+    @pytest.mark.asyncio
+    async def test_the_records_replay_sets_are_gone_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+        redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        for record_id in ("r1", "r2", "other"):
+            await replay_set.record_delivery(redis, record_id, event_id="e1", delivery_id=None, flags="", completed_at_ms=1)
+        svc = _service({"success": True})
+        svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")])
+        left_at_graph_delete: list[str] = []
+
+        async def delete(**_k: object) -> dict:
+            left_at_graph_delete.extend(sorted(await redis.keys("messaging:indexed:*")))
+            return {"success": True}
+
+        svc.graph_provider.delete_connector_instance = delete
+        assert await _delete(svc, None, redis) is True
+
+        assert left_at_graph_delete == [replay_set.hash_key("other"), replay_set.order_key("other")]
+
+        # A redelivery of the delete lists the same records again: nothing left to remove, nothing fails.
+        assert await _delete(svc, None, redis) is True
+        assert await redis.exists(replay_set.hash_key("other")) == 1
+
+
 class TestDeleteNotices:
     @staticmethod
     async def _delete_as(svc: EventService, user: str) -> bool:
@@ -176,7 +207,9 @@ class TestDeleteNotices:
                 patch(f"{MODULE}.reindex_task_manager") as rtm, \
                 patch(f"{MODULE}.build_connector_cleanup_events", return_value=[]), \
                 patch(f"{MODULE}.free_lane_of_deleted_connector", AsyncMock()), \
-                patch("app.connectors.core.base.token_service.startup_service.startup_service", startup):
+                patch("app.connectors.core.base.token_service.startup_service.startup_service", startup), \
+                patch("app.connectors.services.paid_results_cleanup.redis_from_config_service",
+                      AsyncMock(return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))):
             rtm.cancel_by_prefix = AsyncMock()
             return await svc._handle_delete("web", {"orgId": "o1", "connectorId": "c1", "initiatedBy": user})
 
