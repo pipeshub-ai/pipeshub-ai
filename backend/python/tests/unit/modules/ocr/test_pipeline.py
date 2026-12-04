@@ -1,0 +1,158 @@
+"""One document through the generic route: which pages are read, and how a cap ends as a mark, not a crash."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+import pytest
+
+from app.modules.ocr.detector import PageVerdict
+from app.modules.ocr.limits import OcrLimits
+from app.modules.ocr.pipeline import add_text_layer
+from app.modules.ocr.provider import OcrBackendError
+from app.modules.ocr.result import OcrIdentity, OcrResult, estimated_page
+from app.modules.ocr.text_layer import (
+    LayerPass,
+    TextLayerError,
+    ocrmypdf_command,
+    passes_for,
+)
+from tests.support.pdf_samples import text_pdf
+from tests.unit.modules.ocr.samples import image_bomb_pdf, mixed_pdf, scan_pdf
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+LOG = logging.getLogger("test.ocr.pipeline")
+IDENTITY = OcrIdentity.of("cpu_local", "fake", "1")
+
+
+class FakeProvider:
+    def __init__(self, fail_pages: Sequence[int] = (), error: Exception | None = None) -> None:
+        self.asked: list[list[int]] = []
+        self._fail, self._error = set(fail_pages), error
+
+    @property
+    def identity(self) -> OcrIdentity:
+        return IDENTITY
+
+    async def recognize(self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float) -> OcrResult:
+        self.asked.append(list(page_numbers))
+        if self._error:
+            raise self._error
+        pages = tuple(estimated_page(n, [f"page {n} text"]) for n in page_numbers if n not in self._fail)
+        return OcrResult(IDENTITY, pages, tuple(n for n in page_numbers if n in self._fail))
+
+
+def _fake_layer(pdf: bytes, result: OcrResult, passes: Sequence[LayerPass], limits: OcrLimits, deadline: float) -> bytes:
+    return b"LAYERED:" + ",".join(f"{p.mode}={p.pages}" for p in passes).encode()
+
+
+async def test_a_text_pdf_is_not_read() -> None:
+    provider = FakeProvider()
+
+    outcome = await add_text_layer(text_pdf(pages=2), provider, OcrLimits(), LOG)
+
+    assert outcome.status == "not_needed"
+    assert provider.asked == []
+
+
+async def test_only_the_pages_that_need_it_are_read_each_in_its_mode() -> None:
+    provider = FakeProvider()
+    original = mixed_pdf()
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        outcome = await add_text_layer(original, provider, OcrLimits(), LOG)
+
+    assert provider.asked == [[2, 4]]
+    assert outcome.status == "done"
+    assert outcome.content == b"LAYERED:skip=(2,),force=(4,)"
+    assert outcome.pages_read == (2, 4)
+    assert outcome.identity == IDENTITY
+
+
+async def test_pages_over_the_caps_are_marked_and_the_rest_layered() -> None:
+    provider = FakeProvider(fail_pages=[2])
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        outcome = await add_text_layer(scan_pdf([["a"], ["b"], ["c"]], dpi=50), provider, OcrLimits(max_pages=2), LOG)
+
+    assert provider.asked == [[1, 2]]
+    assert outcome.status == "partial"
+    assert outcome.skipped == {3: "page_cap", 2: "not_read"}
+    assert outcome.pages_read == (1,)
+
+
+async def test_a_document_that_hits_every_cap_is_skipped_without_reading_a_page() -> None:
+    provider = FakeProvider()
+    bomb = image_bomb_pdf(pages=2)
+
+    outcome = await add_text_layer(bomb, provider, OcrLimits(), LOG)
+
+    assert (outcome.status, outcome.content) == ("skipped", bomb)
+    assert outcome.skipped == {1: "image_too_large", 2: "image_too_large"}
+    assert provider.asked == []
+
+
+@pytest.mark.parametrize("reason", ["timed_out", "failed"])
+async def test_a_layer_that_could_not_be_written_skips_the_document_with_the_original_bytes(reason: str) -> None:
+    def failing(*_: object) -> bytes:
+        raise TextLayerError("no layer", reason=reason)
+
+    original = scan_pdf([["a"], ["b"]], dpi=50)
+    with patch("app.modules.ocr.pipeline.write_text_layer", failing):
+        outcome = await add_text_layer(original, FakeProvider(), OcrLimits(), LOG)
+
+    assert (outcome.status, outcome.content, outcome.layered) == ("skipped", original, False)
+    assert outcome.skipped == {1: reason, 2: reason}
+
+
+async def test_an_engine_that_cannot_run_is_retried_not_skipped() -> None:
+    with pytest.raises(OcrBackendError):
+        await add_text_layer(scan_pdf(dpi=50), FakeProvider(error=OcrBackendError("down")), OcrLimits(), LOG)
+
+
+async def test_the_outcome_is_logged_with_counts_and_no_text(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger=LOG.name)
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        await add_text_layer(scan_pdf([["a"], ["b"], ["c"]], dpi=50), FakeProvider(), OcrLimits(max_pages=1), LOG)
+
+    (record,) = [r for r in caplog.records if r.getMessage() == "ocr.text_layer"]
+    assert (record.ocr_status, record.pages_read, record.pages_skipped) == ("partial", 1, 2)  # type: ignore[attr-defined]
+    assert record.skip_reasons == "page_cap:2"  # type: ignore[attr-defined]
+    assert "page 1 text" not in str(record.__dict__)
+
+
+def test_each_page_class_gets_its_mode_and_unread_pages_none() -> None:
+    verdicts = [
+        PageVerdict(1, "text", "text_layer"), PageVerdict(2, "no_text", "x"), PageVerdict(3, "broken_invisible", "x"),
+        PageVerdict(4, "outlined", "x"), PageVerdict(5, "broken_visible", "x"), PageVerdict(6, "blank", "x"),
+        PageVerdict(7, "no_text", "x"),
+    ]
+
+    assert passes_for(verdicts, {1, 2, 3, 4, 5, 6}) == [
+        LayerPass("skip", (2,)), LayerPass("redo", (3,)), LayerPass("force", (4, 5)),
+    ]
+
+
+def test_ocrmypdf_never_needs_ghostscript_and_never_runs_an_engine() -> None:
+    command = ocrmypdf_command("in.pdf", "out.pdf", LayerPass("skip", (1, 3)), OcrLimits(jobs=3))
+    joined = " ".join(command)
+
+    assert "--rasterizer pypdfium" in joined and "--ocr-engine none" in joined
+    assert "--mode skip" in joined and "--pages 1,3" in joined and "--jobs 3" in joined
+    assert "--output-type pdf " in joined and "--optimize 0" in joined
+    assert "ghostscript" not in joined and "pdfa" not in joined and "--clean" not in joined
+    assert command[-2:] == ["in.pdf", "out.pdf"]
+
+
+def test_the_plugin_reads_the_result_from_the_variable_the_writer_sets() -> None:
+    """The plugin is loaded by path in the OCRmyPDF process and imports nothing from the app, so it keeps its own
+    copy of the name."""
+    from pathlib import Path
+
+    from app.modules.ocr import text_layer
+
+    source = Path(text_layer.PLUGIN_PATH).read_text(encoding="utf-8")
+    assert f'RESULT_ENV = "{text_layer.RESULT_ENV}"' in source
+    assert "from app" not in source and "import app" not in source

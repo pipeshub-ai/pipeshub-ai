@@ -11,6 +11,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
+from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -88,6 +89,11 @@ from app.modules.indexing.record_diagnostics import (
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_progress import carried_counters, current_progress
 from app.modules.indexing.vrid_guard import guard_virtual_record
+from app.modules.ocr import limits as ocr_limits
+from app.modules.ocr import pipeline as ocr_pipeline
+from app.modules.ocr import provider as ocr_provider
+from app.modules.ocr import selection as ocr_selection
+from app.modules.ocr.pipeline import OcrOutcome
 from app.modules.parse_engine.inspection import (
     InspectedFacts,
     inspect_facts,
@@ -342,6 +348,7 @@ class EventProcessor:
         sink_orchestrator: SinkOrchestrator | None = None,
         collection_strategy: CollectionStrategy | None = None,
         stage_ingress: StageIngress | None = None,
+        ai_mode_resolver: AiModeResolver | None = None,
     ) -> None:
         self.logger = logger
         self.logger.info("Initializing EventProcessor")
@@ -359,6 +366,8 @@ class EventProcessor:
         # Pure/synchronous — only used to compare "does this duplicate resolve
         # to the same collection as the record being processed", never for I/O.
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
+        # Decides which OCR route a scanned page takes. Without one (a processor built for a test), today's route.
+        self.ai_mode_resolver = ai_mode_resolver
 
     def _indexing_pipeline(self):
         """The single owner of vector-membership writes.
@@ -936,6 +945,27 @@ class EventProcessor:
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
+    async def _text_layer_from_ocr(
+        self, org_id: str, record_id: str, pdf_binary: bytes, *, needs_ocr: bool
+    ) -> OcrOutcome | None:
+        """The generic OCR route's outcome for this PDF, or None when the org's AI mode keeps today's route."""
+        if self.config_service is None or self.ai_mode_resolver is None:
+            return None
+        try:
+            route = await ocr_selection.route_for_org(
+                self.ai_mode_resolver, self.config_service, org_id, needs_ocr=needs_ocr, logger=self.logger
+            )
+            if route is None or not route.generic:
+                return None
+            limits = ocr_limits.limits_from_env()
+            provider = ocr_selection.build_provider(
+                route, limits=limits, config=self.config_service, logger=self.logger
+            )
+            return await ocr_pipeline.add_text_layer(pdf_binary, provider, limits, self.logger)
+        except ocr_provider.OcrModelNotLocalError as exc:
+            exc.doc_id = exc.record_id = record_id
+            raise
+
     async def _dispatch_pdf_binary(
         self,
         record_name: str,
@@ -990,6 +1020,14 @@ class EventProcessor:
         pdf_size = len(pdf_binary)
         # The layout parser reads the file itself when the bytes that passed inspection are the file's own.
         from_file = spool is not None and not inspected.repaired
+        ocr = await self._text_layer_from_ocr(org_id, record_id, pdf_binary, needs_ocr=needs_ocr)
+        if ocr is not None:
+            # The generic OCR route decided per page and, where pages needed it, wrote a text layer into a copy:
+            # that copy is parsed like any text PDF. The original bytes and the spool file stay as they were.
+            needs_ocr = False
+            if ocr.layered:
+                pdf_binary, from_file = ocr.content, False
+                pdf_size = len(pdf_binary)
         self.logger.debug("OCR requirement: %s", 'YES - Using OCR handler' if needs_ocr else 'NO - Using layout parser')
 
         if needs_ocr:
