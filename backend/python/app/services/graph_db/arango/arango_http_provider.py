@@ -11292,7 +11292,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not created_by:
                 return None
             user_doc = await self.get_user_by_user_id(
-                user_id=created_by
+                user_id=created_by, org_id=app_doc.get("orgId")
             )
             if not user_doc:
                 return None

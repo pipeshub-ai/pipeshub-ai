@@ -1049,7 +1049,9 @@ class NotionConnector(BaseConnector):
             raise
         connected: list[tuple[UserConnection, User]] = []
         for connection in await list_connections(self.config_service, self.connector_id):
-            user = await self.data_entities_processor.get_user_by_user_id(connection.user_id, raise_on_error=True)
+            user = await self.data_entities_processor.get_user_by_user_id(
+                connection.user_id, raise_on_error=True, org_id=self.data_entities_processor.org_id
+            )
             if user is None or not user.id:
                 # The user no longer exists in PipesHub: their credential has nobody to act for.
                 await self._forget_user(connection.user_id)
@@ -1116,7 +1118,9 @@ class NotionConnector(BaseConnector):
             if not (connection.active and connection.stale(now)):
                 continue
             try:
-                user = await self.data_entities_processor.get_user_by_user_id(connection.user_id, raise_on_error=True)
+                user = await self.data_entities_processor.get_user_by_user_id(
+                    connection.user_id, raise_on_error=True, org_id=self.data_entities_processor.org_id
+                )
                 if user is not None and user.id:
                     await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
             except Exception as e:
@@ -1181,7 +1185,9 @@ class NotionConnector(BaseConnector):
                     # Still stored: no pass may read with the connector's token for them.
                     self.logger.warning("Notion per-user sync: could not drop the sign-in connection of %s", connection.user_id)
                     return False
-            user = await self.data_entities_processor.get_user_by_user_id(connection.user_id, raise_on_error=True)
+            user = await self.data_entities_processor.get_user_by_user_id(
+                connection.user_id, raise_on_error=True, org_id=self.data_entities_processor.org_id
+            )
             if user is not None and user.id:
                 await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
 
@@ -1307,7 +1313,9 @@ class NotionConnector(BaseConnector):
                     continue
                 if await get_connection(self.config_service, self.connector_id, invite.user_id) is not None:
                     continue  # connected (or waiting to reconnect, which has its own notice)
-                user = await self.data_entities_processor.get_user_by_user_id(invite.user_id)
+                user = await self.data_entities_processor.get_user_by_user_id(
+                    invite.user_id, org_id=self.data_entities_processor.org_id
+                )
                 if user is None or not user.email or user.is_active is False:
                     continue
                 if await self._ask_to_connect(invite.user_id, user.email, reconnect=False):

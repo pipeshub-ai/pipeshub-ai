@@ -692,7 +692,9 @@ class BaseConnector(ABC):
         if self.scope == ConnectorScope.PERSONAL.value and self.created_by:
             try:
                 async with self.data_store_provider.transaction() as tx_store:
-                    user = await tx_store.get_user_by_user_id(self.created_by, raise_on_error=raise_on_error)
+                    user = await tx_store.get_user_by_user_id(
+                        self.created_by, raise_on_error=raise_on_error, org_id=self.data_entities_processor.org_id
+                    )
                     if user and user.get("email"):
                         self.creator_email = user.get("email")
                         self.logger.debug(f"Cached creator email: {self.creator_email}")

@@ -31584,7 +31584,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if not created_by:
                 return None
             user_doc = await self.get_user_by_user_id(
-                user_id=created_by
+                user_id=created_by, org_id=app.get("orgId")
             )
             if not user_doc:
                 return None

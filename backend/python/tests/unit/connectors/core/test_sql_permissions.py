@@ -15,6 +15,7 @@ def _connector(scope: str, lookup: AsyncMock, created_by: str | None = "user-1")
     connector = SimpleNamespace(
         scope=scope, created_by=created_by, creator_email=None, connector_id="c1", logger=MagicMock(),
         data_store_provider=SimpleNamespace(transaction=MagicMock(return_value=transaction)),
+        data_entities_processor=SimpleNamespace(org_id="org-1"),
     )
     # The real lookup the SQL connectors inherit.
     connector._load_creator_email = MethodType(BaseConnector._load_creator_email, connector)
@@ -39,7 +40,7 @@ class TestDatabasePermissions:
             ("USER", "owner@example.com", "user-1"),
         ]
         # Without raise_on_error a provider swallows a failure and it reads as "user gone".
-        lookup.assert_awaited_once_with("user-1", raise_on_error=True)
+        lookup.assert_awaited_once_with("user-1", raise_on_error=True, org_id="org-1")
         assert connector.creator_email == "owner@example.com"
 
     async def test_a_failed_creator_lookup_keeps_the_stored_grants(self) -> None:

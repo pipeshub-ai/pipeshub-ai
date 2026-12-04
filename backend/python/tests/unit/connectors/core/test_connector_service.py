@@ -102,7 +102,7 @@ class TestLoadCreatorEmail:
         store = MagicMock()
         store.transaction.return_value = tx
         return ConcreteConnector(
-            app=MagicMock(), logger=MagicMock(), data_entities_processor=MagicMock(),
+            app=MagicMock(), logger=MagicMock(), data_entities_processor=MagicMock(org_id="org-1"),
             data_store_provider=store, config_service=MagicMock(), connector_id="conn-1",
             scope="personal", created_by="user-1",
         )
@@ -112,7 +112,7 @@ class TestLoadCreatorEmail:
         c = self._make_connector(lookup)
         with pytest.raises(RuntimeError):
             await c._load_creator_email(raise_on_error=True)
-        lookup.assert_awaited_once_with("user-1", raise_on_error=True)
+        lookup.assert_awaited_once_with("user-1", raise_on_error=True, org_id="org-1")
         assert c.creator_email is None
 
     async def test_a_failed_lookup_is_logged_by_default(self) -> None:
