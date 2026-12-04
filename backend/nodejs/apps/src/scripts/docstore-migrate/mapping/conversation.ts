@@ -89,6 +89,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'limits',
   'command',
   'earlierResults',
+  'sourcesRead',
 ];
 
 const jsonArray = (col: string, path: string): FieldMap => ({
@@ -194,6 +195,13 @@ export const chatSessions: CollectionMapping = {
         "a chat's chosen repository lives in harness.personal_choices on PostgreSQL (R45MIGR-FU-1)",
     },
   ],
+  // A Compare models branch is a chat of its own that the chat list leaves out. This store keeps no branch marker, so a
+  // copied branch would be listed as an ordinary chat: it is not copied, and its messages are refused with it (their
+  // session has no row).
+  skip: (doc) =>
+    doc.compareOf !== undefined && doc.compareOf !== null
+      ? 'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied'
+      : null,
   dropped: [
     {
       path: 'projectVisibleAt',

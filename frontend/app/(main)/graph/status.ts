@@ -72,6 +72,7 @@ export function noticesFor(input: NoticeInput): Notice[] {
   if (input.verify === 'blank') out.push({ level: 'error', key: 'graph.verify.blank' });
   else if (input.verify === 'degraded') out.push({ level: 'warning', key: 'graph.verify.degraded' });
   if (input.failure === 'unavailable') out.push({ level: 'error', key: 'graph.error.unavailable', action: 'retry' });
+  else if (input.failure === 'partial') out.push({ level: 'warning', key: 'graph.error.partial', action: 'retry' });
   else if (input.failure === 'not-available') {
     out.push({ level: 'info', key: 'graph.error.notAvailable' });
     // Says nothing about the item: only that a switch that hides a whole kind of file is off.

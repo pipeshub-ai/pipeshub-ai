@@ -3358,6 +3358,9 @@ export async function followDurableRunInSlot(
           artifacts: [],
           hasLoaded: true,
           conversationModelInfo: data.conversation.modelInfo,
+          // The stored rows too, as a fresh send keeps them: who asked each turn is read from them, so a resumed run's
+          // finished answer keeps its asker (the owner's, in a chat shared with the viewer).
+          rawMessages: data.conversation.messages,
           ...(unansweredAskUserQuestion
             ? { pendingAskUserQuestion: unansweredAskUserQuestion }
             : {}),

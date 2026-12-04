@@ -234,6 +234,16 @@ export async function importConversationDocs(
     const sessions: Row[] = [];
     const members: Row[] = [];
     for (const d of docs) {
+      // A Compare models branch is a chat of its own that the chat list leaves out. This store keeps no branch marker,
+      // so a copied branch would be listed as an ordinary chat. It is not copied, and its messages are refused with it
+      // because their session has no row.
+      if (d.compareOf !== undefined && d.compareOf !== null) {
+        skip(
+          d,
+          'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
+        );
+        continue;
+      }
       const r = sessionRow(d);
       if (!r) {
         skip(

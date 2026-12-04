@@ -452,6 +452,8 @@ export interface FilterOptionsResponse {
   hasMore: boolean;
   cursor?: string;
   message?: string;
+  /** Only for a lookup of saved values (`ids`): the values that name nothing any more. */
+  missing?: string[];
 }
 
 // ========================================

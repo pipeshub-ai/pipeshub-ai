@@ -1623,7 +1623,7 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
           "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm")
-ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_by_record_group")      # graph_0026 and graph_0030, on graph.edges, which holds no rows here
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_by_record_group")      # graph_0026 and graph_0031, on graph.edges, which holds no rows here
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
 
@@ -2194,13 +2194,13 @@ def test_the_query_service_cannot_call_the_build_counters_vetted_read(rdb):
             c.execute(GEN_CALL)
 
 
-def test_downgrading_graph_0030_gives_back_the_vetted_opt_in_of_the_edges(rdb):
+def test_downgrading_graph_0031_gives_back_the_vetted_opt_in_of_the_edges(rdb):
     """The upgrade opts graph.edges into vetted reads (a policy on every partition and a SELECT for the vetted role); the downgrade undoes
-    both, so the database is as graph_0029 left it and migrates again."""
+    both, so the database is as graph_0030 left it and migrates again."""
     from .conftest import run_migrate
     from .test_integration import MIGRATE
     cluster, name = rdb
-    r = run_migrate(cluster.url(name, MIGRATE), "downgrade", "graph_0029", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    r = run_migrate(cluster.url(name, MIGRATE), "downgrade", "graph_0030", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_policy p JOIN pg_class k ON k.oid = p.polrelid JOIN pg_namespace n ON n.oid = k.relnamespace "
@@ -2268,11 +2268,14 @@ def test_the_virtual_records_in_use_read_probes_both_indexes_per_id_where_the_pl
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'virtualRecordId', 'v' || i, 'indexingStatus', 'COMPLETED') "
                   "|| CASE WHEN i %% 100 = 0 THEN jsonb_build_object('pendingVirtualRecordId', 'p' || i, 'indexingStatus', 'QUEUED') ELSE '{}'::jsonb END "
-                  "FROM generate_series(1, 12000) i", (A, A))
+                  "FROM generate_series(1, 100000) i", (A, A))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
-        for stats in ("true", "a large org's"):      # the leaf's own statistics (where a hashed arm would read the leaf once), then those of a big leaf
-            if stats != "true":
+        # the leaf's own statistics (where a hashed arm would read the leaf once); then with plain index scans off, as on a leaf whose order does not
+        # follow the key's, where a probe by bitmap starts dearer than a scan priced to stop at the first of the default 0.5 % of matches; then a big leaf's
+        for stats in ("true", "bitmap probes only", "a large org's"):
+            c.execute(f"SET enable_indexscan = {'off' if stats == 'bitmap probes only' else 'on'}")
+            if stats == "a large org's":
                 _big_leaf(c, A)
             for ids in (["v7"], [f"v{i}" for i in range(0, 12000, 12)], [f"p{i}" for i in range(0, 12000, 100)] + ["nope"]):
                 for vis in (0, 1, 2):
