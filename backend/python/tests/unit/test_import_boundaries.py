@@ -338,8 +338,8 @@ print("LOADED " + json.dumps(sorted({m.split(".")[0] for m in sys.modules} | {m 
 
 _RUNTIME_FORBIDDEN_MODULES = {
     "app.connectors_main": {"app.api.routes.chatbot", "app.events.processor"},
-    "app.query_main": {"app.events.processor"},
-    "app.indexing_main": set(),
+    "app.query_main": {"app.events.processor", CONNECTOR_FACTORY},
+    "app.indexing_main": {CONNECTOR_FACTORY},
     "app.docling_main": {"app.containers.utils.utils"},
 }
 
