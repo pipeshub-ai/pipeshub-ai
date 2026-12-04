@@ -11269,28 +11269,30 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         app_ids: list[str] | None = None,
     ) -> list[dict]:
         """
-        Get organization apps.
+        Get organization apps. No organization has none (a blank start vertex is an error in AQL).
         """
+        if not org_id:
+            return []
         try:
             active_filter = "FILTER app.isActive == true" if active_only else ""
             type_filter = "FILTER app.type == @app_type" if app_type is not None else ""
             ids_filter = "FILTER app._key IN @app_ids" if app_ids is not None else ""
             query = f"""
             FOR app IN OUTBOUND
-                '{CollectionNames.ORGS.value}/{org_id}'
+                CONCAT('{CollectionNames.ORGS.value}/', @org_id)
                 {CollectionNames.ORG_APP_RELATION.value}
             {active_filter}
             {type_filter}
             {ids_filter}
             RETURN app
             """
-            bind_vars: dict[str, Any] = {}
+            bind_vars: dict[str, Any] = {"org_id": org_id}
             if app_type is not None:
                 bind_vars["app_type"] = app_type
             if app_ids is not None:
                 bind_vars["app_ids"] = app_ids
 
-            results = await self.http_client.execute_aql(query, bind_vars=bind_vars or None)
+            results = await self.http_client.execute_aql(query, bind_vars=bind_vars)
             return results if results else []
         except Exception as e:
             if raise_on_error:
