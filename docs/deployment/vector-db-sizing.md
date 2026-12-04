@@ -134,7 +134,8 @@ estimate above is larger than the memory Qdrant has:
 > has about Y GB, so searches read from disk and slow down further when several
 > run at once.
 
-The same report is at `GET /api/v1/health/vector-db/memory` (org admins only). It
+The same report is at `GET /api/v1/health/vector-db/memory` (org admins only; an OAuth or personal
+access token also needs `config:read`). It
 never changes any service's health status.
 
 Where the figures come from:
