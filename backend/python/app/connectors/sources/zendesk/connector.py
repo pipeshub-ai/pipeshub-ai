@@ -136,6 +136,7 @@ from app.sources.client.zendesk.zendesk import (
     redact_attachment_url,
 )
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.streaming import create_stream_record_response
@@ -476,6 +477,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._skipped_this_sync.append(what)
         if left_unread:
             self._read_everything = False
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zendesk unread unlinks nothing it did not write."""
@@ -3125,9 +3128,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
         if not response.success:
             self.logger.error(f"Zendesk connection test failed: {response.error}")
-            raise ConnectorInitError(
-                f"Zendesk connection test failed (HTTP {response.status_code}): {response.error}"
-            )
+            message = f"Zendesk connection test failed (HTTP {response.status_code}): {response.error}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status_code)
 
         granted = set((response.data or {}).get("token", {}).get("scopes") or [])
         missing = [scope for scope in REQUIRED_OAUTH_SCOPES if scope not in granted]

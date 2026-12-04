@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 
-from app.config.constants.arangodb import CollectionNames, Connectors, RecordTypes
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    DeleteSource,
+    RecordTypes,
+)
 from app.models.entities import (
     ArtifactType,
     ArtifactVersionWriter,
@@ -63,6 +68,23 @@ __all__ = [
 
 # The records' `reason` for a discarded draft; T5 collects them after a grace (E7).
 DRAFT_DISCARDED_REASON = "ARTIFACT_DRAFT_DISCARDED"
+# Internal discards: no user deleted these, and the trash purge removes them (record, type node and blob).
+CREATE_RACE_LOSER_REASON = "ARTIFACT_CREATE_RACE_LOSER"
+COPY_FAILED_REASON = "ARTIFACT_COPY_FAILED"
+SYSTEM_DISCARD_REASONS = (CREATE_RACE_LOSER_REASON, COPY_FAILED_REASON)
+
+
+def _system_discard(reason: str) -> dict[str, Any]:
+    # A deletedAtTimestamp is what makes the purge pick a trashed record up; no deleteBatchId keeps it out of
+    # trash listings.
+    now = get_epoch_timestamp_in_ms()
+    return {
+        "isDeleted": True,
+        "deletedAtTimestamp": now,
+        "deleteSource": DeleteSource.SYSTEM.value,
+        "reason": reason,
+        "updatedAtTimestamp": now,
+    }
 
 
 @dataclass
@@ -403,8 +425,7 @@ class ArtifactRegistryService:
 
         try:
             await self._graph_provider.update_node(
-                created.artifact_id, CollectionNames.RECORDS.value,
-                {"isDeleted": True, "reason": "ARTIFACT_CREATE_RACE_LOSER"},
+                created.artifact_id, CollectionNames.RECORDS.value, _system_discard(CREATE_RACE_LOSER_REASON),
             )
         except Exception:
             logger.critical(
@@ -522,8 +543,7 @@ class ArtifactRegistryService:
     async def _discard_copy(self, artifact_id: str) -> None:
         try:
             await self._graph_provider.update_node(
-                artifact_id, CollectionNames.RECORDS.value,
-                {"isDeleted": True, "reason": "ARTIFACT_COPY_FAILED"},
+                artifact_id, CollectionNames.RECORDS.value, _system_discard(COPY_FAILED_REASON),
             )
         except Exception:
             logger.warning(
@@ -853,8 +873,9 @@ class ArtifactRegistryService:
     async def discard(self, *, actor: Actor, artifact_id: str) -> None:
         """Remove a draft a cancelled task created: the record is marked
         deleted (as a create-race loser is) and the lifecycle rejected, so
-        neither name lookup nor `stream_record` serves it again."""
-        await self._access.authorize_write(actor, artifact_id)
+        neither name lookup nor `stream_record` serves it again. Discarding it
+        again succeeds rather than reading as not found."""
+        await self._access.authorize_write(actor, artifact_id, include_deleted=True)
         await self._graph_provider.update_node(
             artifact_id, CollectionNames.ARTIFACTS.value, {"lifecycleStatus": LifecycleStatus.REJECTED.value},
         )
@@ -876,8 +897,9 @@ class ArtifactRegistryService:
         and the artifact still lists, so the user can retry. The record and its
         edges go next, while the metadata node still lets the gallery find the
         artifact for a retry; a metadata node left by a failure after that has
-        no record or edges, exposes nothing, and goes with its conversation."""
-        record = await self._access.authorize_write(actor, artifact_id)
+        no record or edges, exposes nothing, and goes with its conversation.
+        A discarded artifact is deleted too: a conversation delete removes it."""
+        record = await self._access.authorize_write(actor, artifact_id, include_deleted=True)
         # The owner check accepts any record the user owns; only artifacts are deleted here.
         if record.get("recordType") != RecordTypes.ARTIFACT.value:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")

@@ -127,6 +127,7 @@ from app.sources.external.drupal_wiki.graphql import (
     DrupalWikiGraphQLError,
     DrupalWikiGraphQLRefusedError,
 )
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -507,13 +508,15 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     f"The Drupal Wiki token has no access to users: {reason}. Use a token whose "
                     "user can read the wiki."
                 )
-            raise ConnectorInitError(f"Drupal Wiki failed the connection test: {reason}")
+            message = f"Drupal Wiki failed the connection test: {reason}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status)
 
         spaces = await self.data_source.list_spaces(size=1)
         if spaces.status >= HttpStatusCode.BAD_REQUEST.value:
             reason = describe_response(spaces)
             self.logger.error("Drupal Wiki connection test: listing spaces failed: %s", reason)
-            raise ConnectorInitError(f"Drupal Wiki could not list spaces: {reason}")
+            message = f"Drupal Wiki could not list spaces: {reason}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=spaces.status)
         # A proxy or SSO page in front of the wiki answers 200 with HTML.
         try:
             _ = self._safe_json_parse(response, "testing the connection")
@@ -713,6 +716,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 else f"Could not sync {name} from Drupal Wiki: {describe_exception(e)}"
             )
             return None
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped anything (a space whose members could not be read,
