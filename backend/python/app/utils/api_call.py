@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
@@ -45,21 +46,48 @@ class ResponseTooLargeError(NonRetryableError):
 _LIMITED_READ_CHUNK = 1024 * 1024
 
 
-async def read_limited(response: aiohttp.ClientResponse, max_bytes: int) -> bytes:
-    """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes*."""
+class ContentMismatchError(Exception):
+    """A download whose body is not what its sender declared (short, damaged, or another file): it is never parsed or indexed, and never retried."""
+
+
+def _declared_digest(headers: Mapping[str, str]) -> str | None:
+    """The sha-256 the sender says the body hashes to (``X-Content-SHA256``), or None when it said nothing."""
+    digest = (headers.get("X-Content-SHA256") or "").strip().lower()
+    return digest or None
+
+
+def _check_body(headers: Mapping[str, str], total: int, hashed: object, digest: str | None) -> None:
+    """The body's length is the declared one and its sha-256 is the sender's, else ``ContentMismatchError``. Whatever a proxy or a middleware did to the
+    stream, a body cut short or changed never gets past here."""
+    declared = _decoded_length(headers)
+    if declared is not None and declared != total:
+        raise ContentMismatchError(f"the body is {total} bytes, not the {declared} its sender declared")
+    if digest is not None and hashed.hexdigest() != digest:  # type: ignore[attr-defined]
+        raise ContentMismatchError(f"the body is not what its sender said (sha-256 {hashed.hexdigest()[:12]}, expected {digest[:12]})")  # type: ignore[attr-defined]
+
+
+async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, digest: str | None = None) -> bytes:
+    """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes* (None: no limit).
+
+    With *digest* (the sender's sha-256) the body is hashed as it arrives, off the event loop, and checked with its length at the end."""
     length = response.headers.get("Content-Length")
-    if length is not None and length.isdigit() and int(length) > max_bytes:
+    if max_bytes is not None and length is not None and length.isdigit() and int(length) > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     body = bytearray()
+    hashed = hashlib.sha256()
     async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
         body.extend(chunk)
-        if len(body) > max_bytes:
+        if max_bytes is not None and len(body) > max_bytes:
             raise ResponseTooLargeError(max_bytes)
+        if digest is not None:
+            await asyncio.to_thread(hashed.update, chunk)
+    if digest is not None:
+        _check_body(response.headers, len(body), hashed, digest)
     return bytes(body)
 
 
 async def _read_spooled(
-    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None
+    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None
 ) -> object:
     """The body as bytes below the spool threshold, else a ``SpoolHandle`` of the file it was written to.
 
@@ -69,6 +97,7 @@ async def _read_spooled(
     if max_bytes is not None and declared is not None and declared > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     sink = BodySink(size_hint=size_hint)
+    hashed = hashlib.sha256()
     try:
         await sink.begin(declared)
         total = 0
@@ -76,9 +105,13 @@ async def _read_spooled(
             total += len(chunk)
             if max_bytes is not None and total > max_bytes:
                 raise ResponseTooLargeError(max_bytes)
+            if digest is not None:
+                await asyncio.to_thread(hashed.update, chunk)
             await sink.write(chunk)
         if declared is not None and total != declared:
             raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
+        if digest is not None:
+            _check_body(response.headers, total, hashed, digest)
         return sink.finish()
     finally:
         sink.discard()
@@ -143,7 +176,7 @@ def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
     # log spam and delays the real failure surfacing to the caller.
-    if isinstance(exc, aiohttp.ClientPayloadError):
+    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
         return False
     if isinstance(exc, ApiCallError):
         status = exc.status_code
@@ -236,16 +269,17 @@ async def _call_once(
 
                 content_type = response.headers.get("Content-Type", "").lower()
                 is_json = "application/json" in content_type and not raw_body
+                digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
                 if spool_body and not is_json:
-                    data = await _read_spooled(response, max_bytes, size_hint)
+                    data = await _read_spooled(response, max_bytes, size_hint, digest)
                     if isinstance(data, SpoolHandle):
                         held.append(data)
                     return {"is_json": False, "data": data}
 
-                if max_bytes is not None:
-                    # Held to a size: the body is read in chunks and refused once it passes it.
-                    body = await read_limited(response, max_bytes)
+                if max_bytes is not None or digest is not None:
+                    # Held to a size, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
+                    body = await read_limited(response, max_bytes, digest)
                     if is_json:
                         try:
                             return {"is_json": True, "data": json.loads(body)}
@@ -270,7 +304,7 @@ async def _call_once(
         # logs the original parser error (e.g. TransferEncodingError) with
         # its traceback intact.
         raise
-    except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge):
+    except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge, ContentMismatchError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
     except Exception as e:

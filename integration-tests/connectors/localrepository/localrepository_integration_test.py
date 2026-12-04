@@ -1,4 +1,4 @@
-"""The Local Repository connector end to end, through the push API behind ``pipeshub index``.
+"""The Local Repository connector end to end, through the Local Repository push API.
 
 Registers a repository, sends its manifest and files, commits, and waits for the status to reach ``ready`` (the connector synced the mirror,
 every record is indexed and the code graph is built). Then a second, ordinary user tries to reach it: the repository is invisible to them, and

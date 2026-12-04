@@ -10,12 +10,16 @@ only by an opaque key, so it cannot choose a path on the server.
 from __future__ import annotations
 
 import contextlib
+import errno
+import fcntl
 import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -23,10 +27,25 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from time import monotonic as _monotonic
+from time import perf_counter as _perf
+from time import time_ns
+from typing import TYPE_CHECKING, Any
 
+from app.config import file_types
 from app.connectors.sources.local_folder import scan
-from app.connectors.sources.local_repo import code_rule
+from app.connectors.sources.local_repo import budget, code_rule
+from app.connectors.sources.local_repo.manifest_db import (
+    COMMITTED,
+    MISSING,
+    SCHEMA_VERSION,
+    STAGED,
+    ManifestDB,
+)
+from app.utils.error_class import log_failure
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -39,17 +58,38 @@ SHA_RE = re.compile(r"[0-9a-f]{64}")
 MAX_PATH_BYTES = 1024
 MIGRATE_LOCK_STALE_S = 6 * 3600  # far above one org's copy; refreshed after each org moved
 
+MAX_BODY_BYTES = 10 * 1024 * 1024  # what Node's JSON parser and this service's body limit both accept for one request (a test reads both)
+ENVELOPE_BYTES = 64 * 1024  # the keys and the repository's own framing around the files of one upload
+ENTRY_BYTES = 130  # an entry of a manifest page besides its path: the keys, a 64-character sha and a size
+# What the structured-data readers take (csv, tsv, json, yaml) and not the code parser: read with no size limit of the parser's (docs/indexing-service.md section 4.8).
+UNPARSED_EXTENSIONS = frozenset(
+    ext
+    for ft in file_types.FILE_TYPES
+    if ft.route in {file_types.Route.CSV, file_types.Route.TSV, file_types.Route.JSON, file_types.Route.YAML}
+    for ext in ft.extensions
+)
+UNLIMITED = 2**62  # no fixed cap: what a push may take is the volume's budget (budget.py), and an operator may still set a limit
 DEFAULT_LIMITS = {
-    "maxFiles": 20000,
-    "maxFileBytes": 1024 * 1024,
+    "maxFiles": UNLIMITED,
+    "maxFileBytes": MAX_BODY_BYTES - ENVELOPE_BYTES,  # the transport's bound; each route's own limit is lower (file_limit)
     "maxBatchFiles": 100,
     "maxBatchBytes": 4 * 1024 * 1024,
-    "maxManifestEntries": 20000,
+    "maxManifestEntries": MAX_BODY_BYTES // ENTRY_BYTES,  # what a body can hold at the least an entry; the body limit is what binds
     "maxReposPerUser": 20,
-    "maxUserBytes": 5 * 1024**3,  # all of one user's repositories together
-    "maxTotalBytes": 512 * 1024 * 1024,  # what one repository may hold in all, so a user cannot fill the disk with 20000 files of the largest size
+    "maxUserBytes": UNLIMITED,  # placeholders: the byte quotas default to a share of the volume's capacity (``limits``), so one token cannot fill it
+    "maxTotalBytes": UNLIMITED,
 }
+USER_SHARE = 4  # one user's repositories together may take a quarter of the volume's capacity unless an operator sets a quota
+REPO_SHARE = 10  # and one repository a tenth of it
 
+# What an older release reads as ``state_unreadable`` (valid JSON, not an object): it refuses to commit instead of publishing an empty tree.
+_FICLONE = 0x40049409  # linux/fs.h
+TOMBSTONE = b'["migrated to manifest.db"]'
+# Generations kept at once: the current one and the ones live syncs still read. The sync's walk skips a file with more links than this plus
+# the staged object and one spare, so the bound is derived from the retention, not chosen beside it (local_repo/connector.py).
+MAX_RETAINED_GENERATIONS = 6
+MAX_FILE_LINKS = MAX_RETAINED_GENERATIONS + 2
+_DEADLINE_EVERY = 256  # entries judged between two looks at the clock
 _DEFAULT_IGNORE = scan.IgnoreStack().extended("", scan.parse_ignore(scan.PUSHED_REPO_IGNORES))
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
@@ -80,6 +120,93 @@ def _same_bytes(a: Path, b: Path) -> bool:
         return False  # cannot tell: treat as different, so the graph is rebuilt rather than left stale
 
 
+_OWN_FS: dict[str, bool] = {}
+
+
+def _own_filesystem(base: Path) -> bool:
+    """Whether the store sits on a file system of its own (a mount point of its own): then ``syncfs`` waits only for the store's writers.
+
+    ``PIPESHUB_LOCAL_REPO_SYNCFS`` overrides: ``1`` always, ``0`` never. Otherwise it is true when the store folder is on another device than its parent."""
+    setting = (os.environ.get("PIPESHUB_LOCAL_REPO_SYNCFS") or "").strip().lower()
+    if setting in ("1", "true", "yes"):
+        return True
+    if setting in ("0", "false", "no"):
+        return False
+    key = str(base)
+    if key not in _OWN_FS:
+        try:
+            _OWN_FS[key] = os.stat(base).st_dev != os.stat(base.parent).st_dev
+        except OSError:
+            _OWN_FS[key] = False
+    return _OWN_FS[key]
+
+
+def _sync_files(paths: list[Path]) -> None:
+    """``fdatasync`` each file, from a few threads."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(path: Path) -> None:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fdatasync(fd)
+        finally:
+            os.close(fd)
+
+    if paths:
+        with ThreadPoolExecutor(min(8, len(paths))) as pool:
+            list(pool.map(one, paths))
+
+
+def _sync_folders(folders: set[Path]) -> None:
+    """``fsync`` each folder, so the entries made in it are on disk."""
+    for folder in folders:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _syncfs(path: Path) -> bool:
+    """``syncfs(2)`` on the file system holding ``path``: every written file of the batch is made durable by one call. False where the system has none."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.syncfs
+    except (OSError, AttributeError):
+        return False
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        return fn(fd) == 0
+    finally:
+        os.close(fd)
+
+
+def _physical_of(db_file: Path) -> int:
+    """One repository's physical bytes, from its database (the summary's rebuild reads these)."""
+    try:
+        with ManifestDB(db_file).read() as conn:
+            return int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)
+    except FileNotFoundError:
+        return 0  # removed since it was listed
+
+
+def _clone_or_copy(src: Path, dest: Path) -> None:
+    """A new inode with the bytes of ``src``: a reflink where the file system has them, else a copy."""
+    try:
+        with src.open("rb") as fin, dest.open("wb") as fout:
+            try:
+                fcntl.ioctl(fout.fileno(), _FICLONE, fin.fileno())
+                return
+            except OSError:
+                pass
+            shutil.copyfileobj(fin, fout, 1024 * 1024)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
 def read_json_object(path: Path) -> dict[str, Any]:
     """The JSON object in ``path``; ``{}`` only when the file does not exist. A file that cannot be read or decoded is ``StoreError('state_unreadable')``:
     an unreadable manifest is not an empty repository (an upload would replace it, a commit would sweep the files, a sync would retire the records)."""
@@ -96,8 +223,29 @@ def read_json_object(path: Path) -> dict[str, Any]:
     return data
 
 
+_derived: dict[str, tuple[int, int]] = {}
+
+
+def _derived_quotas() -> tuple[int, int]:
+    """The default per-user and per-repository byte quotas: a share of the capacity of the volume the store sits on, taken once per process for a
+    store (at its first use), so a figure does not move while a push runs. Where the capacity cannot be read there is no derived cap."""
+    base = store_base()
+    key = str(base)
+    if key not in _derived:
+        probe = base
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        try:
+            total = budget.statvfs(probe)[2]
+        except OSError:
+            total = 0
+        _derived[key] = (total // USER_SHARE, total // REPO_SHARE) if total > 0 else (UNLIMITED, UNLIMITED)
+    return _derived[key]
+
+
 def limits() -> dict[str, int]:
     out = dict(DEFAULT_LIMITS)
+    out["maxUserBytes"], out["maxTotalBytes"] = _derived_quotas()
     for name, env in (("maxFiles", "PIPESHUB_LOCAL_REPO_MAX_FILES"), ("maxFileBytes", "PIPESHUB_LOCAL_REPO_MAX_FILE_BYTES"),
                       ("maxTotalBytes", "PIPESHUB_LOCAL_REPO_MAX_TOTAL_BYTES"), ("maxReposPerUser", "PIPESHUB_LOCAL_REPO_MAX_REPOS_PER_USER"),
                       ("maxUserBytes", "PIPESHUB_LOCAL_REPO_MAX_USER_BYTES")):
@@ -223,8 +371,7 @@ def clean_path(raw: Any) -> str:  # noqa: ANN401
 
 def is_ignored(path: str) -> bool:
     """The server's default ignore list (the same one the walk applies), for the file and each directory above it."""
-    parts = path.split("/")
-    return any(_DEFAULT_IGNORE.ignored("/".join(parts[:i]), True) for i in range(1, len(parts))) or _DEFAULT_IGNORE.ignored(path, False)
+    return _DEFAULT_IGNORE.path_ignored(path)
 
 
 def _lock_for(key: str) -> threading.RLock:
@@ -297,6 +444,117 @@ class Diff:
     deleted: list[str] = field(default_factory=list)
     unchanged: int = 0
     rejected: list[dict[str, str]] = field(default_factory=list)
+    processed: int = 0  # how many entries of the page were judged (all of them unless a deadline cut the page short)
+    deleted_processed: int = 0  # how many of the page's deletions were applied
+
+
+_flock_state: dict[str, list[Any]] = {}  # per repository directory: [depth, fd]; changed only by the thread that holds the thread lock
+LOCK_WAIT_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS") or 60)
+
+
+class _RepoLock:
+    """A repository's lock: the thread lock of this process (reentrant) and, outermost, an ``flock`` on a file in its directory, so a second process on
+    the same volume waits for the first and gives up cleanly (``StoreError('repository_busy')``) after ``LOCK_WAIT_SECONDS`` instead of racing it."""
+
+    def __init__(self, key: str, directory: Path) -> None:
+        self.key, self.directory, self.thread = key, directory, _lock_for(key)
+
+    def __enter__(self) -> _RepoLock:
+        self.thread.acquire()
+        try:
+            state = _flock_state.setdefault(self.key, [0, None])
+            if state[0] == 0:
+                state[1] = self._take()
+            state[0] += 1
+        except BaseException:
+            self.thread.release()
+            raise
+        return self
+
+    def _take(self) -> int | None:
+        if not self.directory.is_dir():
+            return None  # nothing to protect yet: the first write makes the directory under the thread lock
+        fd = os.open(self.directory / ".repo.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        deadline = _monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if _monotonic() > deadline:
+                    os.close(fd)
+                    raise StoreError("repository_busy") from None
+                time.sleep(0.02)
+
+    def __exit__(self, *exc: object) -> None:
+        state = _flock_state[self.key]
+        state[0] -= 1
+        if state[0] == 0 and state[1] is not None:
+            try:
+                fcntl.flock(state[1], fcntl.LOCK_UN)
+            finally:
+                os.close(state[1])
+                state[1] = None
+        self.thread.release()
+
+    def acquire(self) -> bool:  # the thread-lock API, for code that calls it directly
+        self.__enter__()
+        return True
+
+    def release(self) -> None:
+        self.__exit__()
+
+
+@contextlib.contextmanager
+def _store_lock(base: Path) -> Iterator[None]:
+    """The store-wide lock for a short section; a wait that runs out is ``repository_busy`` (a 503 the client retries), not an exception of the OS."""
+    try:
+        with budget.store_lock(base, LOCK_WAIT_SECONDS):
+            yield
+    except BlockingIOError:
+        raise StoreError("repository_busy") from None
+
+
+class _Reservation:
+    """What a batch was promised: released when it ends, and the repository's bytes in the summary updated, each in a short store-wide section."""
+
+    def __init__(self, base: Path, name: str) -> None:
+        self.base, self.name, self.held = base, name, None
+
+    def __enter__(self) -> _Reservation:
+        return self
+
+    def __exit__(self, exc_type: object, *rest: object) -> None:
+        with _store_lock(self.base):
+            budget.clear_reservation(self.base, self.name)
+            if exc_type is None and self.held is not None:
+                budget.set_repo_bytes(self.base, self.name, self.held, _physical_of)
+
+
+# What a commit decides, kept in the database (not in repo.json) from the versioned-rows release on, and the meta key each is stored under.
+COMMIT_FIELDS = {"generation": "c_generation", "committedAt": "c_committed_at", "codeChangedAt": "c_code_changed_at",
+                 "pendingCodeChange": "c_pending_code_change"}
+
+
+class _Build:
+    """The background build of one repository in this process: a thread, a flag for its end, and the error that ended it."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.error: BaseException | None = None
+        self.thread: threading.Thread | None = None
+        self.guard = threading.Lock()
+        self.finished = False  # the build has published (or failed): a callback added now would never be called
+        self.on_published: list[Callable[[], None]] = []
+
+
+_repairing = threading.local()  # set while this thread re-derives a repository, so the write transactions of that work do not check again
+_builds: dict[str, _Build] = {}
+_builds_guard = threading.Lock()
+
+
+def _now_ms() -> int:
+    return time_ns() // 1_000_000
 
 
 class Repo:
@@ -305,8 +563,9 @@ class Repo:
     def __init__(self, org_id: str, user_id: str, key: str, base: Path | None = None) -> None:
         self.key, self.dir = key, repo_dir(org_id, user_id, key, base)
         self.generations = self.dir / "generations"
-        self.staging = self.dir / "staging"
-        self._lock = _lock_for(str(self.dir))
+        self.staging = self.dir / "staging"  # the layout of the release before the database (read once, at the import)
+        self.objects = self.dir / "objects"  # staged bytes, by sha
+        self._lock = _RepoLock(str(self.dir), self.dir)
         # One lock per (org, user), taken BEFORE a repository's own lock wherever both are needed (so no pair of threads can wait on each other):
         # the per-user quota is read and then spent across several of the user's repositories.
         self._user_lock = _lock_for(f"user:{self.dir.parent}")
@@ -317,10 +576,399 @@ class Repo:
         return (self.dir / "repo.json").is_file()
 
     def meta(self) -> dict[str, Any]:
-        return read_json_object(self.dir / "repo.json")
+        """``repo.json`` (name, connector, key, ...) with the commit's own fields (generation, committedAt, codeChangedAt, pendingCodeChange) from the
+        database, where the commit writes them in the same transaction as the rows (after the first open by the versioned-rows release)."""
+        out = read_json_object(self.dir / "repo.json")
+        db = ManifestDB(self.dir / "manifest.db")
+        if db.exists():
+            try:
+                with db.read() as conn:
+                    if ManifestDB.get_meta(conn, "schema_version"):
+                        for key, name in COMMIT_FIELDS.items():
+                            value = ManifestDB.get_meta(conn, name)
+                            if value is not None:
+                                out[key] = json.loads(value)
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc):
+                    if not self.exists():
+                        raise FileNotFoundError(str(self.dir)) from exc  # a repository being removed
+                    raise StoreError("state_unreadable") from exc  # the table of the repository's own state is gone: refused like every other read of it
+                raise
+        return out
+
+    # ------------------------------------------------------------ the manifest database
+    def _db(self, *, create: bool = False) -> ManifestDB | None:
+        """The repository's manifest database, or ``FileNotFoundError`` for a repository that went while it was opened (what looks damaged while a removal
+        is under way is a removed repository, not a damaged one); see ``_db_open``."""
+        try:
+            return self._db_open(create=create)
+        except StoreError as exc:
+            if exc.reason == "state_unreadable" and not self.exists():
+                raise FileNotFoundError(str(self.dir)) from exc
+            raise
+
+    def _db_open(self, *, create: bool = False) -> ManifestDB | None:
+        """The repository's manifest database, after any ``files.json`` of an older release has been taken in (see ``_take_in_legacy``).
+
+        None when the repository has neither (a read of a repository that was never written); ``create`` makes it."""
+        legacy = self.dir / "files.json"
+        db = ManifestDB(self.dir / "manifest.db", guard=self._guard, create=False)
+        if db.exists() and self._legacy_taken_in(legacy) and not self.staging.exists():  # a leftover of the older layout is removed once, under the lock
+            try:
+                if not self._versioned_work(db):
+                    return db  # the usual open: decided from reads, so a read never waits for an upload batch or a commit
+            except FileNotFoundError:
+                pass  # removed since: the locked path below decides
+        with self._lock:
+            if legacy.is_file():
+                db.create = True  # the database of a legacy repository is made from its files.json
+                try:
+                    self._take_in_legacy(db, legacy)
+                finally:
+                    db.create = False
+            elif not db.exists():
+                if not create:
+                    return None
+                if not self.exists():
+                    raise FileNotFoundError(str(self.dir))  # a write on a repository that was removed (or never registered) does not make a folder of its own
+                self.dir.mkdir(parents=True, exist_ok=True)
+                db.create = True
+                try:
+                    with db.tx():  # the database is made by a write, never by a read
+                        pass
+                finally:
+                    db.create = False
+            if db.exists():
+                self._open_versioned(db)  # an earlier release can write at any time during a rolling restart (three values read, nothing written)
+            return db
+
+    @staticmethod
+    def _legacy_taken_in(legacy: Path) -> bool:
+        """Whether there is nothing of ``files.json`` left to import: no file, or exactly the tombstone that stays after the import (it keeps an older
+        release from reading the repository as empty). Any other ``files.json`` is a manifest an older release wrote after a downgrade."""
+        try:
+            with legacy.open("rb") as f:
+                return f.read(len(TOMBSTONE) + 2).strip() == TOMBSTONE
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    def _guard(self, conn: sqlite3.Connection) -> Callable[[], None] | None:
+        """Run by every write transaction once it holds the write lock: the check for an earlier writer, on the same connection and before the write.
+
+        An earlier release that wrote after this call looked (it does not take part in this process's locks) is found here, while it cannot write
+        again: the transaction is rolled back, the repository is re-derived (``_rederive``), and the write starts over."""
+        if getattr(_repairing, "on", False):
+            return None  # the re-derivation's own transaction
+        version = ManifestDB.get_meta(conn, "schema_version")
+        if version is None or int(version) > SCHEMA_VERSION:
+            return None  # not adopted yet, or too new: ``_open_versioned`` decides
+        seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
+        epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
+        e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
+        stored = read_json_object(self.dir / "repo.json")
+        if seq <= e1_seq and epoch == e1_epoch and int(stored.get("generation", 0)) == e1_repo:
+            return None
+
+        def repair() -> None:
+            self._rederive(ManifestDB(self.dir / "manifest.db", guard=self._guard, create=False), read_json_object(self.dir / "repo.json"))
+
+        return repair
+
+    def _versioned_work(self, db: ManifestDB) -> tuple[str, ...]:
+        """What opening this database must do, decided from reads alone (no repository lock, no write lock, no wait): ``adopt``, ``rederive``,
+        ``recount``, or nothing. Raises for a database a newer release wrote.
+
+        An earlier writer is noticed from everything its writes change: ``change_seq`` beyond ``e1_seq`` (its uploads, removals, import), a
+        ``committed_epoch`` other than ``e1_epoch`` (its commit, which it also resumes by itself from a janitor), or a ``repo.json`` generation other
+        than ``e1_repo_generation`` (its commit writes the generation there)."""
+        stored = read_json_object(self.dir / "repo.json")
+        with db.read() as conn:
+            missing = ManifestDB.missing_objects(conn)
+            if missing & set(ManifestDB.STATE_TABLES):
+                raise StoreError("state_unreadable")  # the rows of the repository are gone: never made again empty (a sync would take every file for removed)
+            version = ManifestDB.get_meta(conn, "schema_version")
+        if version is not None and int(version) > SCHEMA_VERSION:
+            raise StoreError("state_newer_release")  # written by a release newer than this one: not touched, nothing is written to it
+        if version is not None and "history" in missing:
+            raise StoreError("state_unreadable")  # the superseded versions are gone from a database that has them
+        if missing:
+            db.prepare_nowait()  # an index, a trigger or a table that holds nothing of its own is missing: made now if the write lock is free, else by the first write
+        with db.read() as conn:
+            seq, e1_seq = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("change_seq", "e1_seq"))
+            epoch, e1_epoch = (int(ManifestDB.get_meta(conn, k, "0") or 0) for k in ("committed_epoch", "e1_epoch"))
+            e1_repo = int(ManifestDB.get_meta(conn, "e1_repo_generation", "-1") or -1)
+            counted = ManifestDB.get_meta(conn, "refs_built") is not None
+        if not counted and version is not None and db.prepare_nowait():  # a database made before the counts: counted now if nobody holds the write lock, else by the first write
+            counted = True
+        work: list[str] = []
+        if counted:
+            with db.read() as conn:
+                refs_seq = int(ManifestDB.get_meta(conn, "refs_seq", "0") or 0)
+            if seq > refs_seq:
+                work.append("recount")
+        if version is None:
+            work.append("adopt")
+        elif seq > e1_seq or epoch != e1_epoch or int(stored.get("generation", 0)) != e1_repo:
+            work.append("rederive")
+        return tuple(work)
+
+    def _open_versioned(self, db: ManifestDB) -> None:
+        """Each open of a repository's database: adopt it (a database the earlier release made), or check that no earlier release
+        wrote to it since, and re-derive what it left if one did. The caller holds the repository lock."""
+        stored = read_json_object(self.dir / "repo.json")
+        work = self._versioned_work(db)
+        if "recount" in work:
+            # A release that does not count distinct objects wrote here since: its figure for the counter (per row, over what the triggers keep) is
+            # wrong, and its removals subtracted twice. ``refs`` itself is right (the triggers ran under it too), so the counter is set from it.
+            with db.tx() as conn:
+                seq = int(ManifestDB.get_meta(conn, "change_seq", "0") or 0)
+                ManifestDB.set_meta(conn, "physical_bytes", ManifestDB.refs_recount(conn)[1])
+                ManifestDB.set_meta(conn, "refs_seq", seq)
+        if "adopt" in work:
+            self._adopt(db, stored)
+        elif "rederive" in work:
+            self._rederive(db, stored)
+
+    def _adopt(self, db: ManifestDB, stored: dict[str, Any]) -> None:
+        """Take a database the earlier release made (or a new one) into the versioned layout: the commit's fields move into it, committed rows are
+        born at the current generation, and the trackers start from what is there."""
+        generation = int(stored.get("generation", 0))
+        with db.tx() as conn:
+            if ManifestDB.get_meta(conn, "schema_version"):
+                return
+            for key, name in COMMIT_FIELDS.items():
+                default = {"pendingCodeChange": False}.get(key, 0)
+                ManifestDB.set_meta(conn, name, json.dumps(stored.get(key, default)))
+            conn.execute("UPDATE files SET born = ? WHERE state = ? AND born = 0", (generation, COMMITTED))
+            ManifestDB.set_meta(conn, "e1_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
+            ManifestDB.set_meta(conn, "e1_epoch", ManifestDB.get_meta(conn, "committed_epoch", "0"))
+            ManifestDB.set_meta(conn, "e1_repo_generation", generation)
+            ManifestDB.set_meta(conn, "schema_version", SCHEMA_VERSION)
+
+    def _rederive(self, db: ManifestDB, stored: dict[str, Any]) -> None:
+        """An earlier release wrote to this repository after the versioned rows did: derive again what its writes left, in one transaction.
+
+        It commits a **new generation**, the larger of the database's and ``repo.json``'s plus one, so no generation number ever names two contents:
+        every committed row is born at it, every version still pending in ``history`` died at it, every lease is deleted (their renewal is refused,
+        and a sync that held one fails without deleting anything), the counters are recounted, ``committedAt`` and ``codeChangedAt`` take the larger
+        of the two stores, and a full sync is asked for (the delta a cursor could give is not to be trusted)."""
+        with self._lock:
+            _repairing.on = True
+            try:
+                self._rederive_locked(db, stored)
+            finally:
+                _repairing.on = False
+
+    def _rederive_locked(self, db: ManifestDB, stored: dict[str, Any]) -> None:
+        with self._lock:
+            # What the tree serves is what the new generation must equal. A path the earlier release uploaded again and did not commit is a
+            # staged (or missing) row over a committed version it never kept: its served version is read from the tree and kept in history.
+            served: list[tuple[str, str, int, int]] = []
+            current = self.current_tree()
+            with db.read() as conn:
+                others = [r[0] for r in conn.execute("SELECT path FROM files WHERE state != ?", (COMMITTED,))]
+            for path in others:
+                src = current / path if current else None
+                if src is not None and src.is_file() and not src.is_symlink():
+                    data = src.read_bytes()
+                    digest = hashlib.sha256(data).hexdigest()
+                    obj = self._object(digest)
+                    if not obj.is_file():
+                        obj.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            os.link(src, obj)
+                        except OSError:
+                            _clone_or_copy(src, obj)
+                    served.append((path, digest, len(data), src.stat().st_mtime_ns))
+            with db.tx() as conn:
+                self._rederive_rows(conn, stored, served)
+
+    def _rederive_rows(self, conn: sqlite3.Connection, stored: dict[str, Any], served: list[tuple[str, str, int, int]]) -> None:
+        g = max(ManifestDB.generation(conn), int(stored.get("generation", 0))) + 1
+        conn.execute("UPDATE files SET born = ? WHERE state = ?", (g, COMMITTED))
+        conn.execute("UPDATE history SET died = ? WHERE died IS NULL", (g,))  # what was pending before the rollback is over
+        for path, digest, size, mtime in served:  # and what the tree serves with no committed row to say so is read from history at g
+            conn.execute("INSERT OR REPLACE INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                         (path, digest, size, budget.physical(size), mtime, g))
+        conn.execute("DELETE FROM pins")
+        conn.execute("DELETE FROM sync_cursor")  # a cursor's generation no longer names what it read
+        count, total = ManifestDB.recount(conn)
+        ManifestDB.set_meta(conn, "physical_bytes", ManifestDB.refs_recount(conn)[1])  # the earlier release wrote its own figure over the one the triggers keep
+        ManifestDB.set_meta(conn, "refs_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
+        ManifestDB.set_meta(conn, "file_count", count)
+        ManifestDB.set_meta(conn, "total_bytes", total)
+        for key, name in (("committedAt", "c_committed_at"), ("codeChangedAt", "c_code_changed_at")):
+            kept = int(json.loads(ManifestDB.get_meta(conn, name, "0") or 0))
+            ManifestDB.set_meta(conn, name, json.dumps(max(kept, int(stored.get(key, 0) or 0))))
+        if stored.get("pendingCodeChange"):
+            ManifestDB.set_meta(conn, "c_pending_code_change", json.dumps(stored["pendingCodeChange"]))
+        ManifestDB.set_meta(conn, "c_generation", json.dumps(g))
+        ManifestDB.set_meta(conn, "collected_horizon", g)  # the generations before it cannot be reproduced after an earlier writer
+        ManifestDB.set_meta(conn, "full_sync_reason", "earlier_writer")
+        ManifestDB.set_meta(conn, "e1_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
+        ManifestDB.set_meta(conn, "e1_epoch", ManifestDB.get_meta(conn, "committed_epoch", "0"))
+        ManifestDB.set_meta(conn, "e1_repo_generation", int(stored.get("generation", 0)))
+
+    def _take_in_legacy(self, db: ManifestDB, legacy: Path) -> None:
+        """Make the database authoritative over ``files.json``, importing it first when the database has not seen this exact file.
+
+        The database is authoritative only when ``files.json`` is the tombstone, or its sha256 is what the database imported (``imported_from``).
+        Any other ``files.json`` (a release without the database pushed after a downgrade) is a manifest the database has not seen: it is imported
+        again, classifying each entry by where its bytes are. The file is then kept as ``files.json.migrated`` and replaced by a tombstone that the
+        older release reads as ``state_unreadable``: it refuses to commit instead of treating a missing file as an empty repository."""
+        try:
+            raw = legacy.read_bytes()
+        except OSError as exc:
+            raise StoreError("state_unreadable") from exc
+        if raw.strip() == TOMBSTONE:
+            if not db.exists():
+                raise StoreError("state_unreadable")  # a tombstone with nothing behind it
+            shutil.rmtree(self.staging, ignore_errors=True)  # a migration cut off after its rows left the older layout behind
+            return
+        digest = hashlib.sha256(raw).hexdigest()
+        known = False
+        if db.exists():
+            with db.read() as conn:
+                known = ManifestDB.get_meta(conn, "imported_from") == digest
+        if not known:
+            self._import_legacy(db, raw, digest)
+        shutil.rmtree(self.staging, ignore_errors=True)  # the older layout: its bytes are in objects/ now (repeated when a restart cut the import short)
+        migrated = self.dir / "files.json.migrated"
+        tmp = self.dir / ".files.json.migrated.tmp"
+        tmp.write_bytes(raw)
+        os.replace(tmp, migrated)
+        self._write_json("files.json", json.loads(TOMBSTONE))
+
+    def _import_legacy(self, db: ManifestDB, raw: bytes, digest: str) -> None:
+        """Replace the rows with the entries of an older release's ``files.json``, each classified by where its bytes are.
+
+        ``staging/<path>`` present: the entry is staged and its bytes are moved to ``objects/<sha>`` (so a same-size change that was never
+        committed is not taken for the committed file). Else the file is in the current generation at the recorded size: committed. Else the
+        row is known but its bytes are not held: missing, and the next diff asks for them."""
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            logger.error("local repo: cannot read %s: %s", self.dir / "files.json", exc)
+            raise StoreError("state_unreadable") from exc
+        if not isinstance(data, dict):
+            logger.error("local repo: %s does not hold an object", self.dir / "files.json")
+            raise StoreError("state_unreadable")
+        tree = self.current_tree()
+        rows: list[tuple[str, str, int, int, int]] = []
+        written: list[Path] = []
+        for path, value in data.items():
+            try:
+                sha, size = str(value[0]), int(value[1])
+                clean_path(path)
+            except (TypeError, ValueError, IndexError, StoreError) as exc:
+                raise StoreError("state_unreadable") from exc
+            staged = self.staging / path
+            if staged.is_file() and not staged.is_symlink():
+                content = staged.read_bytes()
+                sha, size = hashlib.sha256(content).hexdigest(), len(content)
+                blocks = self._put_object(sha, content, written)
+                rows.append((path, sha, size, blocks, STAGED))
+            elif tree is not None and (tree / path).is_file() and (tree / path).stat().st_size == size:
+                rows.append((path, sha, size, 0, COMMITTED))
+            else:
+                rows.append((path, sha, size, 0, MISSING))
+        self._make_durable(written)
+        with db.tx() as conn:
+            conn.execute("DELETE FROM files")
+            conn.executemany("INSERT INTO files (path, sha, size, blocks, state) VALUES (?, ?, ?, ?, ?)", rows)
+            conn.execute("DELETE FROM history")
+            conn.execute("UPDATE files SET born = ? WHERE state = ?", (ManifestDB.generation(conn), COMMITTED))
+            ManifestDB.set_meta(conn, "file_count", len(rows))
+            ManifestDB.set_meta(conn, "total_bytes", sum(r[2] for r in rows))
+            ManifestDB.set_meta(conn, "imported_from", digest)
+            ManifestDB.bump_seq(conn)
+        shutil.rmtree(self.staging, ignore_errors=True)  # the older layout, now in objects/
 
     def manifest(self) -> dict[str, list[Any]]:
-        return read_json_object(self.dir / "files.json")
+        """Every path with ``[sha, size]`` (a whole read: for tests and the downgrade export, never on the push path)."""
+        db = self._db()
+        if db is None:
+            return {}
+        with db.read() as conn:
+            return {p: [sha, int(size)] for p, sha, size in conn.execute("SELECT path, sha, size FROM files ORDER BY path")}
+
+    def file_count(self) -> int:
+        db = self._db()
+        if db is None:
+            return 0
+        with db.read() as conn:
+            return ManifestDB.counters(conn)[0]
+
+    def iter_paths(self) -> Iterator[str]:
+        """Every path, in order, read in pages."""
+        db = self._db()
+        after = ""
+        while db is not None:
+            with db.read() as conn:
+                page = ManifestDB.paths(conn, after)
+            if not page:
+                return
+            yield from page
+            after = page[-1]
+
+    def staged_bytes(self, path: str) -> bytes | None:
+        """The bytes held in staging for ``path`` (its row is staged), or None."""
+        db = self._db()
+        if db is None:
+            return None
+        with db.read() as conn:
+            row = ManifestDB.row(conn, path)
+        if row is None or row[3] != STAGED:
+            return None
+        try:
+            return self._object(row[0]).read_bytes()
+        except OSError:
+            return None
+
+    def _object(self, sha: str) -> Path:
+        return self.objects / sha[:2] / sha
+
+    def _put_object(self, sha: str, data: bytes, written: list[Path]) -> int:
+        """Make sure the bytes are under their sha (a temporary name, then a rename) and return their size on disk.
+
+        Nothing is synced here: a batch is made durable once, by ``_make_durable``, before its rows are committed. ``written`` collects EVERY object
+        the batch names, those that already existed too: a retried batch whose objects survived a crash has not made them durable, and an object that
+        is there may be short or damaged, so its size and hash are checked before it is trusted and it is written again when they differ."""
+        dest = self._object(sha)
+        if dest.parent.is_symlink():
+            raise StoreError("invalid_path")  # never write through a link planted where the bytes go
+        if dest.is_file() and not dest.is_symlink() and dest.stat().st_size == len(data) and hashlib.sha256(dest.read_bytes()).hexdigest() == sha:
+            written.append(dest)
+            return os.stat(dest).st_blocks * 512
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmpdir = self.dir / "tmp"  # outside the tree, so the walk never sees a half-written file
+        tmpdir.mkdir(exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=tmpdir)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, dest)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        written.append(dest)
+        return os.stat(dest).st_blocks * 512
+
+    def _make_durable(self, written: list[Path]) -> None:
+        """Make the objects a batch names durable before any row names them (group commit).
+
+        By default one ``fdatasync`` per object, from a few threads, and one ``fsync`` of each folder that holds one, of ``objects/`` and of the
+        repository folder: the cost is the batch's own. ``syncfs`` flushes every dirty page of the file system, other writers' included, so it is used
+        only where the store has a file system of its own (``_own_filesystem``). A crash before this returns leaves objects no row names (the janitor
+        and the next commit remove them) and no committed row."""
+        if not written:
+            return
+        if _own_filesystem(self.dir.parents[2]) and _syncfs(self.objects):
+            return
+        _sync_files(written)
+        _sync_folders({p.parent for p in written} | {self.objects, self.dir})
 
     # ------------------------------------------------------------ generations
     def current_tree(self) -> Path | None:
@@ -362,7 +1010,10 @@ class Repo:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(name)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.dir / "current")
+            _sync_folders({self.dir})  # the switch is on disk before any row says the new generation is the one
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
@@ -398,9 +1049,10 @@ class Repo:
 
     def _retire_old_generations(self, keep: str) -> None:
         """Remove every generation but ``keep`` that no sync is reading. Best effort (logged): the commit has already succeeded."""
-        in_use = self._read_generations() | {keep}
+        read = sorted(self._read_generations() - {keep}, reverse=True)  # newest first
+        in_use = set(read[: MAX_RETAINED_GENERATIONS - 1]) | {keep}  # past the cap the oldest are let go: a sync that still reads one fails visibly
         for old in self.generations.iterdir():
-            if old.name in in_use or old.is_symlink():
+            if old.name in in_use or old.is_symlink() or old.name.startswith(".build-"):  # a half-built generation is the build lock's business
                 continue
             try:
                 shutil.rmtree(old)
@@ -420,9 +1072,32 @@ class Repo:
     def save_meta(self, **updates: Any) -> dict[str, Any]:  # noqa: ANN401
         with self._lock:
             self._ensure_generation()
-            meta = {**{"repoKey": self.key, "generation": 0, "committedAt": 0}, **self.meta(), **updates}
+            commit = {k: v for k, v in updates.items() if k in COMMIT_FIELDS}
+            db = ManifestDB(self.dir / "manifest.db")
+            kept = bool(commit) and db.exists() and self._versioned(db)
+            if kept:  # the commit's fields live in the database
+                with db.tx() as conn:
+                    for key, value in commit.items():
+                        ManifestDB.set_meta(conn, COMMIT_FIELDS[key], json.dumps(value))
+            file_updates = {k: v for k, v in updates.items() if not (kept and k in COMMIT_FIELDS)}
+            stored = read_json_object(self.dir / "repo.json")
+            meta = {**{"repoKey": self.key, "generation": 0, "committedAt": 0}, **stored, **file_updates}
             self._write_json("repo.json", meta)
-            return meta
+            return {**meta, **commit} if kept else meta
+
+    @staticmethod
+    def _versioned(db: ManifestDB) -> bool:
+        with db.read() as conn:
+            return bool(ManifestDB.get_meta(conn, "schema_version"))
+
+    def update_meta(self, **updates: Any) -> bool:  # noqa: ANN401
+        """``save_meta`` for a repository that still exists: False, and nothing written, when it was removed. A sync that ends after its repository was
+        removed must not make it again (``save_meta`` starts a new repository)."""
+        with self._lock:
+            if not self.exists():
+                return False
+            self.save_meta(**updates)
+            return True
 
     def commit(self) -> dict[str, Any]:
         """Publish what is staged as one new generation: the tree the sync walks becomes exactly the files the manifest lists.
@@ -438,28 +1113,238 @@ class Repo:
         the switch clears it, so a repeat after a failure between the two (when the old generation is no longer there to compare with) still
         asks for the graph build. A leftover that names a generation which never became current is ignored.
         """
+        status = self.request_commit()
+        self.wait_commit(status["epoch"])
+        return self.meta()
+
+    # ------------------------------------------------------------ asynchronous commit
+    def commit_status(self) -> dict[str, Any]:
+        """``{state, epoch, committedEpoch, reason, heartbeatAt, progress}`` of the repository's commits; a build that was cut off (the process
+        restarted) is started again here, from the rows it had not finished."""
+        db = self._db()
+        if db is None:
+            return {"state": "idle", "epoch": 0, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
+        with db.read() as conn:
+            get = lambda k, d="0": ManifestDB.get_meta(conn, k, d)  # noqa: E731
+            out = {"state": get("commit_state", "idle"), "epoch": int(get("commit_epoch")), "committedEpoch": int(get("committed_epoch")),
+                   "reason": get("commit_reason", "") or None, "heartbeatAt": int(get("commit_heartbeat")) or None,
+                   "progress": {"done": int(get("commit_done")), "total": int(get("commit_total"))}}
+        if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not self._build_alive():
+            self._start_build()  # resumable: a process that died mid-build left the delta in the database
+        return out
+
+    def _build_alive(self) -> bool:
+        with _builds_guard:
+            run = _builds.get(str(self.dir))
+            return run is not None and not run.done.is_set()
+
+    def _start_build(self) -> _Build:
+        with _builds_guard:
+            run = _builds.get(str(self.dir))
+            if run is not None and not run.done.is_set():
+                return run
+            run = _Build()
+            _builds[str(self.dir)] = run
+            run.thread = threading.Thread(target=self._run_builds, args=(run,), name=f"local-repo-commit-{self.key[:8]}", daemon=True)
+            run.thread.start()
+            return run
+
+    def request_commit(self, on_published: Callable[[], None] | None = None) -> dict[str, Any]:
+        """Ask for what is staged to be published, and return at once with the epoch to wait for.
+
+        A commit gets the next epoch when rows changed since the build that is running took its snapshot (``change_seq`` beyond the snapshot's),
+        else it joins the build that is running; on an idle repository it always asks for a new generation. The build runs in the background
+        (``_run_builds``) and is resumable: its state is in the database. ``on_published`` is called, from the build's thread, when that build has
+        published what it was asked for (a caller that waited and saw it published has nothing to wait for; one that did not is told then)."""
         with self._lock:
-            meta = self.meta()
-            manifest = self.manifest()
+            db = self._db(create=True)
             self._ensure_generation()
-            current = self.current_tree()
-            carried = current is not None and meta.get("pendingCodeChange") == current.name  # a commit that switched but did not finish
-            changed = self._changes_code(manifest, current)
-            new_name = self._build_generation(manifest)
-            if changed and meta.get("pendingCodeChange") != new_name:
-                self.save_meta(pendingCodeChange=new_name)
+            with db.tx() as conn:
+                get = lambda k, d="0": int(ManifestDB.get_meta(conn, k, d) or d)  # noqa: E731
+                requested, done = get("commit_epoch"), get("committed_epoch")
+                epoch = requested if requested > done and get("change_seq") <= get("snapshot_seq", "-1") else requested + 1
+                ManifestDB.set_meta(conn, "commit_epoch", epoch)
+                if ManifestDB.get_meta(conn, "commit_state") in (None, "idle", "failed"):
+                    ManifestDB.set_meta(conn, "commit_state", "queued")
+                    ManifestDB.set_meta(conn, "commit_reason", "")
+        run = self._start_build()
+        if on_published is not None:
+            with run.guard:
+                if not run.finished:
+                    run.on_published.append(on_published)
+        return self.commit_status()
+
+    def wait_commit(self, epoch: int, timeout: float | None = None) -> bool:
+        """Wait until ``epoch`` is published; True when it is. A build that failed raises the error that stopped it."""
+        with _builds_guard:
+            run = _builds.get(str(self.dir))
+        if run is not None:
+            run.done.wait(timeout)
+        status = self.commit_status()
+        if status["committedEpoch"] >= epoch:
+            return True
+        if run is not None and run.done.is_set() and run.error is not None:
+            raise run.error
+        if timeout is None and status["state"] == "failed":
+            raise StoreError(status["reason"] or "commit_failed")
+        return False
+
+    @staticmethod
+    def _row_still_staged(db: ManifestDB, path: str | None, sha: str | None) -> bool:
+        if path is None or sha is None:
+            return True  # not told which row: do not guess that it went
+        with db.read() as conn:
+            row = ManifestDB.row(conn, path)
+        return row is not None and row[0] == sha and row[3] == STAGED
+
+    def _take_build_lock(self) -> int | None:
+        """The build lock of this repository (a non-blocking ``flock``): held for as long as a build runs, so the janitor of another process can tell a
+        live build from a dead one's leftovers. None when another process is building."""
+        fd = os.open(self.dir / ".build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            os.close(fd)
+            return None
+
+    def _wait_build_lock(self, db: ManifestDB) -> int | None:
+        """Take the build lock, waiting while a diff, a janitor or another process's build holds it (each holds it briefly or builds what this
+        one would), and give up only when no commit is pending any more."""
+        while True:
+            fd = self._take_build_lock()
+            if fd is not None:
+                return fd
+            with db.read() as conn:
+                if int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) <= int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0):
+                    return None
+            time.sleep(0.05)
+
+    def _commit_pending(self) -> bool:
+        db = ManifestDB(self.dir / "manifest.db")
+        if not db.exists():
+            return False
+        with db.read() as conn:
+            # A build that failed is not waiting for anything: it stays as it is until a client commits again, and the janitor must not stop for it.
+            return (int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
+                    and ManifestDB.get_meta(conn, "commit_state", "idle") != "failed")
+
+    def _run_builds(self, run: _Build) -> None:
+        try:
+            db = self._db()
+            if db is None:
+                raise FileNotFoundError(str(self.dir))  # removed between the request and the thread
+            lock_fd = self._wait_build_lock(db)
+        except BaseException as exc:  # before the build: whoever waits is told, and is not left waiting for a thread that has gone
+            run.error = exc
+            log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
+            with run.guard:
+                run.finished = True
+                run.on_published = []
+            run.done.set()
+            return
+        if lock_fd is None:  # nothing left to build: whoever held the lock published it
+            run.done.set()
+            return
+        try:
+            while True:
+                with db.read() as conn:
+                    requested, done = int(ManifestDB.get_meta(conn, "commit_epoch", "0")), int(ManifestDB.get_meta(conn, "committed_epoch", "0"))
+                if done >= requested:
+                    break
+                try:
+                    self._build_epoch(db, requested)
+                except StoreError as exc:
+                    # A row deleted or replaced while the build ran took its object with it: the next snapshot no longer names it, so the build is
+                    # repeated. It is repeated only when a fresh read shows the failing row is gone or is another version; a row that is still
+                    # staged at that sha with no object is bytes that were lost, and that is a failure to report.
+                    if exc.reason != "staged_bytes_missing" or self._row_still_staged(db, getattr(exc, "path", None), getattr(exc, "sha", None)):
+                        raise
+        except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
+            run.error = exc
+            log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
+            with db.tx() as conn:
+                ManifestDB.set_meta(conn, "commit_state", "failed")
+                ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
+        finally:
+            os.close(lock_fd)
+            with run.guard:
+                run.finished = True
+                callbacks, run.on_published = run.on_published, []
+            run.done.set()
+            if run.error is None:
+                for callback in callbacks:
+                    try:
+                        callback()
+                    except Exception:  # a callback must not end the build thread
+                        logger.warning("local repo: a commit callback failed", exc_info=True)
+
+    def _admit_copies(self, db: ManifestDB) -> None:
+        """Refuse the build (``insufficient_space``, nothing written) when the volume cannot take the files it is about to make.
+
+        The staged copies of one object share it; once committed, the first path takes the object's inode and every other path gets one of its own (a
+        copy or a clone, which the counter counts as an inode either way). That growth is what the counter will rise by when the rows are committed."""
+        with db.read() as conn:
+            extra = ManifestDB.commit_growth(conn)
+        if extra <= 0:
+            return
+        base = self.dir.parents[2]
+        admitted = self.budget()
+        if extra > admitted.available - admitted.reserve - budget.reserved_by_others(base, str(self.dir.relative_to(base))):
+            logger.warning("local repo: a commit needs room for %d bytes of copies and the volume has not got it", extra)
+            raise StoreError("insufficient_space")
+
+    def _build_epoch(self, db: ManifestDB, epoch: int) -> None:
+        with db.tx() as conn:
+            ManifestDB.set_meta(conn, "snapshot_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
+            ManifestDB.set_meta(conn, "commit_state", "building")
+            ManifestDB.set_meta(conn, "commit_heartbeat", _now_ms())
+            ManifestDB.set_meta(conn, "commit_done", 0)
+            ManifestDB.set_meta(conn, "commit_total", ManifestDB.counters(conn)[0])
+        self._admit_copies(db)  # the inodes this build makes for paths that share bytes are bytes the volume must have, before the first is written
+        meta = self.meta()
+        current = self.current_tree()
+        carried = current is not None and meta.get("pendingCodeChange") == current.name  # a commit that switched but did not finish
+        new_name, built, lost = self._build_generation(db, self._progress(db))
+        # Decided from the rows this build read (the staged ones it placed, and the paths of its snapshot), not from rows read at another moment: a
+        # push that lands while this runs is built by the next epoch, and is then a change against the generation this one publishes.
+        changed = self._changes_code(db, current, built, self._built_paths)
+        with self._lock:  # the switch, the rows and the objects change together; a push waits for this, not for the build
+            if not self.exists():
+                raise FileNotFoundError(str(self.dir))  # removed while it was built: nothing is switched, and no folder is made again
+            meta = self.meta()
+            if changed and meta.get("pendingCodeChange") != new_name and not self.update_meta(pendingCodeChange=new_name):
+                raise FileNotFoundError(str(self.dir))
             self._point_at(new_name)
             updates: dict[str, Any] = {"generation": int(meta.get("generation", 0)) + 1, "committedAt": int(time.time() * 1000)}
             if changed or carried:
                 updates["codeChangedAt"] = updates["committedAt"]  # the code graph owes a build after this commit
             updates["pendingCodeChange"] = False
-            saved = self.save_meta(**updates)
-            self._clear_staging()
+            self._mark_committed(db, built, lost, generation=updates["generation"], fields=updates, epoch=epoch, snapshot_paths=self._built_paths)  # one transaction
             self._retire_old_generations(new_name)
-            return saved
 
-    def _changes_code(self, manifest: dict[str, list[Any]], current: Path | None) -> bool:
-        """Whether publishing ``manifest`` changes the code records of ``current``.
+    @staticmethod
+    def _progress(db: ManifestDB) -> Any:  # noqa: ANN401
+        last = [0.0]
+
+        def report(done: int) -> None:
+            now = _monotonic()
+            if done % 2000 and now - last[0] < 10:
+                return
+            last[0] = now
+            with db.tx() as conn:
+                ManifestDB.set_meta(conn, "commit_done", done)
+                ManifestDB.set_meta(conn, "commit_heartbeat", _now_ms())
+
+        return report
+
+    def _staged_rows(self, db: ManifestDB) -> list[tuple[str, str]]:
+        with db.read() as conn:
+            return [(p, sha) for p, sha in conn.execute("SELECT path, sha FROM files WHERE state = ?", (STAGED,))]
+
+    def _changes_code(self, db: ManifestDB, current: Path | None, built: list[tuple[str, str]] | None = None,
+                      paths: set[str] | None = None) -> bool:
+        """Whether publishing the manifest changes the code records of ``current``.
 
         Only files that become code records count (``code_rule.is_code_record``, the rule the sync itself applies): a change to a file the sync
         leaves out (``dist/``, ``third_party/``, a minified or generated file) moves nothing the code graph holds. A file that becomes a code
@@ -467,25 +1352,46 @@ class Repo:
         def code(path: Path, rel: str) -> bool:
             return code_rule.is_code_record(rel, lambda: code_rule.read_head(path))
 
-        for path in manifest:
-            staged = self.staging / path
+        for path, sha in (built if built is not None else self._staged_rows(db)):
+            staged = self._object(sha)
             if not staged.is_file() or staged.is_symlink():
-                continue  # not staged: it carries over from the current generation as it is
+                continue  # not held: the build fails for it, nothing to compare
             old = (current / path) if current else None
             had = old is not None and old.is_file() and not old.is_symlink() and code(old, path)
             now = code(staged, path)
             if had != now or (now and not _same_bytes(staged, old)):
                 return True
-        for dirpath, _dirs, files in os.walk(current, followlinks=False) if current else ():
-            rel_dir = os.path.relpath(dirpath, current).replace(os.sep, "/")
-            for name in files:
-                rel = name if rel_dir == "." else f"{rel_dir}/{name}"
-                if rel not in manifest and code(Path(dirpath, name), rel):
-                    return True
+        with db.read() as conn:
+            for dirpath, _dirs, files in os.walk(current, followlinks=False) if current else ():
+                rel_dir = os.path.relpath(dirpath, current).replace(os.sep, "/")
+                for name in files:
+                    rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+                    gone = (rel not in paths) if paths is not None else ManifestDB.row(conn, rel) is None
+                    if gone and code(Path(dirpath, name), rel):
+                        return True
         return False
 
-    def _build_generation(self, manifest: dict[str, list[Any]]) -> str:
-        """Build ``generations/gNNNNNN`` from the manifest: the staged file where there is one, else the current generation's. Returns its name."""
+    def _place(self, src: Path | str, dest: Path | str, *, own_inode: bool) -> bool:
+        """Put the bytes of ``src`` at ``dest`` in the new generation, as an inode no other path of any generation shares.
+
+        A committed file is linked from the current generation (its own inode already). A staged object is linked only while nothing else holds it
+        (``st_nlink == 1``); otherwise, and when links are refused, it is cloned (reflink) or copied, so identical files never pile up links on
+        one inode, which the sync's walk would then skip (it leaves out files with more than ``MAX_LINKS``)."""
+        if not own_inode or os.stat(src).st_nlink == 1:
+            try:
+                os.link(src, dest)
+                return False
+            except OSError:  # no hard links here: a copy costs time and transient space
+                pass
+        _clone_or_copy(Path(src), Path(dest))
+        return True
+
+    def _build_generation(self, db: ManifestDB, progress: Any = None) -> tuple[str, list[tuple[str, str]], list[str]]:  # noqa: ANN401
+        """Build ``generations/gNNNNNN`` from the rows: a staged row's object, a committed row's file in the current generation.
+
+        Returns the name, the staged ``(path, sha)`` that were placed, and the committed paths whose file was not in the current generation (their
+        rows become missing, so the diff asks for them again). A staged row whose object is gone fails the commit: it is never served from the
+        older copy of the path."""
         self.generations.mkdir(parents=True, exist_ok=True)
         for stale in self.generations.glob(".build-*"):  # left by a commit that died
             shutil.rmtree(stale, ignore_errors=True)
@@ -494,33 +1400,157 @@ class Repo:
         build = self.generations / f".build-{number:06d}"
         build.mkdir()
         current = self.current_tree()
+        built: list[tuple[str, str]] = []
+        lost: list[str] = []
+        self._built_paths = paths = set()
+        build_root, current_root = str(build), (str(current) if current else None)
+        real_build = os.path.realpath(build_root)
+        link = os.link
+        copies: list[Path] = []  # files made by copying: new bytes, which must be synced (a link shares an inode that is already durable)
         try:
-            for path in manifest:
-                staged, committed = self.staging / path, (current / path) if current else None
-                if staged.is_file() and not staged.is_symlink():
-                    src = staged
-                elif committed is not None and committed.is_file() and not committed.is_symlink():
-                    src = committed
-                else:
-                    continue  # the manifest lists it but no content is held (the diff asks for it again)
-                dest = build / path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                if not dest.parent.resolve().is_relative_to(build.resolve()):
-                    raise StoreError("invalid_path")
-                try:
-                    os.link(src, dest)
-                except OSError:  # no hard links here: a copy costs time and transient space, not quota
-                    shutil.copy2(src, dest)
+            with db.read() as conn:
+                made_dirs: set[str] = set()
+                for n, (path, sha, state) in enumerate(conn.execute("SELECT path, sha, state FROM files ORDER BY path")):
+                    if progress is not None:
+                        progress(n)
+                    paths.add(path)
+                    if state == MISSING:
+                        continue  # the diff asks for it again
+                    dest = f"{build_root}/{path}"
+                    folder = dest.rpartition("/")[0]
+                    if folder not in made_dirs:
+                        os.makedirs(folder, exist_ok=True)
+                        if not os.path.realpath(folder).startswith(real_build + os.sep) and os.path.realpath(folder) != real_build:
+                            raise StoreError("invalid_path")
+                        made_dirs.add(folder)
+                    if state == STAGED:
+                        src = self._object(sha)
+                        if not src.is_file() or src.is_symlink():
+                            missing = StoreError("staged_bytes_missing")
+                            missing.path, missing.sha = path, sha  # which row, so a retry can check whether it is still the one that is staged
+                            raise missing
+                        if self._place(src, dest, own_inode=True):
+                            copies.append(Path(dest))
+                        built.append((path, sha))
+                        continue
+                    if current_root is None:
+                        lost.append(path)
+                        continue
+                    try:  # a committed file already has its own inode in the current generation: one link, no stat of the source
+                        link(f"{current_root}/{path}", dest, follow_symlinks=False)
+                    except FileNotFoundError:
+                        lost.append(path)
+                    except OSError:  # no hard links here
+                        _clone_or_copy(Path(f"{current_root}/{path}"), Path(dest))
+                        copies.append(Path(dest))
+            # The new generation is on disk (its files, every folder and the entry in generations/) before ``current`` can name it and before any
+            # row says its files are committed: on a file system that does not order these (a journal that only logs the inode it was asked about)
+            # a crash could otherwise leave rows that name a file the served generation does not hold.
+            folders = {Path(build_root)}
+            for folder in made_dirs:
+                node = Path(folder)
+                while node != Path(build_root) and node not in folders:
+                    folders.add(node)
+                    node = node.parent
+            self._built_dirs = len(folders)
+            _sync_files(copies)
+            _sync_folders(folders)
             name = f"g{number:06d}"
             os.rename(build, self.generations / name)
+            _sync_folders({self.generations})
         except BaseException:
             shutil.rmtree(build, ignore_errors=True)
             raise
-        return name
+        return name, built, lost
 
-    def _clear_staging(self) -> None:
-        """Remove the staged files once they are published (they are linked into the new generation); best effort, nothing depends on it."""
-        shutil.rmtree(self.staging, ignore_errors=True)
+    def _mark_committed(self, db: ManifestDB, built: list[tuple[str, str]], lost: list[str], *, generation: int | None = None,
+                        fields: dict[str, Any] | None = None, epoch: int | None = None, snapshot_paths: set[str] | None = None) -> None:
+        """Rows become committed only now, after their link was made and the generation switched, and only if the row is still the one that was
+        built (compare-and-set on path, sha and state), **in one transaction with everything else the commit decides**: the versions it supersedes
+        die at the new generation, its ``generation``, ``committedAt`` and ``codeChangedAt`` and the epoch are written. A crash leaves all of it or
+        none. Under the repository lock, so an upload that is writing an object and its row cannot lose the object to the cleanup that follows."""
+        with self._lock:
+            with db.tx() as conn:
+                born = generation if generation is not None else ManifestDB.generation(conn)
+                beaten = []  # built rows whose path was uploaded again while the build ran: the compare-and-set did not take them
+                for p, sha in built:
+                    if conn.execute("UPDATE files SET state = ?, born = ? WHERE path = ? AND sha = ? AND state = ?", (COMMITTED, born, p, sha, STAGED)).rowcount == 0:
+                        beaten.append((p, sha))
+                conn.executemany("UPDATE files SET state = ? WHERE path = ? AND state = ?", [(MISSING, p, COMMITTED) for p in lost])
+                # The version a beaten path was built at is what the tree serves at this generation: keep it readable, pending, like any version
+                # a later upload supersedes (the next commit closes it).
+                for p, sha in beaten:
+                    obj = self._object(sha)
+                    st = obj.stat() if obj.is_file() else None
+                    if st is not None:
+                        conn.execute("INSERT OR IGNORE INTO history (path, sha, size, blocks, mtime_ns, born, died) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                                     (p, sha, st.st_size, st.st_blocks * 512, st.st_mtime_ns, born))
+                # Close only the versions THIS commit superseded: a path it built (its new version is the one that became served), or a path that was
+                # already gone when the build read its rows. A version superseded by a push that landed after the snapshot stays pending, because
+                # the replacement is not part of this generation: the tree still serves the old one.
+                built_paths = {p for p, _ in built}
+                for p, b in conn.execute("SELECT path, born FROM history WHERE died IS NULL AND born < ?", (born,)).fetchall():
+                    if snapshot_paths is None or p in built_paths or p not in snapshot_paths:
+                        conn.execute("UPDATE history SET died = ? WHERE path = ? AND born = ?", (born, p, b))
+                for key, value in (fields or {}).items():
+                    ManifestDB.set_meta(conn, COMMIT_FIELDS[key], json.dumps(value))
+                if epoch is not None:
+                    ManifestDB.set_meta(conn, "committed_epoch", epoch)
+                    ManifestDB.set_meta(conn, "e1_epoch", epoch)
+                    ManifestDB.set_meta(conn, "dir_count", getattr(self, "_built_dirs", 0))
+                    ManifestDB.set_meta(conn, "pending_upload_bytes", 0)
+                    requested = int(ManifestDB.get_meta(conn, "commit_epoch", "0"))
+                    ManifestDB.set_meta(conn, "commit_state", "queued" if requested > epoch else "idle")
+            self.gc_history(db)
+            self._process_candidates(db, in_build=True)
+
+    def janitor(self) -> dict[str, int]:
+        """Clear what a crash or a restart left: half-built generations, staged objects no row names, generations no sync reads, old temporary files.
+
+        Every step is safe to repeat and to be cut off. It takes the repository lock (no push or publish runs meanwhile) and removes half-built
+        generations only when it can take the build lock, which a running build, in any process, holds. A build that was cut off is started again
+        from the database (``commit_status``)."""
+        out = {"builds": 0, "objects": 0, "generations": 0, "temporary": 0}
+        if self._db() is None:
+            return out
+        if self._commit_pending():
+            # A commit is waiting for its build, which the janitor leaves alone and comes back to. A build that died with its process is started
+            # again here (a restart is when the janitor runs), not left until some client reads the status.
+            self.commit_status()
+            return out
+        with self._lock:
+            fd = self._take_build_lock()  # held while this stage works: no build starts, and none runs, in any process
+            try:
+                if fd is not None:  # with a build running, its half-built generation and the objects its snapshot names are left to it
+                    for stale in self.generations.glob(".build-*") if self.generations.is_dir() else ():
+                        shutil.rmtree(stale, ignore_errors=True)
+                        out["builds"] += 1
+                current = self.current_tree()
+                if current is not None and fd is not None:  # a running build may have published a generation and not yet switched to it: not ours to retire
+                    before = {p.name for p in self.generations.iterdir()}
+                    self._retire_old_generations(current.name)
+                    out["generations"] = len(before - {p.name for p in self.generations.iterdir()})
+                tmp = self.dir / "tmp"
+                for leftover in tmp.iterdir() if tmp.is_dir() else ():
+                    with contextlib.suppress(OSError):
+                        if time.time() - leftover.stat().st_mtime > 3600:
+                            leftover.unlink()
+                            out["temporary"] += 1
+                if fd is not None:  # bounded work: the history that nothing reads, and the objects named in the candidates table
+                    db = self._db()
+                    self.gc_history(db)
+                    self._process_candidates(db, in_build=True)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        # The two slow stages take their locks a piece at a time and remember where they stopped (a cursor in the database), so no pass is
+        # O(the repository) and a commit never waits for a whole sweep.
+        share = JANITOR_MIN_SLICE_SECONDS / 2  # each slow stage has a share of its own, so repair progresses however much sweeping there is
+        out["objects"] = self._sweep_objects(_monotonic() + share)
+        if not self._commit_pending():
+            self.repair_objects(until=_monotonic() + share)
+        self.commit_status()  # a build a dead process left unfinished is started again
+        return out
 
     # ------------------------------------------------------------ what this user holds
     def _user_dir(self) -> Path:
@@ -530,156 +1560,644 @@ class Repo:
         return sum(1 for d in self._user_dir().glob("*/repo.json")) if self._user_dir().is_dir() else 0
 
     def user_bytes(self) -> int:
-        """What the user's repositories hold in all (the sizes in each manifest), this one included."""
+        """What the user's repositories hold in all, this one included: one counter per repository (an older release's ``files.json`` is summed)."""
         total = 0
-        for f in self._user_dir().glob("*/files.json") if self._user_dir().is_dir() else ():
+        for d in self._user_dir().iterdir() if self._user_dir().is_dir() else ():
+            legacy, dbfile = d / "files.json", d / "manifest.db"
             try:
-                total += sum(int(v[1]) for v in read_json_object(f).values())
-            except (TypeError, ValueError, IndexError) as exc:
+                raw = legacy.read_bytes() if legacy.is_file() else None
+                if raw is not None and raw.strip() != TOMBSTONE:
+                    data = json.loads(raw.decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise StoreError("state_unreadable")
+                    total += sum(int(v[1]) for v in data.values())
+                elif dbfile.is_file():
+                    with ManifestDB(dbfile).read() as conn:
+                        total += ManifestDB.counters(conn)[1]
+            except FileNotFoundError:
+                continue  # removed since it was listed
+            except (TypeError, ValueError, IndexError, OSError, sqlite3.Error) as exc:
                 raise StoreError("state_unreadable") from exc
         return total
 
     # ------------------------------------------------------------ changes
-    def _remove(self, manifest: dict[str, list[Any]], path: str) -> None:
-        """Drop ``path`` from the manifest and its staged file; the committed copy in the tree goes at the next commit."""
-        manifest.pop(path, None)
-        target = self.staging / path
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            return
-        except IsADirectoryError:
-            return
-        parent = target.parent
-        while parent != self.staging:  # drop directories this removal emptied
-            try:
-                parent.rmdir()
-            except OSError:
-                break
-            parent = parent.parent
+    def _build_running(self) -> bool:
+        """Whether a build of this repository runs now, in any process: the build lock is held."""
+        fd = self._take_build_lock()
+        if fd is None:
+            return True
+        os.close(fd)
+        return False
 
-    def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str]) -> Diff:  # noqa: FBT001
-        out, lim = Diff(), self.limits
+    def _drop_unreferenced(self, shas: list[str], db: ManifestDB) -> None:
+        """Remove the objects of removed or replaced rows once no row, current or superseded, names them (after the rows were committed).
+
+        Not while a build runs: its snapshot may still name them; they stay in ``gc_candidates``, and the commit that follows the build takes them."""
+        if shas and not self._build_running():
+            self._process_candidates(db)
+
+    def _process_candidates(self, db: ManifestDB, *, limit: int = 2000, in_build: bool = False) -> int:
+        """Unlink the objects in ``gc_candidates`` that no row names any more, then forget the candidate. Under the repository lock, re-checking each.
+
+        A crash between the unlink and the deletion of the candidate leaves a candidate whose object is gone, which the next pass drops. Nothing lists
+        the object folders."""
+        if not in_build and self._build_running():
+            return 0
+        removed = 0
         with self._lock:
-            manifest = self.manifest()
-            before = set(manifest)
-            for raw in deleted:
+            with db.read() as conn:
                 try:
-                    path = clean_path(raw)
-                except StoreError as exc:
-                    out.rejected.append({"path": str(raw)[:200], "reason": exc.reason})
-                    continue
-                if path in manifest:
-                    self._remove(manifest, path)
-                    out.deleted.append(path)
-            listed: set[str] = set()
-            room = lim["maxFiles"] - len(manifest)
-            for entry in files:
+                    candidates = [r[0] for r in conn.execute("SELECT sha FROM gc_candidates LIMIT ?", (limit,))]
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc):
+                        raise
+                    return 0  # not made yet (another process is repairing the schema, or the first write will): nothing is waiting to be removed
+            for sha in candidates:
+                with db.tx() as conn:
+                    if not ManifestDB.sha_in_use(conn, sha):
+                        self._object(sha).unlink(missing_ok=True)
+                        removed += 1
+                    conn.execute("DELETE FROM gc_candidates WHERE sha = ?", (sha,))
+        return removed
+
+    def horizon(self, conn: sqlite3.Connection) -> int:
+        """The newest generation whose history may be collected: no live lease and no sync cursor reads an older one, nor the current generation."""
+        found = [ManifestDB.generation(conn)]
+        found += [int(r[0]) for r in conn.execute("SELECT g FROM pins WHERE lease_until >= ?", (time.time(),))]
+        found += [int(r[0]) for r in conn.execute("SELECT g_synced FROM sync_cursor")]
+        return min(found)
+
+    def gc_history(self, db: ManifestDB) -> int:
+        """Delete the versions that died at or before the horizon, in one transaction, and name the bytes whose last reference that was as candidates."""
+        with self._lock, db.tx() as conn:
+            horizon = self.horizon(conn)
+            shas = {r[0] for r in conn.execute("SELECT sha FROM history WHERE died IS NOT NULL AND died <= ?", (horizon,))}
+            removed = conn.execute("DELETE FROM history WHERE died IS NOT NULL AND died <= ?", (horizon,)).rowcount
+            # Every generation below the horizon can no longer be read whole: a version that was live at one of them may be gone. Recorded, so a
+            # reader that held no lease (or whose lease ran out) is refused instead of being given a snapshot with holes in it.
+            if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) < horizon:
+                ManifestDB.set_meta(conn, "collected_horizon", horizon)
+            for sha in shas:
+                if not ManifestDB.sha_in_use(conn, sha):
+                    conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (sha,))
+        return removed
+
+    # ------------------------------------------------------------ leases, cursors and snapshots
+    def pin_lease(self, seconds: float, owner: str = "") -> tuple[int, int]:
+        """Read the current generation and take a lease on it in one transaction, so no commit or collection sits between the read and the mark."""
+        db = self._db() if self.exists() else None  # the usual case takes no repository lock, so a lease does not wait behind an upload or a commit
+        if db is None:
+            with self._lock:  # only to make the database of a repository that has none yet, decided under the lock so a destroy cannot land between
+                if not self.exists():
+                    raise FileNotFoundError(str(self.dir))  # a repository removed under the sync is not made again by its lease
+                db = self._db(create=True)
+        with db.tx() as conn:  # the database is not created here: one removed since is FileNotFoundError
+            g = ManifestDB.generation(conn)
+            cur = conn.execute("INSERT INTO pins (g, lease_until, owner) VALUES (?, ?, ?)", (g, time.time() + seconds, owner))
+            return int(cur.lastrowid), g
+
+    def renew_lease(self, lease_id: int, seconds: float) -> bool:
+        """Extend a lease that has not expired. A lease that has expired is not renewed: what it read may already have been collected."""
+        db = self._db()  # not created: a repository removed under the sync stays removed, and its lease is gone with it
+        if db is None:
+            return False
+        try:
+            with db.tx() as conn:
+                now = time.time()
+                done = conn.execute("UPDATE pins SET lease_until = ? WHERE id = ? AND lease_until >= ?", (now + seconds, lease_id, now)).rowcount
+        except FileNotFoundError:
+            return False
+        return bool(done)
+
+    def release_lease(self, lease_id: int) -> None:
+        db = self._db()
+        if db is not None:
+            with contextlib.suppress(FileNotFoundError), db.tx() as conn:
+                conn.execute("DELETE FROM pins WHERE id = ?", (lease_id,))
+
+    def set_cursor(self, connector_id: str, g_synced: int, fingerprint: str = "") -> None:
+        db = self._db(create=True)
+        with db.tx() as conn:
+            conn.execute("INSERT INTO sync_cursor (connector_id, g_synced, fingerprint) VALUES (?, ?, ?) "
+                         "ON CONFLICT(connector_id) DO UPDATE SET g_synced = excluded.g_synced, fingerprint = excluded.fingerprint",
+                         (connector_id, g_synced, fingerprint))
+
+    def drop_cursor(self, connector_id: str) -> None:
+        db = self._db()
+        if db is not None:
+            with db.tx() as conn:
+                conn.execute("DELETE FROM sync_cursor WHERE connector_id = ?", (connector_id,))
+
+    def generation(self) -> int:
+        db = self._db()
+        if db is None:
+            return 0
+        with db.read() as conn:
+            return ManifestDB.generation(conn)
+
+    def snapshot_entries(self, g: int, page: int = 1000) -> Iterator[tuple[str, str, int, int]]:
+        """Generation ``g`` as ``(path, sha, size, mtime_ns)``, in path order, in pages that are each a short read, so the WAL can checkpoint while a
+        long sync reads. Two rows for one path stop it (``StoreError('snapshot_duplicate')``): the caller must not delete anything on that."""
+        after = ""
+        while (db := self._db()) is not None:  # each page re-checks for an earlier writer: one that wrote since the last page moves the horizon
+            with db.read() as conn:
+                # The horizon and the page are read in one transaction: a collection that lands between two autocommit statements would leave the
+                # page without rows that were live at ``g`` and not raise.
+                conn.execute("BEGIN")
                 try:
-                    path = clean_path(entry.get("path"))
-                except StoreError as exc:
-                    out.rejected.append({"path": str(entry.get("path"))[:200], "reason": exc.reason})
+                    if self._guard(conn) is not None:
+                        raise StoreError("generation_collected")  # an earlier release wrote since this call looked: what g holds is not to be trusted
+                    if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                        raise StoreError("generation_collected")  # its history was collected: nothing holds it; the caller runs a full sync
+                    try:
+                        rows = ManifestDB.snapshot_page(conn, g, after, page)
+                    except ValueError as exc:
+                        raise StoreError("snapshot_duplicate") from exc
+                finally:
+                    conn.execute("ROLLBACK")
+            if not rows:
+                return
+            yield from rows
+            after = rows[-1][0]
+
+    def _sweep_objects(self, until: float) -> int:
+        """Remove objects no row names, one object folder at a time from where the last pass stopped, until ``until`` (a ``time.monotonic`` value).
+
+        Each folder is swept under the repository lock and the build lock and then let go. An object is judged by an indexed look-up of its sha, not
+        by a set of every sha of the repository, and nothing lists the whole object tree. These are the objects no batch ever named (a killed one's)."""
+        db = self._db()
+        if db is None or not self.objects.is_dir():
+            return 0
+        with db.read() as conn:
+            after = ManifestDB.get_meta(conn, "sweep_cursor", "") or ""
+        shards = sorted(d.name for d in self.objects.iterdir() if d.is_dir())
+        todo = [n for n in shards if n > after] or shards  # past the cursor; wrapped to the first when it is at the end
+        removed, last, done = 0, after, True
+        for name in todo:
+            if _monotonic() > until or self._commit_pending():
+                done = False
+                break
+            with self._lock:
+                fd = self._take_build_lock()
+                if fd is None:
+                    done = False
+                    break  # a build runs: its objects are not for the sweep
+                try:
+                    try:
+                        listing = list((self.objects / name).iterdir())
+                    except FileNotFoundError:
+                        listing = []  # another process's sweep removed the empty folder between the listing of folders and this lock
+                    for obj in listing:
+                        with db.read() as conn:
+                            used = ManifestDB.sha_in_use(conn, obj.name)
+                        if not used:
+                            obj.unlink(missing_ok=True)
+                            removed += 1
+                    with contextlib.suppress(OSError):
+                        (self.objects / name).rmdir()
+                finally:
+                    os.close(fd)
+            last = name
+        with db.tx() as conn:
+            ManifestDB.set_meta(conn, "sweep_cursor", last if not done else "")
+        return removed
+
+    def resend_paths(self) -> set[str]:
+        """Paths whose record the next sync must send again whatever it thinks of them (their object was made again)."""
+        db = self._db()
+        if db is None:
+            return set()
+        with db.read() as conn:
+            try:
+                return {r[0] for r in conn.execute("SELECT path FROM resend")}
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc):
+                    return set()  # a database made before the table: nothing is waiting to be sent again (the first write makes it)
+                raise
+
+    def clear_resend(self, paths: set[str]) -> None:
+        db = self._db()
+        if db is not None and paths:
+            with db.tx() as conn:
+                conn.executemany("DELETE FROM resend WHERE path = ?", [(p,) for p in paths])
+
+    def lease_seconds(self) -> float:
+        """How long a sync's lease lasts between renewals: three times the longest a renewal gap could be at this repository's measured cost of reading
+        a file (a first sync has no measurement and starts from the cost of a manifest entry), never under a minute. The lease is renewed by a timer
+        every third of it, so this is how long a stalled sync is held for, not how long a sync may run."""
+        db = self._db()
+        files, per_file = 0, 0.005
+        if db is not None:
+            with db.read() as conn:
+                files = ManifestDB.counters(conn)[0]
+                measured = float(ManifestDB.get_meta(conn, "sync_seconds_per_file", "0") or 0)
+                diff_s, diff_n = float(ManifestDB.get_meta(conn, "diff_seconds", "0") or 0), float(ManifestDB.get_meta(conn, "diff_entries", "0") or 0)
+            per_file = measured or (diff_s / diff_n * 20 if diff_n else per_file)
+        gap = 0.0
+        if db is not None:
+            with db.read() as conn:
+                gap = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+        # the longest silent stretch is a tenth of the sync's work, the lease covers three of them, and never less than twice a gap a lease was lost in
+        return max(60.0, 3 * per_file * files / 10, 2 * gap)
+
+    def note_lease_gap(self, seconds: float) -> None:
+        """A lease was lost after this long without a renewal getting through: the next lease must outlast it, or a sync whose phase always runs that
+        long would fail every time."""
+        db = self._db()
+        if db is not None:
+            with contextlib.suppress(FileNotFoundError), db.tx() as conn:
+                kept = float(ManifestDB.get_meta(conn, "lease_gap_seconds", "0") or 0)
+                ManifestDB.set_meta(conn, "lease_gap_seconds", max(kept, seconds))
+
+    def note_sync_cost(self, seconds: float) -> None:
+        """Remember what a sync cost per file, so the next lease is sized from it."""
+        db = self._db()
+        if db is None:
+            return
+        with contextlib.suppress(FileNotFoundError), db.tx() as conn:
+            files = max(ManifestDB.counters(conn)[0], 1)
+            ManifestDB.set_meta(conn, "sync_seconds_per_file", seconds / files)
+
+    def snapshot_row(self, g: int, path: str) -> tuple[str, int, int] | None:
+        """``(sha, size, mtime_ns)`` of ``path`` at generation ``g``, or None: one point read (the committed row born by ``g``, else the version of
+        ``history`` that was live at ``g``). Refuses a generation whose history was collected."""
+        db = self._db()
+        if db is None:
+            return None
+        with db.read() as conn:
+            if int(ManifestDB.get_meta(conn, "collected_horizon", "0") or 0) > g:
+                raise StoreError("generation_collected")
+            row = conn.execute("SELECT sha, size, mtime_ns FROM files WHERE path = ? AND state = 0 AND born <= ?", (path, g)).fetchone()
+            if row is None:
+                row = conn.execute("SELECT sha, size, mtime_ns FROM history WHERE path = ? AND born <= ? AND (died IS NULL OR died > ?) "
+                                   "ORDER BY born DESC LIMIT 1", (path, g, g)).fetchone()
+        return (row[0], int(row[1]), int(row[2])) if row else None
+
+    def open_object(self, sha: str, size: int | None = None) -> int:
+        """Open the object of ``sha`` read-only and return the descriptor, or raise ``StoreError('object_missing')``.
+
+        It is the store's own file: the path is built from a validated sha under ``objects/``, opened one component at a time with ``O_NOFOLLOW``
+        from a directory descriptor, on the same device as the store, and a size that is not the row's is refused. No link-count rule applies."""
+        if not SHA_RE.fullmatch(sha):
+            raise StoreError("object_missing")
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        dirflag = getattr(os, "O_DIRECTORY", 0)
+        try:
+            root = os.open(self.objects, os.O_RDONLY | dirflag)
+        except OSError as exc:
+            raise StoreError("object_missing") from exc
+        try:
+            shard = os.open(sha[:2], os.O_RDONLY | dirflag | nofollow, dir_fd=root)
+            try:
+                fd = os.open(sha, os.O_RDONLY | os.O_NONBLOCK | nofollow, dir_fd=shard)  # a FIFO in its place must not block the open
+            finally:
+                os.close(shard)
+        except OSError as exc:
+            raise StoreError("object_missing") from exc
+        finally:
+            os.close(root)
+        try:
+            st = os.fstat(fd)
+            ok = stat.S_ISREG(st.st_mode) and st.st_dev == os.stat(self.objects).st_dev and (size is None or st.st_size == size)
+            if ok:
+                os.set_blocking(fd, True)
+                return fd
+        except BaseException as exc:  # the repository went between the open and the check: the descriptor must not outlive this call
+            os.close(fd)
+            if isinstance(exc, OSError):
+                raise StoreError("object_missing") from exc
+            raise
+        os.close(fd)
+        raise StoreError("object_missing")
+
+    def report_damaged_object(self, sha: str) -> None:
+        """An object whose bytes are not its sha: take it away, so the repair pass finds the committed row without its object and makes it again from
+        the verified tree file (or marks the row missing, and the diff asks for it). It is never served again meanwhile."""
+        self._object(sha).unlink(missing_ok=True)
+
+    def repair_objects(self, scan: int = 1000, until: float | None = None) -> int:
+        """Re-create the object of a committed row whose object is missing or the wrong size, by linking the tree file after its sha is verified.
+
+        Objects of committed rows are kept from the versioned-rows release on; a store that the earlier release ran (or a rollback to it) has none, or
+        has lost some. A tree file whose bytes do not match the row makes the row ``missing``, so the diff asks for it again. At most ``scan`` rows are
+        looked at per call, in path order from a cursor kept in the database (a keyset read, never a scan of the table); the cursor wraps at the end."""
+        db = self._db()
+        current = self.current_tree()
+        if db is None or current is None:
+            return 0
+        fixed = 0
+        with self._lock:
+            with db.read() as conn:
+                after = ManifestDB.get_meta(conn, "repair_cursor", "") or ""
+                rows = [(p, sha, size) for p, sha, size in conn.execute(
+                    "SELECT path, sha, size FROM files WHERE state = ? AND path > ? ORDER BY path LIMIT ?", (COMMITTED, after, scan))]
+            looked = 0
+            for path, sha, size in rows:
+                if until is not None and looked and _monotonic() > until:
+                    break  # this stage's share of the slice is used; the cursor keeps the place
+                looked += 1
+                obj = self._object(sha)
+                if obj.is_file() and obj.stat().st_size == size:
                     continue
-                sha, size = entry.get("sha256"), entry.get("size")
-                if not isinstance(sha, str) or not SHA_RE.fullmatch(sha) or not isinstance(size, int) or size < 0:
-                    out.rejected.append({"path": path, "reason": "invalid_path"})
+                src = current / path
+                try:
+                    data = src.read_bytes() if src.is_file() and not src.is_symlink() else None
+                except OSError:
+                    data = None
+                if data is None or hashlib.sha256(data).hexdigest() != sha:
+                    # Not re-makeable here: the row stays committed (the path stays in every generation it was in, and its record is kept, as for any file
+                    # that cannot be read), and the diff asks the client for the bytes again.
+                    with db.tx() as conn:
+                        conn.execute("INSERT OR REPLACE INTO damaged (path, sha) VALUES (?, ?)", (path, sha))
                     continue
-                if is_ignored(path):
-                    out.rejected.append({"path": path, "reason": "ignored"})
-                    continue
-                if size > lim["maxFileBytes"]:
-                    out.rejected.append({"path": path, "reason": "too_large"})
-                    continue
-                listed.add(path)
-                cur = manifest.get(path)
-                if cur and cur[0] == sha and ((self.staging / path).is_file() or (self.tree / path).is_file()):
-                    out.unchanged += 1
-                    continue
-                if not cur:
-                    if room <= 0:
-                        out.rejected.append({"path": path, "reason": "too_many_files"})
+                obj.parent.mkdir(parents=True, exist_ok=True)
+                obj.unlink(missing_ok=True)
+                try:
+                    os.link(src, obj)
+                except OSError:
+                    _clone_or_copy(src, obj)
+                fixed += 1
+                with db.tx() as conn:  # the record may have been indexed from other bytes (or not at all): the next sync sends it again
+                    conn.execute("INSERT OR IGNORE INTO resend (path) VALUES (?)", (path,))
+                    conn.execute("DELETE FROM damaged WHERE path = ?", (path,))
+            with db.tx() as conn:
+                done_all = looked == len(rows) and len(rows) < scan
+                ManifestDB.set_meta(conn, "repair_cursor", "" if done_all else rows[looked - 1][0] if looked else "")
+        return fixed
+
+    def diff(self, files: list[dict[str, Any]], complete: bool, deleted: list[str], *, deadline: float | None = None) -> Diff:  # noqa: FBT001
+        """Compare a page of the client's manifest with the stored one.
+
+        The rows change only for removals, in one transaction; the staged objects of the removed rows are unlinked after it commits, so a stop, a
+        crash or an error in between leaves rows that never name bytes the store has lost (the older order served the old committed bytes under
+        the new hash). With a ``deadline`` (``time.monotonic()`` value) a page that is not ``complete`` stops once it passes: ``processed`` says how
+        many of its entries were judged, and ``deleted_processed`` how many deletions were applied; the client sends the rest again. A
+        ``complete`` page is never cut short: what it does not list is removed, which needs all of it."""
+        out, lim = Diff(), self.limits
+        doomed: list[str] = []
+        with self._lock:
+            started = _perf()
+            db = self._db()
+            if db is None:
+                db = self._db(create=True)
+            out.deleted_processed = len(deleted)
+            with db.tx() as conn:
+                pending_before = len(out.upload)
+                before = {r[0] for r in conn.execute("SELECT path FROM files")} if complete else set()
+                for n, raw in enumerate(deleted):
+                    if deadline is not None and not complete and n % _DEADLINE_EVERY == _DEADLINE_EVERY - 1 and time.monotonic() > deadline:
+                        out.deleted_processed, out.processed = n, 0
+                        break
+                    try:
+                        path = clean_path(raw)
+                    except StoreError as exc:
+                        out.rejected.append({"path": str(raw)[:200], "reason": exc.reason})
                         continue
-                    room -= 1
-                out.upload.append(path)
-            if complete:
-                for path in sorted(before - listed - set(out.deleted)):
-                    if path in manifest:
-                        self._remove(manifest, path)
+                    if self._drop_row(conn, path, doomed):
                         out.deleted.append(path)
-            if out.deleted:
-                self._write_json("files.json", manifest)
+                else:
+                    self._judge(out, conn, files, complete, deadline, before, doomed, lim)
+                sizes = {str(f.get("path")): int(f.get("size") or 0) for f in files if isinstance(f.get("size"), int)}
+                asked = sum(sizes.get(clean_path(p), 0) for p in out.upload[pending_before:])
+                if out.processed:  # the measured cost of a manifest entry, for the page size the server advertises
+                    ManifestDB.set_meta(conn, "diff_seconds", float(ManifestDB.get_meta(conn, "diff_seconds", "0") or 0) + (_perf() - started))
+                    ManifestDB.set_meta(conn, "diff_entries", int(ManifestDB.get_meta(conn, "diff_entries", "0") or 0) + out.processed)
+                if asked:  # what this push still has to send, for the reserve (cleared when it is published)
+                    ManifestDB.set_meta(conn, "pending_upload_bytes", int(ManifestDB.get_meta(conn, "pending_upload_bytes", "0") or 0) + asked)
+            self._drop_unreferenced(doomed, db)
         return out
 
+    @staticmethod
+    def _drop_row(conn: sqlite3.Connection, path: str, doomed: list[str]) -> bool:
+        row = ManifestDB.row(conn, path)
+        if row is None:
+            return False
+        ManifestDB.supersede(conn, path)  # a committed version stays readable by the snapshots that read it, until the commit closes it
+        conn.execute("DELETE FROM files WHERE path = ?", (path,))
+        ManifestDB.bump(conn, -1, -row[1])
+        ManifestDB.bump_seq(conn)
+        if row[3] == STAGED:
+            doomed.append(row[0])
+            conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (row[0],))
+        return True
+
+    def _judge(self, out: Diff, conn: sqlite3.Connection, files: list[dict[str, Any]], complete: bool, deadline: float | None,  # noqa: FBT001
+               before: set[str], doomed: list[str], lim: dict[str, int]) -> None:
+        listed: set[str] = set()
+        tree = self.tree  # one generation for the whole call: the pointer read and its stats are per call, not per entry
+        room = lim["maxFiles"] - ManifestDB.counters(conn)[0]
+        out.processed = len(files)
+        for n, entry in enumerate(files):
+            if deadline is not None and not complete and n % _DEADLINE_EVERY == _DEADLINE_EVERY - 1 and time.monotonic() > deadline:
+                out.processed = n
+                return
+            try:
+                path = clean_path(entry.get("path"))
+            except StoreError as exc:
+                out.rejected.append({"path": str(entry.get("path"))[:200], "reason": exc.reason})
+                continue
+            sha, size = entry.get("sha256"), entry.get("size")
+            if not isinstance(sha, str) or not SHA_RE.fullmatch(sha) or not isinstance(size, int) or size < 0:
+                out.rejected.append({"path": path, "reason": "invalid_path"})
+                continue
+            if is_ignored(path):
+                out.rejected.append({"path": path, "reason": "ignored"})
+                continue
+            if size > self.file_limit(path):
+                out.rejected.append({"path": path, "reason": "too_large"})
+                continue
+            listed.add(path)
+            cur = ManifestDB.row(conn, path)
+            if cur and cur[0] == sha and ((cur[3] == STAGED and self._object(sha).is_file())
+                                          or (cur[3] == COMMITTED and (tree / path).is_file() and not ManifestDB.is_damaged(conn, path))):
+                out.unchanged += 1
+                continue
+            if not cur:
+                if room <= 0:
+                    out.rejected.append({"path": path, "reason": "too_many_files"})
+                    continue
+                room -= 1
+            out.upload.append(path)
+        if complete:
+            for path in sorted(before - listed - set(out.deleted)):
+                if self._drop_row(conn, path, doomed):
+                    out.deleted.append(path)
+
     def store(self, files: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, str]]]:
+        """Stage a batch: each file's bytes are written and synced under their sha, then one transaction records the rows and the counters."""
         stored: list[str] = []
         rejected: list[dict[str, str]] = []
         lim = self.limits
-        with self._user_lock, self._lock:
-            manifest = self.manifest()
-            self.staging.mkdir(parents=True, exist_ok=True)
-            tree = self.staging.resolve()
-            total = sum(int(v[1]) for v in manifest.values())
+        written: list[Path] = []
+        started = _perf()
+        base = self.dir.parents[2]
+        name = str(self.dir.relative_to(base))
+        estimate = sum(budget.physical(len(str(e.get("content") or "").encode("utf-8", "replace"))) for e in files)
+        with self._user_lock, self._lock:  # the repository's own lock carries the batch; the store-wide lock below is held only for short sections
+            db = self._db(create=True)
+            self.objects.mkdir(parents=True, exist_ok=True)
             user_total = self.user_bytes()
-            for entry in files:
-                try:
-                    path = clean_path(entry.get("path"))
-                except StoreError as exc:
-                    rejected.append({"path": str(entry.get("path"))[:200], "reason": exc.reason})
-                    continue
-                content = entry.get("content")
-                if is_ignored(path):
-                    reason = "ignored"
-                elif not isinstance(content, str) or "\x00" in content:
-                    reason = "binary"
-                else:
+            self._process_candidates(db)  # bytes no row names any more are gone from the disk before this batch is admitted against it
+            building = self._build_running()  # a build's snapshot may still name what an upload replaces: no credit for bytes that stay on disk
+            admitted = self.budget()
+            with _store_lock(base):  # admission: promise this batch part of the free bytes, so a batch of another repository cannot spend the same
+                promised = admitted.available - admitted.reserve - budget.reserved_by_others(base, name)
+                room = max(min(estimate, promised), 0)
+                budget.write_reservation(base, name, room)
+            with _Reservation(base, name) as res, db.tx() as conn:
+                count, total = ManifestDB.counters(conn)
+                stored_bytes = 0
+                for entry in files:
                     try:
-                        data = content.encode("utf-8")
-                    except UnicodeEncodeError:
-                        data = b""
+                        path = clean_path(entry.get("path"))
+                    except StoreError as exc:
+                        rejected.append({"path": str(entry.get("path"))[:200], "reason": exc.reason})
+                        continue
+                    content = entry.get("content")
+                    old = ManifestDB.row(conn, path)
+                    old_size = old[1] if old else 0
+                    if is_ignored(path):
+                        reason = "ignored"
+                    elif not isinstance(content, str) or "\x00" in content:
                         reason = "binary"
                     else:
-                        reason = ("too_large" if len(data) > lim["maxFileBytes"]
-                                  else "hash_mismatch" if hashlib.sha256(data).hexdigest() != entry.get("sha256")
-                                  else "too_many_files" if path not in manifest and len(manifest) >= lim["maxFiles"]
-                                  else "too_large" if total - (manifest.get(path) or [0, 0])[1] + len(data) > lim["maxTotalBytes"]
-                                  else "user_quota" if user_total - (manifest.get(path) or [0, 0])[1] + len(data) > lim["maxUserBytes"] else "")
-                if reason:
-                    rejected.append({"path": path, "reason": reason})
-                    continue
-                try:
-                    self._write_file(tree, manifest, path, data)
-                except StoreError as exc:
-                    rejected.append({"path": path, "reason": exc.reason})
-                    continue
-                total += len(data) - (manifest.get(path) or [0, 0])[1]
-                user_total += len(data) - (manifest.get(path) or [0, 0])[1]
-                manifest[path] = [hashlib.sha256(data).hexdigest(), len(data)]
-                stored.append(path)
-            self._write_json("files.json", manifest)
+                        try:
+                            data = content.encode("utf-8")
+                        except UnicodeEncodeError:
+                            data = b""
+                            reason = "binary"
+                        else:
+                            reason = ("too_large" if len(data) > self.file_limit(path)
+                                      else "hash_mismatch" if hashlib.sha256(data).hexdigest() != entry.get("sha256")
+                                      else "too_many_files" if old is None and count >= lim["maxFiles"]
+                                      else "too_large" if total - old_size + len(data) > lim["maxTotalBytes"]
+                                      else "user_quota" if user_total - old_size + len(data) > lim["maxUserBytes"] else "")
+                    if reason:
+                        rejected.append({"path": path, "reason": reason})
+                        continue
+                    if ManifestDB.has_below(conn, path):
+                        rejected.append({"path": path, "reason": "invalid_path"})  # a directory with files in it; the client sends those deletions first
+                        continue
+                    shared = ManifestDB.has_object(conn, hashlib.sha256(data).hexdigest())  # bytes some row already names cost nothing more
+                    growth = 0 if shared else budget.physical(len(data))
+                    if (not building and old is not None and old[3] == STAGED and old[0] != hashlib.sha256(data).hexdigest()
+                            and ManifestDB.ref_count(conn, old[0]) == 1):
+                        growth -= budget.physical(old[1])  # the staged bytes this upload replaces are named by no other row: they go
+                    if growth > 0 and growth > room:
+                        rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
+                        continue
+                    sha = hashlib.sha256(data).hexdigest()
+                    try:
+                        blocks = self._put_object(sha, data, written)
+                    except StoreError as exc:
+                        rejected.append({"path": path, "reason": exc.reason})
+                        continue
+                    except OSError as exc:
+                        if exc.errno != errno.ENOSPC:
+                            raise
+                        rejected.append({"path": path, "reason": "insufficient_space"})  # the volume filled under this batch: this file waits, not a 500
+                        continue
+                    # A file where a directory is now needed goes away, but only now that the new file is stored: a refused upload removes nothing.
+                    for i in range(1, len(path.split("/"))):
+                        anc = "/".join(path.split("/")[:i])
+                        gone = ManifestDB.row(conn, anc)
+                        if gone is not None:
+                            ManifestDB.supersede(conn, anc)
+                            conn.execute("DELETE FROM files WHERE path = ?", (anc,))
+                            if gone[3] == STAGED:
+                                conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (gone[0],))
+                            count -= 1
+                            total -= gone[1]
+                            user_total -= gone[1]
+                    ManifestDB.supersede(conn, path)  # the committed version this upload replaces, kept for the snapshots that read it
+                    if old is not None and old[3] == STAGED and old[0] != sha:
+                        conn.execute("INSERT OR IGNORE INTO gc_candidates (sha) VALUES (?)", (old[0],))  # the staged bytes it replaces are no longer named
+                    if conn.execute("DELETE FROM damaged WHERE path = ?", (path,)).rowcount:  # new bytes for the path: whatever was wrong with the old ones is over
+                        conn.execute("INSERT OR IGNORE INTO resend (path) VALUES (?)", (path,))  # and its record, which may be truncated or failed, is sent again
+                    conn.execute("INSERT INTO files (path, sha, size, blocks, state, born, mtime_ns) VALUES (?, ?, ?, ?, ?, 0, ?) "
+                                 "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size, blocks = excluded.blocks, state = excluded.state, "
+                                 "born = 0, mtime_ns = excluded.mtime_ns",
+                                 (path, sha, len(data), blocks, STAGED, self._object(sha).stat().st_mtime_ns))
+                    if old is None:
+                        count += 1
+                    total += len(data) - old_size
+                    user_total += len(data) - old_size
+                    room -= growth
+                    stored_bytes += len(data)
+                    stored.append(path)
+                ManifestDB.set_meta(conn, "file_count", count)
+                ManifestDB.set_meta(conn, "total_bytes", total)
+                pending = int(ManifestDB.get_meta(conn, "pending_upload_bytes", "0") or 0)
+                ManifestDB.set_meta(conn, "pending_upload_bytes", max(pending - stored_bytes, 0))
+                ManifestDB.set_meta(conn, "ingest_bytes", int(ManifestDB.get_meta(conn, "ingest_bytes", "0") or 0) + stored_bytes)
+                ManifestDB.set_meta(conn, "ingest_seconds", float(ManifestDB.get_meta(conn, "ingest_seconds", "0") or 0) + (_perf() - started))
+                if stored:
+                    ManifestDB.bump_seq(conn)
+                self._make_durable(written)  # the bytes are on disk before the rows that name them are committed
+                res.held = int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)  # the summary takes it after the rows commit, in a short store-wide section
+            self._process_candidates(db)  # the bytes this batch replaced go now, not at some later pass
         return stored, rejected
 
-    def _write_file(self, staging: Path, manifest: dict[str, list[Any]], path: str, data: bytes) -> None:
-        dest = staging / path
-        parts = path.split("/")
-        for i in range(1, len(parts)):  # a file where a directory is now needed goes away
-            anc = "/".join(parts[:i])
-            if anc in manifest:
-                self._remove(manifest, anc)
-        if dest.is_dir():
-            raise StoreError("invalid_path")  # a directory with files in it; the client sends those deletions first
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if not dest.parent.resolve().is_relative_to(staging):
-            raise StoreError("invalid_path")
-        tmpdir = self.dir / "tmp"  # outside tree/, so the walk never sees a half-written file
-        tmpdir.mkdir(exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=tmpdir)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.replace(tmp, dest)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+    def file_limit(self, path: str) -> int:
+        """The most one file may hold, by the reader it will reach: the code parser's limit for what it reads, the transport's bound for what it does
+        not (csv, tsv, json, yaml), and in every case an operator's ``PIPESHUB_LOCAL_REPO_MAX_FILE_BYTES`` when one is set."""
+        if os.environ.get("PIPESHUB_LOCAL_REPO_MAX_FILE_BYTES"):
+            return self.limits["maxFileBytes"]
+        transport = MAX_BODY_BYTES - ENVELOPE_BYTES
+        if path.rpartition(".")[2].lower() in UNPARSED_EXTENSIONS:
+            return transport
+        from app.modules.parsers.code_parser import engine
+
+        return min(transport, engine.MAX_FILE_SIZE_BYTES)
+
+    def transport_limits(self, call_budget_seconds: float) -> dict[str, Any]:
+        """What a client needs to size its calls: the body limit, the path bound, and the page that is certain to fit in both the body and the time.
+
+        ``manifestPageSize`` is the count whose worst-case encoding (six bytes a path character) fits the body, and, once this repository has measured
+        its diff cost, no more than half the call budget divided by that cost. A client may send more when its own encoded body fits ``maxBodyBytes``."""
+        by_body = MAX_BODY_BYTES // (6 * MAX_PATH_BYTES + ENTRY_BYTES)
+        cost, source = 0.0, "body"
+        db = self._db()
+        if db is not None:
+            with db.read() as conn:
+                seconds, entries = float(ManifestDB.get_meta(conn, "diff_seconds", "0") or 0), float(ManifestDB.get_meta(conn, "diff_entries", "0") or 0)
+            cost = seconds / entries if entries > 0 else 0.0
+        by_time = int(call_budget_seconds / 2 / cost) if cost > 0 else by_body
+        return {"maxBodyBytes": MAX_BODY_BYTES, "maxPathBytes": MAX_PATH_BYTES, "manifestPageSize": max(1, min(by_body, by_time)),
+                "manifestPageSource": "time" if by_time < by_body else source, "diffSecondsPerEntry": round(cost, 7)}
+
+    def budget(self) -> budget.Budget:
+        """What a push may still take from the volume, and the terms it is made of (reported with the limits)."""
+        db = self._db()
+        pending, rate, own, dirs = 0, 0.0, 0, 0
+        if db is not None:
+            with db.read() as conn:
+                get = lambda k: float(ManifestDB.get_meta(conn, k, "0") or 0)  # noqa: E731
+                pending, own, dirs = int(get("pending_upload_bytes")), int(get("physical_bytes")), int(get("dir_count"))  # folders of the last generation built
+                rate = get("ingest_bytes") / get("ingest_seconds") if get("ingest_seconds") > 0 else 0.0
+        base = self.dir.parents[2]
+        return budget.compute(base=base, repo_dir_name=str(self.dir.relative_to(base)), own_physical=own, pending_bytes=pending, ingest_rate=rate,
+                              largest_file=self.limits["maxFileBytes"], dir_count=dirs, physical_of=_physical_of)
+
+    def export_for_downgrade(self) -> dict[str, Any]:
+        """Write ``files.json`` for the release without the database: committed rows only, at their committed sha.
+
+        Refused while any row is staged (commit first): the older release looks for staged bytes at ``staging/<path>``, where these are not, and
+        would publish the older file under the newer sha. Rows whose bytes are not held (missing) are left out, so the older release's next commit
+        drops those files from the tree until they are pushed again; they are listed in the result."""
+        with self._lock:
+            db = self._db()
+            if db is None:
+                raise StoreError("not_pushed")
+            with db.read() as conn:
+                if conn.execute("SELECT 1 FROM files WHERE state = ? LIMIT 1", (STAGED,)).fetchone():
+                    raise StoreError("staged_rows")
+                rows = {p: [sha, int(size)] for p, sha, size in conn.execute("SELECT path, sha, size FROM files WHERE state = ?", (COMMITTED,))}
+                missing = [r[0] for r in conn.execute("SELECT path FROM files WHERE state = ?", (MISSING,))]
+            self._write_json("files.json", rows)
+            with db.tx() as conn:
+                ManifestDB.set_meta(conn, "downgraded_at", _now_ms())
+            return {"exported": len(rows), "leftOutMissing": missing}
 
     def destroy(self, only_connector_id: str | None = None) -> bool:
         """Remove the mirror; False when it was left alone. A removal that fails is logged and raised as ``StoreError('remove_failed')``, never silent.
@@ -691,10 +2209,126 @@ class Repo:
                 logger.info("local repo: %s now belongs to another connector; its files are left", self.dir)
                 return False
             try:
-                shutil.rmtree(self.dir)
+                for attempt in range(5):
+                    try:
+                        shutil.rmtree(self.dir)
+                        break
+                    except FileNotFoundError:
+                        if not self.dir.exists():
+                            break  # it was never there, or went while it was being removed
+                        time.sleep(0.05)  # something in it went first: remove what is left
+                    except OSError as exc:
+                        # a read that was open when the database went can still write its log files into the folder as it is removed: remove again
+                        if exc.errno != errno.ENOTEMPTY or attempt == 4:
+                            raise
+                        time.sleep(0.05)
+                else:
+                    shutil.rmtree(self.dir)  # still there after the retries: raise what stops it
+                with contextlib.suppress(OSError, StoreError):
+                    budget.forget_repo(self.dir.parents[2], str(self.dir.relative_to(self.dir.parents[2])), _physical_of)
             except FileNotFoundError:
                 return True
             except OSError as exc:
                 logger.error("local repo: could not remove %s: %s", self.dir, exc)
                 raise StoreError("remove_failed") from exc
             return True
+
+
+JANITOR_CURSOR = ".janitor.json"
+JANITOR_MIN_SLICE_SECONDS = 2.0  # a run always has this long, so a slow disk still moves the cursor
+JANITOR_SLICE_REPOSITORIES = 50  # a run is sized to about this many repositories at the measured cost of one
+JANITOR_BUDGET_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_JANITOR_SECONDS") or 0)  # 0: derived from the measured cost per repository
+
+
+SKELETON_GRACE_SECONDS = 600.0  # a folder with no repo.json is a registration in progress for this long, then a leftover
+
+
+def _remove_skeletons(root: Path) -> int:
+    """Remove the folders of repositories that have no ``repo.json`` and have not been touched for ``SKELETON_GRACE_SECONDS``: what a write racing a
+    removal leaves behind (a lock file, an empty ``generations``). A repository being registered has a ``repo.json`` within moments, and one that is
+    written to is touched, so neither is taken.
+
+    Not while the store is being migrated (``.migrating``), and never a hidden folder (``.<org>.moving`` is a copy in progress). Each folder is looked
+    at again under its own repository lock before it goes: a registration that finished, or began, since the first look is left alone."""
+    if (root / ".migrating").exists():
+        return 0
+    removed = 0
+    cutoff = time.time() - SKELETON_GRACE_SECONDS
+
+    def newest(d: Path) -> float:
+        return max([d.stat().st_mtime, *(p.stat().st_mtime for p in d.rglob("*"))])
+
+    try:
+        orgs = _org_dirs(root)
+    except OSError:
+        return 0
+    for org in orgs:
+        for user in _org_dirs(org):
+            for d in sorted(user.iterdir()):
+                try:
+                    if d.name.startswith(".") or not d.is_dir() or d.is_symlink() or (d / "repo.json").exists() or newest(d) >= cutoff:
+                        continue
+                    with _RepoLock(str(d), d):  # the lock a registration holds while it writes: its folder is not taken from under it
+                        if (d / "repo.json").exists() or newest(d) >= cutoff:
+                            continue
+                        shutil.rmtree(d)
+                        removed += 1
+                except (OSError, StoreError):
+                    continue  # gone, in use or busy: the next run decides
+    return removed
+
+
+def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, revalidate: bool = False) -> dict[str, int]:
+    """Run the janitor over the repositories of the store, a slice at a time.
+
+    A run starts after the repository the last one stopped at (a cursor in the store folder), so repositories past a run's time are reached by
+    the next run and none is starved. The time of a run is ``max_seconds``, else derived from the measured cost of one repository (an average kept
+    beside the cursor) for about ``JANITOR_SLICE_REPOSITORIES`` of them, never less than ``JANITOR_MIN_SLICE_SECONDS``. ``stopped`` is 1 when
+    repositories are left for the next run. With ``revalidate`` (at start) the store's summary of what each repository holds is rebuilt from the
+    repositories first: a crash between a batch and the summary write leaves it stale."""
+    total = {"repositories": 0, "builds": 0, "objects": 0, "generations": 0, "temporary": 0, "stopped": 0}
+    root = base or store_base()
+    if revalidate:
+        with contextlib.suppress(OSError, ValueError):
+            budget.rebuild_summary(root, _physical_of)
+    try:
+        cursor = json.loads((root / JANITOR_CURSOR).read_text("utf-8"))
+        after, cost = str(cursor.get("after") or ""), float(cursor.get("cost") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        after, cost = "", 0.0
+    seconds = max_seconds if max_seconds is not None else (JANITOR_BUDGET_SECONDS or max(JANITOR_MIN_SLICE_SECONDS, JANITOR_SLICE_REPOSITORIES * cost))
+    _remove_skeletons(root)
+    markers = sorted(root.glob("*/*/*/repo.json"))
+    names = [str(m.parent.relative_to(root)) for m in markers]
+    start = next((i for i, n in enumerate(names) if n > after), 0)  # past the cursor; wrapped to the first when the cursor is at the end
+    order = markers[start:] + markers[:start]
+    limit = _monotonic() + seconds
+    last = after
+    for marker in order:
+        if _monotonic() > limit:
+            total["stopped"] = 1
+            break
+        time.sleep(0)  # yield: a commit or a push on another repository is not held up for the whole slice
+        began = _monotonic()
+        try:
+            key = json.loads(marker.read_text("utf-8")).get("repoKey")
+            repo = Repo(marker.parent.parent.parent.name, marker.parent.parent.name, key, base=root)
+            if repo.dir != marker.parent:
+                continue
+            done = repo.janitor()
+        except (OSError, ValueError, StoreError, TypeError):
+            logger.warning("local repo: janitor skipped %s", marker.parent, exc_info=True)
+            continue
+        finally:
+            last = str(marker.parent.relative_to(root))
+            cost = cost * 0.8 + (_monotonic() - began) * 0.2 if cost else (_monotonic() - began)  # a running average of the cost of one repository
+        total["repositories"] += 1
+        for k, v in done.items():
+            total[k] += v
+    if not total["stopped"]:
+        last = ""  # the whole store was visited: the next run starts at the beginning
+    with contextlib.suppress(OSError):
+        tmp = root / f".{JANITOR_CURSOR}.tmp"
+        tmp.write_text(json.dumps({"after": last, "cost": cost}), "utf-8")
+        os.replace(tmp, root / JANITOR_CURSOR)
+    return total

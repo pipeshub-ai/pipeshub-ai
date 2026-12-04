@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+from typing import NoReturn
 
 import pytest
 
@@ -84,7 +85,7 @@ def test_unsafe_paths_are_refused_everywhere(repo, path):
     assert d.upload == [] and d.deleted == [] and d.rejected and {r["reason"] for r in d.rejected} == {"invalid_path"}
     stored, rejected = repo.store([{"path": path, "sha256": sha("x"), "content": "x"}])
     assert stored == [] and rejected[0]["reason"] == "invalid_path"
-    assert not any(p for d in (repo.tree, repo.staging) for p in d.rglob("*") if p.is_file())
+    assert not any(p for d in (repo.tree, repo.objects) for p in d.rglob("*") if p.is_file())
 
 
 def test_a_path_is_stored_in_nfc_form(repo):
@@ -96,9 +97,9 @@ def test_a_path_is_stored_in_nfc_form(repo):
 
 def test_the_default_ignore_list_applies_to_files_and_to_their_directories(repo):
     d = repo.diff([entry("node_modules/x/index.js", "x"), entry("src/app.py", "x"), entry("package-lock.json", "x"), entry("img.png", "x"),
-                   entry("dist/out.js", "x")], True, [])
+                   entry("vendor/x.go", "x")], True, [])
     assert d.upload == ["src/app.py"]
-    assert {r["path"]: r["reason"] for r in d.rejected} == {"node_modules/x/index.js": "ignored", "package-lock.json": "ignored", "img.png": "ignored", "dist/out.js": "ignored"}
+    assert {r["path"]: r["reason"] for r in d.rejected} == {"node_modules/x/index.js": "ignored", "package-lock.json": "ignored", "img.png": "ignored", "vendor/x.go": "ignored"}
     _, rejected = push(repo, **{"node_modules/x/index.js": "x"})
     assert rejected == [{"path": "node_modules/x/index.js", "reason": "ignored"}]
 
@@ -133,7 +134,7 @@ def test_a_file_and_a_directory_can_swap_places(repo):
     stored, _ = push(repo, **{"a/b.py": "x\n"})  # the file `a` makes way for the directory
     assert stored == ["a/b.py"] and list(repo.manifest()) == ["a/b.py"]
     _, rejected = push(repo, **{"a": "file again\n"})  # a directory with files in it is not overwritten
-    assert rejected == [{"path": "a", "reason": "invalid_path"}] and (repo.staging / "a" / "b.py").is_file()
+    assert rejected == [{"path": "a", "reason": "invalid_path"}] and repo.staged_bytes("a/b.py") == b"x\n"
     repo.commit()
     assert (repo.tree / "a" / "b.py").is_file()  # the committed file `a` made way for the directory
 
@@ -141,18 +142,18 @@ def test_a_file_and_a_directory_can_swap_places(repo):
 def test_a_symlink_in_the_tree_cannot_redirect_a_write(repo, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    repo.staging.mkdir(exist_ok=True)
-    (repo.staging / "link").symlink_to(outside, target_is_directory=True)
+    repo.objects.mkdir(parents=True, exist_ok=True)
+    (repo.objects / sha("x\n")[:2]).symlink_to(outside, target_is_directory=True)  # the folder the bytes would be written into is a link
     _, rejected = push(repo, **{"link/x.py": "x\n"})
-    assert rejected == [{"path": "link/x.py", "reason": "invalid_path"}] and not (outside / "x.py").exists()
+    assert rejected == [{"path": "link/x.py", "reason": "invalid_path"}] and not any(outside.iterdir())
 
 
 def test_a_write_is_all_or_nothing_per_file_and_leaves_no_temporary_in_the_tree(repo):
     push(repo, **{"a.py": "one\n"})
     push(repo, **{"a.py": "two\n"})
-    assert (repo.staging / "a.py").read_text() == "two\n"
-    assert [p.name for p in repo.staging.iterdir()] == ["a.py"]
+    assert repo.staged_bytes("a.py") == b"two\n"
     repo.commit()
+    assert {p.name for p in repo.objects.rglob("*") if p.is_file()} == {sha("two\n")}  # published: the committed bytes are kept, the replaced staged bytes are gone
     assert (repo.tree / "a.py").read_text() == "two\n" and [p.name for p in repo.tree.iterdir()] == ["a.py"]
 
 
@@ -178,7 +179,8 @@ def test_commit_counts_generations_and_keeps_the_name(repo):
     assert m["generation"] == 2 and m["name"] == "shop" and m["committedAt"] > 0
 
 
-@pytest.mark.parametrize("path", ["internal/build/gen.go", "cmd/out/main.go", "lib/env/loader.py", "pkg/dist/bundle.py", "src/target/Main.java", "app/coverage/report.py", "mod/x.go"])
+@pytest.mark.parametrize("path", ["internal/build/gen.go", "cmd/out/main.go", "lib/env/loader.py", "pkg/dist/bundle.py", "src/target/Main.java", "app/coverage/report.py", "mod/x.go",
+                                  "build/config/BUILD.gn", "build/util/lastchange.py", "out/README.md", "dist/app.js", "target/Cargo.toml"])
 def test_source_folders_that_share_a_build_output_name_are_kept(repo, path):
     # A pushed repository is already what git lists (its .gitignore applied by the client); only the junk git would not know is left out.
     stored, rejected = repo.store([{"path": path, "sha256": sha("x = 1\n"), "content": "x = 1\n"}])
@@ -186,8 +188,8 @@ def test_source_folders_that_share_a_build_output_name_are_kept(repo, path):
 
 
 @pytest.mark.parametrize("path", ["node_modules/a/index.js", "web/node_modules/a/index.js", "__pycache__/x.py", "src/.venv/lib/x.py", "vendor/mod/x.go",
-                                  "dist/app.js", "yarn.lock", "logo.png", "app.min.js"])
-def test_the_junk_git_does_not_know_and_top_level_artifact_folders_are_still_left_out(repo, path):
+                                  "yarn.lock", "logo.png", "app.min.js"])
+def test_the_junk_git_does_not_know_and_dependency_folders_are_still_left_out(repo, path):
     stored, rejected = repo.store([{"path": path, "sha256": sha("x"), "content": "x"}])
     assert stored == [] and rejected[0]["reason"] == "ignored"
 
@@ -224,7 +226,7 @@ def test_nothing_reaches_the_tree_before_a_commit_and_an_interrupted_upload_leav
     (repo.tree / "stray.py").write_text("s = 1\n")
     repo.commit()
     assert sorted(str(p.relative_to(repo.tree)) for p in repo.tree.rglob("*")) == ["keep.py"]
-    assert not any(repo.staging.rglob("*.py"))
+    assert {p.name for p in repo.objects.rglob("*") if p.is_file()} == {sha("k = 1\n")}  # what is committed keeps its object (the versioned rows read it); what was dropped lost its object
 
 
 def test_a_replacement_or_deletion_changes_the_committed_tree_only_at_the_commit(repo):
@@ -251,6 +253,14 @@ def _fail_link_on(monkeypatch, name):  # noqa: ANN202
             raise OSError("disk went away")
         return real_copy(src, dst, *a, **k)
 
+    real_clone = store._clone_or_copy
+
+    def clone(src, dst):  # noqa: ANN202 - a new inode made by clone or copy instead of a link must fail too
+        if str(dst).endswith("/" + name):
+            raise OSError("disk went away")
+        return real_clone(src, dst)
+
+    monkeypatch.setattr(store, "_clone_or_copy", clone)
     monkeypatch.setattr(store.os, "link", link)
     monkeypatch.setattr(store.shutil, "copy2", copy)
 
@@ -272,7 +282,7 @@ def test_a_commit_that_fails_midway_leaves_the_old_generation_serving_and_can_be
     assert repo.current_tree() == old  # the old generation still serves, untouched
     assert sorted(p.name for p in old.iterdir()) == ["a.py", "b.py"] and (old / "a.py").read_text() == "v = 1\n"
     assert not any(p.name.startswith(".build") for p in repo.generations.iterdir())  # nothing of the failed build is left to be read
-    assert (repo.staging / "a.py").is_file()  # the staged files wait for the repeat
+    assert repo.staged_bytes("a.py") == b"v = 2\n"  # the staged files wait for the repeat
     restore()
     repo.commit()
     new = repo.current_tree()
@@ -300,16 +310,16 @@ def test_a_retried_commit_after_a_failed_move_still_asks_for_a_graph_build(repo,
 
 def test_a_commit_whose_metadata_write_fails_after_the_switch_still_asks_for_a_graph_build_when_repeated(repo, monkeypatch):
     push(repo, **{"a.py": "v = 1\n"})
-    real = repo._write_json
+    real = store.Repo._mark_committed
     calls = []
 
-    def write(name, data):  # noqa: ANN202
-        if name == "repo.json" and repo.current_tree().name != "g000000" and not calls:
+    def mark(self, *a, **k):  # noqa: ANN202
+        if not calls:
             calls.append(1)
-            raise OSError("no space")  # the generation has been switched; the metadata write is what fails
-        return real(name, data)
+            raise OSError("no space")  # the generation has been switched; the transaction that records it is what fails
+        return real(self, *a, **k)
 
-    monkeypatch.setattr(repo, "_write_json", write)
+    monkeypatch.setattr(store.Repo, "_mark_committed", mark)
     with pytest.raises(OSError):
         repo.commit()
     assert repo.meta()["pendingCodeChange"] == repo.current_tree().name and not repo.meta().get("codeChangedAt")  # switched, not finished
@@ -363,7 +373,7 @@ def test_the_pointer_cannot_lead_out_of_the_generations_folder(repo, tmp_path):
 
 def test_a_commit_that_changes_code_asks_for_a_graph_build_and_one_that_does_not_does_not(repo):
     push(repo, **{"a.py": "a\n"})
-    assert "codeChangedAt" not in repo.meta()  # staged, not published
+    assert not repo.meta().get("codeChangedAt")  # staged, not published
     first = repo.commit()["codeChangedAt"]
     push(repo, **{"README.md": "# x\n"})
     assert repo.commit()["codeChangedAt"] == first  # only a document changed
@@ -423,13 +433,13 @@ def test_concurrent_uploads_into_two_repositories_cannot_both_spend_the_last_of_
     second = store.Repo("org1", "user1", "other-key-0002", base=tmp_path)
     for r in (first, second):
         r.save_meta(name="x")
-    real_write = store.Repo._write_file
+    real_write = store.Repo._put_object
 
     def slow_write(self, *a, **k):  # noqa: ANN202 - the quota was read before this write lands: without the user lock both uploads pass it
         time.sleep(0.2)
         return real_write(self, *a, **k)
 
-    monkeypatch.setattr(store.Repo, "_write_file", slow_write)
+    monkeypatch.setattr(store.Repo, "_put_object", slow_write)
     go = threading.Barrier(2)
 
     def up(repo, path):  # noqa: ANN202
@@ -492,8 +502,7 @@ def test_sending_the_bytes_that_are_already_published_changes_nothing_but_other_
     _clock(monkeypatch)
     push(repo, **{"a.py": "a = 1\n"})
     first = repo.commit()["codeChangedAt"]
-    (repo.staging).mkdir(exist_ok=True)
-    (repo.staging / "a.py").write_text("a = 1\n")  # staged again with identical bytes (a client that re-sent the file)
+    repo.store([{"path": "a.py", "sha256": sha("a = 1\n"), "content": "a = 1\n"}])  # staged again with identical bytes (a client that re-sent the file)
     assert repo.commit()["codeChangedAt"] == first
     push(repo, **{"a.py": "a = 2\n"})
     assert repo.commit()["codeChangedAt"] > first
@@ -519,7 +528,7 @@ def test_a_commit_that_changes_only_documents_leaves_code_changed_at_alone_and_a
 
 
 @pytest.mark.parametrize("rel, text", [
-    ("web/dist/app.js", "var a = 1;\n"),
+    ("web/node_modules/app.js", "var a = 1;\n"),
     ("app.min.js", "var a=1;\n"),
     ("third_party/lib.py", "def f():\n    return 1\n"),
     ("sdk/files.py", "# @generated by the SDK generator\nclass Files:\n    pass\n"),
@@ -548,3 +557,95 @@ def test_a_real_code_file_moves_code_changed_at_and_so_does_one_that_stops_or_st
     assert third > second
     push(repo, **{"b.py": "b = 2\n"})  # and back
     assert repo.commit()["codeChangedAt"] > third
+
+
+def test_a_diff_resolves_the_current_generation_once_not_once_per_entry(repo, monkeypatch):
+    files = {f"src/f{i}.py": f"x = {i}\n" for i in range(50)}
+    push(repo, **files)
+    repo.commit()
+    calls = []
+    real = store.Repo.current_tree
+    monkeypatch.setattr(store.Repo, "current_tree", lambda self: calls.append(1) or real(self))
+    d = repo.diff([entry(p, t) for p, t in files.items()], False, [])
+    assert d.unchanged == 50 and d.upload == []
+    assert len(calls) <= 1  # was one pointer read, resolve() and two stats per unchanged entry
+
+
+# --- the manifest diff: removals are written before the staged bytes go, and a page can stop at a deadline and be sent again ---------------
+
+def _agree(repo) -> None:
+    """Every manifest row has the bytes it names, in staging (staged rows) or in the current generation (committed rows)."""
+    tree = repo.current_tree()
+    with repo._db().read() as conn:
+        rows = conn.execute("SELECT path, sha, state FROM files").fetchall()
+    for path, sha_, state in rows:
+        if state == 1:
+            ok = repo.staged_bytes(path) is not None and hashlib.sha256(repo.staged_bytes(path)).hexdigest() == sha_
+        else:
+            ok = tree is not None and (tree / path).is_file() and hashlib.sha256((tree / path).read_bytes()).hexdigest() == sha_
+        assert ok or state == 2, f"{path}: the manifest names bytes that are nowhere"
+
+
+def test_a_failed_manifest_write_during_a_removal_leaves_the_staged_bytes_the_manifest_names(repo, monkeypatch):
+    push(repo, **{"a.py": "v1\n"})
+    repo.commit()
+    repo.store([{"path": "a.py", "sha256": sha("v2\n"), "content": "v2\n"}])  # staged v2, committed v1
+
+    def boom(conn, files, size) -> NoReturn:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store.ManifestDB, "bump", staticmethod(boom))
+    with pytest.raises(OSError):
+        repo.diff([], False, ["a.py"])
+    monkeypatch.undo()
+    assert repo.manifest()["a.py"][0] == sha("v2\n") and repo.staged_bytes("a.py") == b"v2\n"  # the row and its bytes are still there
+    _agree(repo)
+
+
+@pytest.mark.parametrize("stop_after", range(0, 7))
+def test_a_page_stopped_at_the_deadline_is_resent_and_ends_with_manifest_and_bytes_in_agreement(repo, monkeypatch, stop_after):
+    monkeypatch.setattr(store, "_DEADLINE_EVERY", 1)
+    names = [f"d/f{i}.py" for i in range(6)]
+    push(repo, **dict.fromkeys(names, "v1\n"))
+    repo.commit()
+    repo.store([{"path": names[2], "sha256": sha("v2\n"), "content": "v2\n"}])  # an uncommitted change
+    page = [entry(n, "v2\n" if n == names[2] else "v1\n") for n in names]
+    calls = iter(range(10**6))
+    monkeypatch.setattr(store.time, "monotonic", lambda: 100.0 if next(calls) >= stop_after else 0.0)
+    d = repo.diff(page, False, [names[5]], deadline=50.0)
+    monkeypatch.undo()
+    _agree(repo)
+    assert 0 <= d.processed <= 6
+    rest = repo.diff(page[d.processed:], False, [])  # the client sends what was not judged
+    assert rest.processed == len(page) - d.processed
+    judged = d.unchanged + rest.unchanged + len(d.upload) + len(rest.upload) + len(d.rejected) + len(rest.rejected)
+    assert judged == 6 or (d.deleted_processed == 0 and d.processed == 0)  # a stop inside the deletions judged no entry yet
+    _agree(repo)
+
+
+def test_a_page_that_is_complete_is_never_cut_short(repo, monkeypatch):
+    monkeypatch.setattr(store, "_DEADLINE_EVERY", 1)
+    push(repo, **{"a.py": "x\n", "b.py": "y\n"})
+    repo.commit()
+    monkeypatch.setattr(store.time, "monotonic", lambda: 100.0)
+    d = repo.diff([entry("a.py", "x\n")], True, [], deadline=1.0)
+    assert d.processed == 1 and d.deleted == ["b.py"]
+
+
+def test_a_diff_without_a_deadline_judges_the_whole_page(repo):
+    push(repo, **{"a.py": "x\n"})
+    repo.commit()
+    d = repo.diff([entry("a.py", "x\n"), entry("n.py", "z\n")], False, [])
+    assert d.processed == 2 and d.deleted_processed == 0 and d.upload == ["n.py"]
+
+
+def test_an_object_that_a_generation_path_already_holds_is_copied_not_linked_again(repo, tmp_path):
+    obj = tmp_path / "obj"
+    obj.write_text("same\n")
+    first, second, third = tmp_path / "first", tmp_path / "second", tmp_path / "third"
+    repo._place(obj, first, own_inode=True)  # nothing holds the object yet: linked
+    assert first.stat().st_ino == obj.stat().st_ino
+    repo._place(obj, second, own_inode=True)  # now a generation path holds it: a new inode
+    repo._place(obj, third, own_inode=True)
+    assert len({p.stat().st_ino for p in (obj, second, third)}) == 3 and second.read_text() == third.read_text() == "same\n"
+    assert obj.stat().st_nlink == 2  # the object and the first path, however many paths use the content

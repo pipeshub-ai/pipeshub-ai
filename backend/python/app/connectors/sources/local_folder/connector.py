@@ -9,6 +9,7 @@ Filesystem watching is not implemented: a scheduled rescan is cheap with the man
 """
 
 import asyncio
+import contextlib
 import json
 import mimetypes
 import os
@@ -53,6 +54,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.local_folder import scan
+from app.core.org_context import spawn_in_request
 from app.models.entities import (
     AppUser,
     CodeFileRecord,
@@ -125,6 +127,10 @@ def _patterns(raw: Any) -> list[str]:  # noqa: ANN401
 def external_id(rel: str) -> str:
     """Immutable id of a file or directory: its root-relative path, NFC-normalised (macOS gives NFD)."""
     return unicodedata.normalize("NFC", rel)
+
+
+class HeadUnreadable(OSError):
+    """The start of a file a rule needed to read could not be read: the file is neither kept nor left out, and the sync decides it again later."""
 
 
 def _mime(name: str, ext: str | None) -> str:
@@ -412,9 +418,35 @@ class FolderConnector(BaseConnector):
     def _sync_key(self) -> str:
         return generate_record_sync_point_key(RecordType.FILE.value, "folder", self.connector_id)
 
+    def _list_entries(self, sync_filters: FilterCollection) -> list[scan.Entry]:
+        """The files this sync is about (blocking; run in a thread): the walk of the root, less what the extension filter leaves out."""
+        return [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
+                if _ext_allowed(e.rel, sync_filters)]
+
+    def _open_fd(self, rel: str) -> int:
+        """An open descriptor of the file at ``rel`` (``scan.PathRefused`` when it cannot be read); a connector that does not read a tree overrides it."""
+        return scan.safe_open(self.root, rel, self.MAX_LINKS)
+
+    def _open_for_reading(self, rel: str) -> int:
+        """The descriptor a content read gets."""
+        return self._open_fd(rel)
+
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:
+        """For a content read just opened as ``fd``: something with ``update(bytes)`` and ``finish()`` that checks the read as it goes (``finish`` raises when
+        the bytes are not the right ones), or None, and headers that let the receiver check it too (a length and a digest). A connector that holds a
+        record of what a file must contain overrides it."""
+        return None, {}
+
+    def _force_reindex(self, rel: str) -> bool:
+        """Whether this file's record is sent again even though nothing about the file changed (its stored bytes were made again, say)."""
+        return False
+
+    async def _before_delete(self) -> None:
+        """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
+
     def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
         """sha256 of the file and whether it looks binary (blocking; run in a thread)."""
-        fd = scan.safe_open(self.root, entry.rel, self.MAX_LINKS)
+        fd = self._open_fd(entry.rel)
         try:
             binary = scan.looks_binary(fd)
         except BaseException:
@@ -457,10 +489,7 @@ class FolderConnector(BaseConnector):
             prev_dirs = {d for d in prev_dirs if external_id(d) in stored}
         started = get_epoch_timestamp_in_ms()
 
-        entries = await asyncio.to_thread(
-            lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
-                     if _ext_allowed(e.rel, sync_filters)]
-        )
+        entries = await asyncio.to_thread(self._list_entries, sync_filters)
         self._repos = await asyncio.to_thread(self._find_repos, entries)
         await self._repo_groups(self._repos)
         manifest: dict[str, tuple[int, int, str]] = {}
@@ -488,7 +517,9 @@ class FolderConnector(BaseConnector):
                 left_out += 1
                 continue
             old = prev.get(e.rel)
-            if old and old[0] == e.mtime_ns and old[1] == e.size:
+            # Unchanged: the same stamp and size, or (where the row's sha is known) the same sha; a known different sha is a change whatever the stamp says.
+            forced = self._force_reindex(e.rel)  # a file the connector knows must be sent again whatever the stamp, the size or the sha say
+            if old and not forced and ((e.sha and old[2] and old[2] == e.sha) or (old[0] == e.mtime_ns and old[1] == e.size and not (e.sha and old[2] and old[2] != e.sha))):
                 manifest[e.rel] = old
                 if e.rel in candidates and await self._reader_changed(e, old[2], kinds[external_id(e.rel)], manual_only):
                     pending.append((e, old[2]))
@@ -509,7 +540,7 @@ class FolderConnector(BaseConnector):
                 manifest[e.rel] = (e.mtime_ns, e.size, "")  # known skip
                 continue
             manifest[e.rel] = (e.mtime_ns, e.size, sha)
-            if old and old[2] == sha:
+            if old and old[2] == sha and not forced:
                 # Touched, content identical: filed again only when the registry gives it another reader now.
                 if e.rel in candidates and await self._reader_changed(e, sha, kinds[external_id(e.rel)], manual_only):
                     pending.append((e, sha))
@@ -524,7 +555,21 @@ class FolderConnector(BaseConnector):
                 await flush()
         await flush()
         for e, sha in self._in_index_order(pending):
-            rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            try:
+                rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            except HeadUnreadable as exc:
+                # Not decided, so not recorded as decided: the stored state stays as it was (a record it had is kept, a new file has none)
+                # and the file is classified again at the next sync, whether or not it changed.
+                failed += 1
+                unreadable.add(e.rel)
+                self.logger.warning("Folder: cannot classify %s: %s", e.rel, exc)
+                old = prev.get(e.rel)
+                if old:
+                    manifest[e.rel] = old
+                else:
+                    manifest.pop(e.rel, None)
+                    live.discard(e.rel)
+                continue
             if rec is None:
                 manifest[e.rel] = (e.mtime_ns, e.size, "")
                 live.discard(e.rel)
@@ -591,6 +636,8 @@ class FolderConnector(BaseConnector):
 
     async def _delete(self, ext_ids: list[str]) -> list[str]:
         """Retire records by external id; return the ids that failed."""
+        if ext_ids:
+            await self._before_delete()  # a sync that can no longer vouch for what it read deletes nothing
         failed = []
         for x in ext_ids:
             try:
@@ -670,6 +717,24 @@ class FolderConnector(BaseConnector):
         return await self._delete([x for x in (stored or ()) if x not in seen_ids])
 
     # ---------------------------------------------------------- content
+    async def _open_off_loop(self, rel: str) -> int:
+        """``_open_for_reading`` in a worker thread. A request cancelled while the thread works still gets the descriptor it opens, and it is closed
+        there: nothing is left to close it."""
+        opening = spawn_in_request(asyncio.to_thread(self._open_for_reading, rel), name="local-folder-open")
+        try:
+            return await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            def discard(done: asyncio.Future[int]) -> None:
+                if done.cancelled() or done.exception() is not None:
+                    return
+                fd = done.result()
+                getattr(self, "_opened", {}).pop(fd, None)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+            opening.add_done_callback(discard)
+            raise
+
     async def stream_record(
         self, record: Record, user_id: str | None = None, convertTo: str | None = None
     ) -> StreamingResponse:
@@ -682,7 +747,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = scan.safe_open(self.root, cand, self.MAX_LINKS)
+                fd = await self._open_off_loop(cand)  # it may read repository state: not on the shared loop
                 break
             except scan.PathRefused as exc:
                 last = exc
@@ -690,14 +755,27 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"File unavailable: {last}")
         name = rel.rsplit("/", 1)[-1]
 
+        verifier, extra_headers = self._stream_info(fd)
+
+        def read_next(f: Any) -> bytes:  # noqa: ANN401
+            chunk = f.read(CHUNK)
+            if chunk and verifier is not None:
+                verifier.update(chunk)  # hashed in the reading thread, off the event loop
+            return chunk
+
         async def body() -> AsyncGenerator[bytes, None]:
             with os.fdopen(fd, "rb") as f:
-                while chunk := await asyncio.to_thread(f.read, CHUNK):
+                chunk = await asyncio.to_thread(read_next, f)
+                while chunk:
+                    following = await asyncio.to_thread(read_next, f)
+                    if verifier is not None and not following:
+                        await asyncio.to_thread(verifier.finish)  # at the end of the file, before its last chunk goes out (off the loop: a mismatch hands the object to repair): a mismatch fails the read
                     yield chunk
+                    chunk = following
 
         return StreamingResponse(
             body(), media_type=record.mime_type or "application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"'},
+            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"', **extra_headers},
         )
 
     # -------------------------------------------------------- lifecycle
