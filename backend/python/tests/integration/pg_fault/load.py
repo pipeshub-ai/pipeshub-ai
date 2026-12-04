@@ -674,9 +674,9 @@ class Reads(Component):
 
     def __init__(self, stack: Stack, writer: KernelDB, reader: KernelDB, step: int = 1, kh_step: int = 1) -> None:
         super().__init__()
-        from tests.integration.graph_db.postgres.pg_support import corpus
         from tests.integration.graph_db.postgres.test_conformance import PgLayer
         from tests.integration.graph_db.postgres.test_conformance_kh_pg import _Ns
+        from tests.permissions.scenario import load_all
 
         class KhReader(PgLayer):
             name = "postgres-kh"
@@ -685,9 +685,8 @@ class Reads(Component):
             async def _ns(self, world: Any) -> Any:  # noqa: ANN401
                 await super()._ns(world)
                 return _Ns(self._prefix[world])
-        # scenarios can share a world: each is asked once; ``step``/``kh_step`` keep every n-th (a shorter run). The corpus
-        # PostgreSQL is held to (pg_support.corpus): its gate does not have the access-limit rule yet.
-        self.worlds = list({s.final_world(): s.id for s in corpus()}.items())[::step]
+        # scenarios can share a world: each is asked once; ``step``/``kh_step`` keep every n-th (a shorter run)
+        self.worlds = list({s.final_world(): s.id for s in load_all()}.items())[::step]
         self.kh_worlds = self.worlds[::kh_step]
         self.writer = writer
         self.write_layer = PgLayer(PostgresGraphProvider(log, writer), writer)

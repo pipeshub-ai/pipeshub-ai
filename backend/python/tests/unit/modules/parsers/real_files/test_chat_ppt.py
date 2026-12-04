@@ -116,8 +116,10 @@ async def test_a_ppt_load_failure_runs_libreoffice_once(
 
 
 async def test_a_hung_conversion_is_killed_at_the_deadline_with_no_process_left(
-    pool: None, fake_libreoffice: Callable[..., None], tmp_path: Path,
+    pool: None, fake_libreoffice: Callable[..., None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Admits a conversion with the 3 s this deadline leaves, so the test waits 3 s, not the 5 s floor.
+    monkeypatch.setattr(presentations, "_CONVERT_MIN_S", 1.0)
     pid_file = tmp_path / "converter.pid"
     fake_libreoffice(body=f"echo $$ > '{pid_file}'\ntrap '' TERM\nexec sleep 120\n")
 

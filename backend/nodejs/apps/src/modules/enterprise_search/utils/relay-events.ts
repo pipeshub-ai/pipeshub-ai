@@ -135,7 +135,11 @@ function withoutNestedLabels(value: unknown, depth: number): unknown {
 function snapshotFrame(frame: Frame): Frame {
   const { snapshot, ...rest } = frame;
   if (!isPlain(snapshot)) return rest;
-  const whole = withoutNestedLabels(snapshot, 0) as Frame;
+  // What the run's tools read stays on the server, as its label does.
+  const { sourcesRead: _read, ...whole } = withoutNestedLabels(
+    snapshot,
+    0,
+  ) as Frame;
   if (whole.final !== true) return { ...rest, snapshot: whole };
   // The answer and its text parts as the saved answer has them.
   const safe = sanitizeAnswerMessage({

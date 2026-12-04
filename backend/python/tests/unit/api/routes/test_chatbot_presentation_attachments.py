@@ -595,6 +595,7 @@ class TestLegacyPpt:
                     "app.services.chat_attachments.presentations.convert_with_libreoffice": never_finishes,
                     "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 0.3,
                     "app.services.chat_attachments.presentations._CONVERT_RESERVE_S": 0.0,
+                    "app.services.chat_attachments.presentations._CONVERT_MIN_S": 0.0,
                 },
             )
 
@@ -604,29 +605,52 @@ class TestLegacyPpt:
 
     @pytest.mark.asyncio
     async def test_a_second_ppt_waits_for_the_conversion_ahead_of_it_while_the_deadline_leaves_room(self) -> None:
+        uploads = 3
         running = 0
         most = 0
+        arrived = 0
+        started = asyncio.Event()
+        all_waiting = asyncio.Event()
+        release = asyncio.Event()
+        gate = presentations._gate("convert")
+        real_acquire = gate.acquire
+
+        async def acquire() -> bool:
+            nonlocal arrived
+            arrived += 1
+            if arrived == uploads:
+                all_waiting.set()
+            return await real_acquire()
 
         async def convert(*_args: Any, **_kwargs: Any) -> bytes:  # noqa: ANN401
             nonlocal running, most
             running += 1
             most = max(most, running)
-            await asyncio.sleep(0.2)
+            started.set()
+            await release.wait()
+            await asyncio.sleep(0)  # let a conversion that should still be waiting run, if the gate let it in
             running -= 1
             return decks.text_deck(1)
 
         async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
             return _blocks()
 
-        outs = await _Upload().many(
-            [_request(_item(f"old{i}.ppt", _PPT_LIKE, mime=PPT)) for i in range(3)],
-            **{
-                "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
-                "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
-            },
-        )
+        with patch.object(gate, "acquire", acquire):
+            uploading = asyncio.create_task(_Upload().many(
+                [_request(_item(f"old{i}.ppt", _PPT_LIKE, mime=PPT)) for i in range(uploads)],
+                **{
+                    "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
+                    "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+                },
+            ))
+            await started.wait()
+            await all_waiting.wait()
+            assert running == 1
+            release.set()
+            outs = await uploading
 
         assert most == 1
+        assert len(outs) == uploads
         assert all(out["attachments"][0]["parseMode"] == "presentation" for out in outs)
 
     @pytest.mark.asyncio
@@ -648,6 +672,56 @@ class TestLegacyPpt:
 
         assert exc.value.status_code == 503
         convert.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_ppt_with_too_little_time_left_is_told_the_service_is_busy_even_when_no_one_is_converting(
+        self,
+    ) -> None:
+        """A free gate admits without suspending, so the admission timeout alone never fires: with eight seconds
+        of budget, three are left to convert, under the least a conversion is given."""
+        convert = AsyncMock(return_value=decks.text_deck(1))
+
+        with pytest.raises(HTTPException) as exc:
+            await _Upload()(
+                _request(_item("old.ppt", _PPT_LIKE, mime=PPT)),
+                **{
+                    "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
+                    "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 8.0,
+                },
+            )
+
+        assert exc.value.status_code == 503
+        convert.assert_not_called()
+        assert not presentations._gate("convert").locked()
+
+    @pytest.mark.asyncio
+    async def test_a_ppt_admitted_with_too_little_time_left_gives_its_turn_back_and_is_told_the_service_is_busy(
+        self,
+    ) -> None:
+        import time
+
+        loop = asyncio.get_running_loop()
+        gate = presentations._gate("convert")
+        real_acquire = gate.acquire
+
+        async def slow_admission() -> bool:
+            # Time passes inside an admission that never suspends, so no timeout can see it.
+            time.sleep(0.2)
+            return await real_acquire()
+
+        convert = AsyncMock(return_value=decks.text_deck(1))
+        deadline = loop.time() + presentations._CONVERT_RESERVE_S + presentations._CONVERT_MIN_S + 0.1
+        with (
+            patch.object(gate, "acquire", slow_admission),
+            patch("app.services.chat_attachments.presentations.convert_with_libreoffice", convert),
+            pytest.raises(presentations.PresentationAttachmentError) as exc,
+        ):
+            await presentations._convert_legacy(_PPT_LIKE, "old.ppt", deadline=deadline, record_id="r1")
+
+        assert exc.value.status == 503
+        assert exc.value.message == presentations.busy("old.ppt")
+        convert.assert_not_called()
+        assert not gate.locked()
 
     @pytest.mark.asyncio
     async def test_the_kept_profile_is_dropped_after_a_conversion_that_did_not_end_cleanly(self) -> None:

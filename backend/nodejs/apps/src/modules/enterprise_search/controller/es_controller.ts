@@ -35,6 +35,7 @@ import {
   getConversationRepository,
   type ChatSessionDto,
   type ConversationListPart,
+  type EditionRowFilter,
   type EditionSessionFilter,
   type ConversationRepository,
   type SessionScope,
@@ -270,6 +271,13 @@ import { regenerateQuery } from '../utils/chat-command';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { keepsTypedOnly } from '../../agent-harness/domain/commands';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import { envFlag } from '../../../libs/utils/env-flags';
+import {
+  assertNotTemporary,
+  isTemporarySession,
+} from '../utils/temporary-chat';
+import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 /** Node hand-builds the AI request body, so the protocol has to ride in it: a header alone never reaches Python. */
@@ -492,7 +500,10 @@ async function checkedForViewer(
     ),
   ]);
   if (access?.unavailable === true) ids.checkFailed = true;
-  return withArtifacts.messages(access?.messages(messages) ?? messages);
+  // A placeholder for a source the check could not verify says so: the reader check words that answer as unconfirmed.
+  return withArtifacts.messages(
+    access?.messages(messages, { markUnverifiable: true }) ?? messages,
+  );
 }
 
 /** Whether a session change writes fields beyond `own` (the access policy's placement fields or access version). */
@@ -684,7 +695,8 @@ const TURN_READ_STEPS = 10;
  * The rows a page's first and last turns hold past its edges. A turn's rows go with its hidden answer wherever they
  * sit, and a turn can run past either edge of the page, so the rows back to the turn's question and forward to the
  * next one are read through the repository and judged with the page. Each side reads at most `TURN_READ_STEPS` steps
- * of `TURN_READ_ROWS`; past that the turn's rows on the page are hidden as unconfirmed, never shown.
+ * of `TURN_READ_ROWS`; past that the turn's rows on the page are hidden as unconfirmed, never shown. An edition's row
+ * filter (`filter`) is read with them, so the rows around the page are the same rows its `skip` and `total` count.
  */
 interface TurnEdges<M> {
   lead: M[];
@@ -698,12 +710,14 @@ const turnEdgesOf = async <M extends ViewerMessage>(
   messages: M[],
   skip: number,
   total: number,
+  filter?: EditionRowFilter,
 ): Promise<TurnEdges<M>> => {
   const read = async (from: number, limit: number): Promise<M[]> =>
     (await getMessages(conversation._id, {
       orgId: conversation.orgId,
       skip: from,
       limit,
+      ...(filter !== undefined && { filter }),
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
@@ -905,6 +919,8 @@ const redactPageForViewer = async <M extends object>(
   citationsDecided = false,
   // The harness's citation check could not be made: another person's answers are unconfirmed.
   checkFailed = false,
+  // The edition's row filter the page was read with: the rows around the page are read with it too.
+  filter?: EditionRowFilter,
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
@@ -913,6 +929,7 @@ const redactPageForViewer = async <M extends object>(
     messages as unknown as ViewerMessage[],
     skip,
     total,
+    filter,
   );
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
@@ -1690,6 +1707,7 @@ export const getConversationById =
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
+        rowFilter,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -1781,6 +1799,61 @@ async function stopDeletedChatRun(
     });
   }
 }
+
+const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
+
+export const purgeTemporaryConversation =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next?: NextFunction,
+  ): Promise<void> => {
+    const requestId = req.context?.requestId;
+    const conversationId = req.params.conversationId ?? '';
+    try {
+      const userId = req.user?.userId as string | undefined;
+      const orgId = req.user?.orgId as string | undefined;
+      const actor = { orgId: String(orgId), userId: String(userId) };
+      const existing = await convRepo().findOwned(
+        { kind: 'chat' },
+        conversationId,
+        actor,
+      );
+      if (!existing) {
+        throw new NotFoundError('Conversation not found');
+      }
+      if (!isTemporarySession(existing)) {
+        throw new BadRequestError('Not a temporary chat');
+      }
+      // Artifacts first (strict); then this chat's attachment recordIds only
+      // (best-effort). A normal chat that uploaded the same file has a different
+      // recordId, so that copy is not touched.
+      await purgeTemporaryChatSideEffects(appConfig, conversationId, {
+        authorization:
+          typeof req.headers.authorization === 'string'
+            ? req.headers.authorization
+            : '',
+        orgId: orgId ?? '',
+        userId: userId ?? '',
+      });
+      const result = await unitOfWork.run((tx) =>
+        convRepo().hardDeleteTemporary(conversationId, actor, tx),
+      );
+      if (!result) {
+        throw new NotFoundError('Conversation not found');
+      }
+      res.status(HTTP_STATUS.NO_CONTENT).end();
+    } catch (error: unknown) {
+      logger.error('Error purging temporary conversation', {
+        requestId,
+        conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (next) next(error);
+      else throw error;
+    }
+  };
 
 const deleteConversation = async (
   appConfig: AppConfig,
@@ -4173,6 +4246,21 @@ async function performFeedbackUpdate(params: {
     throw new InternalServerError('Failed to update feedback');
   }
 
+  // A reader rating another person's answer is told nothing of the asker's run: the stored entry keeps it.
+  const asker = rowOwnerOf(conversation.initiator)(message);
+  if (asker !== String(userId)) {
+    const {
+      runId: _runId,
+      agentKey: _agentKey,
+      agentVersion: _agentVersion,
+      ...forReader
+    } = feedbackEntry as typeof feedbackEntry & {
+      runId?: unknown;
+      agentKey?: unknown;
+      agentVersion?: unknown;
+    };
+    return { updatedConversation: conversation, feedbackEntry: forReader };
+  }
   return { updatedConversation: conversation, feedbackEntry };
 }
 
@@ -4467,6 +4555,7 @@ const setConversationPinned =
 
       // The guard proves the caller can see the chat; this pin is its creator's.
       const grant = conversationGrantOf(req);
+      assertNotTemporary(grant.session);
       const updated = await convRepo().setPinned(
         String(grant.session._id),
         { orgId, userId },
@@ -6682,6 +6771,7 @@ export const getAgentConversationById =
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
+        rowFilter,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
