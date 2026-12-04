@@ -40,6 +40,8 @@ export const OrgCreationBody = z
     // Where the signup came from; a malformed value is dropped, never a 400.
     ref: z.string().optional().catch(undefined),
     referrerDomain: z.string().optional().catch(undefined),
+    // The admin ticked "Don't email me" in the sign-up notice; a malformed value is dropped, never a 400.
+    contactOptOut: z.boolean().optional().catch(undefined),
     permanentAddress: z
       .object({
         addressLine1: z.string().optional(),

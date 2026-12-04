@@ -109,7 +109,8 @@ export interface SemanticSearchRepository {
     viewerId: string,
     id: string,
     opts?: {
-      archived?: boolean;
+      /** Live searches by default; `true` archived ones only; `'any'` both. */
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       /** The request's own narrowing (`search`, dates, `shared`) applies to a read by id too. */
       query?: SearchQuery;

@@ -127,7 +127,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.messaging.kafka.handlers import entity as entity_handler_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from tests.integration.kb_org_binding import InOrg
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -1006,7 +1006,8 @@ async def test_a_failed_permission_upgrade_keeps_the_old_permission(world: _Worl
 
     def upgrade(permission: Permission) -> Awaitable[object]:
         return w.processor.upsert_permission_edge(
-            alice, CollectionNames.USERS.value, record.id, CollectionNames.RECORDS.value, permission
+            alice, CollectionNames.USERS.value, record.id, CollectionNames.RECORDS.value, permission,
+            connector_id=record.connector_id,
         )
 
     # Neither store can write this edge: both refuse a map for createdAtTimestamp, which the
@@ -1086,7 +1087,7 @@ async def _kb_tree(w: _World) -> _KbTree:
     async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
         return w.processor
 
-    service = InOrg(KnowledgeBaseService(logger, w.graph, MagicMock(), processor_for_kb=processor_for_kb), w.org_id)
+    service = bound_to_org(KnowledgeBaseService(logger, w.graph, MagicMock(), processor_for_kb=processor_for_kb), w.org_id)
     created = await service.create_knowledge_base(user_id=owner, org_id=w.org_id, name="Handbook")
     assert created.get("success") is True, created
     kb_id = created["id"]
@@ -1536,7 +1537,7 @@ async def test_a_failed_knowledge_base_create_leaves_no_knowledge_base(world: _W
     w = world
     await _add_org(w)
     owner, _ = await _add_user(w, "owner")
-    service = InOrg(KnowledgeBaseService(logger, w.graph, MagicMock()), w.org_id)
+    service = bound_to_org(KnowledgeBaseService(logger, w.graph, MagicMock()), w.org_id)
 
     hold, _expected = _holding_org_app_link(w)
     async with hold:
@@ -1566,7 +1567,7 @@ async def test_with_create_transactions_off_a_failed_knowledge_base_create_leave
         await _add_org(w)
         owner, _ = await _add_user(w, "owner")
         async with _holding_org(w):
-            result = await InOrg(KnowledgeBaseService(logger, graph, MagicMock()), w.org_id).create_knowledge_base(
+            result = await bound_to_org(KnowledgeBaseService(logger, graph, MagicMock()), w.org_id).create_knowledge_base(
                 user_id=owner, org_id=w.org_id, name="Handbook",
             )
         assert result.get("success") is False, result

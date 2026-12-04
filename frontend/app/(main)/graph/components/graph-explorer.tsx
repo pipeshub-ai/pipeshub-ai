@@ -8,15 +8,19 @@ import { GraphApi } from '../api';
 import { ExplorerController } from '../controller';
 import { probeCapabilities } from '../engine/capabilities';
 import { createCytoscapeEngine } from '../engine/cytoscape-engine';
+import type { EngineLabels } from '../engine/model-diff';
 import { Revalidator, type VerifyState } from '../engine/revalidate';
 import { chooseTier, FrameMeter, qualityFor, type Capabilities } from '../engine/tiers';
 import type { GraphEngine } from '../engine/types';
+import { enabledFamilies, FAMILY_HUE, familyOf, groupTitleKey, linkWordKey, onlyFamily, toggleFamily, type Family, type Side } from '../model/families';
+import { groupsOf } from '../model/graph-model';
+import { displayLabels } from '../model/labels';
 import { emptyStateKey, noticesFor, type NoticeAction } from '../status';
 import { useGraphStore } from '../store';
 import { parseGraphEntry, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
 import type { Direction, NodeId } from '../types';
 import { DetailPanel } from './detail-panel';
-import { Legend } from './legend';
+import { FamilyChips } from './family-chips';
 import { Notices } from './notices';
 import { SearchBox } from './search-box';
 import { TableTwin } from './table-twin';
@@ -25,12 +29,15 @@ import { Toolbar } from './toolbar';
 /** A spinner appears only if the wait is longer than this, so quick answers do not flicker. */
 const SPINNER_DELAY_MS = 200;
 
+/** Below this width two columns of names cannot be read: the page opens on the list, the graph a tap away. */
+const NARROW = '(max-width: 599px)';
+
 /**
  * The explorer. It wires the pieces and holds no rule of its own: the controller decides
  * what to ask, the model what is shown, the policy on the server what may be seen.
  */
 export function GraphExplorer() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -42,6 +49,7 @@ export function GraphExplorer() {
   const [tableView, setTableView] = useState(false);
   const [searchFocus, setSearchFocus] = useState(0);
   const [hover, setHover] = useState<{ id: NodeId; x: number; y: number } | null>(null);
+  const [hoverEdge, setHoverEdge] = useState<{ id: string; x: number; y: number } | null>(null);
   const [waiting, setWaiting] = useState(false);
   /** Bumped when a followed Back or Forward has finished, so the address is looked at again once `following` is clear. */
   const [followed, setFollowed] = useState(0);
@@ -63,6 +71,27 @@ export function GraphExplorer() {
   const meter = useRef(new FrameMeter());
 
   useEffect(() => setCaps(probeCapabilities()), []);
+  useEffect(() => {
+    if (typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches) setTableView(true);
+  }, []);
+  // The picture's own words, read at draw time; a language change rebuilds the canvas so drawn words change too.
+  const tRef = useRef(t);
+  const langRef = useRef(i18n.language);
+  useEffect(() => {
+    tRef.current = t;
+    langRef.current = i18n.language;
+  });
+  const engineLabels = useMemo<EngineLabels>(() => {
+    const count = (n: number, exact: boolean) => {
+      const text = n.toLocaleString(langRef.current);
+      return exact ? text : tRef.current('graph.ui.countAtLeast', { n: text });
+    };
+    return {
+      head: (g) => tRef.current('graph.ui.groupHead', { title: tRef.current(groupTitleKey(g.family, g.side)), count: count(g.total, g.exact) }),
+      more: () => tRef.current('graph.ui.moreRow'),
+      verb: (e) => tRef.current(linkWordKey(e.type, 'out')),
+    };
+  }, []);
   // Leaving the page leaves nothing behind for the next visit: no trail, selection or verify state.
   useEffect(() => () => useGraphStore.getState().reset(), []);
   const tier = caps ? chooseTier(caps) : 'canvas';
@@ -146,7 +175,7 @@ export function GraphExplorer() {
   // empty prompt sits over it), so the engine is ready before the first node arrives.
   useEffect(() => {
     if (!host.current || !quality || quality.tableOnly || tableView) return;
-    const e = createCytoscapeEngine();
+    const e = createCytoscapeEngine({ labels: engineLabels });
     engine.current = e;
     let alive = true;
     void e
@@ -156,6 +185,23 @@ export function GraphExplorer() {
           controller.acknowledgeSelection();
         },
         onExpand: (id) => void controller.expand([id]),
+        onSelectEdge: (id) => {
+          useGraphStore.getState().selectEdge(id);
+          controller.acknowledgeSelection();
+        },
+        onShowMore: (key) => void controller.showMore(key),
+        onHoverEdge: (id, point) => {
+          const box = canvasBox.current;
+          setHoverEdge(
+            id && point
+              ? {
+                  id,
+                  x: Math.max(0, Math.min(point.x + 12, (box?.clientWidth ?? 9999) - 372)),
+                  y: Math.max(0, Math.min(point.y + 12, (box?.clientHeight ?? 9999) - 72)),
+                }
+              : null,
+          );
+        },
         onHover: (id, point) => {
           // Placed inside the picture here, where its size can be read, so the card is never cut off at an edge.
           const box = canvasBox.current;
@@ -178,14 +224,16 @@ export function GraphExplorer() {
         e.setModel(controller.getSnapshot().model);
         e.setFocus(useGraphStore.getState().node);
         e.select(useGraphStore.getState().selection);
+        e.selectEdge(useGraphStore.getState().edgeSelection);
       });
     return () => {
       alive = false;
       e.destroy();
       engine.current = null;
     };
-    // The engine is rebuilt only when the canvas appears or goes; quality changes go through setQuality.
-  }, [Boolean(quality), tableOnly]);
+    // The engine is rebuilt when the canvas appears or goes, or the language changes (the diff keeps drawn words);
+    // quality changes go through setQuality.
+  }, [Boolean(quality), tableOnly, i18n.language]);
 
   useEffect(() => {
     engine.current?.setModel(model);
@@ -196,6 +244,13 @@ export function GraphExplorer() {
   useEffect(() => {
     engine.current?.select(store.selection);
   }, [store.selection]);
+  useEffect(() => {
+    engine.current?.selectEdge(store.edgeSelection);
+  }, [store.edgeSelection]);
+  // A link that left the view (a re-check took one end, a new view) leaves the panel with it.
+  useEffect(() => {
+    if (store.edgeSelection && !model.edges[store.edgeSelection]) store.selectEdge(null);
+  }, [model, store.edgeSelection]);
   useEffect(() => {
     engine.current?.setFocus(store.node);
   }, [store.node]);
@@ -239,6 +294,7 @@ export function GraphExplorer() {
         setSearchFocus((n) => n + 1);
       } else if (event.key === 'Escape' && !typing) {
         useGraphStore.getState().select(null);
+        useGraphStore.getState().selectEdge(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -280,7 +336,25 @@ export function GraphExplorer() {
 
   const open = useCallback((id: NodeId) => void controller.open(id), [controller]);
   const expand = useCallback((id: NodeId) => void controller.expand([id]), [controller]);
-  const showMore = useCallback((id: NodeId) => void controller.showMore(id), [controller]);
+  const showMore = useCallback((key: string) => void controller.showMore(key), [controller]);
+  const toggle = useCallback((family: Family) => void controller.applyFilters({ edgeTypes: toggleFamily(useGraphStore.getState().edgeTypes, family) }), [controller]);
+  const only = useCallback(
+    (id: NodeId, side: Side, family: Family) => {
+      const filters = { direction: side === 'in' ? 'inbound' : 'outbound', edgeTypes: onlyFamily(family) } as const;
+      if (id === useGraphStore.getState().node) void controller.applyFilters(filters);
+      else void controller.openWithFilters(id, filters);
+    },
+    [controller],
+  );
+  // As the canvas's link pick does: a new pick clears the "selection is gone" note.
+  const selectEdge = useCallback((id: string) => {
+    useGraphStore.getState().selectEdge(id);
+    controller.acknowledgeSelection();
+  }, [controller]);
+  const selectNode = useCallback((id: NodeId) => {
+    useGraphStore.getState().select(id);
+    controller.acknowledgeSelection();
+  }, [controller]);
   const onAction = (action: NoticeAction) => {
     if (action === 'retry') void controller.retry();
     else store.restoreQuality();
@@ -302,6 +376,11 @@ export function GraphExplorer() {
     tableOnly: Boolean(quality?.tableOnly),
   });
   const hovered = hover ? model.nodes[hover.id] : undefined;
+  const hoveredEdge = hoverEdge ? model.edges[hoverEdge.id] : undefined;
+  const names = useMemo(() => displayLabels(model.nodes), [model.nodes]);
+  const centreGroups = useMemo(() => (model.centre ? groupsOf(model, model.centre) : []), [model]);
+  // A filter naming no type the explorer knows reads as the default set, as the controller reads it.
+  const shownFamilies = enabledFamilies(store.edgeTypes).length ? enabledFamilies(store.edgeTypes) : enabledFamilies([]);
 
   return (
     <Flex ref={main} tabIndex={-1} className="graph-explorer" direction="column" gap="3" p="4" style={{ height: '100%', minHeight: 0, minWidth: 0, outline: 'none' }}>
@@ -331,7 +410,7 @@ export function GraphExplorer() {
         onFit={() => engine.current?.reveal()}
         onToggleView={() => setTableView((v) => !v)}
       />
-      <Legend />
+      <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} />
       <Flex gap="3" style={{ flex: 1, minHeight: 0 }} direction={{ initial: 'column', md: 'row' }}>
         <Box ref={canvasBox} style={{ position: 'relative', flex: 1, minHeight: 'max(420px, 55dvh)', minWidth: 0, overflow: tableOnly ? 'auto' : 'hidden' }} aria-busy={loading}>
 
@@ -340,7 +419,7 @@ export function GraphExplorer() {
             <Notices notices={notices} onAction={onAction} />
           </div>
           {tableOnly ? (
-            <TableTwin model={model} selection={store.selection} focus={store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} />
+            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} onSelectEdge={selectEdge} />
           ) : (
             <>
               {/* The picture is for the eyes; this line is for everything else, and points at the way in. */}
@@ -377,16 +456,54 @@ export function GraphExplorer() {
                 zIndex: 2,
               }}
             >
-              <Text size="2" weight="bold" as="div">{hovered.label ?? hovered.id}</Text>
+              <Text size="2" weight="bold" as="div">{names[hovered.id] ?? hovered.id}</Text>
               <Text size="1" color="gray" as="div">
                 {hovered.kind ?? ''} {hovered.file ?? ''}
                 {hovered.line ? `:${hovered.line}` : ''}
               </Text>
             </Box>
           ) : null}
+          {hoveredEdge && hoverEdge && !tableOnly && model.nodes[hoveredEdge.from] && model.nodes[hoveredEdge.to] ? (
+            <Box
+              role="tooltip"
+              style={{
+                position: 'absolute',
+                left: hoverEdge.x,
+                top: hoverEdge.y,
+                pointerEvents: 'none',
+                background: 'var(--color-panel-solid)',
+                border: '1px solid var(--gray-6)',
+                borderRadius: 'var(--radius-2)',
+                padding: '4px 8px',
+                maxWidth: 360,
+                zIndex: 2,
+              }}
+            >
+              <Text size="2" as="div">
+                {names[hoveredEdge.from]}{' '}
+                <Text weight="bold" color={FAMILY_HUE[familyOf(hoveredEdge.type) ?? 'calls'] as 'violet'}>{t(linkWordKey(hoveredEdge.type, 'out'))}</Text>{' '}
+                {names[hoveredEdge.to]}
+              </Text>
+              <Text size="1" color="gray" as="div">
+                {t(`graph.confidence.${hoveredEdge.confidence === 'EXTRACTED' || hoveredEdge.confidence === 'INFERRED' ? hoveredEdge.confidence : 'none'}`)}
+                {hoveredEdge.line ? ` · ${t('graph.ui.line', { n: hoveredEdge.line })}` : ''}
+              </Text>
+            </Box>
+          ) : null}
         </Box>
-        <Box style={{ width: 'min(100%, 320px)' }}>
-          <DetailPanel model={model} selection={store.selection} selectionGone={selectionGone && store.selection === null && failure !== 'revoked'} onOpen={open} onExpand={expand} onShowMore={showMore} />
+        <Box style={{ width: 'min(100%, 340px)' }}>
+          <DetailPanel
+            model={model}
+            selection={store.selection}
+            edgeSelection={store.edgeSelection}
+            focus={model.centre ?? store.node}
+            selectionGone={selectionGone && store.selection === null && failure !== 'revoked'}
+            onOpen={open}
+            onExpand={expand}
+            onShowMore={showMore}
+            onOnly={only}
+            onSelect={selectNode}
+          />
         </Box>
       </Flex>
     </Flex>

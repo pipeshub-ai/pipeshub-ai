@@ -39,9 +39,11 @@ test.describe('entry', () => {
     expect(await page.getByText("This item isn't available.").innerText()).toBe(missing);
   });
 
-  test('an ambiguous repository name gets a generic sentence and no API wording', async ({ page }) => {
+  test('an ambiguous repository name says so and names the repositories that match', async ({ page }) => {
     await openExplorer(page, '/?repo=shop&file=src/mod_5/file_5.py');
-    await expect(page.getByText('More than one repository has that name.')).toBeVisible();
+    const notice = page.getByText(/More than one repository has that name\./);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('Matching repositories: GitHub:acme/shop, GitLab:acme/shop.');
     await expect(page.locator('body')).not.toContainText('Call again');
   });
 

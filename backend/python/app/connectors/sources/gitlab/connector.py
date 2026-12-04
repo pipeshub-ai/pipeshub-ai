@@ -73,7 +73,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
+from app.connectors.core.constants import CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO
 from app.connectors.sources.gitlab.common.apps import GitLabApp
 from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
@@ -112,6 +112,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError):
 
 @(
     ConnectorBuilder("GitLab")
+    .as_code_repository()
     .in_group("GitLab")
     .with_description("Sync content from your GitLab instance")
     .with_categories(["Knowledge Management"])
@@ -191,7 +192,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError):
             ),
         ]
     )
-    .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)
+    .with_info(CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO)
     .configure(
         lambda builder: builder
         .with_icon(IconPaths.connector_icon(Connectors.GITLAB.value))
