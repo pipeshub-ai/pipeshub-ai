@@ -445,12 +445,13 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
             if left is not None and left <= 0:
                 raise ReachOverflow
             limit = None if left is None else 2 * left
-            cut = "" if limit is None else f" LIMIT {int(limit)}"
+            # LIMIT NULL reads every row.
             async with seeks(tx):
                 if mode == "open":
-                    rows = await tx.fetch(CHILDREN_OPEN + cut, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES)
+                    rows = await tx.fetch(CHILDREN_OPEN + " LIMIT $5", org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, limit)
                 else:
-                    rows = await tx.fetch(CHILDREN + cut, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l)
+                    rows = await tx.fetch(CHILDREN + " LIMIT $7", org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l,
+                                          limit)
             found += [((r["from_coll"], r["from_id"]), (r["to_coll"], r["to_id"]), r["model"], r["cid"]) for r in rows]
             if cap is not None:
                 new.update(c for _, c, _, _ in found[len(found) - len(rows):] if c not in seen)
@@ -501,7 +502,7 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
             below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], cap=cap)
             groups = sorted({*ok, *(i for _, i in below)})
             members = await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[])""" + ("" if cap is None else f" LIMIT {int(cap) + 1}"), org, groups)
+                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) LIMIT $3""", org, groups, None if cap is None else cap + 1)
             over_cap(cap, len(members))      # a cut list (rows, not records) answers incomplete
             for r in members:
                 reached.add(("records", r["from_id"]))
