@@ -359,6 +359,7 @@ function createDefaultSlot(convId: string | null): ChatSlot {
     agentStreamTools: null,
     projectId: null,
     isTemp: isNew,
+    isTemporaryChat: false,
     isInitialized: isNew,      // new chats have nothing to load
     refreshGeneration: 0,
     hasLoaded: false,
@@ -404,7 +405,8 @@ let unreadOwnerId: string | null = null;
 
 /** Main-chat slots list in Your chats; an agent's or a project's chat lists in its own sidebar. */
 function listsInYourChats(slot: ChatSlot): boolean {
-  return !slot.threadAgentId && !slot.projectId;
+  // A temporary chat is never in history, not even as a row for the run that is still going.
+  return !slot.threadAgentId && !slot.projectId && !slot.isTemporaryChat;
 }
 
 /** This tab is still answering in the chat, or has not settled its first turn: the server may not list it yet. */
@@ -674,6 +676,8 @@ interface ChatState {
   createSlot: (convId: string | null) => string;
   /** Patch fields in a single slot. Only that slot's reference changes. */
   updateSlot: (slotId: string, patch: Partial<ChatSlot>) => void;
+  /** Toggle temporary mode on an empty new chat. After the first send it is locked. */
+  setTemporaryChat: (slotId: string, value: boolean) => void;
   /** Replace interactive questionnaire state for a slot (alias for `updateSlot`). */
   setPendingAskUserQuestion: (slotId: string, value: PendingAskUserQuestion | null) => void;
   /** Switch the active slot. Updates lastAccessedAt on the target. */
@@ -1247,6 +1251,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
 
     return slotId;
+  },
+
+  setTemporaryChat: (slotId, value) => {
+    const slot = get().slots[slotId];
+    if (!slot || slot.messages.length > 0 || slot.isStreaming) return;
+    get().updateSlot(slotId, { isTemporaryChat: value });
   },
 
   updateSlot: (slotId, patch) => {

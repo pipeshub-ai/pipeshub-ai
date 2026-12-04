@@ -1,6 +1,7 @@
 """The plan warm-up: one browse of each kind for a sample user, answers dropped."""
 
 import logging
+from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,12 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 from app.core import org_context
 
 SAMPLE = {"userId": "u-1", "orgId": "org-1", "appId": "app-1", "groupId": "group-1", "recordId": "record-1"}
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    """No org from the package's fixture: the warm-up binds each sample's own org."""
+    yield
 
 
 @pytest.fixture

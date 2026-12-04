@@ -25,6 +25,17 @@ import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref } from '@/chat/build-chat-url';
 import {
+  clearTemporaryChatPurgePending,
+  clearTemporaryChatSession,
+  consumeTemporaryChatPurgePending,
+  markTemporaryChatPurgePending,
+  readTemporaryChatSession,
+  temporaryChatIdToPurgeOnNavigate,
+  writeTemporaryChatSession,
+} from '@/chat/utils/temporary-chat-session';
+import { useAuthStore } from '@/config';
+import { restoreSession } from '@/lib/store/auth-store';
+import {
   AgentsApi,
   buildAgentChatToolGroups,
   buildAgentChatMcpGroups,
@@ -43,8 +54,9 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { i18n } from '@/lib/i18n';
 import { FilePreviewInlinePanel, FilePreviewFullscreen } from '@/app/components/file-preview';
 import { FilePreviewMobile } from '@/app/components/file-preview/file-preview-mobile';
 import { ShareSidebar, ShareHeaderGroup } from '@/app/components/share';
@@ -259,6 +271,9 @@ function ChatContent() {
   const activeSlotIsTemp = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isTemp ?? false : false
   );
+  const activeSlotIsTemporaryChat = useChatStore((s) =>
+    s.activeSlotId ? s.slots[s.activeSlotId]?.isTemporaryChat ?? false : false
+  );
   const activeSlotIsInitialized = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isInitialized ?? false : false
   );
@@ -354,6 +369,16 @@ function ChatContent() {
       const agentIdInUrl = rawAgentInUrl?.trim() ? rawAgentInUrl : null;
       const rawProjectInUrl = urlParams?.get('projectId');
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
+
+      const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
+      if (leaving?.isTemporaryChat && leaving.convId) {
+        clearTemporaryChatSession();
+        clearTemporaryChatPurgePending(leaving.convId);
+        void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
+        toast.info(i18n.t('chat.temporaryChatDeleted'));
+      } else if (leaving?.isTemporaryChat) {
+        clearTemporaryChatSession();
+      }
 
       // 1. Detach visible thread only — background streams keep running (parallel chats)
       store.clearActiveSlot();
@@ -576,6 +601,20 @@ function ChatContent() {
       store.clearSearchResults();
     }
 
+    const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
+    const leavingTempId = temporaryChatIdToPurgeOnNavigate({
+      leavingIsTemporary: Boolean(leaving?.isTemporaryChat),
+      leavingConvId: leaving?.convId,
+      conversationId,
+      scopedNewChat: Boolean(agentId || projectId),
+    });
+    if (leavingTempId) {
+      clearTemporaryChatSession();
+      clearTemporaryChatPurgePending(leavingTempId);
+      void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
+      toast.info(i18n.t('chat.temporaryChatDeleted'));
+    }
+
     if (!conversationId) {
       const activeSlot = store.activeSlotId ? store.slots[store.activeSlotId] : null;
       if (agentId) {
@@ -601,11 +640,30 @@ function ChatContent() {
         // for a *different* project scope was active — don't leak it here.
         debugLog.flush('chat-switch', { from: store.activeSlotId, to: null, reason: 'switch-project-scope' });
         store.clearActiveSlot();
-      } else if (store.activeSlotId && (!activeSlot || !activeSlot.isTemp || activeSlot.convId)) {
+      } else if (
+        store.activeSlotId &&
+        (!activeSlot ||
+          (!activeSlot.isTemporaryChat && (!activeSlot.isTemp || activeSlot.convId)))
+      ) {
         // A first turn that has its id is a chat, not the new-chat draft: /chat/ without that id means the person
         // left it (the new interface's New chat is a plain link), and its answer keeps streaming in its slot.
         debugLog.flush('chat-switch', { from: store.activeSlotId, to: null });
         useChatStore.setState({ activeSlotId: null });
+      } else if (!agentId && !projectId && !store.activeSlotId) {
+        const stored = readTemporaryChatSession();
+        if (stored) {
+          const existing = stored.conversationId
+            ? store.getSlotByConvId(stored.conversationId, { forAgentId: null })
+            : null;
+          if (existing) {
+            store.updateSlot(existing.slotId, { isTemporaryChat: true });
+            store.setActiveSlot(existing.slotId);
+          } else {
+            const slotId = store.createSlot(stored.conversationId);
+            store.updateSlot(slotId, { isTemporaryChat: true });
+            store.setActiveSlot(slotId);
+          }
+        }
       }
     } else {
       const urlAgentId = agentId;
@@ -718,6 +776,7 @@ function ChatContent() {
       const prevSlot = prev.activeSlotId === slotId ? prev.slots[slotId] : null;
 
       // If convId changed from null to a real value, update URL
+      if (slot?.isTemporaryChat) return;
       if (slot?.convId && (!prevSlot || prevSlot.convId !== slot.convId)) {
         const loc = new URLSearchParams(window.location.search);
         const rawAid = slot.threadAgentId ?? loc.get('agentId');
@@ -1129,7 +1188,8 @@ function ChatContent() {
       conversationId &&
         chatShareAdapter &&
         conversationAccess.canShare &&
-        (conversationAccess.shareAgentChats || !historyAndShareAgentId)
+        (conversationAccess.shareAgentChats || !historyAndShareAgentId) &&
+        !activeSlotIsTemporaryChat
     );
 
   useEffect(() => {
@@ -1222,6 +1282,52 @@ function ChatContent() {
     slotId: activeSlotId,
     onPick: (text) => handleSuggestionClick({ id: 'empty-state', text, icons: [] }),
   });
+
+  useEffect(() => {
+    return useChatStore.subscribe((state, prev) => {
+      const slot = state.activeSlotId ? state.slots[state.activeSlotId] : null;
+      if (!slot?.isTemporaryChat || !slot.convId) return;
+      const prevSlot =
+        prev.activeSlotId === state.activeSlotId ? prev.slots[prev.activeSlotId] : null;
+      // Only persist when this thread first gets an id. Writing on every
+      // store update re-saves a purged id while URL-sync still has the
+      // temporary slot active, so F5 would reopen a deleted chat.
+      if (prevSlot?.convId === slot.convId) return;
+      writeTemporaryChatSession(slot.convId);
+    });
+  }, []);
+
+  // Tab close vs refresh: pagehide fires for both. Mark a pending purge on
+  // hide; on the next load, sessionStorage still present means F5 (cancel),
+  // empty means the tab closed (hard-delete).
+  useEffect(() => {
+    const pendingIds = consumeTemporaryChatPurgePending();
+    if (pendingIds.length > 0) {
+      // The access token lives in memory only, so on a fresh load it exists once the session is restored.
+      void restoreSession().then(() => {
+        const token = useAuthStore.getState().accessToken;
+        for (const pendingId of pendingIds) {
+          if (token) {
+            ChatApi.purgeTemporaryConversationOnExit(pendingId, token);
+          } else {
+            // Signed out — keep the marker for a later visit rather than drop it.
+            markTemporaryChatPurgePending(pendingId);
+          }
+        }
+      });
+    }
+
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      const store = useChatStore.getState();
+      const slot = store.activeSlotId ? store.slots[store.activeSlotId] : null;
+      if (!slot?.isTemporaryChat || !slot.convId) return;
+      markTemporaryChatPurgePending(slot.convId);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, []);
+
   // Show new chat view when no active slot, or slot is new with no messages
   const showNewChatView = !activeSlotId || (
     hasActiveSlot &&
@@ -1410,6 +1516,20 @@ function ChatContent() {
     </Box>
   );
 
+  // Empty chat: just switch the mode off. With messages: the same exit as New chat, which deletes it.
+  const closeTemporaryChat = () => {
+    const store = useChatStore.getState();
+    const slotId = store.activeSlotId;
+    const current = slotId ? store.slots[slotId] : undefined;
+    if (!slotId || !current) return;
+    if (current.convId) {
+      useCommandStore.getState().dispatch('newChat');
+      return;
+    }
+    store.setTemporaryChat(slotId, false);
+    clearTemporaryChatSession();
+  };
+
   // ── Chat column body (shared between split-pane and full-width modes) ──────
   const chatColumnBody = (
     <>
@@ -1451,6 +1571,38 @@ function ChatContent() {
           ) : null,
         )}
         panelToggle={<ContextButton slotId={activeSlotId} />}
+        temporaryToggle={
+          !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
+            activeSlotIsTemporaryChat ? (
+              <Button variant="outline" color="gray" size="2" onClick={closeTemporaryChat}>
+                <MaterialIcon name="visibility_off" size={16} />
+                {t('chat.temporaryChatClose')}
+              </Button>
+            ) : (
+              <Tooltip content={t('chat.temporaryChatTooltip')}>
+                <IconButton
+                  variant="ghost"
+                  color="gray"
+                  size="2"
+                  aria-label={t('chat.temporaryChatToggleAria')}
+                  aria-pressed={false}
+                  onClick={() => {
+                    const store = useChatStore.getState();
+                    let slotId = store.activeSlotId;
+                    if (!slotId) {
+                      slotId = store.createSlot(null);
+                      store.setActiveSlot(slotId);
+                    }
+                    store.setTemporaryChat(slotId, true);
+                    writeTemporaryChatSession(store.slots[slotId]?.convId ?? null);
+                  }}
+                >
+                  <MaterialIcon name="visibility_off" size={20} />
+                </IconButton>
+              </Tooltip>
+            )
+          ) : null
+        }
       />
       {forkDialog === 'own' && conversationId && (
         <ContinuePrivately
@@ -1548,6 +1700,19 @@ function ChatContent() {
                       <MaterialIcon name="settings" size={16} color="var(--slate-11)" />
                     </Flex>
                   </>
+                ) : activeSlotIsTemporaryChat ? (
+                  <Flex direction="column" align="center" gap="2" style={{ textAlign: 'center', marginBottom: 'var(--space-5)' }}>
+                    <MaterialIcon name="visibility_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
+                    <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
+                      {t('chat.temporaryChat')}
+                    </Text>
+                    <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: 420 }}>
+                      {t('chat.temporaryChatNoticeSaved')}
+                    </Text>
+                    <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: 420 }}>
+                      {t('chat.temporaryChatNoticeDeleted')}
+                    </Text>
+                  </Flex>
                 ) : (
                   <>
                     <Box style={{ marginBottom: 'var(--space-4)' }}>
