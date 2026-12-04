@@ -4357,6 +4357,7 @@
         "loadingOptions": "Cargando opciones…",
         "noResults": "No se han encontrado resultados",
         "optionsLoadFailed": "No se han podido cargar las opciones de este filtro. Cierre esta lista y vuelva a abrirla para reintentarlo.",
+        "savedValueNotFound": "{{value}} (no encontrado)",
         "loadingMore": "Cargando más…",
         "folderPaths": {
           "help": "Las rutas empiezan en el nivel superior. * coincide con cualquier carácter dentro de un nombre de carpeta, ** con cualquier número de carpetas y ? con un solo carácter. Se incluye todo lo que hay dentro de una carpeta que coincide. Un patrón que no coincide con nada se indica en la tarjeta del conector.",

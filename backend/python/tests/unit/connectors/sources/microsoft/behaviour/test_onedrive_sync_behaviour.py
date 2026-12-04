@@ -2879,7 +2879,7 @@ class TestReusedAddressOutsideAUserSync:
 
         connector = await ready_connector(db, checkpoints)
         connector.source_accounts.config_service = connector.config_service    # one service, as in production
-        connector.config_service.saved[source_accounts_key(CONNECTOR_ID)] = (
+        connector.config_service.values[source_accounts_key(CONNECTOR_ID)] = (
             {"withdrawn": {}, "reused": {"bo@acme.com": "u-bo-new"}} if saved is None else saved
         )
         return connector

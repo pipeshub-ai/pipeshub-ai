@@ -21,6 +21,7 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     COMPOSITE_SITE_ID_COMMA_COUNT,
     COMPOSITE_SITE_ID_PARTS_COUNT,
+    NOT_REINDEXED,
     PERMISSION_MODEL_VERSION,
     CountryToRegionMapper,
     MicrosoftRegion,
@@ -347,6 +348,7 @@ def _stub_run_sync_parts(c) -> None:
     c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": PERMISSION_MODEL_VERSION})
     c.drive_delta_sync_point.update_sync_point = AsyncMock()
     c._sync_users = AsyncMock()
+    c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
     c._sync_user_groups = AsyncMock()
     c._remove_deleted_sites = AsyncMock()
     c._get_site_permissions = AsyncMock(return_value=[])
@@ -1173,9 +1175,16 @@ class TestCheckAndFetchUpdatedFileRecord:
             )
         )
 
+        connector._handle_record_updates = AsyncMock()
+
         record = _make_file_record()
-        result = await connector._check_and_fetch_updated_file_record(record, [])
-        assert result is None
+        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.remove_contents_first", new=AsyncMock()) as removed:
+            result = await connector._check_and_fetch_updated_file_record(record, [])
+        # Gone at the source: removed as the sync removes it, and not sent for indexing.
+        assert result is NOT_REINDEXED
+        # The record alone, once nothing is stored under it: no cascade through stored children.
+        assert removed.await_args.args[2] == [record]
+        connector._handle_record_updates.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_item_updated_at_source(self):

@@ -17,6 +17,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    NOT_REINDEXED,
     SharePointConnector,
     SharePointSubscriptionManager,
     SiteMetadata,
@@ -569,9 +570,16 @@ class TestCheckAndFetchUpdatedFileRecord:
             )
         )
 
+        connector._handle_record_updates = AsyncMock()
+
         record = _make_file_record()
-        result = await connector._check_and_fetch_updated_file_record(record, [])
-        assert result is None
+        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.remove_contents_first", new=AsyncMock()) as removed:
+            result = await connector._check_and_fetch_updated_file_record(record, [])
+        # Gone at the source: removed as the sync removes it, and not sent for indexing.
+        assert result is NOT_REINDEXED
+        # The record alone, once nothing is stored under it: no cascade through stored children.
+        assert removed.await_args.args[2] == [record]
+        connector._handle_record_updates.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_item_updated_at_source(self):
@@ -1079,6 +1087,7 @@ class TestRunIncrementalSync:
     def _prepare_run(connector, mock_site) -> None:
         connector._reinitialize_credential_if_needed = AsyncMock()
         connector._sync_users = AsyncMock()
+        connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         connector._sync_user_groups = AsyncMock()
         connector._remove_deleted_sites = AsyncMock()
         connector._get_all_sites = AsyncMock(return_value=[mock_site])

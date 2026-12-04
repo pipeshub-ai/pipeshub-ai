@@ -4458,6 +4458,7 @@
         "loadingOptions": "正在載入選項…",
         "noResults": "找不到結果",
         "optionsLoadFailed": "無法載入此篩選條件的選項。請關閉此清單後重新開啟以重試。",
+        "savedValueNotFound": "{{value}}（找不到）",
         "loadingMore": "正在載入更多…",
         "folderPaths": {
           "help": "路徑從最上層開始。* 符合單一資料夾名稱中的任意字元，** 符合任意數量的資料夾，? 符合一個字元。符合的資料夾中的所有內容都會包含在內。未比對到任何內容的模式會在連接器卡片上標示。",
