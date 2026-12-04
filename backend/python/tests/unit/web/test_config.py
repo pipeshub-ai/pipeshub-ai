@@ -42,6 +42,16 @@ class TestDefaultProvider:
         stored = {"providers": [{"provider": " ", "isDefault": True}]}
         assert await resolve_web_search(_store(stored), MagicMock()) is None
 
+    async def test_switched_off_web_search_resolves_nothing_but_keeps_the_providers_stored(self) -> None:
+        stored = {
+            "enabled": False,
+            "providers": [{"provider": "tavily", "isDefault": True, "configuration": {"apiKey": "t"}}],
+        }
+        assert await resolve_web_search(_store(stored), MagicMock()) is None
+        assert await resolve_web_search(_store(stored), MagicMock(), provider="tavily") is None
+        stored["enabled"] = True
+        assert (await resolve_web_search(_store(stored), MagicMock()))["provider"] == "tavily"
+
     async def test_a_stored_duckduckgo_default_is_used(self) -> None:
         stored = {"providers": [{"provider": "duckduckgo", "isDefault": True, "configuration": {}}]}
         assert await resolve_web_search(_store(stored), MagicMock()) == {

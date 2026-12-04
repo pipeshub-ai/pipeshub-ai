@@ -941,6 +941,7 @@ export const webSearchSettingsSchema = z
   .object({
     includeImages: z.boolean(),
     maxImages: z.number().check(integerCheck()).min(1).max(500).optional(),
+    enabled: z.boolean().optional(),
   })
   .superRefine((settings, ctx) => {
     if (settings.includeImages && settings.maxImages === undefined) {

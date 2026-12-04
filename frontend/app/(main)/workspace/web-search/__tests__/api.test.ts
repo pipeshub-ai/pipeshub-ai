@@ -53,6 +53,39 @@ describe('WebSearchApi.getConfig — image settings', () => {
   });
 });
 
+describe('WebSearchApi — switching web search on and off', () => {
+  it.each([
+    [false, false],
+    [true, true],
+    // An older server sends no flag: web search was on.
+    [undefined, true],
+  ])('a stored %s reads as enabled=%s', async (stored, expected) => {
+    client.get.mockResolvedValue({ data: { status: 'success', providers: [], enabled: stored } });
+
+    expect((await WebSearchApi.getConfig()).enabled).toBe(expected);
+  });
+
+  it('sends the flag with the current image settings', async () => {
+    client.put.mockResolvedValue({ data: { status: 'success' } });
+
+    await WebSearchApi.setEnabled(false, { includeImages: true, maxImages: 4 });
+
+    expect(client.put).toHaveBeenCalledWith(expect.stringMatching(/\/settings$/), {
+      includeImages: true,
+      maxImages: 4,
+      enabled: false,
+    });
+  });
+
+  it('a refused switch carries the server message', async () => {
+    client.put.mockResolvedValue({ data: { status: 'error', message: 'Only admins can change this' } });
+
+    await expect(WebSearchApi.setEnabled(true, { includeImages: false, maxImages: 3 })).rejects.toThrow(
+      'Only admins can change this',
+    );
+  });
+});
+
 describe('WebSearchApi.setDefaultProvider', () => {
   it('hands back the warning when DuckDuckGo was saved while it refused the test search', async () => {
     client.put.mockResolvedValue({

@@ -23372,6 +23372,11 @@ components:
             Most images sent from each page read; at most 50 are read from a page, so a larger
             value acts as 50. Required when `includeImages` is `true`; when
             left out otherwise, the stored value is kept.
+        enabled:
+          type: boolean
+          description: >-
+            Switches web search on or off without deleting the stored providers. When left out, the
+            stored value is kept (on if never set).
       anyOf:
         - properties:
             includeImages:
@@ -23474,7 +23479,10 @@ components:
             $ref: '#/components/schemas/WebSearchProviderItem'
         configured:
           type: boolean
-          description: Whether a provider that can search is the default, so web search can run
+          description: Whether web search is enabled and a provider that can search is the default, so web search can run
+        enabled:
+          type: boolean
+          description: False when an admin switched web search off; the providers stay stored
         settings:
           $ref: '#/components/schemas/WebSearchSettings'
         message:

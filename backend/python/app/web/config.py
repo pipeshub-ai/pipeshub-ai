@@ -101,6 +101,10 @@ async def resolve_web_search(
     entries = [p for p in providers if isinstance(p, dict)] if isinstance(providers, list) else []
     settings = stored.get("settings") if isinstance(stored, dict) else None
 
+    # An admin switched web search off; the providers stay stored so it can be switched back on.
+    if isinstance(stored, dict) and stored.get("enabled") is False:
+        return None
+
     if wanted:
         return _selection(
             wanted, next((p for p in entries if _normalized(p.get("provider")) == wanted), None), entries, settings,

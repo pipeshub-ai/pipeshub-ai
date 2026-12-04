@@ -3,7 +3,7 @@
 import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { Box, Callout, Flex, Text, Heading, Button, IconButton } from '@radix-ui/themes';
+import { Box, Callout, Flex, Text, Heading, Button, IconButton, Switch } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SettingsSaveBar } from '../components/settings-save-bar';
@@ -61,6 +61,8 @@ export default function WebSearchPage() {
   const [configuredProviders, setConfiguredProviders] = useState<ConfiguredWebSearchProvider[]>([]);
   const [inherited, setInherited] = useState(false);
   const [isSetUp, setIsSetUp] = useState<boolean | undefined>(undefined);
+  const [enabled, setEnabled] = useState(true);
+  const [isTogglingEnabled, setIsTogglingEnabled] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   // Only a failed first read (or retry): a failed background reload keeps the rows already shown.
@@ -120,6 +122,7 @@ export default function WebSearchPage() {
         setConfiguredProviders(config.providers);
         setInherited(config?.inherited ?? false);
         setIsSetUp(config.configured);
+        setEnabled(config.enabled !== false);
         applyLoaded(config.settings, loadStartedAt);
         // Chat reads the same setting to decide whether its web search switch can be turned on.
         revalidateSwrNamespace(SWR_NS.webSearchConfig);
@@ -132,6 +135,27 @@ export default function WebSearchPage() {
       }
     },
     [beginLoad, applyLoaded],
+  );
+
+  const handleEnabledToggle = useCallback(
+    async (next: boolean) => {
+      setIsTogglingEnabled(true);
+      try {
+        await WebSearchApi.setEnabled(next, settings);
+        setEnabled(next);
+        revalidateSwrNamespace(SWR_NS.webSearchConfig);
+        addToast({
+          variant: 'success',
+          title: t(next ? 'workspace.webSearch.toasts.enabled' : 'workspace.webSearch.toasts.disabled'),
+          duration: 3000,
+        });
+      } catch (error) {
+        onImageSettingsFailed(error);
+      } finally {
+        setIsTogglingEnabled(false);
+      }
+    },
+    [settings, addToast, t, onImageSettingsFailed],
   );
 
   // ── Handlers: images on fetched pages ─────────────────────
@@ -337,7 +361,39 @@ export default function WebSearchPage() {
           </Button>
         </Flex>
 
-        {isSetUp === false && (
+        {/* ── Enable toggle: off keeps every configured provider ── */}
+        <Flex
+          align="center"
+          gap="3"
+          style={{
+            border: '1px solid var(--olive-3)',
+            borderRadius: 'var(--radius-1)',
+            background: 'var(--olive-2)',
+            padding: '14px 16px',
+            marginBottom: 'var(--space-4)',
+          }}
+        >
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Text as="label" htmlFor="web-search-enabled" size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+              {t('workspace.webSearch.enabledTitle')}
+            </Text>
+            <Text size="1" style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+              {t('workspace.webSearch.enabledDescription')}
+            </Text>
+          </Box>
+          <Flex align="center" style={{ flexShrink: 0, minHeight: 44 }}>
+            <Switch
+              id="web-search-enabled"
+              color="jade"
+              size="2"
+              checked={enabled}
+              disabled={isTogglingEnabled || inherited || !imageSettings.hasLoaded}
+              onCheckedChange={handleEnabledToggle}
+            />
+          </Flex>
+        </Flex>
+
+        {enabled && isSetUp === false && (
           <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
             <Callout.Icon>
               <MaterialIcon name="info" size={16} color="var(--amber-11)" />
