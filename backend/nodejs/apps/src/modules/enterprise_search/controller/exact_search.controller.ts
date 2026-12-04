@@ -78,7 +78,13 @@ const ENTITY_RECORDS_SEARCH_FIELDS = [
   'maxChunksPerRecord',
 ] as const;
 /** The query parameters `GET /search/people` sends on; anything else in the query string is dropped. */
-const PEOPLE_QUERY_FIELDS = ['q', 'agentKey', 'role', 'limit', 'connectorIds'] as const;
+const PEOPLE_QUERY_FIELDS = [
+  'q',
+  'agentKey',
+  'role',
+  'limit',
+  'connectorIds',
+] as const;
 const NEIGHBOR_FIELDS = [
   'entityId',
   'entityType',
@@ -106,7 +112,7 @@ const forward =
     try {
       // Only the named query parameters, as the validator left them: the query cannot name another user or organisation.
       const queryParams: Record<string, string | number> = {};
-      const query = (req.query ?? {}) as Record<string, unknown>;
+      const query = req.query as Record<string, unknown>;
       for (const key of queryFields) {
         const value = query[key];
         if (typeof value === 'string' || typeof value === 'number') {

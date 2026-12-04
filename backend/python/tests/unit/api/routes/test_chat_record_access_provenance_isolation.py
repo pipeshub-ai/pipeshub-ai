@@ -7,7 +7,6 @@ world with those records deleted. The stores filter by org as the real ones do; 
 from __future__ import annotations
 
 import asyncio
-import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +17,7 @@ from fastapi import HTTPException
 from app.api.routes import chatbot
 from app.api.routes.chatbot import check_viewer_record_access
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.loop_clock import virtual_loop_time
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -157,18 +157,20 @@ async def test_a_removed_viewer_gets_no_answer_and_no_provenance_read() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_slow_provenance_read_is_dropped_within_the_budget_and_the_answer_stands() -> None:
+async def test_a_slow_provenance_read_is_dropped_within_the_budget_and_the_answer_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    virtual_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
     world = _world()
 
     async def slow(*_a: Any, **_k: Any) -> dict:  # noqa: ANN401
         await asyncio.sleep(5)
         return {"rec-ok": {"location": ["late"]}}
 
-    started = time.monotonic()
+    started = loop.time()
     with patch.object(chatbot, "RECORD_ACCESS_BUDGET_SECONDS", 0.3), patch.object(chatbot, "read_provenance", slow):
         out = await check_viewer_record_access(
             _request({"recordIds": ["rec-ok"], "include": ["provenance"]}), world.graph(), VIEWER)
-    assert time.monotonic() - started < 1.5
+    assert loop.time() - started < 1.5
     assert out["accessible"] == ["rec-ok"] and out["names"] == {"rec-ok": "name-rec-ok"}
     assert out["provenance"] == {}
 
@@ -196,8 +198,11 @@ async def test_the_provenance_read_gets_only_what_the_access_check_left_of_the_b
     assert out["accessible"] == ["rec-ok"] and out["provenance"] == {}
 
 
-async def _timed_ask(body: dict, provenance_seconds: float) -> tuple[dict, float]:
-    """The route with an access check of 0.1 s and a provenance read of ``provenance_seconds``."""
+async def _timed_ask(monkeypatch: pytest.MonkeyPatch, body: dict, provenance_seconds: float) -> tuple[dict, float]:
+    """The route with an access check of 0.1 s and a provenance read of ``provenance_seconds``, on a loop clock the test
+    controls (the route times itself on the loop's clock)."""
+    virtual_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
     world = _world()
     graph = world.graph()
     real_check = graph.check_access.side_effect
@@ -211,30 +216,30 @@ async def _timed_ask(body: dict, provenance_seconds: float) -> tuple[dict, float
         return {"rec-ok": {"location": ["Drive"]}}
 
     graph.check_access = AsyncMock(side_effect=check)
-    started = time.monotonic()
+    started = loop.time()
     with patch.object(chatbot, "_viewer_provenance", provenance):
         out = await check_viewer_record_access(_request(body), graph, VIEWER)
-    return out, time.monotonic() - started
+    return out, loop.time() - started
 
 
 @pytest.mark.asyncio
-async def test_provenance_never_holds_the_answer_past_the_callers_answer_time() -> None:
+async def test_provenance_never_holds_the_answer_past_the_callers_answer_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """The caller (Node) gives up at its read deadline: a 2 s provenance read must not take the answer past the
     answer time it sent, and the verdict stands without provenance."""
-    out, took = await _timed_ask({"recordIds": ["rec-ok"], "include": ["provenance"], "answerWithinMs": 400}, 2.0)
+    out, took = await _timed_ask(monkeypatch, {"recordIds": ["rec-ok"], "include": ["provenance"], "answerWithinMs": 400}, 2.0)
     assert took < 0.9, took
     assert out["accessible"] == ["rec-ok"] and out["names"] == {"rec-ok": "name-rec-ok"}
     assert out["provenance"] == {}
 
 
 @pytest.mark.asyncio
-async def test_without_an_answer_time_provenance_adds_at_most_the_default() -> None:
-    out, took = await _timed_ask({"recordIds": ["rec-ok"], "include": ["provenance"]}, 2.0)
+async def test_without_an_answer_time_provenance_adds_at_most_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    out, took = await _timed_ask(monkeypatch, {"recordIds": ["rec-ok"], "include": ["provenance"]}, 2.0)
     assert took < 0.1 + chatbot.PROVENANCE_DEFAULT_SECONDS + 0.4, took
     assert out["accessible"] == ["rec-ok"] and out["provenance"] == {}
 
 
 @pytest.mark.asyncio
-async def test_provenance_inside_the_answer_time_is_answered() -> None:
-    out, _ = await _timed_ask({"recordIds": ["rec-ok"], "include": ["provenance"], "answerWithinMs": 2000}, 0.05)
+async def test_provenance_inside_the_answer_time_is_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    out, _ = await _timed_ask(monkeypatch, {"recordIds": ["rec-ok"], "include": ["provenance"], "answerWithinMs": 2000}, 0.05)
     assert out["accessible"] == ["rec-ok"] and out["provenance"] == {"rec-ok": {"location": ["Drive"]}}

@@ -10,14 +10,15 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import random
-import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
 from app.modules.retrieval.record_filter import engine as eng
+from tests.support.loop_clock import virtual_loop_time
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection, Sequence
@@ -217,18 +218,24 @@ async def test_a_slow_page_ends_at_the_deadline(monkeypatch: pytest.MonkeyPatch)
             yield page
 
     kind.pages = slow_after_first  # type: ignore[method-assign]
-    started = time.monotonic()
+    virtual_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(eng, "time", SimpleNamespace(monotonic=loop.time))  # the deadline reads the loop's clock
+    started = loop.time()
     with pytest.raises(eng.RecordFilterTimedOut):
         await eng.Engine(store, inp).run()
-    assert time.monotonic() - started < 1.0
+    assert loop.time() - started < 1.0
 
 
 async def test_the_input_reads_share_the_runs_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RECORD_FILTER_DEADLINE_SECONDS", "0.3")
+    virtual_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(eng, "time", SimpleNamespace(monotonic=loop.time))  # the deadline reads the loop's clock
     deadline = eng.Deadline()
-    started = time.monotonic()
+    started = loop.time()
     with pytest.raises(eng.RecordFilterTimedOut):
         await deadline.within(asyncio.sleep(2.0))
-    assert time.monotonic() - started < 1.0
+    assert loop.time() - started < 1.0
     with pytest.raises(eng.RecordFilterTimedOut):
         await deadline.within(asyncio.sleep(0))

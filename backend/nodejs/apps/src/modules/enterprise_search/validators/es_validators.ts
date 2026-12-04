@@ -1574,8 +1574,14 @@ export const enterpriseSearchPeopleSchema = z.object({
     connectorIds: z
       .string()
       .max(8000)
-      .regex(/^[A-Za-z0-9_\-:.,]*$/, 'connectorIds is not a list of source ids.')
-      .refine((ids) => ids.split(',').filter(Boolean).length <= 100, 'Name at most 100 sources.')
+      .regex(
+        /^[A-Za-z0-9_\-:.,]*$/,
+        'connectorIds is not a list of source ids.',
+      )
+      .refine(
+        (ids) => ids.split(',').filter(Boolean).length <= 100,
+        'Name at most 100 sources.',
+      )
       .optional(),
   }),
 });

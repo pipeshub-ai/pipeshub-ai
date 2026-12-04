@@ -47,7 +47,7 @@ export const knowledgeHubNodesSchema = z.object({
           },
         ),
     })
-    .passthrough(),
+    .loose(),
 });
 
 export const getRecordByIdSchema = z.object({

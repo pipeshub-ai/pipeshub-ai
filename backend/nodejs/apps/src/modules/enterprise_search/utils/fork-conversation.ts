@@ -550,8 +550,7 @@ export async function copySessionUpToMessage(
     idOfValue(source.initiator) ?? idOfValue(source.userId),
     userId,
   );
-  const ownerId =
-    idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
+  const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
   const append = async (rows: object[]): Promise<void> => {
     if (rows.length === 0) return;
     const copied = rows.map((row) =>

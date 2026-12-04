@@ -10469,6 +10469,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         records of other connectors filed under it (BELONGS_TO)."""
         parameters: dict[str, Any] = {"org_id": org_id, "appId": app_id, "rowLimit": int(limit),
                                       "completedStatus": ProgressStatus.COMPLETED.value}
+        # Closed text (query vocabulary): `_build_time_range_conditions` writes fixed text per accepted key; the bounds are parameters.
         dates = self._build_time_range_conditions(time_range, parameters)
         source = ("MATCH (:App {id: $appId})<-[:BELONGS_TO]-(r:Record) WHERE r.connectorId <> $appId WITH r" if filed
                   else "MATCH (r:Record {connectorId: $appId})")
@@ -27063,6 +27064,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return out
 
     def _rf_branch_cypher(self, key: str, label: str, tail: str) -> str:
+        # Closed text (query vocabulary): `label` comes from `_rf_branches`, "User" or the people label; the node id is a parameter.
         relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         arrow = f"(p)<-[e:{relation}]-(r:Record)" if key.startswith("out:") else f"(p)-[e:{relation}]->(r:Record)"
         # The expansion is a subquery so the record tests stay outside it: with them in reach the planner sought every
@@ -27169,6 +27171,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         wanted = sorted({v for v in vrids if v and v >= after_v})
         if not wanted:
             return []
+        # Closed text (query vocabulary): `_metadata_filter` and `_build_time_range_conditions` write fixed text per key with the
+        # values as parameters, and `hint` is `_VRID_COPIES_HINT` or "".
         metadata_clause, parameters = self._metadata_filter(dict(metadata_filters or {}))
         parameters = dict(parameters)
         dates = self._build_time_range_conditions(dict(time_range) if time_range else None, parameters)

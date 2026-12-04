@@ -115,6 +115,7 @@ export function describeChildRunContract(
       const parent = await h.claim(run, 'worker-p', LEASE_MS);
       const service = new ChildRunService({
         runs: backend.executionStore,
+        inputs: backend.inputs,
         children,
         journals: new JournalService(backend.payloads, testCipher()),
       });
@@ -151,6 +152,7 @@ export function describeChildRunContract(
         }
         const service = new ChildRunService({
           runs: backend.executionStore,
+          inputs: backend.inputs,
           children,
           journals: new JournalService(backend.payloads, testCipher()),
           ...(backend.inputs !== undefined ? { inputs: backend.inputs } : {}),
@@ -203,6 +205,7 @@ export function describeChildRunContract(
         const parent = await h.claim(run, 'worker-p', LEASE_MS);
         const service = new ChildRunService({
           runs: backend.executionStore,
+          inputs: backend.inputs,
           children,
           journals: new JournalService(backend.payloads, testCipher()),
           pinning: new ChildPinning({ mode: 'on', pinner, metrics: { mismatch: () => undefined }, logger: SILENT, workerFeatures }),
@@ -470,6 +473,7 @@ export function describeChildRunContract(
         const withheld: string[] = [];
         const service = new ChildRunService({
           runs: f.h.backend.executionStore,
+          inputs: f.h.backend.inputs,
           children: f.children,
           journals: new JournalService(f.h.backend.payloads, testCipher()),
           workerFeatures: { live: async () => false, metrics: { live: () => undefined, withheld: (feature) => { withheld.push(feature); }, stranded: () => undefined } },
@@ -1011,6 +1015,7 @@ export function describeChildRunContract(
         });
         forking = new ChildRunService({
           runs: mounting(f.h.backend.executionStore),
+          inputs: f.h.backend.inputs,
           children: f.children,
           journals: new JournalService(f.h.backend.payloads, testCipher()),
           workspaces,

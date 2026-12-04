@@ -1051,7 +1051,8 @@ class PermissionsMixin(PgBase):
 # The records of a connector kg serves that a viewer's classes admit (as kg.listing.count_sql reads them): stamped, not hidden, of no class kg cannot vouch for ($3), and of
 # a class the viewer's grants meet with no grant of the record's own ($4) or one that needs the record's own grant ($5, $6).
 _KG_ADMITTED = f"""/* pipeshub:kg.accessible_records */ SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.kind = 3 AND {kgl.LIVE} AND {kgl.DECIDED}
-    AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))"""
+    AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))
+    LIMIT $7"""
 
 
 async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any], *,
@@ -1073,8 +1074,8 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
             rest.append(a)
             continue
         own = sorted(access["by_connector"].get(a) or [])
-        admitted = await tx.fetch(_KG_ADMITTED + ("" if cap is None else f" LIMIT {int(cap) + 1}"), org, sk, unvouched, sorted(sets["plain"]),
-                                  sorted(sets["own"]), own)
+        admitted = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own,
+                                  None if cap is None else cap + 1)  # LIMIT NULL reads every row
         access_sql.over_cap(cap, len(admitted))
         out[a] = ({r["id"] for r in admitted}, set(undecided))
     return out, rest

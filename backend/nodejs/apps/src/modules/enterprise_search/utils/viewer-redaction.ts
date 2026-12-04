@@ -266,9 +266,10 @@ export const PROVENANCE_FIELDS = [
 export const withoutProvenance = <T extends Record<string, unknown>>(
   meta: T,
 ): T => {
-  const out: Record<string, unknown> = { ...meta };
-  for (const key of PROVENANCE_FIELDS) delete out[key];
-  return out as T;
+  const dropped: ReadonlySet<string> = new Set(PROVENANCE_FIELDS);
+  return Object.fromEntries(
+    Object.entries(meta).filter(([key]) => !dropped.has(key)),
+  ) as T;
 };
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
@@ -896,11 +897,10 @@ const PROVENANCE_PASS_TIMEOUT_MS = 5000;
 /** The record a shown citation names, for its provenance: none for a page, a live file or a bare id. */
 const citedRecordId = (c: CitationEntry | null): string | undefined => {
   if (c === null || alreadyWithheld(c)) return undefined;
-  const doc = (
+  const doc =
     typeof c.citationData === 'object' && c.citationData !== null
       ? c.citationData
-      : c.citationId
-  ) as CitedDoc | string | null | undefined;
+      : c.citationId;
   if (typeof doc !== 'object' || doc === null) return undefined;
   const meta = doc.metadata;
   if (meta === undefined || isPage(meta)) return undefined;
@@ -1312,7 +1312,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     if (!isOthers(m)) {
       if (!m.citations) return m;
-      return { ...(m as object), citations: addProvenance(m.citations) } as M;
+      return Object.assign({}, m, { citations: addProvenance(m.citations) });
     }
     const view: Record<string, unknown> = { ...(m as object) };
     if (m.citations)

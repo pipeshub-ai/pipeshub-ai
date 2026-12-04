@@ -38,7 +38,8 @@ def test_node_validator_and_mcp_import_one_list() -> None:
 
 
 def test_the_openapi_contract_takes_every_role_in_order() -> None:
-    spec = yaml.safe_load((_NODE / "api-docs" / "pipeshub-openapi.yaml").read_text(encoding="utf-8"))
+    # The C loader: the pure-Python one takes most of a minute on the full spec on a busy runner.
+    spec = yaml.load((_NODE / "api-docs" / "pipeshub-openapi.yaml").read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     roles = spec["components"]["schemas"]["RecordsByPersonRequest"]["properties"]["roles"]["items"]["enum"]
 
     assert roles == list(ROLE_NAMES)

@@ -3,7 +3,6 @@ parent with a million children is never read whole: the record filter's reader w
 The cap holds the new nodes, not the rows: a child reached over two edges is one node."""
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import pytest
@@ -12,13 +11,13 @@ from app.services.graph_db.postgres import access
 
 
 class _Tx:
-    """A parent with ``children`` children: each children statement returns them, up to the statement's own LIMIT."""
+    """A parent with ``children`` children: each children statement returns them, up to the statement's LIMIT parameter."""
 
     def __init__(self, children: int, repeats: int = 1) -> None:
         self.children = children
         self.repeats = repeats
         self.rows_read = 0
-        self.statements: list[str] = []
+        self.limits: list[int | None] = []
 
     async def fetchrow(self, *_: Any) -> tuple[str, ...]:  # noqa: ANN401
         return ("on",) * 5
@@ -26,11 +25,12 @@ class _Tx:
     async def fetchval(self, *_: Any) -> None:  # noqa: ANN401
         return None
 
-    async def fetch(self, sql: str, _org: str, _colls: list[str], ids: list[str], *_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
-        self.statements.append(sql)
-        limit = re.search(r"LIMIT (\d+)\s*$", sql)
+    async def fetch(self, sql: str, _org: str, _colls: list[str], ids: list[str], *rest: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        # The statement's LIMIT is its last parameter (NULL reads every row).
+        assert sql.rstrip().endswith(f"LIMIT ${len(rest) + 3}"), sql
+        self.limits.append(rest[-1])
         held = self.children * self.repeats if "app-1" in ids else 0
-        n = held if limit is None else min(held, int(limit.group(1)))
+        n = held if rest[-1] is None else min(held, int(rest[-1]))
         self.rows_read += n
         return [{"from_coll": "apps", "from_id": "app-1", "to_coll": "records", "to_id": f"r{i % self.children}", "model": None, "cid": "app-1"}
                 for i in range(n)]
@@ -60,4 +60,4 @@ async def test_an_uncapped_walk_down_has_no_limit() -> None:
     tx = _Tx(children=40)
     reached = await access._down(tx, "org-1", [("apps", "app-1")], "open", [], "app-1")
     assert len(reached) == 40
-    assert not any("LIMIT" in s for s in tx.statements)
+    assert tx.limits and all(limit is None for limit in tx.limits)

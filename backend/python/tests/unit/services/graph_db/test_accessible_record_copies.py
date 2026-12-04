@@ -172,11 +172,13 @@ def _walk_providers() -> list[tuple[str, Any, list[str]]]:
 
     neo4j = Neo4jProvider(MagicMock(), MagicMock())
     neo4j.client = MagicMock()
-    neo4j.client.execute_query = AsyncMock(return_value=[])
+    # One seed, so the connector walk reads the level below it (where its gates are) as well.
+    neo4j.client.execute_query = AsyncMock(side_effect=lambda query, *_, **__: [{"seeds": ["seed-1"]}] if "AS seeds" in query else [])
     arango = ArangoHTTPProvider(MagicMock(), MagicMock())
     arango.execute_query = AsyncMock(return_value=[])
     return [
-        ("neo4j", neo4j, [neo4j_mod._DATED_PAIR_COLUMNS, neo4j_mod._DATED_PAIR_FIELDS, neo4j_mod._DATED_COLUMNS]),
+        ("neo4j", neo4j, [neo4j_mod._DATED_PAIR_COLUMNS, neo4j_mod._DATED_PAIR_FIELDS, neo4j_mod._DATED_COLUMNS,
+                          ", r.sourceCreatedAtTimestamp, r.sourceLastModifiedTimestamp, r." + neo4j_mod.SOURCE_TIMESTAMP_ORIGIN_FIELD]),
         ("arango", arango, [arango_mod._AQL_DEDUPED_RETURN, arango_mod._AQL_DATED_RETURN, arango_mod._AQL_DATED_FIELDS]),
     ]
 
@@ -196,7 +198,9 @@ async def test_the_copies_walk_applies_exactly_the_one_record_walks_gates(store:
     client = provider.client.execute_query if store == "neo4j" else provider.execute_query
     meta = {"departments": ["Legal"]}
     window = {"source_created_before_ms": 1_000}
+    texts: list[str] = []
     for with_dates in (False, True):
+        client.reset_mock()
         if walk == "connector":
             await provider._get_virtual_ids_for_connector(
                 USER, ORG, "drive-1", meta, time_range=window, raise_on_error=True, with_dates=with_dates,
@@ -205,7 +209,11 @@ async def test_the_copies_walk_applies_exactly_the_one_record_walks_gates(store:
             await provider._get_kb_virtual_ids(
                 USER, ORG, None, meta, time_range=window, raise_on_error=True, with_dates=with_dates,
             )
-    one, dated = (c.args[0] if c.args else c.kwargs["query"] for c in client.await_args_list)
+        # Neo4j reads a connector's records in statements below the seeds: every statement of the read is compared
+        # (not the memory-limit read the first walk makes and later walks reuse).
+        statements = (c.args[0] if c.args else c.kwargs["query"] for c in client.await_args_list)
+        texts.append("\n".join(q for q in statements if not q.lstrip().startswith("SHOW SETTINGS")))
+    one, dated = texts
     assert _gates(one, shaping) == _gates(dated, shaping)
     searchable = "indexingStatus" in one and "hasIndexedCopy" in one
     assert searchable and "isDeleted" in one     # the indexed and live gates are there in both

@@ -402,7 +402,8 @@ CHILDREN_OPEN = """/* pipeshub:graph.access_children_open */ SELECT e.from_coll,
         AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>'relationshipType' = ANY($4::text[])
       ORDER BY e.from_coll, e.from_id COLLATE "C", e.to_coll COLLATE "C", e.to_id COLLATE "C" OFFSET 0) e
     CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
-    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)"""
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    LIMIT $5"""
 # The hop rule of ``$5`` on the child's rule, whether it inherits from this parent and whether it is granted (``$6``), so a child the walk cannot take is
 # never read back.
 CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model, n.doc->>'connectorId' AS cid
@@ -419,7 +420,8 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
                                                      OR coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN')))
                   WHEN 'seed' THEN (coalesce(n.doc->>'accessRule', 'OPEN') = 'OPEN' AND (i.hit IS NOT NULL OR n.id = ANY($6::text[])))
                     OR (n.doc->>'accessRule' = 'PARENT_AND_GRANT' AND i.hit IS NOT NULL AND n.id = ANY($6::text[]))
-                  ELSE e.to_coll = 'recordGroups' END"""
+                  ELSE e.to_coll = 'recordGroups' END
+    LIMIT $7"""
 
 
 async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "", *,
@@ -448,10 +450,9 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
             # LIMIT NULL reads every row.
             async with seeks(tx):
                 if mode == "open":
-                    rows = await tx.fetch(CHILDREN_OPEN + " LIMIT $5", org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, limit)
+                    rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, limit)
                 else:
-                    rows = await tx.fetch(CHILDREN + " LIMIT $7", org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l,
-                                          limit)
+                    rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, limit)
             found += [((r["from_coll"], r["from_id"]), (r["to_coll"], r["to_id"]), r["model"], r["cid"]) for r in rows]
             if cap is not None:
                 new.update(c for _, c, _, _ in found[len(found) - len(rows):] if c not in seen)
