@@ -1939,9 +1939,9 @@ class TestEveryProviderTranslatesItAsAnAnd:
 
 
 class TestScopeFilterPathKeepsTheNarrowing:
-    """Path coverage (D-T52b): the serving plan's scope filter (``plan_exact``) never replaces the request's own filter: ``_run_searches`` hands the vector
-    store BOTH, ANDed there. So a turn that takes that path still carries the narrowing in ``filter``; there is no path on which a tag turn is searched
-    with the scope filter alone."""
+    """Path coverage: the serving plan's scope filter (``plan_exact``) never replaces the request's own filter: ``_run_searches`` hands the vector
+    store BOTH, ANDed there. So a turn that takes that path still carries the narrowing in ``filter``; there is no path on which a narrowed turn is
+    searched with the scope filter alone."""
 
     @pytest.mark.asyncio
     async def test_a_container_turn_with_a_scope_filter_still_searches_with_the_narrowed_filter(
