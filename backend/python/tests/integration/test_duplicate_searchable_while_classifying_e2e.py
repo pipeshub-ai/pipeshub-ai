@@ -248,6 +248,7 @@ async def _remove(w: _World) -> None:
 def _processor(w: _World) -> EventProcessor:
     host = MagicMock()
     host.indexing_pipeline = AsyncMock()
+    host.indexing_pipeline.vector_db_service = None  # no vector store here: the attach's points check takes the twin as holding them
     host.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="stored/path")
     processor = EventProcessor(MagicMock(), host, w.graph, MagicMock())
 
