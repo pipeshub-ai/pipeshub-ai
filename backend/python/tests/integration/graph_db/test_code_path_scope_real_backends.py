@@ -307,7 +307,7 @@ async def test_one_orgs_key_page_does_not_read_the_other_orgs(store) -> None:
             plan = (await result.consume()).profile
     finally:
         await driver.close()
-        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DELETE c } IN TRANSACTIONS OF 50000 ROWS", {"a": big, "b": small})
+        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DELETE c } IN TRANSACTIONS OF 5000 ROWS", {"a": big, "b": small})
     assert len(rows) == 10
     hits = _db_hits(plan)
     assert hits < 500, (hits, plan)
@@ -329,7 +329,7 @@ async def test_one_orgs_pending_check_does_not_read_the_other_orgs(store) -> Non
     from tests.support import it_backends
     g, _ = store
     big, small = _uuid.uuid4().hex[:24], _uuid.uuid4().hex[:24]
-    await g.client.execute_query("UNWIND range(1, 100000) AS i CREATE (:Codefiles {id: $big + '-' + toString(i), orgId: $big, connectorId: 'c'})", {"big": big})
+    await g.client.execute_query("UNWIND range(1, 100000) AS i CALL (i) { CREATE (:Codefiles {id: $big + '-' + toString(i), orgId: $big, connectorId: 'c'}) } IN TRANSACTIONS OF 5000 ROWS", {"big": big})
     await g.client.execute_query("UNWIND range(1, 20) AS i CREATE (:Codefiles {id: $small + '-' + toString(i), orgId: $small, connectorId: 'c'})", {"small": small})
     driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
     try:
@@ -339,7 +339,7 @@ async def test_one_orgs_pending_check_does_not_read_the_other_orgs(store) -> Non
             plan = (await result.consume()).profile
     finally:
         await driver.close()
-        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DELETE c } IN TRANSACTIONS OF 50000 ROWS", {"a": big, "b": small})
+        await g.client.execute_query("MATCH (c:Codefiles) WHERE c.orgId IN [$a, $b] CALL (c) { DELETE c } IN TRANSACTIONS OF 5000 ROWS", {"a": big, "b": small})
     assert rows
     hits = _db_hits(plan)
     assert hits < 500, (hits, plan)
@@ -364,8 +364,8 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
             ids = [_uuid.uuid4().hex[:24] for _ in range(orgs_n)]
             orgs += ids
             await g.client.execute_query(
-                "UNWIND $orgs AS o UNWIND range(1, $n) AS i CREATE (:Record {id: o + '-' + toString(i), orgId: o, connectorId: 'c', recordType: 'CODE_FILE'}) "
-                "CREATE (:Codefiles {id: o + '-' + toString(i), orgId: o, connectorId: 'c'})", {"orgs": ids, "n": per_org})
+                "UNWIND $orgs AS o UNWIND range(1, $n) AS i CALL (o, i) { CREATE (:Record {id: o + '-' + toString(i), orgId: o, connectorId: 'c', recordType: 'CODE_FILE'}) "
+                "CREATE (:Codefiles {id: o + '-' + toString(i), orgId: o, connectorId: 'c'}) } IN TRANSACTIONS OF 2500 ROWS", {"orgs": ids, "n": per_org})
             async with driver.session() as session:
                 result = await session.run("PROFILE " + cypher_scope_pending("Codefiles", "Record", "RecordGroup", by_org=True), {"org": ids[0]})
                 [r async for r in result]
@@ -378,7 +378,7 @@ async def test_the_per_org_pending_check_starts_from_the_code_file_index_on_fres
     finally:
         await driver.close()
         for label in ("Record", "Codefiles"):
-            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 20000 ROWS", {"orgs": orgs})
+            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 2500 ROWS", {"orgs": orgs})
 
 
 async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(store, monkeypatch) -> None:
@@ -405,8 +405,8 @@ async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store)
             fresh = _uuid.uuid4().hex[:24]
             orgs += [*ids, fresh]
             await g.client.execute_query(
-                "UNWIND $orgs AS o UNWIND range(1, $n) AS i CREATE (:Record {id: o + '-' + toString(i), orgId: o, connectorId: 'c', recordGroupId: 'g'}) "
-                "CREATE (:Codefiles {id: o + '-' + toString(i), orgId: o, connectorId: 'c'})", {"orgs": ids, "n": per_org})
+                "UNWIND $orgs AS o UNWIND range(1, $n) AS i CALL (o, i) { CREATE (:Record {id: o + '-' + toString(i), orgId: o, connectorId: 'c', recordGroupId: 'g'}) "
+                "CREATE (:Codefiles {id: o + '-' + toString(i), orgId: o, connectorId: 'c'}) } IN TRANSACTIONS OF 2500 ROWS", {"orgs": ids, "n": per_org})
             page = [f"{fresh}-{i}" for i in range(20)]
             await g.client.execute_query(
                 "UNWIND $page AS id CREATE (:Record {id: id, orgId: $o, connectorId: 'c', recordGroupId: 'g'}) CREATE (:Codefiles {id: id, orgId: $o})", {"page": page, "o": fresh})
@@ -421,7 +421,7 @@ async def test_the_page_fill_starts_from_the_pages_ids_on_fresh_bulk_data(store)
     finally:
         await driver.close()
         for label in ("Record", "Codefiles"):
-            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 20000 ROWS", {"orgs": orgs})
+            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DETACH DELETE c }} IN TRANSACTIONS OF 2500 ROWS", {"orgs": orgs})
 
 
 
@@ -445,8 +445,8 @@ async def test_one_big_world_keeps_both_statements_on_their_seeks(store) -> None
     try:
         for org in orgs:
             await g.client.execute_query(
-                "CALL { UNWIND range(1, 100000) AS i CREATE (:Record {id: $o + '-' + toString(i), orgId: $o, connectorId: 'c', recordType: 'CODE_FILE'}) "
-                "CREATE (:Codefiles {id: $o + '-' + toString(i), orgId: $o, connectorId: 'c'}) } IN TRANSACTIONS OF 25000 ROWS", {"o": org})
+                "UNWIND range(1, 100000) AS i CALL (i) { CREATE (:Record {id: $o + '-' + toString(i), orgId: $o, connectorId: 'c', recordType: 'CODE_FILE'}) "
+                "CREATE (:Codefiles {id: $o + '-' + toString(i), orgId: $o, connectorId: 'c'}) } IN TRANSACTIONS OF 2500 ROWS", {"o": org})
         await g.client.execute_query(
             "UNWIND $page AS id CREATE (:Record {id: id, orgId: $o, connectorId: 'c'}) CREATE (:Codefiles {id: id, orgId: $o})", {"page": page, "o": fresh})
         async with driver.session() as session:
@@ -459,7 +459,7 @@ async def test_one_big_world_keeps_both_statements_on_their_seeks(store) -> None
     finally:
         await driver.close()
         for label in ("Record", "Codefiles"):
-            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DELETE c }} IN TRANSACTIONS OF 50000 ROWS", {"orgs": [*orgs, fresh]})
+            await g.client.execute_query(f"MATCH (c:{label}) WHERE c.orgId IN $orgs CALL (c) {{ DELETE c }} IN TRANSACTIONS OF 2500 ROWS", {"orgs": [*orgs, fresh]})
     pending_ops, fill_ops = _operators_with_details(pending_plan), _operators_with_details(fill_plan)
     assert any("NodeIndexSeek" in o and "Codefiles(orgId, id)" in d for o, d in pending_ops), pending_ops
     assert not any(o.startswith(("NodeIndexScan", "NodeByLabelScan")) for o, _ in pending_ops), pending_ops
