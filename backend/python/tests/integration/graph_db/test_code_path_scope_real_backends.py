@@ -164,7 +164,7 @@ async def test_a_repo_key_is_casefolded_in_python_not_by_the_store(store) -> Non
     assert [r["_key"] for r in rows] == [group.id]
 
 
-@pytest.mark.parametrize("how", ["batch_update_nodes", "update_node", "batch_upsert_nodes"])
+@pytest.mark.parametrize("how", ["batch_update_nodes", "update_node", "batch_upsert_nodes", "batch_upsert_records"])
 async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only(store, how) -> None:
     """The scoped lookup reads the code file's copy of its record's group: every write that moves the record moves the copy with it."""
     g, _ = store
@@ -178,6 +178,8 @@ async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only
             await g.batch_update_nodes([{"id": moved, "recordGroupId": new_group}], "records")
         elif how == "update_node":
             await g.update_node(moved, "records", {"recordGroupId": new_group})
+        elif how == "batch_upsert_records":
+            await g.batch_upsert_records([world["record_objects"][3].model_copy(update={"record_group_id": new_group})])
         else:
             doc = await g.get_document(moved, "records")
             await g.batch_upsert_nodes([{**doc, "recordGroupId": new_group}], "records")
