@@ -1,0 +1,110 @@
+"""The cross-encoder the built-in embedding server runs for ``/v1/rerank``.
+
+One small English model, sized for a CPU: its transformer runs on OpenVINO with int8 weights (the file the model's
+repository ships), and its scoring head stays the sentence-transformers modules, so the scores are the model's own.
+Without OpenVINO it runs on torch, slower but with the same scores.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+from app.utils.logger import create_logger
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+logger = create_logger("local_reranker")
+
+# The CPU default: 0.5 s p95 for 16 passages x 320 tokens on 2 cores (OpenVINO int8), +0.01-0.02 nDCG@10 on English.
+CPU_RERANKER_MODEL: Final = "cross-encoder/ettin-reranker-32m-v1"
+# Pinned: a new upload of the model must not change scores, files or the code path under a running install.
+CPU_RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
+_PREBUILT_INT8: Final = "openvino/openvino_model_qint8_quantized.xml"
+RERANKABLE_MODELS: Final = frozenset({CPU_RERANKER_MODEL})
+
+# Tokens of one (query, passage) pair: the passage is cut, never the query.
+RERANK_MAX_TOKENS: Final = 320
+# One request scores at most this many passages: each is a full forward pass.
+MAX_RERANK_DOCUMENTS: Final = 64
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+class LocalReranker:
+    """Loads the model on first use and scores (query, passage) pairs, a bounded number of calls at a time."""
+
+    def __init__(
+        self,
+        *,
+        threads: int | None = None,
+        max_concurrency: int | None = None,
+        cache_root: Path | None = None,
+        loader: Callable[[str], Any] | None = None,
+    ) -> None:
+        self._threads = threads or _positive_int_env("EMBEDDING_SERVER_RERANK_THREADS", 2)
+        self._slots = asyncio.Semaphore(max_concurrency or _positive_int_env("EMBEDDING_SERVER_RERANK_CONCURRENCY", 1))
+        self._cache_root = cache_root
+        self._loader = loader or self._load
+        self._models: dict[str, Any] = {}
+        self._load_lock = threading.Lock()
+        self.runtime: str | None = None
+
+    def _load(self, model_name: str) -> Any:  # noqa: ANN401
+        import torch
+        from huggingface_hub import hf_hub_download
+        from sentence_transformers import CrossEncoder
+
+        from app.services.openvino.encoder import OpenVinoUnavailable, attach_openvino
+
+        kwargs: dict[str, Any] = {"device": "cpu", "revision": CPU_RERANKER_REVISION, "model_kwargs": {"dtype": torch.float32}}
+        try:
+            model = CrossEncoder(model_name, local_files_only=True, **kwargs)
+        except Exception:
+            logger.info("reranker.download", extra={"model": model_name})
+            model = CrossEncoder(model_name, **kwargs)
+        model.max_length = RERANK_MAX_TOKENS
+        try:
+            xml = Path(hf_hub_download(model_name, _PREBUILT_INT8, revision=CPU_RERANKER_REVISION))
+            hf_hub_download(model_name, _PREBUILT_INT8.removesuffix(".xml") + ".bin", revision=CPU_RERANKER_REVISION)
+            attachment = attach_openvino(
+                model, model_name, self._cache_root or xml.parent, threads=self._threads, prebuilt=xml,
+            )
+            self.runtime = attachment.runtime
+        except (OpenVinoUnavailable, OSError, ValueError) as exc:
+            # Slower, same scores: a reranker that runs is better than none, and nothing leaves the server either way.
+            logger.warning("reranker.openvino_unavailable", extra={"model": model_name, "error_class": type(exc).__name__})
+            self.runtime = "torch-fp32"
+        logger.info("reranker.loaded", extra={"model": model_name, "runtime": self.runtime, "threads": self._threads})
+        return model
+
+    def _model(self, model_name: str) -> Any:  # noqa: ANN401
+        with self._load_lock:
+            model = self._models.get(model_name)
+            if model is None:
+                model = self._models[model_name] = self._loader(model_name)
+            return model
+
+    async def scores(self, model_name: str, query: str, documents: list[str]) -> list[float]:
+        """One score per document, in document order. Higher is more relevant; comparable within one call only."""
+        if model_name not in RERANKABLE_MODELS:
+            raise ValueError("model is not a reranker this server runs")
+
+        def _predict() -> list[float]:
+            model = self._model(model_name)
+            raw = model.predict([(query, document) for document in documents], show_progress_bar=False)
+            return [float(score) for score in raw]
+
+        async with self._slots:
+            return await asyncio.to_thread(_predict)

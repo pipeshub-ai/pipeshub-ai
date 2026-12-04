@@ -1,0 +1,11 @@
+{
+  "description": "Per-language floors for reranker scores in the evidence cut (app/modules/retrieval/context/evidence.py). A reranked passage scoring under its language's floor is dropped, but never every passage. Each floor is set so that at most 1% of answerable queries lose their best relevant passage. Only languages the reranker scores have a floor. Regenerate with scripts/calibrate_rerank_floor.py.",
+  "version": 1,
+  "reranker": "cross-encoder/ettin-reranker-32m-v1",
+  "floors": {
+    "en": 0.6365
+  },
+  "provenance": {
+    "en": "The lower of two calibrations with the shipped OpenVINO int8 runtime, each keeping a relevant or best passage for at least 99% of queries: SciFact (300 queries, 1,000 documents, bge-m3 dense top-24) gives 0.6365 and flags 4.7% of queries with their relevant passages removed; a 90-question product-documentation and business corpus (1,761 chunks of 1,400 characters) gives 3.2604 and flags none. A junk filter, not a no-answer signal."
+  }
+}

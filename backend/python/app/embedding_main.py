@@ -28,7 +28,7 @@ import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
 from app.api.middlewares.body_limit import BodyLimitMiddleware
@@ -48,6 +48,7 @@ from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.core.org_context import spawn_detached
 from app.edition import check_runtime_settings
+from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS, LocalReranker
 from app.services.resource_governor.probe import (
     effective_cpu_count,
     effective_cpu_source,
@@ -59,6 +60,8 @@ from app.utils.embedding_precision import (
     PrecisionDecision,
     PrecisionSelector,
     model_cache_state_path,
+    openvino_runtime_requested,
+    requested_runtime,
 )
 from app.utils.env_utils import bind_host, bind_port, env_positive_int, hf_hub_offline
 from app.utils.logger import create_logger, install_log_redaction
@@ -144,6 +147,10 @@ MAX_CONCURRENT_EMBEDDINGS = (
     if _ENV_MAX_CONCURRENT_EMBEDDINGS
     else _default_max_concurrent_embeddings()
 )
+# Tokens per input for a model run on OpenVINO (the CPU runtime): shorter chunks embed 1.4-1.9x faster on a CPU.
+# Unset keeps the model's own limit.
+_ENV_CPU_MAX_SEQ_LENGTH = (os.getenv("EMBEDDING_SERVER_MAX_SEQ_LENGTH") or "").strip()
+CPU_MAX_SEQ_LENGTH: int | None = int(_ENV_CPU_MAX_SEQ_LENGTH) if _ENV_CPU_MAX_SEQ_LENGTH else None
 MAX_EMBEDDING_REQUEST_BYTES = env_positive_int("EMBEDDING_SERVER_MAX_REQUEST_BYTES", 16 * 1024 * 1024)
 MAX_EMBEDDING_INPUTS = env_positive_int("EMBEDDING_SERVER_MAX_INPUTS", 2048)
 
@@ -420,6 +427,25 @@ class ModelListResponse(BaseModel):
 class PrepareModelRequest(BaseModel):
     model: str
     trust_remote_code: bool = False
+
+
+class RerankRequest(BaseModel):
+    """The Cohere/Jina rerank request shape."""
+
+    model: str
+    query: str = Field(min_length=1)
+    documents: list[str] = Field(min_length=1, max_length=MAX_RERANK_DOCUMENTS)
+    top_n: int | None = Field(default=None, ge=1)
+
+
+class RerankResult(BaseModel):
+    index: int
+    relevance_score: float
+
+
+class RerankResponse(BaseModel):
+    model: str
+    results: list[RerankResult]
 
 
 class EncodePriority(StrEnum):
@@ -767,6 +793,8 @@ class ModelManager:
         if decision.precision != INT8:
             _stamp_precision(model, decision)
             return model, decision
+        if openvino_runtime_requested():
+            return self._attach_openvino(model, model_name, decision)
         try:
             from app.utils.int8_file import (
                 Int8FileError,
@@ -794,6 +822,26 @@ class ModelManager:
             decision = precision_selector.downgrade_for_boot(f"{type(exc).__name__}: {exc}")
             _stamp_precision(model, decision)
             return model, decision
+        release_memory()
+        _stamp_precision(model, decision)
+        return model, decision
+
+    def _attach_openvino(self, model: Any, model_name: str, decision: PrecisionDecision) -> tuple[Any, PrecisionDecision]:  # noqa: ANN401
+        """Run the model's transformer on OpenVINO with int8 weights; on failure fp32 for this boot, as for torch int8."""
+        from huggingface_hub.constants import HF_HUB_CACHE
+
+        from app.services.openvino.encoder import OpenVinoUnavailable, attach_openvino
+
+        try:
+            attach_openvino(model, model_name, Path(HF_HUB_CACHE) / "openvino", threads=_omp_threads_per_encode())
+        except OpenVinoUnavailable as exc:
+            logger.error("embedding.openvino_unavailable", extra={"error_class": type(exc).__name__})
+            decision = precision_selector.downgrade_for_boot(type(exc).__name__)
+            _stamp_precision(model, decision)
+            return model, decision
+        if CPU_MAX_SEQ_LENGTH is not None:
+            # The window indexing chunks to: it reads the model's limit from /v1/models.
+            model.max_seq_length = min(model.max_seq_length or CPU_MAX_SEQ_LENGTH, CPU_MAX_SEQ_LENGTH)
         release_memory()
         _stamp_precision(model, decision)
         return model, decision
@@ -1301,6 +1349,8 @@ class ModelManager:
             return vectors
 
 
+# An invalid runtime setting stops the server at start, not at the first encode.
+requested_runtime()
 precision_selector = PrecisionSelector(
     state_path=model_cache_state_path, quantizer_version=QUANTIZER_VERSION,
 )
@@ -1363,6 +1413,19 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
     return chosen.get("provider") in _LOCAL_EMBEDDING_PROVIDERS
 
 
+async def _saved_builtin_model(config_service: ConfigurationService | None) -> str | None:
+    """The model a saved built-in ("default") embedding entry names, which a Private-mode install sets to bge-m3."""
+    try:
+        ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)  # type: ignore[union-attr]
+        entries = [c for c in (ai_models or {}).get("embedding") or [] if isinstance(c, dict)]
+    except Exception:
+        return None
+    chosen = next((c for c in entries if c.get("isDefault")), entries[0] if entries else None)
+    if not chosen or chosen.get("provider") != "default":
+        return None
+    return (chosen.get("configuration") or {}).get("model") or None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     mark_process_non_dumpable()
@@ -1393,7 +1456,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     if await _local_model_in_use(config_service):
         try:
-            await model_manager.warmup(DEFAULT_EMBEDDING_MODEL)
+            await model_manager.warmup(await _saved_builtin_model(config_service) or DEFAULT_EMBEDDING_MODEL)
             logger.info("Default embedding model ready")
         except Exception as exc:
             logger.error(
@@ -1447,7 +1510,10 @@ app = FastAPI(
 
 # Size caps: refuse before the body is buffered. The indexing client sends at
 # most ~100k characters per request; the item cap matches the OpenAI limit.
-app.add_middleware(BodyLimitMiddleware, limits={"/v1/embeddings": MAX_EMBEDDING_REQUEST_BYTES})
+app.add_middleware(
+    BodyLimitMiddleware,
+    limits={"/v1/embeddings": MAX_EMBEDDING_REQUEST_BYTES, "/v1/rerank": MAX_EMBEDDING_REQUEST_BYTES},
+)
 
 # Trace context — outermost.
 app.add_middleware(RequestContextMiddleware)
@@ -1675,6 +1741,30 @@ async def create_embeddings(
             ),
         ).model_dump(),
         headers=_precision_headers(witness.get("decision")),
+    )
+
+
+local_reranker = LocalReranker()
+
+
+@app.post("/v1/rerank")
+async def rerank(request: RerankRequest) -> RerankResponse:
+    """Scores each document against the query with a local cross-encoder; most relevant first."""
+    if ALLOWED_MODELS is not None and request.model not in ALLOWED_MODELS:
+        raise HTTPException(status_code=403, detail="This model is not in the server's allowed model list.")
+    try:
+        scores = await local_reranker.scores(request.model, request.query, request.documents)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="This server does not run that reranker.") from None
+    except Exception as exc:
+        # No exception text: it can quote the documents.
+        logger.error("rerank.failed", extra={"error_class": type(exc).__name__, "documents": len(request.documents)})
+        raise HTTPException(status_code=500, detail="Reranking failed.") from None
+    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+    if request.top_n is not None:
+        order = order[: request.top_n]
+    return RerankResponse(
+        model=request.model, results=[RerankResult(index=i, relevance_score=scores[i]) for i in order],
     )
 
 

@@ -44,6 +44,10 @@ from app.services.vector_db.const.const import (
     SCOPE_INTEGER_INDEXES,
     SCOPE_KEYWORD_INDEXES,
 )
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderMismatchError,
+    same_embedder,
+)
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import CollectionConfig, MemoryTier
 from app.services.vector_db.precision_guard import PrecisionGuard
@@ -573,6 +577,12 @@ class CollectionRegistry:
     async def _record_in_manifest(
         self, name: str, ctx: RecordContext, embedding_size: int
     ) -> None:
+        existing = await self._manifest_store.get(name, fresh=True)
+        if existing is not None and not same_embedder(existing.embedding_model, ctx.embedding_model):
+            info = await self._vector_db_service.get_collection_info(name)
+            if info.exists and info.points_count:
+                # Recording the new model would relabel vectors of the old one: the write is refused instead.
+                raise EmbedderMismatchError(name)
         await self._manifest_store.record(
             ManagedCollection(
                 name=name,
@@ -819,6 +829,11 @@ class CollectionRegistry:
             sanitize_collection_name(name)
             for name in self._strategy.resolve_read_collections(ctx, managed)
         ]
+        models = {entry.name: entry.embedding_model for entry in managed}
+        for name in candidates:
+            if not same_embedder(models.get(name), ctx.embedding_model):
+                # Scores against another model's vectors mean nothing: an explicit error, never an empty result.
+                raise EmbedderMismatchError(name)
         existing: list[str] = []
         for name in candidates:
             if self._existence.is_fresh(name):

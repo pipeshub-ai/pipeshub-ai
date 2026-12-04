@@ -2,6 +2,9 @@ from enum import Enum
 
 AZURE_EMBEDDING_API_VERSION = "2024-02-01"
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-large-en-v1.5"
+# What the built-in embedding service offers a new install set up in a Private mode (PIPESHUB_AI_MODE): multilingual,
+# and int8 on a CPU within cosine 0.99 of its float vectors. Installs keep the model they were set up with.
+PRIVATE_MODE_EMBEDDING_MODEL = "BAAI/bge-m3"
 EMBEDDING_SERVER_PORT = 8002
 DEFAULT_EMBEDDING_SERVER_URL = f"http://localhost:{EMBEDDING_SERVER_PORT}"
 EMBEDDING_SERVER_MAX_RETRIES = 5

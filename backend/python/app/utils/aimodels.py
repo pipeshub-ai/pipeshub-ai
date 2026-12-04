@@ -1009,8 +1009,9 @@ def _get_embedding_model_impl(
 
 
     elif provider == EmbeddingProvider.DEFAULT.value:
-        # Raw client: get_embedding_model() decorates the result once.
-        return get_embedding_server_embeddings(DEFAULT_EMBEDDING_MODEL)
+        # The model the entry was saved with (the built-in service's offer at the time); raw client:
+        # get_embedding_model() decorates the result once.
+        return get_embedding_server_embeddings(model_name or DEFAULT_EMBEDDING_MODEL)
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings
