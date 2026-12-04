@@ -11,7 +11,7 @@ import socket
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
@@ -204,28 +204,26 @@ _SHOWN_HOST = re.compile(r"[a-z0-9._\-]+|[0-9a-f:.]+")
 def _shown(endpoint: object) -> str:
     """*endpoint* as it may appear in an error or log line: the scheme and host only, quoted.
 
-    Never userinfo, port, path, query or fragment. A parser reads a ``/``, ``?`` or ``#``
-    in a password or token as the end of the authority and would show it as the host, so the
-    host is shown only when the text after the last ``@`` names the same one. Anything that
-    does not parse that safely is shown as ``<redacted-url>``.
+    Never userinfo, port, path, query or fragment. A parser ends the authority at the first
+    ``/``, ``?`` or ``#`` in a password or token and would show what is left as the host, so
+    the host is shown only when the text after the last ``@``, parsed the same way, names the
+    same one. A port that is not a number (a password's second ``:`` part) fails the parse.
+    Anything that does not parse that safely is shown as ``<redacted-url>``.
     """
     if not isinstance(endpoint, str):
         return repr(type(endpoint).__name__)
     try:
-        parsed = urlparse(endpoint)
+        parsed = urlsplit(endpoint)
         host = (parsed.hostname or "").lower()
+        _ = parsed.port  # a non-numeric port is where the rest of a "user:password" ends up
+        if "@" in endpoint:
+            after = urlsplit("//" + endpoint.rpartition("@")[2])
+            if (after.hostname or "").lower() != host:
+                host = ""
+            _ = after.port
     except ValueError:
-        return repr("<redacted-url>")
-    authority = re.split(r"[/?#]", endpoint.partition("//")[2], maxsplit=1)[0] if "//" in endpoint else ""
-    tail = endpoint.rpartition("@")[2]
-    if "@" in endpoint:
-        tail = re.split(r"[/?#]", tail, maxsplit=1)[0]
-        named = tail[1:].split("]", 1)[0] if tail.startswith("[") else tail.split(":", 1)[0]
-        if named.lower() != host:
-            return repr("<redacted-url>")
-    elif authority.rpartition(":")[0] and not authority.endswith("]") and not authority.rpartition(":")[2].isdigit() and "[" not in authority:
-        return repr("<redacted-url>")
-    if not (_SHOWN_SCHEME.fullmatch(parsed.scheme) and host and _SHOWN_HOST.fullmatch(host)):
+        host = ""
+    if not (host and _SHOWN_SCHEME.fullmatch(parsed.scheme) and _SHOWN_HOST.fullmatch(host)):
         return repr("<redacted-url>")
     return repr(f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}")
 

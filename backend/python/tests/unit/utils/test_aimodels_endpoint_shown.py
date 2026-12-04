@@ -32,6 +32,22 @@ def test_a_token_used_as_the_user_name_is_not_shown_as_the_host(sep: str, tail: 
 
 
 @pytest.mark.parametrize(
+    "endpoint",
+    [
+        "ftp://tok3n:hunter2:8080/v1?api_key=sk-secret-token",
+        "https://tok3n:hunter2/v1",
+        "https://sk-secret-token:hunter2:443/v1",
+        "https://tok3n:hunter2:8080@host.example/v1",
+        "https://user:pw@tok3n:hunter2:443/v1",
+        "https://tok3n:x:1:2/v1",
+    ],
+)
+def test_a_password_after_the_first_colon_is_not_shown_as_a_host_or_port(endpoint: str) -> None:
+    """urllib splits the host at the first ``:`` and reads the rest as the port."""
+    assert not any(secret in _shown(endpoint) for secret in ("tok3n", "hunter2", "sk-secret-token", "8080"))
+
+
+@pytest.mark.parametrize(
     ("endpoint", "shown"),
     [
         ("https://user:pw@host.example:8443/v1?api_key=k", "https://host.example"),

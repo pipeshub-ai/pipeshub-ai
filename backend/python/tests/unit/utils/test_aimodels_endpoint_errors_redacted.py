@@ -62,6 +62,8 @@ def test_private_address_error_is_clean(endpoint: str, monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize("endpoint", ["ftp://user:hunter2@host/x?api_key=sk-secret-token", "http://[::1:bad@host/?api_key=sk-secret-token",
      "ftp://tok3n?@[fd00::5]/v1",
+     "ftp://tok3n:hunter2:8080/v1?api_key=sk-secret-token",
+     "ftp://tok3n:hunter2:443@host.example/v1",
      "ftp://tok3n#@host.example/v1",
      "ftp://tok3n/@host.example/v1",
      "ftp://tok3n:x?@host.example:80/v1",
