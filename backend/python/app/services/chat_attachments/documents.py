@@ -28,7 +28,10 @@ from app.modules.parsers.chat_docling import (
 from app.modules.parsers.encryption import has_encrypted_package
 from app.modules.parsers.parse_pool import DedicatedPool, ParseWorkerError
 from app.modules.transformers.image_description import DEFAULT_MAX_IMAGES_PER_RECORD
-from app.services.resource_governor.kinds import ParseKind
+from app.services.resource_governor.kinds import (
+    DOCLING_DOCX_GROWTH_LIMIT_BYTES,
+    ParseKind,
+)
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -42,7 +45,7 @@ _MIB = 1024 * 1024
 _POOL = DedicatedPool("chat-docling", workers=1)
 # Left of the upload's deadline when a document gets the worker; one that would get it later is told it is busy.
 _PARSE_RESERVE_S = 10.0
-# Docling's working set: the charge lane admission reserves for it where admission is on.
+# Lane admission, where it is on, reserves this kind's charge: the converter plus the growth ``CAPS`` allows.
 _PARSE_KIND = ParseKind.DOCLING_DOCX
 
 CAPS = DocumentCaps(
@@ -50,7 +53,7 @@ CAPS = DocumentCaps(
     max_uncompressed_bytes=512 * _MIB,
     max_pictures=DEFAULT_MAX_IMAGES_PER_RECORD,
     max_picture_bytes=16 * _MIB,
-    memory_limit_bytes=2048 * _MIB,
+    memory_limit_bytes=DOCLING_DOCX_GROWTH_LIMIT_BYTES,
 )
 
 _THREAD_CAPS = dataclasses.replace(CAPS, memory_limit_bytes=0)

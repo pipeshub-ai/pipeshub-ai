@@ -164,6 +164,25 @@ async def test_a_document_is_read_in_the_docling_pool_at_docling_s_charge() -> N
     assert submit.await_args.kwargs["kind"] is ParseKind.DOCLING_DOCX
 
 
+@pytest.mark.parametrize("admission", ["legacy", "classes"])
+def test_a_document_s_lane_reserves_the_converter_plus_the_worker_s_growth_limit(
+    monkeypatch: pytest.MonkeyPatch, admission: str,
+) -> None:
+    """The bytes member-budget admission holds for one document: the converter is built before the worker's limit
+    (about 1 GiB), then the read may grow by the limit, so the reservation is both, not the 1.25 GiB fallback."""
+    from app.modules.parse_engine import wiring
+    from app.modules.parsers import parse_pool
+
+    monkeypatch.setenv("PARSE_ADMISSION", admission)
+    monkeypatch.delenv("GOVERNOR_LANE_WORKING_SET_GB", raising=False)
+    wiring.reset_for_tests()
+    try:
+        demand = parse_pool._lane_demand(documents._PARSE_KIND, 300 * 1024)
+    finally:
+        wiring.reset_for_tests()
+    assert demand.mem_bytes == 2**30 + documents.CAPS.memory_limit_bytes == 3 * 2**30
+
+
 @pytest.mark.asyncio
 async def test_with_the_workers_turned_off_a_document_is_still_read_in_a_thread() -> None:
     read = MagicMock(return_value=_blocks())
