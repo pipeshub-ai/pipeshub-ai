@@ -9,7 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.services import storage_release
-from app.connectors.services.delete_notices import DONE_AFTER_MS, DeleteNotices, intent_fields
+from app.connectors.services.delete_notices import (
+    DONE_AFTER_MS,
+    DeleteNotices,
+    intent_fields,
+)
 from app.connectors.services.storage_release import (
     list_pending_storage_releases,
     record_pending_storage_release,

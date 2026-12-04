@@ -54,9 +54,9 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
+from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
-from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.paid_results_cleanup import (
     connector_record_ids,
     purge_paid_results,
