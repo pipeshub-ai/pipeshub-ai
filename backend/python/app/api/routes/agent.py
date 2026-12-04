@@ -896,7 +896,7 @@ async def _resolve_turn_filters(
     )
     scope = resolve_agent_filters(
         agent_knowledge,
-        resolved_request if isinstance(resolved_request, dict) else requested_filters,
+        dict(resolved_request) if resolved_request is not None else requested_filters,
         is_universal_agent=is_universal_agent,
     )
     filters = scope.filters

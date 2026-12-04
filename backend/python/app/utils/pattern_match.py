@@ -2312,10 +2312,12 @@ async def merge_pattern_match_results(
 
     try:
         scopes: list[SelectionScope] = []
-        if limits_rows(filters) or allowed_filters(filters):     # a row bound an extension adds limits the keyword hits too
-            user_key = await resolve_user_key(graph_provider, user_id, org_id)
-            if not user_key:
-                return []
+        limited = limits_rows(filters) or allowed_filters(filters)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if limited and not user_key:
+            return []
+        if user_key:
+            # Also for a request with no selection or bound: a scope an edition adds (``extra_request_scopes``) bounds the keyword hits as it bounds a search.
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
             if selection is not None:
                 scope = tuple(selection.connector_ids)

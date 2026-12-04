@@ -255,7 +255,7 @@ def allowed_filters(filters: Mapping[str, Any] | None) -> list[dict[str, list[st
     project's, a connected app's), as selection filters. A bound that is
     present but lists nothing admits nothing."""
     return [
-        {target: _ids(filters, key) for key, target in keys.items()}
+        {**dict.fromkeys(("apps", "recordGroups", "records"), []), **{target: _ids(filters, key) for key, target in keys.items()}}
         for keys in (
             AGENT_BOUND_FILTER_KEYS, PROJECT_BOUND_FILTER_KEYS, CONNECTION_BOUND_FILTER_KEYS,
             EXTRA_BOUND_FILTER_KEYS,

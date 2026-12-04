@@ -288,8 +288,14 @@ async def ids_within_scope(
     ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
     picked = _turn_picked_apps(state)
     scoped = _has_selection(filters) or picked is not None or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
-    if not scoped or not ids:
+    if not ids:
         return set(ids)
+    scopes = None
+    if not scoped:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the ids.
+        _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
+        if not scopes:
+            return set(ids)
     earlier = [
         attachment
         for turn in state.get("previous_conversations") or [] if isinstance(turn, dict)
@@ -308,7 +314,8 @@ async def ids_within_scope(
             return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
         )
         attached = {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
-    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
+    if scopes is None:
+        _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
     if picked is not None:
         scopes = [*scopes, SelectionScope(app_ids=picked)]
     access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes)

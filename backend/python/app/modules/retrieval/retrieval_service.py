@@ -182,6 +182,21 @@ class _PublicationScope:
 DEFAULT_SEARCH_LIMIT = 20
 #: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
 _NARROWING_REQUEST_SECONDS = 30.0
+
+
+class _ChunkSink(dict):
+    """Receives the edition's chunked narrowing from the first run (``sink["narrowing"] = plan``) and says so, so the caller can put that run under the deadline."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.chunked = asyncio.Event()
+
+    def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
+        super().__setitem__(key, value)
+        if key == "narrowing" and value is not None:
+            self.chunked.set()
+
+
 #: Most records the one search that fuses the chunks' answers may name (the best of what the chunks found; a chunk's own list is as long).
 _NARROWING_FUSE_CANDIDATES = 5_000
 
@@ -563,7 +578,8 @@ def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> 
     if narrowing.key in must:
         current = must[narrowing.key]
         current = current if isinstance(current, (list, tuple)) else [current]
-        ids = [i for i in current if i in set(ids)]
+        wanted = set(ids)
+        ids = [i for i in current if i in wanted]
         if not ids:
             return None
     return {**must, narrowing.key: ids}
@@ -908,14 +924,32 @@ class RetrievalService:
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
         (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
         started = time.monotonic()
-        sink: dict[str, Any] = {}
+        sink = _ChunkSink()
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id}
-        first = await self._search_with_filters_once(*args, **opts, _chunk_sink=sink)
+        deadline = started + _NARROWING_REQUEST_SECONDS
+        # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
+        # a search without chunks keeps its own timing.
+        first_run = asyncio.ensure_future(self._search_with_filters_once(*args, **opts, _chunk_sink=sink))
+        chunked = asyncio.ensure_future(sink.chunked.wait())
+        try:
+            await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
+            if not first_run.done():
+                await asyncio.wait({first_run}, timeout=max(deadline - time.monotonic(), 0.0))
+        finally:
+            chunked.cancel()
+            if not first_run.done():
+                first_run.cancel()
+                await asyncio.gather(first_run, return_exceptions=True)
+        if first_run.cancelled():
+            # The first chunk did not finish inside the deadline: nothing was found in time, and the answer says so.
+            return {**self._create_empty_response(
+                "No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE,
+            ), "narrowingIncomplete": True}
+        first = first_run.result()
         plan = sink.get("narrowing")
         if plan is None:
             return first
-        deadline = started + _NARROWING_REQUEST_SECONDS
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
         answers = [first]
         cut = False
@@ -942,7 +976,7 @@ class RetrievalService:
             return {**merged, "narrowingIncomplete": True}
         try:
             final = await asyncio.wait_for(
-                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=candidates, chunks=[])), timeout=remaining,
+                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[])), timeout=remaining,
             )
         except asyncio.TimeoutError:
             return {**merged, "narrowingIncomplete": True}

@@ -8607,6 +8607,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set, so a backend written before the limit still answers the rest.
                 **({"timeout": timeout} if timeout is not None else {}),
             )
+            # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
+            rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
         except Exception as exc:
@@ -8617,7 +8619,6 @@ class IGraphDBProvider(ABC):
                     len(asked_nodes), len(asked_vrids), type(exc).__name__,
                 )
             raise PermissionVerificationUnavailableError() from exc
-        rows = await with_ancestors(self, org_id, rows, scopes)
         records_by_vrid: dict[str, str] = {}
         for row in rows:
             vrid, record_id = row.get("vrid"), row.get("id")

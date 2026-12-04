@@ -86,3 +86,21 @@ async def test_without_a_row_scope_the_listing_is_what_it_was() -> None:
         ok, text = await execute_list_files(_state(_graph(), dict(BOUND)), query="budget")
     assert ok is True
     assert _ids(text) == {"hr-1", "hr-2", "fin-1"}
+
+
+@pytest.mark.parametrize("query", ["budget", None])
+async def test_a_row_scope_bounds_a_listing_whose_request_carries_no_scope_key(query) -> None:
+    scope = Rejects("hr-2", "fin-1")
+    with patch.object(edition_services, "extra_request_scopes", AsyncMock(return_value=[scope])):
+        ok, text = await execute_list_files(_state(_graph(), {}), query=query)
+    assert ok is True
+    assert not _ids(text) & {"hr-2", "fin-1"}
+    if query:
+        assert _ids(text) == {"hr-1"}
+
+
+async def test_a_listing_with_no_scope_key_and_no_row_scope_is_what_it_was() -> None:
+    with patch.object(edition_services, "extra_request_scopes", AsyncMock(return_value=[])):
+        ok, text = await execute_list_files(_state(_graph(), {}), query="budget")
+    assert ok is True
+    assert _ids(text) == {"hr-1", "hr-2", "fin-1"}

@@ -46,4 +46,20 @@ describe('picking files and folders while a build\'s own filter forbids it', () 
     lock.reason = 'x';
     expect(run(node('record'), filters(['n1'])).locked).toBe(false);
   });
+
+  it('locks a folder that has a pick under it, so the pick cannot be swapped for the folder', async () => {
+    lock.reason = 'x';
+    const { useChatStore } = await import('@/chat/store');
+    useChatStore.getState().setCollectionMetaCache({ d1: { name: 'd', nodeType: 'record', connector: '', ancestorIds: ['n1'] } } as never);
+    const sel = run(node('folder', 'n1'), filters(['d1']));
+    expect(sel.state).toBe('indeterminate');
+    expect(sel.locked).toBe(true);
+    expect(sel.pickLockReason).toBe('x');
+  });
+
+  it('leaves a folder with a pick under it selectable when nothing locks picks', async () => {
+    const { useChatStore } = await import('@/chat/store');
+    useChatStore.getState().setCollectionMetaCache({ d1: { name: 'd', nodeType: 'record', connector: '', ancestorIds: ['n1'] } } as never);
+    expect(run(node('folder', 'n1'), filters(['d1'])).locked).toBe(false);
+  });
 });

@@ -83,3 +83,22 @@ describe('requestExtras default', () => {
     expect(requestExtras()).toEqual({});
   });
 });
+
+describe('request extras win over the optional fields of a regenerate', () => {
+  it('an assistant regenerate keeps the hook\'s value for a field it also sets', async () => {
+    extras.current = { tools: [] };
+    await ChatApi.streamRegenerate('conv-1', 'msg-1', {}, { ...base, agentStreamTools: ['tool-a'] });
+    expect(streamBody().tools).toEqual([]);
+  });
+
+  it('an agent regenerate keeps the hook\'s value for a field it also sets', async () => {
+    extras.current = { tools: [] };
+    await ChatApi.streamAgentRegenerate('agent-1', 'conv-1', 'msg-1', {}, { ...base, chatMode: 'auto', tools: ['tool-a'] } as never);
+    expect(streamBody().tools).toEqual([]);
+  });
+
+  it('without extras the optional field is sent as it was', async () => {
+    await ChatApi.streamRegenerate('conv-1', 'msg-1', {}, { ...base, agentStreamTools: ['tool-a'] });
+    expect(streamBody().tools).toEqual(['tool-a']);
+  });
+});

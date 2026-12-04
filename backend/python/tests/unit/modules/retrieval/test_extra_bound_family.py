@@ -102,7 +102,7 @@ class TestExtraBoundFamily:
 
     def test_an_extra_family_that_is_present_and_lists_nothing_is_a_bound_that_admits_nothing(self) -> None:
         with patch.object(mod, "EXTRA_BOUND_FILTER_KEYS", {"extraRecords": "records"}):
-            assert allowed_filters({"extraRecords": []}) == [{"records": []}]
+            assert allowed_filters({"extraRecords": []}) == [{"apps": [], "recordGroups": [], "records": []}]
 
     @pytest.mark.asyncio
     async def test_an_extra_bound_is_anded_with_the_selection_and_the_other_bounds(self) -> None:

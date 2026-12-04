@@ -1218,7 +1218,6 @@ export const ChatApi = {
       ...buildFiltersPayload(request.filters),
       timezone: getClientTimezone(),
       currentTime: getClientCurrentTime(),
-      ...requestExtrasOf(),
     };
     if (request.agentStreamTools !== undefined) {
       body.tools = request.agentStreamTools;
@@ -1244,6 +1243,8 @@ export const ChatApi = {
     if (request.answers) {
       body.answers = request.answers;
     }
+    // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
+    Object.assign(body, requestExtrasOf());
 
     await runTurnStream(endpoint, body, undefined, callbacks);
   },
@@ -1285,7 +1286,6 @@ export const ChatApi = {
       timezone: getClientTimezone(),
       currentTime: getClientCurrentTime(),
       ...buildAgentFiltersPayload(model.filters),
-      ...requestExtrasOf(),
     };
     if (model.tools !== undefined) {
       agentRegenBody.tools = model.tools;
@@ -1311,6 +1311,8 @@ export const ChatApi = {
     if (model.answers) {
       agentRegenBody.answers = model.answers;
     }
+    // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
+    Object.assign(agentRegenBody, requestExtrasOf());
 
     await runTurnStream(endpoint, agentRegenBody, agentId, callbacks);
   },

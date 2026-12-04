@@ -392,10 +392,18 @@ async def plan_listing(
     row_scoped = False
     parent_id: str | None = None
     parent_type: str | None = None
-    if selection_search or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS):
+    carried = any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
+    if selection_search or carried:
         bound_user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not bound_user_key:
             return False, "User not found."
+    else:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the rows, as it does in a search.
+        key_or_none = await resolve_user_key(graph_provider, user_id, org_id)
+        if key_or_none:
+            _, extra = await resolve_request_scopes(graph_provider, key_or_none, org_id, filters)
+            if extra:
+                bound_user_key, row_scoped = key_or_none, True
     if selection_search:
         # Every row is checked against the selection and the bounds below;
         # a source the call names only narrows where the search starts.
@@ -430,7 +438,7 @@ async def plan_listing(
             if info is None:
                 return False, SELECTION_OUTSIDE_MESSAGE
             parent_id, parent_type = start, info["nodeType"]
-    elif bound_user_key:
+    elif bound_user_key and carried:
         _, all_bounds = await resolve_request_scopes(graph_provider, bound_user_key, org_id, filters)
         # A scope an edition adds decides by ``admits`` alone: it names no sources to narrow by, so every listed row is
         # checked against it below (``inside``) instead.

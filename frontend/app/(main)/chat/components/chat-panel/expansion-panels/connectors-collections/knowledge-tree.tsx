@@ -101,7 +101,9 @@ export function useNodeSelection(
   // show it as included, so ticking it could select it twice.
   const pickLock = useRecordPickLockOf();
   // Files and folders are picked as records; a build's own filter may not combine with that. A pick already made stays removable.
-  const pickLocked = pickLock !== null && bucketFor(node.nodeType) === 'records' && state === 'unchecked';
+  // A folder with a pick under it (partly selected) is locked too: ticking it would swap that pick for a new one on the folder.
+  const pickLocked =
+    pickLock !== null && bucketFor(node.nodeType) === 'records' && (state === 'unchecked' || state === 'indeterminate');
   const locked = readOnly || state === 'inherited' || Boolean(node.placeUnknown) || pickLocked;
   const toggle = useCallback(() => {
     if (locked) return;

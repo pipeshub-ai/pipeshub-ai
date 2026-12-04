@@ -13,6 +13,7 @@ from app.exceptions.fastapi_responses import Status
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+_FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete")
 _NOTHING_FOUND = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
 
@@ -37,6 +38,9 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
     wins = [r for r in responses if _is_success(r)]
     if not wins:
         out = dict(responses[0])
+        for flag in _FLAGS:
+            if not out.get(flag) and (value := next((r[flag] for r in responses if r.get(flag)), None)):
+                out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
         return out
@@ -69,8 +73,8 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
             omitted[rid] = omitted.get(rid, 0) + int(n)
     if omitted:
         out["omittedPassages"] = omitted
-    for flag in ("searchIncomplete", "searchDegraded", "narrowingIncomplete"):
-        value = next((r[flag] for r in wins if r.get(flag)), None)
+    for flag in _FLAGS:
+        value = next((r[flag] for r in responses if r.get(flag)), None)     # every accepted answer, an empty chunk's too: its flag says what it could not search
         if value:
             out[flag] = value
     if incomplete:
@@ -96,7 +100,7 @@ def candidate_virtual_ids(responses: Sequence[dict[str, Any]], cap: int) -> list
 def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]:
     """``final`` (the fusing search) with the flags and notices the earlier merged answer carried."""
     out = dict(final)
-    for flag in ("searchIncomplete", "searchDegraded", "narrowingIncomplete"):
+    for flag in _FLAGS:
         if earlier.get(flag) and not out.get(flag):
             out[flag] = earlier[flag]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
