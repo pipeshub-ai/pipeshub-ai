@@ -7344,14 +7344,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return self._neo4j_to_arango_node(results[0]["u"], CollectionNames.USERS.value, in_place=True)
         return None
 
+    async def _own_user_of_org(self, user_id: str, org_id: str) -> dict | None:
+        """The user's node whose own organisation is ``org_id``, never another org's node that a membership edge reaches
+        (``get_user_by_user_id`` finds those for reads): the one node a writer may re-stamp into this org. Raises on failure."""
+        results = await self.client.execute_query(
+            f"MATCH (u:User {{userId: $user_id}}) WHERE {cypher_user_in_org('u', '$org_id')} RETURN u {{.*}} AS u LIMIT 1",
+            parameters={"user_id": user_id, "org_id": org_id},
+            plain=True,
+        )
+        return self._neo4j_to_arango_node(results[0]["u"], CollectionNames.USERS.value, in_place=True) if results else None
+
     async def apply_verified_user_email(
         self,
         user_id: str,
         org_id: str,
         email: str,
     ) -> dict | None:
-        # The person's record in this org: a person in two orgs has one in each, and this write sets its orgId.
-        keep = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        # The person's own record in this org: a person in two orgs has one in each, and this write sets its orgId.
+        keep = await self._own_user_of_org(user_id, org_id)
         if not keep:
             return None
         keep_key = graph_user_key(keep)

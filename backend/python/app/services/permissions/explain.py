@@ -330,14 +330,16 @@ class ExplainService:
 
     async def _in_org(self, org_id: str, viewer_key: str) -> bool:
         """The person belongs to this organisation: a belongsTo edge of entityType ORGANIZATION from the user to it (the edge the access
-        check reads for org membership), or the orgId on the user's own record names it (a creator the access check still admits without
-        the edge). The two can name different orgs; either one is enough, and a person with neither is not found."""
+        check reads for org membership), or the org-scoped user lookup finds the user's own record in it (a creator the access check still
+        admits without the edge). The two can name different orgs; either one is enough, and a person with neither is not found."""
         if not viewer_key:
             return False
         # Without raise_on_error a failed read looks like "no such user", which would answer a store outage with a 404.
         try:
-            doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True)
-            if doc is not None and doc.get("orgId") == org_id:
+            doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True) or {}
+            email = doc.get("email")
+            found = await self._provider.get_users_by_emails([email], org_id=org_id, raise_on_error=True) if email else {}
+            if any(u.id == viewer_key for u in found.values()):  # the org-scoped user lookup: its own record names this org
                 return True
             edge = await self._provider.get_edge(viewer_key, CollectionNames.USERS.value, org_id, CollectionNames.ORGS.value,
                                                  CollectionNames.BELONGS_TO.value, raise_on_error=True)

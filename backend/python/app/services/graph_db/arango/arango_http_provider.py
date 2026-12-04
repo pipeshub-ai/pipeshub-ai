@@ -9531,14 +9531,24 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_by_user_id")
             return None
 
+    async def _own_user_of_org(self, user_id: str, org_id: str) -> dict | None:
+        """The user's node whose own organisation is ``org_id``, never another org's node that a membership edge reaches
+        (``get_user_by_user_id`` finds those for reads): the one node a writer may re-stamp into this org. Raises on failure."""
+        result = await self.http_client.execute_aql(
+            f"FOR user IN {CollectionNames.USERS.value} FILTER user.userId == @user_id"
+            f" FILTER {aql_user_in_org('user', '@org_id')} LIMIT 1 RETURN user",
+            bind_vars={"user_id": user_id, "org_id": org_id},
+        )
+        return result[0] if result else None
+
     async def apply_verified_user_email(
         self,
         user_id: str,
         org_id: str,
         email: str,
     ) -> dict | None:
-        # The person's record in this org: a person in two orgs has one in each, and this write sets its orgId.
-        keep = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        # The person's own record in this org: a person in two orgs has one in each, and this write sets its orgId.
+        keep = await self._own_user_of_org(user_id, org_id)
         if not keep:
             return None
         keep_translated = self._translate_node_from_arango(keep) if "_key" in keep else keep
