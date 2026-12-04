@@ -55,8 +55,8 @@ from app.modules.retrieval.entity_filters import (
     EntityFilterResolver,
     EntityFilterUnavailableError,
 )
-from app.modules.retrieval.filter_schema import PEOPLE_FILTER_KEY
 from app.modules.retrieval.exact_match import pin_exact_matches
+from app.modules.retrieval.filter_schema import PEOPLE_FILTER_KEY
 from app.modules.retrieval.lexical_search import (
     LexicalHit,
     LexicalSearchResult,

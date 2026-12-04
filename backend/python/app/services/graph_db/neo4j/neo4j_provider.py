@@ -504,6 +504,10 @@ def _kb_edge_role_ok(edge: str) -> str:
 # The dates a time range bounds, read beside each record of a shared timeline
 # walk (``dated_scope``): as columns, as fields of a collected pair, and back
 # out of the pair.
+_DATED_COLUMNS = (
+    ", r.sourceCreatedAtTimestamp AS created, r.sourceLastModifiedTimestamp AS updated,"
+    f" r.{SOURCE_TIMESTAMP_ORIGIN_FIELD} AS origin"
+)
 _DATED_PAIR_FIELDS = (
     ", created: r.sourceCreatedAtTimestamp, updated: r.sourceLastModifiedTimestamp,"
     f" origin: r.{SOURCE_TIMESTAMP_ORIGIN_FIELD}"
@@ -9589,10 +9593,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND grantedNodes + grantedApps AS seed
             RETURN collect(DISTINCT elementId(seed)) AS seeds
             """
-            if with_dates and limit is not None:
-                query += "LIMIT $rowLimit\n"
-                parameters["rowLimit"] = int(limit)
-
             parameters.update(metadata_parameters)
 
             # A record the walk returns: a live, searchable record of this connector that has both ids, and passes the filters.
@@ -9655,7 +9655,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             # Execute query
             if with_dates:
-                return [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
+                rows = [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
+                return rows if limit is None else rows[:limit]
 
             # Build virtualRecordId -> recordId map (first seen wins for dedup)
             virtual_id_to_record_id: dict[str, str] = {}
