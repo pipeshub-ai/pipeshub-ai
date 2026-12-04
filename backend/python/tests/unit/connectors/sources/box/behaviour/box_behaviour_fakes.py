@@ -1358,6 +1358,10 @@ class FakeCheckpointStore:
         return self.sync_points.get(key)
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
+        # As Neo4j stores a sync point (SET sp += $data): a property is a plain value or a list of them, never a map.
+        for name, value in data.items():
+            if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value)):
+                raise TypeError(f"sync point property {name!r} holds a map; Neo4j refuses it")
         self.sync_points.setdefault(key, {}).update(data)
 
     async def delete_sync_point(self, key: str) -> None:

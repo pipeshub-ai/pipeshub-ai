@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import mimetypes
 import uuid
@@ -1488,7 +1489,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if fresh or self._folder_owners is None:
             saved = await self.box_cursor_sync_point.read_sync_point(self.FOLDER_OWNERS_KEY)
             owners = (saved or {}).get("owners") or {}
-            self._folder_owners = {str(k): str(v) for k, v in owners.items() if k and v}
+            if isinstance(owners, str):
+                owners = json.loads(owners or "{}")
+            self._folder_owners = {str(k): str(v) for k, v in owners.items() if k and v} if isinstance(owners, dict) else {}
         return self._folder_owners
 
     async def _remember_folder_owner(self, folder_id: str, owned_by: dict | None) -> None:
@@ -1503,7 +1506,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             chosen = self._scope.folders.folder_ids
             kept = {k: v for k, v in known.items() if k in chosen}
             kept[folder_id] = owner
-            await self.box_cursor_sync_point.update_sync_point(self.FOLDER_OWNERS_KEY, {"owners": kept})
+            # As JSON text: a sync point is stored as flat properties, and Neo4j refuses a map as a property value.
+            await self.box_cursor_sync_point.update_sync_point(
+                self.FOLDER_OWNERS_KEY, {"owners": json.dumps(kept, sort_keys=True)},
+            )
             # Only once saved: a write that failed is made again when the walk meets the folder next.
             self._folder_owners = kept
         except Exception as e:
