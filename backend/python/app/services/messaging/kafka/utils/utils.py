@@ -8,10 +8,7 @@ if TYPE_CHECKING:
 from app.services.messaging.kafka.config.kafka_config import kafka_security_kwargs
 from app.config.constants.service import KafkaConfig as KafkaConstants, config_node_constants
 from app.exceptions.non_retryable import NonRetryableError
-from app.edition_services import (
-    EntityEventService,
-    EventService,
-)
+from app.edition_services import EntityEventService
 from app.connectors.core.base.content_cache.tombstone import Tombstones, default_cache_root
 from app.connectors.services.code_graph_event_service import CodeGraphEventService
 from app.containers.connector import ConnectorAppContainer
@@ -267,6 +264,9 @@ class KafkaUtils:
         app_container: ConnectorAppContainer, graph_provider: IGraphDBProvider
     ) -> MessageHandler:
         """Create a message handler for sync events"""
+        # Imported here: the connector event service loads every connector, which only the connector service needs.
+        from app.edition_services import EventService
+
         logger = app_container.logger()
 
         async def handle_sync_message(message: StreamMessage) -> bool:

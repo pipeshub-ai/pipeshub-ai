@@ -584,6 +584,8 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/api/router.py", "delete_record"): _MARKS,
     # a full sync removes hierarchy, group, inherit and grant edges of the nodes it did not see: the generation moves afterwards
     ("app/connectors/core/sync/sync_runner.py", "unlink_nodes_missed_by_full_sync"): _MARKS,
+    # before a windowed full sync lifts the licence access limit, drops the shares of out-of-window records the source no longer confirms
+    ("app/connectors/core/sync/shares_outside_window.py", "delete_edge"): _MARKS,
     # removes record groups kept for the trash on connectors it cannot name: every connector of the organisation moves afterwards
     ("app/connectors/services/trash_purge.py", "purge_trash_kept_record_groups"): "marks every connector of the organisation (note_org_structure_change)",
     # one-off start-up migrations that write hierarchy or group edges for every connector: all connectors move afterwards
@@ -650,6 +652,9 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"
+    ),
+    ("app/services/chat_attachments/cancelled.py", "delete_nodes_and_edges"): (
+        "the janitor's erase of an unfinished chat upload: its own attachment records and mapping nodes, never stamped"
     ),
     # the organisation-to-app edge of a new connector instance
     ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",

@@ -13,10 +13,16 @@ import {
   type Family,
   type Side,
 } from '../model/families';
+import type { PathView } from '../controller';
 import { groupsOf, type GraphModel } from '../model/graph-model';
 import { groupKey } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 import type { NodeId } from '../types';
+import { CodePreview, type ReadLines } from './code-preview';
+
+/** The most lines a preview shows: a symbol's first lines, or the lines around where a link was found. */
+const PREVIEW_LINES = 30;
+const AROUND = 5;
 
 export interface DetailPanelProps {
   model: GraphModel;
@@ -34,6 +40,15 @@ export interface DetailPanelProps {
   onSelect?: (id: NodeId) => void;
   /** The node that was selected has been taken away by an access re-check. */
   selectionGone?: boolean;
+  /** Reads lines of code for the previews; without it the panel shows none. */
+  readLines?: ReadLines;
+  /** A path is being looked for from this node. */
+  pathFrom?: NodeId | null;
+  onStartPath?: (id: NodeId | null) => void;
+  onPathTo?: (id: NodeId) => void;
+  /** The path on screen, if the view is one. */
+  path?: PathView | null;
+  onClosePath?: () => void;
 }
 
 const line = (hue: string, dashed = false) => (
@@ -41,7 +56,57 @@ const line = (hue: string, dashed = false) => (
 );
 
 /** What is known about the selected node or link. Something that left the model leaves the panel with it. */
-export function DetailPanel({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false }: DetailPanelProps) {
+export function DetailPanel(props: DetailPanelProps) {
+  const { model, path = null, onClosePath } = props;
+  const { t } = useTranslation();
+  const names = displayLabels(model.nodes);
+  if (!path) return <Details {...props} />;
+  // An end the picture does not hold (a searched symbol with no path to it) keeps the name it had when picked.
+  const name = (id: NodeId) => names[id] ?? (id === path.from ? path.names?.from : id === path.to ? path.names?.to : undefined) ?? '';
+  // A reversed path was walked from the other end: name it, and its steps, in the order it was walked.
+  const ends = path.reversed ? { from: name(path.to), to: name(path.from) } : { from: name(path.from), to: name(path.to) };
+  let at = path.reversed ? path.to : path.from;
+  // Only the answer's own links, in its order: an Expand on the path view adds links to the picture, not to the path.
+  const hops = (path.hops ?? Object.keys(model.edges)).map((id) => model.edges[id]).filter((e): e is NonNullable<typeof e> => Boolean(e));
+  // The walk climbs from a symbol to its container against the link, so a step reads from the side it was reached.
+  const steps: { id: string; type: string; here: NodeId; there: NodeId; side: Side }[] = [];
+  for (const e of hops) {
+    const forward = e.from === at;
+    steps.push({ id: e.id, type: e.type, here: forward ? e.from : e.to, there: forward ? e.to : e.from, side: forward ? 'out' : 'in' });
+    at = forward ? e.to : e.from;
+  }
+  return (
+    <Flex direction="column" gap="4">
+      <Flex direction="column" gap="2" role="region" aria-label={t('graph.path.title', ends)}>
+        <Heading size="3" as="h2">{t('graph.path.title', ends)}</Heading>
+        {!path.found ? <Text size="2" color="gray">{t(path.limited ? 'graph.path.limited' : 'graph.path.none')}</Text> : null}
+        {path.found && path.reversed ? <Text size="2" color="gray">{t('graph.path.reversed', ends)}</Text> : null}
+        {path.found ? (
+          <ol style={{ margin: 0, paddingInlineStart: 20, display: 'grid', gap: 6 }}>
+            {steps.map((s) => {
+              const family = familyOf(s.type) ?? 'calls';
+              return (
+                <li key={s.id}>
+                  <Text size="2">
+                    {name(s.here)}{' '}
+                    <Text weight="bold" color={FAMILY_HUE[family] as 'violet'}>{t(linkWordKey(s.type, s.side))}</Text>{' '}
+                    {name(s.there)}
+                  </Text>
+                </li>
+              );
+            })}
+          </ol>
+        ) : null}
+        <Button size="2" variant="soft" highContrast onClick={onClosePath} style={{ alignSelf: 'flex-start' }}>
+          {t('graph.path.back')}
+        </Button>
+      </Flex>
+      {path.found ? <Details {...props} /> : null}
+    </Flex>
+  );
+}
+
+function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null }: DetailPanelProps) {
   const { t, i18n } = useTranslation();
   const fmt = (n: number) => n.toLocaleString(i18n.language);
   const names = displayLabels(model.nodes);
@@ -83,6 +148,12 @@ export function DetailPanel({ model, selection, edgeSelection = null, focus = nu
           ) : null}
         </dl>
         {edge.confidence === 'INFERRED' ? <Text size="1" color="gray">{t('graph.edge.inferredNote')}</Text> : null}
+        {readLines && from.recordId && edge.line ? (
+          <Flex direction="column" gap="1">
+            <Text size="2" weight="bold" color="gray">{t('graph.code.atLine', { n: edge.line })}</Text>
+            <CodePreview recordId={from.recordId} from={Math.max(1, edge.line - AROUND)} to={edge.line + AROUND} highlight={edge.line} read={readLines} />
+          </Flex>
+        ) : null}
       </Flex>
     );
   }
@@ -115,6 +186,16 @@ export function DetailPanel({ model, selection, edgeSelection = null, focus = nu
             {t('graph.ui.expand')}
           </Button>
         ) : null}
+        {onStartPath && !path && !pathFrom ? (
+          <Button size="2" variant="soft" color="gray" highContrast title={t('graph.path.startHint')} onClick={() => onStartPath(node.id)}>
+            {t('graph.path.start')}
+          </Button>
+        ) : null}
+        {onPathTo && pathFrom && pathFrom !== node.id ? (
+          <Button size="2" highContrast onClick={() => onPathTo(node.id)}>
+            {t('graph.path.toHere')}
+          </Button>
+        ) : null}
       </Flex>
       {groups.length ? (
         <Flex direction="column" gap="1">
@@ -138,6 +219,17 @@ export function DetailPanel({ model, selection, edgeSelection = null, focus = nu
               </Flex>
             );
           })}
+        </Flex>
+      ) : null}
+      {readLines && node.recordId && node.line ? (
+        <Flex direction="column" gap="1">
+          <Text size="2" weight="bold" color="gray">{t('graph.code.title')}</Text>
+          <CodePreview
+            recordId={node.recordId}
+            from={node.line}
+            to={Math.min(node.endLine ?? node.line + PREVIEW_LINES - 1, node.line + PREVIEW_LINES - 1)}
+            read={readLines}
+          />
         </Flex>
       ) : null}
     </Flex>

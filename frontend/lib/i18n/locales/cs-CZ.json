@@ -1005,6 +1005,7 @@
     "clearSearch": "Vymazat hledání",
     "rowActions": {
       "open": "Otevřít",
+      "details": "Details",
       "preview": "Náhled",
       "goToParent": "Přejít na nadřazenou složku",
       "goToNamed": "Přejít do {{name}}",
@@ -1277,6 +1278,14 @@
     "failedToLoad": "Nepodařilo se načíst",
     "generatingTitle": "Vytváření chatu…",
     "newChat": "Nový chat",
+    "temporaryChat": "Dočasný chat",
+    "temporaryChatToggleAria": "Zahájit dočasný nebo inkognito chat",
+    "temporaryChatTooltip": "Zahájit dočasný chat. Neukládá se do historie ani vyhledávání.",
+    "temporaryChatClose": "Zavřít dočasný chat",
+    "temporaryChatDeleted": "Dočasný chat byl smazán",
+    "temporaryChatNoticeSaved": "Neobjeví se v historii ani ve vyhledávání a nelze jej sdílet, připnout ani rozvětvit.",
+    "temporaryChatNoticeDeleted": "Smaže se po zavření, nejpozději po 24 hodinách. Obnovení stránky ho zachová.",
+    "temporaryChatPlaceholder": "Zeptejte se na cokoli. Tento chat se neuloží",
     "startChat": "Zahájit chat",
     "backToAgents": "Všichni agenti",
     "agentSidebarLabel": "Agent",
@@ -1306,6 +1315,7 @@
     "sidebarRunning": "Pracuje se na pozadí",
     "sidebarRunningOpen": "Pracuje se",
     "pinFailed": "Chat se nepodařilo připnout",
+    "answerInProgressSidebar": "Počkejte, až odpověď dokončí, nebo nejprve stiskněte Zastavit.",
     "unpinFailed": "Chat se nepodařilo odepnout",
     "export": {
       "menuItem": "Exportovat",
@@ -4187,8 +4197,11 @@
       "refreshAllInstances": "Obnovit vše",
       "refreshInstance": "Obnovit údaje instance",
       "saveConfig": "Uložit konfiguraci",
-      "continueToConfiguration": "Pokračovat ke konfiguraci →",
+      "continueToConfiguration": "Pokračovat ke konfiguraci",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Dokončete přihlášení u svého poskytovatele…",
+      "oauthNotConfirmed": "Přihlášení se nepodařilo potvrdit. Pokud jste okno zavřeli, zkuste to znovu výběrem možnosti Přihlásit se. Pokud jste přihlášení dokončili, zavřete tento panel a znovu jej otevřete a zkontrolujte, zda se zobrazuje Připojeno.",
+      "oauthTimedOut": "Přihlášení vypršelo po 5 minutách. Zkuste to znovu výběrem možnosti Přihlásit se.",
       "authRequiredBeforeConfig": "Před nastavením synchronizace a filtrů dokončete autorizaci OAuth",
       "backToCredentials": "Zpět k přihlašovacím údajům",
       "backFromConfigure": "Zpět",
@@ -4611,7 +4624,9 @@
         "title": "Filtry indexování a synchronizace",
         "description": "Filtry indexování platí vždy – podle potřeby přepněte logické hodnoty nebo upravte hodnoty. U filtrů synchronizace přidávejte jen to, co potřebujete; filtry seznamů a dat používají operátor a hodnotu a filtr synchronizace můžete vymazat, pokud dané omezení nechcete.",
         "syncTitle": "Filtry synchronizace",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtry indexování",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Přidat filtr",
         "incomplete": "Aby se zde zobrazil souhrn, doplňte u každého filtru níže operátor a hodnotu.",
         "empty": "Zatím žádné filtry. Pomocí \"Přidat filtr\" vyberte jeden z podporovaných filtrů.",
@@ -5856,6 +5871,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Uložené prompty se nepodařilo načíst"
+      },
       "label": "Systémový prompt",
       "labelDescription": "Definujte chování a osobnost asistenta AI",
       "title": "Vlastní systémový prompt",
@@ -7251,6 +7269,7 @@
     "chatLabelNoName": "Verze agenta {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Váš prohlížeč nepovolil celou obrazovku.",
     "sections": {
       "documentSummary": "Shrnutí",
       "documentFields": "Dokument",
@@ -7579,7 +7598,9 @@
       "showPassword": "Zobrazit heslo",
       "hidePassword": "Skrýt heslo",
       "accountDisabled": "Váš účet byl deaktivován.",
-      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát"
+      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Přihlášení odesláno do PipesHub",
@@ -8185,6 +8206,7 @@
         "results": "Výsledky hledání",
         "noRepos": "Žádné repozitáře kódu, které můžete číst.",
         "noMatches": "Žádné shody.",
+        "noneShown": "Mezi prvními prohledanými shodami není žádná, kterou můžete otevřít. Napište víc z názvu a hledání zúžíte.",
         "chooseFirst": "Nejprve vyberte repozitář",
         "minChars": "Zadejte alespoň 2 znaky.",
         "more": "Zobrazují se první shody. Zadejte více, abyste hledání zúžili."
@@ -8305,6 +8327,25 @@
         "out": "obsahuje",
         "in": "uvnitř"
       }
+    },
+    "code": {
+      "title": "Kód",
+      "loading": "Načítání kódu…",
+      "failed": "Kód se nepodařilo načíst.",
+      "open": "Otevřít v repozitáři",
+      "atLine": "Kód na řádku {{n}}"
+    },
+    "path": {
+      "start": "Najít propojení",
+      "startHint": "Najít, jak se tento symbol dostane k jinému.",
+      "picking": "Hledá se propojení {{name}}. Vyhledejte druhý symbol nahoře nebo ho vyberte v grafu.",
+      "cancel": "Zrušit",
+      "toHere": "Najít cestu sem",
+      "title": "Jak se {{from}} dostane k {{to}}",
+      "reversed": "{{to}} se k {{from}} nedostane, proto tato cesta vede opačně.",
+      "none": "V kódu, který vidíte, tyto dva nespojuje žádná cesta do 6 kroků.",
+      "limited": "Hledání skončilo dřív, než prošlo všechna propojení, a v prověřené části cestu nenašlo. Oba symboly mohou být propojeny i dál.",
+      "back": "Zpět na graf"
     }
   },
   "accessNotice": {

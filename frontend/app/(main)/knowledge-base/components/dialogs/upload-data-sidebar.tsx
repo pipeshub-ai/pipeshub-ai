@@ -868,6 +868,7 @@ export function UploadDataSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         data-upload-data-dialog=""
         onInteractOutside={(event) => event.preventDefault()}
         // Start on the first drop zone, not the Documentation link in the header.
@@ -892,7 +893,6 @@ export function UploadDataSidebar({
           flexDirection: 'column',
           minWidth: 0,
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
         <VisuallyHidden>

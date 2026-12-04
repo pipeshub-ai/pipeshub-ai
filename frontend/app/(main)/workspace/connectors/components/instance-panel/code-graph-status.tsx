@@ -6,9 +6,7 @@ import { Badge, Flex, Link, Text } from '@radix-ui/themes';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorsApi } from '../../api';
 import type { CodeGraphRepo, CodeGraphStatus } from '../../types';
-
-/** The code graph explorer, while it is switched on for this build. */
-const GRAPH_EXPLORER_ACTIVE = process.env.NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE === 'true';
+import { GRAPH_EXPLORER_ACTIVE } from '@/app/(main)/graph/active';
 
 type BadgeColor = React.ComponentProps<typeof Badge>['color'];
 

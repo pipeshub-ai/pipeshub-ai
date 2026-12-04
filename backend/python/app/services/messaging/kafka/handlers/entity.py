@@ -37,11 +37,9 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.connectors.core.base.user_access import delete_user_everywhere
 from app.connectors.core.constants import ConnectorStateKeys
-from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.sync_coordinator import get_coordinator, stop_wait_sec
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services.connector_delete_request import request_connector_delete
-from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.storage_release import release_connector_storage
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.containers.connector import (
@@ -1285,6 +1283,9 @@ class EntityEventService(BaseEventService):
             except Exception as sweep_err:
                 error_class.log_failure(self.logger, "entity_event.step_failed", sweep_err, step="park_queued_records")
 
+            # Imported here: the event service loads every connector, which only the connector service needs.
+            from app.connectors.services.event_service import evict_cached_connector
+
             await evict_cached_connector(self.app_container, connector_id, self.logger)
 
             self.logger.info(f"Successfully disabled apps for org: {org_id}")
@@ -1652,6 +1653,11 @@ class EntityEventService(BaseEventService):
             # Two writers of one user both reach here with the same kb_key: one instance is built.
             async with connector_init_lock(kb_key):
                 if kb_key not in self.app_container.connectors_map:
+                    # Imported here: the factory loads every connector, which only this path needs.
+                    from app.connectors.core.factory.connector_factory import (
+                        ConnectorFactory,
+                    )
+
                     connector = await ConnectorFactory.create_and_start_sync(
                         name="kb",
                         logger=self.logger,

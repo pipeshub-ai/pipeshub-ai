@@ -77,7 +77,10 @@ export function mergeExpand(model: GraphModel, request: ExpandRequest, answer: E
 
   let groups = { ...model.groups };
   const truncated = response.page.truncated;
-  const more = truncated && response.page.nextCursor ? { cursor: response.page.nextCursor, anchors: request.nodeIds } : undefined;
+  // A cursor continues one query: it keeps the types and test setting it was read with, whatever the filters say later.
+  const more = truncated && response.page.nextCursor
+    ? { cursor: response.page.nextCursor, anchors: request.nodeIds, types: request.edgeTypes, includeTests: request.includeTests }
+    : undefined;
   const touched: NodeId[] = [];
   for (const anchor of request.nodeIds) {
     if (!nodes[anchor]) continue;
@@ -93,15 +96,22 @@ export function mergeExpand(model: GraphModel, request: ExpandRequest, answer: E
       if (before) delete groups[key];
       continue;
     }
-    const total = response.anchors.find((a) => a.id === anchor)?.total ?? 0;
+    const read = response.anchors.find((a) => a.id === anchor);
+    // A counted read knows the number (up to 1,000); a page after it does not change it. Without a count, while
+    // pages remain a bound is at least as large as an earlier one (keep the larger), and the last page's is exact.
+    const count = read && read.atLeast !== undefined
+      ? { total: read.total, exact: !read.atLeast, counted: true }
+      : before?.counted
+        ? { total: before.total, exact: before.exact, counted: true }
+        : truncated
+          ? { total: Math.max(read?.total ?? 0, members.length, before && !before.exact ? before.total : 0), exact: false }
+          : { total: Math.max(read?.total ?? 0, members.length), exact: true };
     groups[key] = {
       anchor,
       side: spec.side,
       family: spec.family,
       members,
-      // While pages remain, a count is a bound at least as large as an earlier one: keep the larger. The last page's is exact.
-      total: truncated ? Math.max(total, members.length, before && !before.exact ? before.total : 0) : Math.max(total, members.length),
-      exact: !truncated,
+      ...count,
       more,
       head: before?.head,
       tail: before?.tail,
@@ -175,11 +185,17 @@ export function removeNodes(model: GraphModel, ids: readonly NodeId[]): GraphMod
   for (const [key, g] of Object.entries(model.groups)) {
     if (gone.has(g.anchor)) continue;
     const anchors = g.more?.anchors.filter((id) => !gone.has(id)) ?? [];
+    const members = g.members.filter((id) => !gone.has(id));
+    const more = g.more && anchors.length ? { ...g.more, anchors } : undefined;
+    // Ids leave on an access re-check: a link the caller can no longer read leaves the count, and a group left
+    // with nothing and nothing more to read leaves with its heading.
+    if (members.length === 0 && !more) continue;
     groups[key] = {
       ...g,
-      members: g.members.filter((id) => !gone.has(id)),
+      members,
+      total: Math.max(members.length, g.total - (g.members.length - members.length)),
       owns: g.owns.filter((id) => !gone.has(id)),
-      more: g.more && anchors.length ? { ...g.more, anchors } : undefined,
+      more,
     };
   }
   return {

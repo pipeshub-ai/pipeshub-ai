@@ -951,6 +951,7 @@
     "clearSearch": "清除搜尋",
     "rowActions": {
       "open": "開啟",
+      "details": "Details",
       "preview": "預覽",
       "goToParent": "前往上層",
       "goToNamed": "前往 {{name}}",
@@ -1216,6 +1217,14 @@
     "failedToLoad": "載入失敗",
     "generatingTitle": "正在產生對話…",
     "newChat": "新對話",
+    "temporaryChat": "臨時聊天",
+    "temporaryChatToggleAria": "開始臨時或無痕聊天",
+    "temporaryChatTooltip": "開始臨時聊天。不會儲存到歷史紀錄或搜尋中。",
+    "temporaryChatClose": "關閉臨時聊天",
+    "temporaryChatDeleted": "臨時聊天已刪除",
+    "temporaryChatNoticeSaved": "它不會出現在聊天歷史或搜尋中，也無法分享、置頂或分叉。",
+    "temporaryChatNoticeDeleted": "關閉後即刪除，最遲 24 小時後刪除。重新整理頁面會保留它。",
+    "temporaryChatPlaceholder": "隨便問點什麼。此聊天不會被儲存",
     "startChat": "開始對話",
     "backToAgents": "所有代理程式",
     "agentSidebarLabel": "代理",
@@ -1245,6 +1254,7 @@
     "sidebarRunning": "背景處理中",
     "sidebarRunningOpen": "處理中",
     "pinFailed": "無法置頂聊天",
+    "answerInProgressSidebar": "請等待回答完成，或先按停止。",
     "unpinFailed": "無法取消置頂聊天",
     "export": {
       "menuItem": "匯出",
@@ -4014,8 +4024,11 @@
       "refreshAllInstances": "全部重新整理",
       "refreshInstance": "重新整理執行個體詳細資料",
       "saveConfig": "儲存設定",
-      "continueToConfiguration": "繼續進行設定 →",
+      "continueToConfiguration": "繼續進行設定",
+      "createConnector": "Create connector",
       "oauthSigningIn": "請完成透過您的提供者登入…",
+      "oauthNotConfirmed": "無法確認登入。如果您關閉了視窗，請選擇「登入」重試。如果您已完成登入，請關閉此面板並重新開啟，查看是否顯示「已連線」。",
+      "oauthTimedOut": "登入在 5 分鐘後逾時。請選擇「登入」重試。",
       "authRequiredBeforeConfig": "請先完成 OAuth 授權，再設定同步與篩選條件",
       "backToCredentials": "返回憑證",
       "backFromConfigure": "返回",
@@ -4436,7 +4449,9 @@
         "title": "索引與同步篩選條件",
         "description": "索引篩選條件一律生效——可視需要切換布林值或調整數值。同步篩選條件只需新增您需要的項目；清單與日期篩選條件使用運算子和數值，不需要該限制時可以清除該同步篩選條件。",
         "syncTitle": "同步篩選條件",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "索引篩選條件",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "新增篩選條件",
         "incomplete": "請為下方每個篩選條件填入運算子與數值，此處才會顯示摘要。",
         "empty": "尚無篩選條件。請使用「新增篩選條件」從支援的篩選條件中選擇一個。",
@@ -5644,6 +5659,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "無法載入已儲存的提示詞"
+      },
       "label": "系統提示詞",
       "labelDescription": "定義 AI 助理的行為與個性",
       "title": "自訂系統提示詞",
@@ -7012,6 +7030,7 @@
     "chatLabelNoName": "代理版本 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "您的瀏覽器不允許全螢幕。",
     "sections": {
       "documentSummary": "摘要",
       "documentFields": "文件",
@@ -7285,7 +7304,9 @@
       "showPassword": "顯示密碼",
       "hidePassword": "隱藏密碼",
       "accountDisabled": "您的帳戶已停用。",
-      "tooManyIncorrectCredentials": "您輸入錯誤憑證的次數過多"
+      "tooManyIncorrectCredentials": "您輸入錯誤憑證的次數過多",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "登入已傳送至 PipesHub",
@@ -7922,6 +7943,7 @@
         "results": "搜尋結果",
         "noRepos": "沒有你可以讀取的程式碼儲存庫。",
         "noMatches": "沒有相符項目。",
+        "noneShown": "在最先搜尋到的相符項目中，沒有你可以開啟的。請輸入更多名稱來縮小搜尋範圍。",
         "chooseFirst": "請先選擇儲存庫",
         "minChars": "請至少輸入 2 個字元。",
         "more": "僅顯示前幾個相符項目。請輸入更多內容以縮小搜尋範圍。"
@@ -8042,6 +8064,25 @@
         "out": "包含",
         "in": "位於"
       }
+    },
+    "code": {
+      "title": "程式碼",
+      "loading": "正在載入程式碼…",
+      "failed": "無法載入程式碼。",
+      "open": "在程式碼庫中開啟",
+      "atLine": "第 {{n}} 行的程式碼"
+    },
+    "path": {
+      "start": "查看連接方式",
+      "startHint": "查看此符號如何連到另一個符號。",
+      "picking": "正在查看 {{name}} 的連接方式。請在上方搜尋另一個符號，或在圖中選取它。",
+      "cancel": "取消",
+      "toHere": "尋找到此處的路徑",
+      "title": "{{from}} 如何連到 {{to}}",
+      "reversed": "{{to}} 連不到 {{from}}，因此此路徑方向相反。",
+      "none": "在你可以看到的程式碼中，沒有 6 步以內的路徑連接這兩者。",
+      "limited": "搜尋在檢查完所有連結之前就停止了，在已檢查的範圍內沒有找到路徑。兩者仍可能在更遠處相連。",
+      "back": "返回圖"
     }
   },
   "accessNotice": {

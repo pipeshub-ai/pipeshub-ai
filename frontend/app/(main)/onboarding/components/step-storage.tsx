@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useRef } from 'react';
 import { Flex, Box, Text, Button, TextField, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -250,15 +251,7 @@ export function StepStorage({
                   disabled={submitting}
                 >
                   <TextField.Slot side="right">
-                    <button
-                      type="button"
-                      onClick={() => setShowSecret((v) => !v)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center' }}
-                    >
-                      <span className="material-icons-outlined" style={{ fontSize: '14px', color: 'var(--gray-11)' }}>
-                        {showSecret ? 'visibility_off' : 'visibility'}
-                      </span>
-                    </button>
+                    <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
                   </TextField.Slot>
                 </SecretTextField>
               </Flex>
@@ -335,15 +328,7 @@ export function StepStorage({
                 disabled={submitting}
               >
                 <TextField.Slot side="right">
-                  <button
-                    type="button"
-                    onClick={() => setShowAccountKey((v) => !v)}
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center' }}
-                  >
-                    <span className="material-icons-outlined" style={{ fontSize: '14px', color: 'var(--gray-11)' }}>
-                      {showAccountKey ? 'visibility_off' : 'visibility'}
-                    </span>
-                  </button>
+                  <PasswordRevealButton shown={showAccountKey} onToggle={() => setShowAccountKey((v) => !v)} />
                 </TextField.Slot>
               </SecretTextField>
             </Flex>
