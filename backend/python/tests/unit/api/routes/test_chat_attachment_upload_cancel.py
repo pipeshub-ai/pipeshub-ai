@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import socket
@@ -122,8 +123,12 @@ async def test_an_upload_cancelled_while_its_images_are_described_takes_its_reco
     assert describing.is_set()
     assert vision_call_cancelled.is_set()
     assert response.status_code == 499
-    assert graph.delete_nodes_and_edges.await_count == 2  # RECORDS, then FILES
     blob.purge_document.assert_awaited_once_with("org-1", "doc-1")
+    [(_org, virtual_record_id)] = [c.args for c in blob.purge_virtual_record_documents.await_args_list]
+    deletes = [(c.args[1], tuple(c.args[0])) for c in graph.delete_nodes_and_edges.await_args_list]
+    # The mapping node the sink wrote next to the parsed blocks goes too, after the bytes.
+    assert [collection for collection, _ in deletes] == ["records", "files", "virtualRecordToDocIdMapping"]
+    assert deletes[-1] == ("virtualRecordToDocIdMapping", (virtual_record_id,))
 
 
 @pytest.mark.asyncio
@@ -421,51 +426,301 @@ async def test_a_store_write_that_commits_after_the_deadline_and_the_purge_is_un
         await _pump()
 
     assert store.documents == set(), "the write that landed after the purge was left behind"
-    assert rollbacks_before_the_commit == 2
-    assert graph.delete_nodes_and_edges.await_count == 4  # undone once more, after the write landed
+    assert rollbacks_before_the_commit == 3  # RECORDS, FILES, the mapping node
+    assert graph.delete_nodes_and_edges.await_count == 6  # undone once more, after the write landed
 
 
 class _Kv:
     """The key-value store behind ``ConfigurationService``: what a marker is written to and the janitor reads back."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, fail_set_after: int | None = None, fail_delete: bool = False) -> None:
         self.values: dict[str, Any] = {}
+        self.sets = 0
+        self.fail_set_after = fail_set_after
+        self.fail_delete = fail_delete
 
     async def set_config(self, key: str, value: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
-        self.values[key] = value
+        if self.fail_set_after is not None and self.sets >= self.fail_set_after:
+            raise ConnectionError("store down")
+        self.sets += 1
+        self.values[key] = json.loads(json.dumps(value))
         return True
 
     async def get_config(self, key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
-        return self.values.get(key, default)
+        value = self.values.get(key, default)
+        return json.loads(json.dumps(value)) if value is not None else value
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [key for key in self.values if key.startswith(directory)]
 
     async def delete_config(self, key: str) -> bool:
+        if self.fail_delete:
+            raise ConnectionError("store down")
         return self.values.pop(key, None) is not None
+
+
+class _Stores:
+    """Storage and the graph as both the upload and the janitor see them."""
+
+    RECORDS, FILES, MAPPING = "records", "files", "virtualRecordToDocIdMapping"
+
+    def __init__(self) -> None:
+        self.documents: set[str] = set()
+        self.nodes: dict[str, dict[str, dict[str, Any]]] = {self.RECORDS: {}, self.FILES: {}, self.MAPPING: {}}
+        self.saved = 0
+
+    async def save_binary_to_storage(self, **kwargs: Any) -> tuple[str, None]:  # noqa: ANN401
+        self.saved += 1
+        document_id = f"doc-{kwargs['record_id']}"
+        self.documents.add(document_id)
+        return document_id, None
+
+    async def purge_document(self, _org_id: str, document_id: str) -> int:
+        present = document_id in self.documents
+        self.documents.discard(document_id)
+        return int(present)
+
+    async def purge_virtual_record_documents(self, _org_id: str, virtual_record_id: str) -> int:
+        present = virtual_record_id in self.documents
+        self.documents.discard(virtual_record_id)
+        return int(present)
+
+    def blob(self) -> MagicMock:
+        return MagicMock(
+            save_binary_to_storage=self.save_binary_to_storage, purge_document=self.purge_document,
+            purge_virtual_record_documents=self.purge_virtual_record_documents,
+        )
+
+    def graph(self) -> AsyncMock:
+        async def get_document(key: str, collection: str, **_kwargs: Any) -> dict[str, Any] | None:  # noqa: ANN401
+            return self.nodes.get(collection, {}).get(key)
+
+        async def get_records_by_virtual_record_id(vrid: str, **_kwargs: Any) -> list[str]:  # noqa: ANN401
+            return [k for k, r in self.nodes[self.RECORDS].items() if r.get("virtualRecordId") == vrid]
+
+        async def delete_nodes_and_edges(keys: list[str], collection: str) -> None:
+            for key in keys:
+                self.nodes.setdefault(collection, {}).pop(key, None)
+
+        graph = AsyncMock()
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+        graph.get_document = AsyncMock(side_effect=get_document)
+        graph.get_records_by_virtual_record_id = AsyncMock(side_effect=get_records_by_virtual_record_id)
+        graph.delete_nodes_and_edges = AsyncMock(side_effect=delete_nodes_and_edges)
+        graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
+        return graph
+
+    async def write_graph(self, _graph: Any, org_id: str, record_docs: list[dict[str, Any]], *_args: Any) -> None:  # noqa: ANN401
+        for doc in record_docs:
+            self.nodes[self.RECORDS][doc["_key"]] = {**doc, "orgId": org_id, "connectorName": "ATTACHMENTS"}
+            self.nodes[self.FILES][doc["_key"]] = {"_key": doc["_key"]}
+
+    async def sink(self, ctx: SimpleNamespace) -> None:
+        vrid = ctx.record.virtual_record_id
+        self.documents.add(vrid)
+        self.nodes[self.MAPPING][vrid] = {"_key": vrid}
+
+    def left(self) -> tuple[set[str], dict[str, set[str]]]:
+        return set(self.documents), {collection: set(nodes) for collection, nodes in self.nodes.items()}
+
+
+def _carried(records: set[str]) -> Any:  # noqa: ANN401
+    async def lookup(_org_id: str, record_ids: list[str]) -> set[str]:
+        return records & set(record_ids)
+
+    return lookup
+
+
+async def _janitor_passes(graph: Any, kv: _Kv, blob: Any, start_ms: int, *, carried: set[str] = frozenset(),  # noqa: ANN401
+                          passes: int = 1) -> None:
+    """``passes`` runs of ``chatCancelledUploads``, a settle window apart, from ``start_ms``."""
+    from app.services.chat_attachments.cancelled import (
+        SETTLE_MS,
+        ChatCancelledUploadsTask,
+    )
+    from app.services.janitor.settings import RetentionSettings
+    from app.services.janitor.state import AttemptLedger, TaskState
+    from app.services.janitor.task import JanitorContext
+
+    task = ChatCancelledUploadsTask(blobs=blob, carried=_carried(set(carried)))
+    for n in range(passes):
+        now = start_ms + n * SETTLE_MS
+        cursor: dict[str, Any] = {}
+        for _ in range(10):
+            result = await task.run_batch(JanitorContext(
+                app_container=None, graph_provider=graph, config_service=kv, raw_config_service=kv,
+                settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=False), cursor=cursor,
+                attempts=AttemptLedger(TaskState(), now_ms=now), now_ms=now, logger=MagicMock(),
+            ))
+            assert result.failed == 0
+            cursor = result.cursor or {}
+            if not result.more:
+                break
+
+
+def _marker_created(kv: _Kv) -> int:
+    [marker] = kv.values.values()
+    return int(marker["createdAt"])
+
+
+def _text_request() -> MagicMock:
+    req = _request(b"hello", 999)
+    req.json.return_value["attachments"][0]["mimeType"] = "text/plain"
+    req.json.return_value["attachments"][0]["fileName"] = "notes.txt"
+    return req
+
+
+def _patched_stores(stores: _Stores, **extra: Any) -> contextlib.ExitStack:  # noqa: ANN401
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch("app.api.routes.chatbot.BlobStorage", return_value=stores.blob()))
+    stack.enter_context(patch("app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()))
+    stack.enter_context(patch("app.api.routes.chatbot.write_attachment_graph", side_effect=stores.write_graph))
+    stack.enter_context(patch("app.api.routes.chatbot.SinkOrchestrator", return_value=MagicMock(index=stores.sink)))
+    stack.enter_context(patch(
+        "app.api.routes.chatbot.convert_record_dict_to_record",
+        side_effect=lambda doc: SimpleNamespace(virtual_record_id=None, block_containers=None),
+    ))
+    stack.enter_context(patch(
+        "app.api.routes.chatbot.TransformContext", lambda record, settings: SimpleNamespace(record=record),
+    ))
+    for target, value in extra.items():
+        stack.enter_context(patch(f"app.api.routes.chatbot.{target}", value))
+    return stack
+
+
+@pytest.mark.asyncio
+async def test_an_upload_whose_marker_cannot_be_written_is_refused_before_any_store_write() -> None:
+    from fastapi import HTTPException
+
+    from app.api.routes import chatbot
+
+    stores, kv = _Stores(), _Kv(fail_set_after=0)
+    req = _text_request()
+    payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
+    with _patched_stores(stores), pytest.raises(HTTPException) as raised:
+        await chatbot._upload_chat_attachments(req, payload, stores.graph(), kv)
+
+    assert raised.value.status_code == 503
+    assert stores.saved == 0 and stores.left() == (set(), {"records": set(), "files": set(),
+                                                            "virtualRecordToDocIdMapping": set()})
+
+
+@pytest.mark.asyncio
+async def test_a_stored_file_the_marker_cannot_name_is_purged_and_the_upload_refused() -> None:
+    from fastapi import HTTPException
+
+    from app.api.routes import chatbot
+
+    stores, kv = _Stores(), _Kv(fail_set_after=1)
+    req = _text_request()
+    payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
+    graph = stores.graph()
+    with _patched_stores(stores), pytest.raises(HTTPException) as raised:
+        await chatbot._upload_chat_attachments(req, payload, graph, kv)
+
+    assert raised.value.status_code == 503
+    assert stores.saved == 1 and stores.documents == set() and stores.nodes["records"] == {}
+    assert len(kv.values) == 1, "the marker stays for the janitor, which finds nothing and drops it"
+
+
+def test_an_upload_whose_process_ends_after_a_store_write_is_erased_by_the_next_janitor_pass() -> None:
+    """The process ends mid-upload: no rollback, no purge, no late undo. Only the marker is left to go on."""
+    import threading
+
+    from app.api.routes import chatbot
+    from app.services.chat_attachments.cancelled import SETTLE_MS
+
+    stores, kv = _Stores(), _Kv()
+    parsing = threading.Event()
+
+    async def parse_never_ends(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        parsing.set()
+        await asyncio.Event().wait()
+
+    req = _text_request()
+    payload = asyncio.run(chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x"))
+    graph = stores.graph()
+    process = asyncio.new_event_loop()
+    thread = threading.Thread(target=process.run_forever, daemon=True)
+    upload = None
+    try:
+        with _patched_stores(stores, _build_text_blocks=parse_never_ends):
+            thread.start()
+            upload = asyncio.run_coroutine_threadsafe(
+                chatbot._upload_chat_attachments(req, payload, graph, kv), process,
+            )
+            assert parsing.wait(5)
+            process.call_soon_threadsafe(process.stop)
+            thread.join(5)
+        assert not thread.is_alive()
+        [document_id] = stores.documents
+        assert len(kv.values) == 1, "the upload died with its marker in place"
+
+        asyncio.run(_janitor_passes(graph, kv, stores.blob(), _marker_created(kv) + SETTLE_MS))
+        assert stores.documents == set(), "the next janitor pass left the dead upload's stored file"
+        asyncio.run(_janitor_passes(graph, kv, stores.blob(), _marker_created(kv) + 2 * SETTLE_MS, passes=2))
+        assert kv.values == {}
+        assert document_id.startswith("doc-")
+    finally:
+        if upload is not None:
+            upload.cancel()
+        process.run_until_complete(asyncio.sleep(0.05))
+        process.close()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_answered_but_could_not_drop_its_marker_keeps_its_records() -> None:
+    from app.api.routes import chatbot
+    from app.services.chat_attachments.cancelled import SETTLE_MS
+
+    stores, kv = _Stores(), _Kv(fail_delete=True)
+    req = _text_request()
+    payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
+    graph = stores.graph()
+    with _patched_stores(stores):
+        response = await chatbot._upload_chat_attachments(req, payload, graph, kv)
+    [ref] = response["attachments"]
+    before = stores.left()
+    assert ref["recordId"] in before[1]["records"] and ref["virtualRecordId"] in before[1]["virtualRecordToDocIdMapping"]
+    assert len(kv.values) == 1, "the marker delete failed"
+
+    kv.fail_delete = False
+    await _janitor_passes(graph, kv, stores.blob(), _marker_created(kv) + SETTLE_MS, carried={ref["recordId"]},
+                          passes=2)
+    assert stores.left() == before, "the janitor erased an upload a message carries"
+    assert kv.values == {}
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_answered_drops_its_marker() -> None:
+    from app.api.routes import chatbot
+
+    stores, kv = _Stores(), _Kv()
+    req = _text_request()
+    payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
+    with _patched_stores(stores):
+        await chatbot._upload_chat_attachments(req, payload, stores.graph(), kv)
+    assert kv.sets == 2 and kv.values == {}, "one write before the store writes, one naming the file, one delete"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("leaves_mapping", [False, True], ids=["blob_only", "blob_and_mapping_node"])
-async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_next_janitor_pass(
+async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_janitor(
     monkeypatch: pytest.MonkeyPatch, leaves_mapping: bool,
 ) -> None:
-    """The write is cancelled at the late undo's bound, yet the store it reached commits after the second purge."""
+    """The write is cancelled at the late undo's bound, yet the store it reached commits after the second purge, and
+    another after the janitor's first pass."""
     from app.api.routes import chatbot
     from app.config.constants.arangodb import CollectionNames
     from app.models.blocks import BlocksContainer
     from app.modules.transformers import sink_orchestrator
-    from app.services.janitor import registry
-    from app.services.janitor.settings import RetentionSettings
-    from app.services.janitor.state import AttemptLedger, TaskState
-    from app.services.janitor.task import JanitorContext
-    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+    from app.services.chat_attachments.cancelled import SETTLE_MS
 
     mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
     monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
     monkeypatch.setattr(chatbot, "_LATE_WRITE_UNDO_BOUND_S", 0.1)
     store = _StoreThatCommitsLate(commit_after=0.6)
-    nodes: dict[str, set[str]] = {mapping: set()}
+    stores = _Stores()
 
     async def index(ctx: SimpleNamespace) -> None:
         await sink_orchestrator._landed(store.write(ctx.record.virtual_record_id))
@@ -473,21 +728,12 @@ async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_
     async def read(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
         return BlocksContainer(blocks=[], block_groups=[])
 
-    async def delete_nodes_and_edges(keys: list[str], collection: str) -> None:
-        nodes.setdefault(collection, set()).difference_update(keys)
-
-    blob = AsyncMock(
-        save_binary_to_storage=AsyncMock(return_value=("doc-1", None)),
-        purge_virtual_record_documents=AsyncMock(side_effect=store.purge_virtual_record_documents),
-        purge_document=AsyncMock(return_value=0),
+    blob = MagicMock(
+        save_binary_to_storage=stores.save_binary_to_storage,
+        purge_virtual_record_documents=store.purge_virtual_record_documents,
+        purge_document=stores.purge_document,
     )
-    graph = AsyncMock()
-    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
-    graph.delete_nodes_and_edges = AsyncMock(side_effect=delete_nodes_and_edges)
-    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
-    graph.get_documents_paginated = AsyncMock(return_value=[])
-    graph.get_document = AsyncMock(return_value=None)
-    graph.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+    graph = stores.graph()
     kv = _Kv()
     req = _request(decks.text_deck(1), 999)
     payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
@@ -495,7 +741,7 @@ async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_
         "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
     ), patch(
         "app.services.chat_attachments.presentations.parse_pool.submit_dedicated", read,
-    ), patch("app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock), patch(
+    ), patch("app.api.routes.chatbot.write_attachment_graph", side_effect=stores.write_graph), patch(
         "app.api.routes.chatbot.SinkOrchestrator", return_value=MagicMock(index=index),
     ), patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock()), patch(
         "app.api.routes.chatbot.TransformContext", lambda record, settings: SimpleNamespace(record=record),
@@ -511,24 +757,24 @@ async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_
         await asyncio.wait_for(store.committed.wait(), 5)
         [virtual_record_id] = store.documents
         if leaves_mapping:
-            nodes[mapping].add(virtual_record_id)
+            stores.nodes[mapping][virtual_record_id] = {"_key": virtual_record_id}
         await _pump()
 
     assert store.documents, "the write landed after the second purge: this is the orphan the janitor must take"
+    assert stores.documents == set() and stores.nodes["records"] == {}
 
-    def janitor_ctx(task: Any) -> JanitorContext:  # noqa: ANN401
-        return JanitorContext(
-            app_container=None, graph_provider=graph, config_service=kv, raw_config_service=kv,
-            settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=False), cursor={},
-            attempts=AttemptLedger(TaskState(), now_ms=get_epoch_timestamp_in_ms()),
-            now_ms=get_epoch_timestamp_in_ms() + 24 * 3600 * 1000, logger=MagicMock(),
-        )
-
-    with patch("app.modules.transformers.blob_storage.BlobStorage", return_value=blob):
-        for task in registry.default_tasks(MagicMock(), graph):
-            if task.name.startswith("chat"):
-                await task.run_batch(janitor_ctx(task))
-
+    start = _marker_created(kv) + SETTLE_MS
+    await _janitor_passes(graph, kv, blob, start)
     assert store.documents == set(), "one janitor pass left the late write's stored documents behind"
-    assert nodes[mapping] == set(), "one janitor pass left the late write's mapping node behind"
-    assert kv.values == {}, "the marker outlived the erase it stood for"
+    assert stores.nodes[mapping] == {}, "one janitor pass left the late write's mapping node behind"
+    assert len(kv.values) == 1, "one pass proves nothing about a write still to land"
+
+    # Another write the store had received commits after that pass.
+    store.documents.add(virtual_record_id)
+    await _janitor_passes(graph, kv, blob, start + 1)
+    assert store.documents == set()
+    await _janitor_passes(graph, kv, blob, start + 2)
+    await _janitor_passes(graph, kv, blob, start + 2 + SETTLE_MS // 2)
+    assert len(kv.values) == 1, "the clean passes so far are not a settle window apart"
+    await _janitor_passes(graph, kv, blob, start + 2 + SETTLE_MS)
+    assert kv.values == {}, "the marker outlived two clean passes a settle window apart"
