@@ -109,6 +109,7 @@ class Sweep:
         self.kv = KV()
         self.published: list[dict[str, Any]] = []
         self.rebuilding = False
+        self.rebuild_checks = 0
         self.pipeline = IndexingPipeline(
             logger=logging.getLogger("repair"),
             config_service=AsyncMock(),
@@ -128,6 +129,7 @@ class Sweep:
         return True
 
     async def _rebuild_running(self) -> bool:
+        self.rebuild_checks += 1
         return self.rebuilding
 
     async def run(self, now: int = NOW, **settings: Any) -> RepairResult | None:  # noqa: ANN401
@@ -380,6 +382,40 @@ async def test_a_deleted_or_erasing_org_is_left_alone_and_its_key_not_written(sw
     assert await sweep.run() is None
     assert state_key(ORG) not in sweep.kv.data
     assert sweep.published == [] and sweep.graph.cas == [] and sweep.graph.pages == []
+
+
+async def test_a_deleted_org_is_skipped_before_the_rebuild_check(sweep: Sweep) -> None:
+    # The rebuild check opens a key-value store connection; a deleted org must not cost one on every pass.
+    sweep.graph.org = {"_key": ORG, "isActive": False}
+    sweep.rebuilding = True
+
+    assert await sweep.run() is None
+    assert await sweep.run() is None
+    assert sweep.rebuild_checks == 0
+
+
+async def test_the_recovery_pass_skips_listed_deleted_orgs_without_a_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.indexing_main as indexing_main
+
+    graph, kv = AsyncMock(), AsyncMock()
+    container = type("Container", (), {"config_service": staticmethod(lambda: kv)})()
+    calls: list[str] = []
+
+    async def repair(*, org_id: str, **_k: object) -> RepairResult:
+        calls.append(org_id)
+        return RepairResult(requeued=1)
+
+    rebuild_check = AsyncMock(return_value=False)
+    monkeypatch.setattr(indexing_main, "repair_completed_without_points", repair)
+    monkeypatch.setattr(indexing_main, "vector_rebuild_running", rebuild_check)
+
+    requeued = await indexing_main._repair_records_without_points(
+        app_container=container, graph_provider=graph, pipeline=AsyncMock(), producer=AsyncMock(),
+        run_coordination=AsyncMock(), org_ids=["gone", ORG], deleted_orgs={"gone"}, logger=logging.getLogger("repair"),
+    )
+
+    assert calls == [ORG] and requeued == 1
+    assert graph.mock_calls == [] and kv.mock_calls == [] and rebuild_check.await_count == 0
 
 
 async def test_a_record_changed_since_the_page_was_read_is_left_alone(sweep: Sweep) -> None:

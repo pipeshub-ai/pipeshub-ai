@@ -46,7 +46,7 @@ flowchart LR
 
 **The line logs the route template, never the raw path or query.** `route_template(scope)` gives `/api/v1/kb/{kb_id}`, or the route a request refused before routing would have reached, or `unmatched`. Do not add `scope["path"]`, the query or a header to the fields. Tested in `test_no_raw_path_query_or_email_is_logged`.
 
-**A crash before anything was sent is answered here, and the middleware returns.** The client gets 500 `{"detail": "Internal server error"}` (`_CRASH_BODY`) and the keep-alive connection stays open. Re-raising would let uvicorn close it. A stream that already started is re-raised. Tested in `test_a_crash_is_answered_by_the_middleware_which_returns_so_the_connection_stays_open`.
+**A crash before anything was sent is answered here, and the middleware returns.** The client gets 500 `{"detail": "Internal server error"}` (`_CRASH_BODY`) and the keep-alive connection stays open. A GET, HEAD or OPTIONS whose exception is an outage (`_outage`, the hand-over's test) gets 503 + `Retry-After: 5` instead, its line still `internal` at ERROR: a read can be sent again, a write may have partly landed. Tested in `test_a_read_that_let_an_outage_out_is_answered_503_and_still_logged_as_our_bug`. Re-raising would let uvicorn close it. A stream that already started is re-raised. Tested in `test_a_crash_is_answered_by_the_middleware_which_returns_so_the_connection_stays_open`.
 
 **Logging never breaks a request.** `_Request.log` suppresses any exception from writing the line. Tested in `test_a_logging_failure_never_breaks_the_request`.
 
@@ -55,6 +55,8 @@ flowchart LR
 **Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a mounted route without one, and when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES`. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
 
 **A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30). Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
+
+**Every check reads the same credential.** A request that sends `Authorization` or the MCP relay header more than once is the 401 `repeated_header` (`repeats_a_credential_header`), refused before the token is read, so no check picks a copy. Tested in `test_auth_single_credential_header.py`.
 
 **The org comes from the verified token, never from the request.** `_bind_org_context` binds the token's `orgId`. A service token without one is 401 except on `PRE_ORG_SERVICE_ROUTES`, which must match docs/org-context.md; `test_org_context_binding.py` pins both.
 
@@ -107,6 +109,7 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | `test_auth_catchall_log_once.py` | An unexpected error is the 500 `auth_error`, logged once, text-free; client input (malformed tokens, non-ASCII headers) never reaches a catch-all; a secret store's text stays off the `auth_config` line |
 | `test_auth.py`, `test_auth_real_tokens.py`, `test_token_policy.py` | Token classes and scopes |
 | `test_caller_role.py` | Node lookup, fail-closed, cache, forwarded headers |
+| `test_auth_single_credential_header.py` | A repeated credential header is refused before any check reads it |
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |
 | `test_body_limit.py` | 413 by declared length and by streamed size |
 | `tests/unit/api/test_route_auth_policy.py` | Every route's token policy; which routes take a service token |

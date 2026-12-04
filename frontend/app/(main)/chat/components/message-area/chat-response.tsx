@@ -566,6 +566,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   const paused = isStreaming && interactionWaiting?.paused === true;
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
+  // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
+  const runIsViewers = ext.askedByViewer ?? isOwner !== false;
 
   // If another message was expanded (or expansion was cleared), reset to 'answer'.
   // We only react when our localTab is non-answer — avoids unnecessary effects.
@@ -692,7 +694,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // A run stopped on this row's question waits on the person, not the model: no status line says it is still at work.
   // The saved row has none either, so the card under the trail stays where it is when that row takes over.
-  const streamingStatusToShow = questionPending
+  // Nor, for anyone but its asker, a run that waits on its asker's card: they see only that it waits (UXINT-5), never
+  // that it is at work. That includes the chat's owner watching a run someone the chat is shared with asked.
+  const waitsOnOwner = isStreaming && !runIsViewers && (interactionWaiting?.count ?? 0) > 0;
+  const streamingStatusToShow = questionPending || waitsOnOwner
     ? null
     : currentStatusMessage ?? (isStreaming && (!displayContent || textHeld) ? streamingFallbackStatus : null);
 
@@ -894,7 +899,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const waitingLine =
     waitingCount === 1 && openConnects.length === 1 && openConnects[0].connect
-      ? connectWaitingLine(t, openConnects[0].connect, isOwner !== false)
+      ? connectWaitingLine(t, openConnects[0].connect, runIsViewers)
       : undefined;
   const waitingAnchors = useMemo(
     () => new Set(interactions.flatMap((item) => (item.open && item.anchor !== null ? [item.anchor] : []))),
@@ -1106,7 +1111,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             conversationChoice
             subAgent={item.group.items[0].childRunId !== undefined}
             paused={paused}
-            isOwner={isOwner !== false}
+            isOwner={runIsViewers}
           />
         )}
       </Box>
@@ -1118,8 +1123,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingInteractions.push(node);
     } else looseInteractions.push(node);
   }
-  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for.
-  if (isStreaming && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
+  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for. Not the
+  // asker of the run: the cards it waits on are their own.
+  if (isStreaming && !runIsViewers && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
     looseInteractions.push(
       <Box key="waiting-owner" data-testid="interaction-waiting-owner">
         <InteractionReceipt tone="muted" status="waiting" text={t('interaction.waitingForOwner', { count: interactionWaiting?.count ?? 0 })} />
@@ -1293,8 +1299,9 @@ export const ChatResponse = React.memo(function ChatResponse({
               />
             )}
 
-            {/* No timeline to anchor on (a message saved before parts were kept): the interactions in order. */}
-            {!showTimeline && interactions.length > 0 ? (
+            {/* No timeline to anchor on (a message saved before parts were kept, or a shared viewer's run, whose steps
+                are the asker's): the interactions in order, and the line that the run waits on its owner. */}
+            {!showTimeline && (interactions.length > 0 || waitsOnOwner) ? (
               <Box mb="3">
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>

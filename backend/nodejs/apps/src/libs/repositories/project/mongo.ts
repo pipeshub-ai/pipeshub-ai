@@ -309,17 +309,39 @@ export class MongoProjectRepository implements ProjectRepository {
     return rows.map(dto);
   }
 
-  async removeUserFromAll(orgId: string, userId: string): Promise<void> {
+  async removeUserFromAll(
+    orgId: string,
+    userId: string,
+    onRemoved?: (projectId: string) => void,
+  ): Promise<string[]> {
+    const member = {
+      principalType: 'user',
+      principalId: new Types.ObjectId(userId),
+    };
+    // `principalId` is Mixed (a team's id is a string), so a user's id is not cast for us. One conditional write per
+    // project, so every project the person is pulled from is one it returns (a project they joined meanwhile too).
+    const ids: string[] = [];
+    for (;;) {
+      const row = await Project.findOneAndUpdate(
+        { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
+        { $pull: { members: member } },
+        { projection: { _id: 1 } },
+      ).lean();
+      if (!row) return ids;
+      ids.push(String(row._id));
+      onRemoved?.(String(row._id));
+    }
+  }
+
+  async bumpAclVersion(orgId: string, ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
     await Project.updateMany(
-      { orgId: new Types.ObjectId(orgId) },
       {
-        $pull: {
-          members: {
-            principalType: 'user',
-            principalId: new Types.ObjectId(userId),
-          },
-        },
+        orgId: new Types.ObjectId(orgId),
+        _id: { $in: ids.map((id) => new Types.ObjectId(id)) },
       },
+      { $inc: { aclVersion: 1 } },
+      { strict: false },
     );
   }
 

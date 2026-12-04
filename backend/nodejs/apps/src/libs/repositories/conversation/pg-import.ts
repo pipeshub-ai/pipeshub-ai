@@ -102,6 +102,9 @@ export function sessionRow(d: NeutralDoc): Row | null {
     erasure_requested_at:
       typeof d.erasureRequestedAt === 'number' ? d.erasureRequestedAt : null,
     harness_seen: obj(d.harnessSeen),
+    // The session's change counter and who asked the run it failed on (conversation_0010).
+    rev: typeof d.rev === 'number' ? d.rev : 0,
+    failed_run_by: idText(d.failedRunBy),
     deleted_at: typeof d.deletedAt === 'number' ? d.deletedAt : null,
     access_revoked_at:
       typeof d.accessRevokedAt === 'number' ? d.accessRevokedAt : null,
@@ -186,6 +189,14 @@ export function messageRow(d: NeutralDoc): Row | null {
     consent: obj(d.consent),
     consent_to: arr(d.consentTo),
     share_requests: arr(d.shareRequests),
+    unavailable_tools: arr(d.unavailableTools),
+    // Who asked a row, the question an answer replies to, its change stamp, and a removal (conversation_0010).
+    author_user_id: idText(d.authorUserId),
+    requested_by: idText(d.requestedBy),
+    in_reply_to: idText(d.inReplyTo),
+    change_rev: typeof d.changeRev === 'number' ? d.changeRev : null,
+    removed_at: d.removedAt ?? null,
+    removed_by: idText(d.removedBy),
   };
 }
 
@@ -223,6 +234,16 @@ export async function importConversationDocs(
     const sessions: Row[] = [];
     const members: Row[] = [];
     for (const d of docs) {
+      // A Compare models branch is a chat of its own that the chat list leaves out. This store keeps no branch marker,
+      // so a copied branch would be listed as an ordinary chat. It is not copied, and its messages are refused with it
+      // because their session has no row.
+      if (d.compareOf !== undefined && d.compareOf !== null) {
+        skip(
+          d,
+          'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
+        );
+        continue;
+      }
       const r = sessionRow(d);
       if (!r) {
         skip(

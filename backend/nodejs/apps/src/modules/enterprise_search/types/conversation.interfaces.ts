@@ -3,6 +3,7 @@ import { ConfidenceLevel, ReasoningEffort } from '../constants/constants';
 import { ICitation } from '../schema/citation.schema';
 import type { PipeshubTurnLabel } from '../../agent-harness/contracts/generated/ext/pipeshub';
 import type { RunCommand } from '../../agent-harness/domain/commands';
+import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
 import type { CouldNotDoView, NotFoundView } from '../../agent-harness/projection/timeline';
@@ -314,6 +315,12 @@ export interface IMessage {
    */
   earlierResults?: boolean;
   /**
+   * The records the run that wrote the row read through its tools, cited or not (`SourcesRead`): another person reads
+   * the answer only when every one is readable to them. Never leaves the server. Absent on rows written before it was
+   * recorded, and on answers whose run read no record.
+   */
+  sourcesRead?: SourcesRead;
+  /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.
    */
@@ -345,11 +352,11 @@ export interface IMessage {
    */
   errorCode?: string;
   /** `user_query`; absent on legacy rows (author = session owner). */
-  authorUserId?: Types.ObjectId;
+  authorUserId?: Types.ObjectId | string;
   /** `bot_response` / `error` / `tool_call`: the user whose turn produced the row. */
-  requestedBy?: Types.ObjectId;
+  requestedBy?: Types.ObjectId | string;
   /** The `user_query` `_id` this row answers, same session. */
-  inReplyTo?: Types.ObjectId;
+  inReplyTo?: Types.ObjectId | string;
   /** `bot_response` / `error`: the version of the stored content, new on every write of it; absent on older rows. */
   labelVer?: string;
   /** `bot_response` / `error`: what the model calls behind the answer were given. Never returned in a response. */
@@ -496,18 +503,18 @@ export interface IChatSession {
   updatedAt?: Date;
   failReason?: String;
   /** Who asked the run that left the session `Failed`. */
-  failedRunBy?: Types.ObjectId;
+  failedRunBy?: Types.ObjectId | string;
   status?: String;
   modelInfo?: IAIModel;
   conversationErrors?: Array<{
     message: string;
     errorType?: string;
     timestamp?: Date;
-    messageId?: Types.ObjectId;
+    messageId?: Types.ObjectId | StoredId;
     stack?: string;
     metadata?: Map<string, any>;
     /** Who asked the failed run; absent on failures saved before it was recorded. */
-    requestedBy?: Types.ObjectId;
+    requestedBy?: Types.ObjectId | string;
   }>;
   metadata?: Map<string, any>;
 
@@ -551,6 +558,37 @@ export interface IChatSession {
 export interface IChatSessionDocument extends Document, IChatSession {
   // Document methods are inherited
 }
+
+/** An id as a stored row carries it: a string, or an ObjectId on a MongoDB document. */
+export type StoredId = { toString(): string } | string;
+
+/**
+ * A session as a turn holds it: a row read from either document store, its ids as that store gives them, which the
+ * turn changes in memory before its terminal write. Never written back whole: no `save()` or `toObject()`.
+ */
+export type TurnSession = Omit<
+  IChatSession,
+  | 'userId'
+  | 'orgId'
+  | 'initiator'
+  | 'sharedWith'
+  | 'deletedBy'
+  | 'archivedBy'
+  | 'projectId'
+  | 'compareOf'
+  | 'compareFromMessageId'
+> & {
+  _id: StoredId;
+  userId: StoredId;
+  orgId: StoredId;
+  initiator: StoredId;
+  sharedWith?: Array<{ userId: StoredId; accessLevel: 'read' | 'write' }>;
+  deletedBy?: StoredId;
+  archivedBy?: StoredId;
+  projectId?: StoredId;
+  compareOf?: StoredId;
+  compareFromMessageId?: StoredId;
+};
 
 /**
  * A single row in the `chatSessionMessages` collection — the unwound,
@@ -650,6 +688,8 @@ export interface IAIResponse {
   events?: unknown[];
   /** The answer's label as the AI backend built it; read only through `answerLabelFrom`, never returned. */
   provenance?: unknown;
+  /** The records the turn's tools read, cited or not (`SourcesRead`); checked before it is stored. */
+  sourcesRead?: unknown;
 }
 
 export interface IAIModel {

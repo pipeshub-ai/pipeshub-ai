@@ -2,7 +2,6 @@ import { Logger } from './logger.service';
 import { spawnDetached, system } from '../context/orgContext';
 import { Tx, withJobsUow } from '../db';
 import { docstoreMetrics } from '../repositories/metrics';
-import { AGENT_CALL_EVENT_RETENTION_DAYS } from '../repositories/agent-call-event/types';
 import { retentionCutoff } from '../../modules/notification/utils/notification-api.utils';
 import { replayWindowSeconds } from '../context/envelope';
 import { docStore } from '../repositories/store-select';
@@ -17,8 +16,8 @@ const BATCH = 5000;
 const HOUR_MS = 3600_000;
 const PUBLISHED_OUTBOX_KEEP_MS = 7 * 24 * HOUR_MS;
 const DELEGATION_EVENTS_KEEP_MS = 400 * 24 * HOUR_MS;
-const AGENT_CALL_EVENTS_KEEP_MS =
-  AGENT_CALL_EVENT_RETENTION_DAYS * 24 * HOUR_MS;
+// oauth.agent_call_events (migration oauth_0006) keeps its rows for 30 days, including rows an earlier release wrote.
+const AGENT_CALL_EVENTS_KEEP_MS = 30 * 24 * HOUR_MS;
 // A rollback follower trims behind itself; one more than 14 days behind cannot catch up anyway.
 const DOCSTORE_CHANGES_KEEP_MS = 14 * 24 * HOUR_MS;
 
