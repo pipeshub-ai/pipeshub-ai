@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef, useMemo, useEffect } from 'react';
-import { Flex, Box, Text, Button } from '@radix-ui/themes';
+import { Flex, Box, Text, Button, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
@@ -41,9 +41,11 @@ export function ChatSidebarFooter() {
   );
 
   const orgName = org?.shortName || org?.registeredName;
-  const triggerLabel = orgName
-    ? t('workspaceMenu.triggerLabel', { name: orgName })
-    : t('workspaceMenu.triggerLabelNoName');
+  // The button is named by its content, so what is drawn on it is always part of its name (WCAG 2.5.3 Label in Name). An aria-label would be
+  // compared with the drawn text by axe's label-content-name-mismatch, which reads the avatar's initials and the name run together
+  // ("E2E2E") whether or not they are aria-hidden. The initials only repeat the name, so the avatar is hidden from the name; the words that
+  // say what the button is follow the name, visually hidden.
+  const triggerWords = t('workspaceMenu.triggerLabelNoName');
 
   return (
     <Box style={{ padding: 'var(--space-2)', position: 'relative' }}>
@@ -60,23 +62,26 @@ export function ChatSidebarFooter() {
             color="gray"
             size="3"
             className={SIDEBAR_FOCUS_CLASS}
-            aria-label={triggerLabel}
             style={{
               width: '100%',
               justifyContent: 'flex-start',
               gap: 'var(--space-2)',
-              paddingInline: 'var(--space-2)',
+              // The 32px avatar sits 4px from the 40px button's edge on every side.
+              paddingLeft: 'var(--space-1)',
+              paddingRight: 'var(--space-2)',
               borderRadius: 'var(--radius-1)',
               boxShadow: 'inset 0 0 0 1px var(--border-subtle)',
             }}
           >
             {/* Org avatar — logo if available, else initial */}
-            <UserAvatar
-              fullName={orgName}
-              src={orgLogoUrl}
-              size={HEADER_ELEMENT_SIZE}
-              radius="small"
-            />
+            <span aria-hidden="true" style={{ display: 'flex', flexShrink: 0 }}>
+              <UserAvatar
+                fullName={orgName}
+                src={orgLogoUrl}
+                size={HEADER_ELEMENT_SIZE}
+                radius="small"
+              />
+            </span>
 
             {/* Org name */}
             <Text
@@ -94,6 +99,7 @@ export function ChatSidebarFooter() {
             >
               {orgName}
             </Text>
+            <VisuallyHidden> {triggerWords}</VisuallyHidden>
 
             <MaterialIcon
               name={isMenuOpen ? 'expand_less' : 'expand_more'}

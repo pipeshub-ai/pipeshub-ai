@@ -182,6 +182,14 @@ describe('the identity control', () => {
     );
     expect(screen.getByText('Try again')).toBeTruthy();
   });
+
+  it("says why the list could not be loaded, in the server's words", async () => {
+    list.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', statusCode: 403, message: 'Only admins can list service accounts' });
+    renderControl();
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(await screen.findByText('Could not load service accounts. Only admins can list service accounts.')).toBeTruthy();
+  });
 });
 
 describe('what the save sends', () => {

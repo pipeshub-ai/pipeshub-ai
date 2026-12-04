@@ -35,6 +35,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
+           "docker-compose.postgres-graph.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from
@@ -147,6 +149,14 @@ def _cap_set(svc: dict[str, Any]) -> set[str]:
     return {str(c).upper().removeprefix("CAP_") for c in svc.get("cap_add") or []}
 
 
+def _entrypoint_is_init(svc: dict[str, Any]) -> bool:
+    """The service names an init itself as its entrypoint (``["tini", "-g", "--", wrapper, ...]``): PID 1 is that init, as
+    the image's own entrypoint would have made it, and it runs as the service's user."""
+    entrypoint = svc.get("entrypoint")
+    words = entrypoint.split() if isinstance(entrypoint, str) else list(entrypoint or [])
+    return bool(words) and Path(str(words[0])).name in INIT_BINARIES
+
+
 def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     """Whether ``docker stop`` reaches the server (R43SOCK-FU-3, ADR-OPS-02 Amendment R44-STOP).
 
@@ -156,7 +166,8 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     with no drain and no clean shutdown. KILL is held for nothing else."""
     caps = _cap_set(svc)
     entrypoint_kept = "entrypoint" not in svc
-    init = svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+    init = (svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+            or _entrypoint_is_init(svc))
     root_init = init and is_root(svc.get("user"))
     if root_init and "SETUID" in caps and "KILL" not in caps:
         return ["its init stays root and cannot signal the user the service drops to (add KILL)"]
@@ -707,6 +718,19 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     neo4j = {"image": "neo4j:5.26.0@sha256:ab", "cap_add": ["SETUID", "SETGID"]}
     assert "add KILL" in stop_signal_gaps(neo4j)[0]
     assert stop_signal_gaps({**neo4j, "entrypoint": ["/startup/docker-entrypoint.sh"]}) == []
+    # A service that names the init itself (the Neo4j memory wrapper runs under `tini -g`, as the image's entrypoint does) is
+    # judged as one that has an init: it needs KILL, and may hold it.
+    wrapped = ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    killer = {**neo4j, "cap_add": ["SETUID", "SETGID", "KILL"]}
+    assert stop_signal_gaps({**killer, "entrypoint": wrapped}) == []
+    assert stop_signal_gaps({**killer, "entrypoint": "/usr/bin/tini -g -- /w.sh"}) == []
+    assert "add KILL" in stop_signal_gaps({**neo4j, "entrypoint": wrapped})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": wrapped, "user": "1000:1000"})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": ["/pipeshub/memory-entrypoint.sh"]})[0]  # no init at all
+    # An empty entrypoint (`entrypoint: ""` / `[]` / null) names no init and must not crash the checker (it raised IndexError).
+    for empty in ("", "   ", [], None):
+        assert "add KILL" not in " ".join(stop_signal_gaps({**neo4j, "entrypoint": empty, "cap_add": ["SETUID", "SETGID"]}))
+        assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": empty, "image": "redis:7"})[0]
     # No hop to another user: same uid as the init (or no SETUID, so no drop), and no KILL is needed or allowed.
     assert stop_signal_gaps({**app, "user": "1000:1000", "cap_add": []}) == []
     assert stop_signal_gaps({"image": "redis:7", "cap_add": ["SETUID", "SETGID"]}) == []

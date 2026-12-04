@@ -1,0 +1,134 @@
+"""A connected app limited to some connections reads nothing outside them on the data explorer and local repos reads.
+
+It reuses the helpers of ``test_data_explorer_routes.py`` and the fixture of ``test_local_repos.py``.
+"""
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from app.api.routes import local_repos
+from app.core.org_context import OrgContext, set_request_context
+from tests.unit.api.routes.test_data_explorer_routes import (
+    ADMIN,
+    ORG,
+    admins,
+    client,
+    read,
+    start,
+)
+from tests.unit.api.routes.test_local_repos import (
+    KEY,
+    world,  # noqa: F401 - the fixture
+)
+from tests.unit.modules.data_explorer.fakes import world as graph_world
+
+LIMIT = {"apps": ["another-app"], "recordGroups": [], "records": []}
+
+
+# ----------------------------------------------------------------------------------------------- data explorer
+LIMITED_ADMIN = {"orgId": ORG, "userId": ADMIN, "isOAuth": True, "oauthScopes": ["data_explorer:read"], "knowledgeLimit": LIMIT}
+UNLIMITED_ADMIN = {"orgId": ORG, "userId": ADMIN, "isOAuth": True, "oauthScopes": ["data_explorer:read"]}
+
+READS = [
+    ("schema", {}),
+    ("search", {"collection": "users"}),
+    ("node", {"collection": "records", "id": "r1"}),
+    ("expand", {"collection": "records", "id": "r1", "edgeCollection": "permission", "direction": "in"}),
+]
+
+
+@pytest.mark.parametrize(("path", "body"), READS)
+def test_a_limited_token_reads_nothing_from_the_explorer(path: str, body: dict) -> None:
+    graph = graph_world()
+    with admins(ADMIN):
+        session = start(client(graph))  # the same admin's session, from the dashboard
+        res = read(client(graph, LIMITED_ADMIN), path, body, session)
+    assert res.status_code == 403, res.text
+    assert graph.calls == []
+
+
+@pytest.mark.parametrize(("path", "body"), READS)
+def test_an_unlimited_token_still_reads_the_explorer(path: str, body: dict) -> None:
+    graph = graph_world()
+    with admins(ADMIN):
+        c = client(graph, UNLIMITED_ADMIN)
+        res = read(c, path, body, start(c))
+    assert res.status_code == 200, res.text
+
+
+def test_a_token_whose_limit_names_nothing_reads_nothing_from_the_explorer() -> None:
+    graph = graph_world()
+    empty = {**UNLIMITED_ADMIN, "knowledgeLimit": {"apps": [], "recordGroups": [], "records": []}}
+    with admins(ADMIN):
+        res = read(client(graph, empty), "schema", {}, start(client(graph)))
+    assert res.status_code == 403, res.text
+    assert graph.calls == []
+
+
+def test_a_limited_token_cannot_start_an_explorer_session() -> None:
+    with admins(ADMIN):
+        res = client(graph_world(), LIMITED_ADMIN).post("/api/v1/data-explorer/session", json={"reason": "debugging"})
+    assert res.status_code == 403, res.text
+
+
+# ------------------------------------------------------------------------------------------------- local repos
+def _limited_client(built, limit: dict) -> TestClient:
+    """The same user's personal token, limited to ``limit``, on the state the ``world`` fixture built."""
+    app = FastAPI()
+    app.state.connector_registry, app.state.graph_provider = built.registry, built.graph
+
+    @app.middleware("http")
+    async def identify(request: Request, call_next):  # noqa: ANN202
+        request.state.user = {"userId": "u1", "orgId": "org1", "isOAuth": True, "oauthScopes": ["code:read"],
+                              "knowledgeLimit": limit}
+        set_request_context(OrgContext(org_id="org1", user_id="u1", kind="user", source="jwt", request_id="t"))
+        return await call_next(request)
+
+    app.include_router(local_repos.router)
+    return TestClient(app)
+
+
+async def _coverage_of(_graph, _user_id, _org_id, limit):  # noqa: ANN202
+    # The limit's whole apps, as connection_coverage resolves them against the graph.
+    return frozenset(limit.get("apps") or ()), frozenset()
+
+
+@pytest.fixture
+def repo_c1(world):  # noqa: ANN201, F811 - the imported fixture
+    assert world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).json()["connectorId"] == "c1"
+    with patch("app.api.connection_limit.connection_coverage", _coverage_of):
+        yield world
+
+
+def test_a_limited_token_does_not_list_a_repository_outside_its_limit(repo_c1) -> None:
+    res = _limited_client(repo_c1, LIMIT).get("/api/v1/local-repos")
+    assert res.status_code == 200, res.text
+    assert res.json()["repos"] == []
+
+
+def test_a_limited_token_reads_a_repository_outside_its_limit_as_absent(repo_c1) -> None:
+    c = _limited_client(repo_c1, LIMIT)
+    hidden, missing = c.get(f"/api/v1/local-repos/{KEY}"), c.get("/api/v1/local-repos/no-such-repo")
+    assert (hidden.status_code, hidden.json()) == (missing.status_code, missing.json())
+    assert missing.status_code == 404, missing.text
+
+
+def test_a_limit_that_names_the_repository_connector_reads_it(repo_c1) -> None:
+    c = _limited_client(repo_c1, {**LIMIT, "apps": ["c1"]})
+    assert [r["repoKey"] for r in c.get("/api/v1/local-repos").json()["repos"]] == [KEY]
+    assert c.get(f"/api/v1/local-repos/{KEY}").status_code == 200
+
+
+def test_a_limit_that_names_only_part_of_the_repository_connector_does_not_show_it(repo_c1) -> None:
+    # The status counts the whole connector, which a limit naming a folder in it could not bound.
+    async def part_of_c1(*_a: object) -> tuple[frozenset[str], frozenset[str]]:
+        return frozenset(), frozenset({"c1"})
+
+    c = _limited_client(repo_c1, {"apps": [], "recordGroups": ["folder-in-c1"], "records": []})
+    with patch("app.api.connection_limit.connection_coverage", part_of_c1):
+        assert c.get("/api/v1/local-repos").json()["repos"] == []
+        assert c.get(f"/api/v1/local-repos/{KEY}").status_code == 404

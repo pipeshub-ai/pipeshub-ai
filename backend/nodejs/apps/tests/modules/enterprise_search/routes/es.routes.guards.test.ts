@@ -84,6 +84,7 @@ const GUARDED_ELSEWHERE: Array<{ kind: Kind; key: string; op: ConversationOperat
   { kind: 'chat', key: 'POST /:conversationId/message/:messageId/fork', op: 'fork' },
   { kind: 'chat', key: 'PATCH /:conversationId/pin', op: 'read' },
   { kind: 'chat', key: 'PATCH /:conversationId/unpin', op: 'read' },
+  { kind: 'chat', key: 'DELETE /:conversationId/temporary', op: 'read' },
   // Compare models: the handlers act only on the caller's own chat and branches.
   { kind: 'chat', key: 'POST /:conversationId/compare/branch', op: 'read' },
   { kind: 'chat', key: 'GET /:conversationId/compare', op: 'read' },
@@ -119,6 +120,10 @@ const CHAT_OTHER: Record<string, Mark | null> = {
   'POST /attachments/upload': null,
   'POST /internal/attachments/upload': null,
   'DELETE /attachments/:recordId': null,
+  // Service-to-service purge calls: a CONVERSATION_PURGE scoped token, no user to authorize.
+  'POST /internal/exists': null,
+  // Service-to-service: a CONVERSATION_ATTACHMENT_REFS scoped token, no user to authorize.
+  'POST /internal/attachments/carried': null,
 }
 
 const AGENT_OTHER: Record<string, Mark | null> = {
@@ -131,6 +136,7 @@ const AGENT_OTHER: Record<string, Mark | null> = {
   [`POST ${AGENT}/attachments/upload`]: null,
   [`POST ${AGENT}/internal/attachments/upload`]: null,
   [`DELETE ${AGENT}/attachments/:recordId`]: null,
+  [`POST ${AGENT}/internal/soft-delete`]: null, // service-to-service purge call (CONVERSATION_PURGE scoped token)
   // Agent definition CRUD and usage: no conversation involved.
   'POST /create': null,
   'GET /:agentKey': null,
@@ -221,7 +227,7 @@ describe('conversation routers: guard mounting', () => {
 
   it('chat router: every chat route carries their authorize guard (and runLease on sends), the rest are caller/list or allowlisted', () => {
     const rows = rowsOf(createConversationalRouter(container()))
-    expect(rows.filter((r) => r.path.includes(':conversationId'))).to.have.length(23)
+    expect(rows.filter((r) => r.path.includes(':conversationId'))).to.have.length(24)
     assertRouter(rows, CHAT_ROUTES, CHAT_OTHER)
   })
 

@@ -46,6 +46,9 @@ services:
       - NEO4J_server_memory_heap_initial__size=1G
       - NEO4J_server_memory_heap_max__size=2G
       - NEO4J_server_memory_pagecache_size=1G
+      # A per-transaction cap, as the memory wrapper sets one in production: the app derives its statement sizes from it, and an uncapped
+      # store (the default) makes it fall back to a fixed size.
+      - NEO4J_db_memory_transaction_max=200m
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
       interval: 5s

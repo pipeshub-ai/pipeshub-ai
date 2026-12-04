@@ -165,11 +165,6 @@ class TestExceptions:
         e = InvalidRequestError("missing field")
         assert e.status_code == 400
 
-    def test_llm_init_error(self) -> None:
-        from app.api.routes.agent import LLMInitializationError
-        e = LLMInitializationError()
-        assert e.status_code == 500
-
 
 class TestGetUserContext:
     def test_valid_user(self) -> None:
@@ -3760,7 +3755,7 @@ class TestChatStream:
 
     @pytest.mark.asyncio
     async def test_chat_stream_llm_init_error(self) -> None:
-        from app.api.routes.agent import LLMInitializationError, chat_stream
+        from app.api.routes.agent import chat_stream
 
         services = {
             "graph_provider": AsyncMock(),
@@ -3795,6 +3790,7 @@ class TestChatStream:
 
         assert "RUN_ERROR" in body or "event: error" in body
         assert "An admin can add one in Workspace" in body
+        assert '"code": "llm_not_configured"' in body
 
 
 # ===========================================================================

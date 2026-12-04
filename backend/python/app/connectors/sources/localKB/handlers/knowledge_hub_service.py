@@ -742,15 +742,18 @@ class KnowledgeHubService:
         return bool(doc) and doc.get("connectorId") in app_ids
 
     async def _resolve_user(self, user_id: str, org_id: str) -> Any | None:
-        """Resolve graph user node from external userId. EE overrides for org-scoped lookup."""
+        """Resolve the graph user node from the external userId, in the request's org: a person in two orgs has one
+        in each, and the browse's access context is built from it. An edition may override."""
+        from app.edition_config import user_lookup_scope
+
         # A lookup that failed is not a missing user: the error reaches get_nodes, which answers busy or failed.
-        return await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+        return await get_caller_user(self.graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
 
     async def _get_user_app_ids(
         self, user_key: str, org_id: str
     ) -> list[str]:
         """Return app IDs accessible to this user. EE overrides for org-scoped lookup."""
-        owned_app_ids = await self.graph_provider.get_user_app_ids(user_key)
+        owned_app_ids = await self.graph_provider.get_user_app_ids(user_key, org_id=org_id)
         shared_app_ids = await self.graph_provider.get_user_permission_app_ids(user_key, org_id)
         return list(dict.fromkeys([*owned_app_ids, *shared_app_ids]))
 
@@ -966,7 +969,7 @@ class KnowledgeHubService:
             has_prev = page_result.prev_cursor is not None
             page_result = self._only_signed_cursors(page_result, await self._get_cursor_secret())
 
-            await self._stamp_collection_roles(page_result.rows, user_key)
+            await self._stamp_collection_roles(page_result.rows, user_key, org_id)
             items = [self._doc_to_node_item(row) for row in page_result.rows]
             user_email = user.get('email')
             for item in items:
@@ -1308,7 +1311,7 @@ class KnowledgeHubService:
                 kb_id = doc.get("connectorId")
             if not kb_id:
                 return None
-            role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+            role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id)
             return role if isinstance(role, str) else None
         except Exception as e:
             self.logger.warning("Could not read the collection role for %s: %s", parent_id, e)
@@ -1347,7 +1350,7 @@ class KnowledgeHubService:
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
             })
         if user and user.get("_key"):
-            await self._stamp_collection_roles(rows, user["_key"])
+            await self._stamp_collection_roles(rows, user["_key"], org_id)
         items = [self._doc_to_node_item(row) for row in rows]
         for item in items:
             if item.webUrl:
@@ -1431,7 +1434,7 @@ class KnowledgeHubService:
         )
 
 
-    async def _stamp_collection_roles(self, rows: list[dict], user_key: str) -> None:
+    async def _stamp_collection_roles(self, rows: list[dict], user_key: str, org_id: str | None = None) -> None:
         """The listing leaves userRole off everything below an App. Collection
         content inherits flat from its collection, so its role is the caller's
         role on that collection, and the collections page gates edit and delete
@@ -1442,7 +1445,7 @@ class KnowledgeHubService:
             and not row.get('userRole') and row.get('connectorId')
         })
         roles = dict(zip(kb_ids, await asyncio.gather(*(
-            self.graph_provider.get_user_kb_permission(kb_id, user_key) for kb_id in kb_ids
+            self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id) for kb_id in kb_ids
         ))))
         for row in rows:
             if row.get('connectorId') in roles and row.get('nodeType') != 'app' and not row.get('userRole'):

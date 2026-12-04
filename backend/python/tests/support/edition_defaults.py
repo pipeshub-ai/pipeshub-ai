@@ -132,6 +132,13 @@ def model_call_dirs_extra() -> tuple[str, ...]:
     return ()
 
 
+def query_instruction_users_extra() -> tuple[str, ...]:
+    """Files under ``app/`` that this build adds to the query-side users of ``app.utils.query_instruction`` that
+    ``tests/unit/utils/test_query_instruction.py`` allows. Each embeds a search query, never a document. Here there
+    are none."""
+    return ()
+
+
 def agents_run_as_the_caller() -> bool:
     """Whether every agent, a service-account agent included, works with the identified person asking's own
     access: its tools list and run with that person's own credentials and its knowledge is searched as them. The

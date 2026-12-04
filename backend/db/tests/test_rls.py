@@ -38,7 +38,8 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
     assert org_db.violations() == []
     with org_db.admin() as c:
         rows = dict(c.execute("SELECT rel::text, class FROM kernel.rls_registry"))
-        conversation = {f"conversation.{t}": "org" for t in ("chat_sessions", "chat_session_members", "chat_messages", "citations", "semantic_searches", "semantic_search_members")}
+        conversation = {f"conversation.{t}": "org" for t in ("chat_sessions", "chat_session_members", "chat_messages", "citations", "semantic_searches", "semantic_search_members",
+                                                             "answer_closures")}      # conversation_0011
         retrieval = {f"retrieval.{t}": "org" for t in ("org_spaces", "points", "point_text", "point_groups", "group_members", "point_tombstones", "placement_requests",
                                                        "postings", "lexical_df_delta", "collection_stats", "member_stats", "space_checks",
                                                        "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending")}
@@ -46,7 +47,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
         stored = {f"graph.{t}": "org" for t in ("nodes", "edges")}      # partitioned: the leaves are not registry rows
         stored |= {f"graph.{t}": "org" for t in ("stats_changes", "stats_records", "stats_counts", "stats_apps")}      # graph_0021, plain tables
         stored["graph.stats_sweeps"] = "org"                                                                     # graph_0023
-        stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members")}
+        stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members", "prompts")}
         stored |= {f"identity.{t}": "org" for t in ("orgs", "users", "user_groups", "user_group_members", "org_auth_config", "user_activities", "used_reset_links", "org_logos", "user_pictures", "slug_counters", "user_credentials", "session_families")}
         stored["identity.org_slugs"] = "global"                                                                  # identity_0008
         stored |= {f"oauth.{t}": "org" for t in ("apps", "access_tokens", "refresh_tokens", "authorization_codes", "device_authorizations", "service_account_delegations", "delegation_events", "agent_registrations", "agent_call_events")}

@@ -214,7 +214,7 @@ async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo
     }], BELONGS_TO_TOPIC)
 
     rel = edge_collection_to_relationship(BELONGS_TO_TOPIC)
-    delete_labels = provider._delete_unlinked_taxonomy_nodes
+    delete_labels = provider.delete_unlinked_taxonomy_nodes
     waited = []
 
     async def link_while_the_delete_runs(*args, **kwargs) -> int:
@@ -234,7 +234,7 @@ async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo
             await tx.commit()
         return await task
 
-    monkeypatch.setattr(provider, "_delete_unlinked_taxonomy_nodes", link_while_the_delete_runs)
+    monkeypatch.setattr(provider, "delete_unlinked_taxonomy_nodes", link_while_the_delete_runs)
     result = await provider.delete_connector_instance(conn_a, org_id)
     assert result.get("success") is True, result
 

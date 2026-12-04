@@ -47,6 +47,7 @@ from app.modules.retrieval.entity_filters import (
     EntityFilterResolver,
     EntityFilterUnavailableError,
 )
+from app.modules.retrieval.exact_match import pin_exact_matches
 from app.modules.retrieval.lexical_search import (
     LexicalHit,
     LexicalSearchResult,
@@ -102,6 +103,7 @@ from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
 from app.services.permissions.metrics import SERVING_DEGRADED
 from app.services.spend_guard.retry_policy import RetryKind
+from app.services.vector_db.code_scope import summary_only_for_code
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -155,7 +157,7 @@ from harness_core.knowledge.publications import (
 )
 
 # OPTIMIZATION: User data cache with TTL
-_user_cache: dict[str, tuple] = {}  # {user_id: (user_data, timestamp)}
+_user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
 
@@ -863,11 +865,16 @@ class RetrievalService:
         knowledge_search: bool = False,
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
+        code_vector_scope: str | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
         ``caller_user_id``: whom the search answers when ``user_id`` is not them (a service-account agent
         retrieving as its creator). With knowledge publications on it bounds the creator's scope (D21).
+
+        ``code_vector_scope``: ``"summary"`` leaves a code file's unit, class and residue points out of this
+        search, so only its record-summary point can match (every other record is searched as before).
+        ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
         """
 
         try:
@@ -1050,6 +1057,7 @@ class RetrievalService:
 
             permission_filter = await self._permission_filter(
                 org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection,
+                code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -1110,7 +1118,7 @@ class RetrievalService:
                     try:
                         replacement = await self._search_by_record_ids(
                             queries, limit, org_id, user_id, user_key, filters, time_range,
-                            virtual_record_ids_from_tool, selection, scopes, plan,
+                            virtual_record_ids_from_tool, selection, scopes, plan, code_vector_scope,
                         )
                     except Exception as exc:
                         if not search_results:
@@ -1220,7 +1228,7 @@ class RetrievalService:
                 async def read_by_record_ids(depth: int, candidate_plan: _QueryPlan) -> "_RecordIdSearch":
                     return await self._search_by_record_ids(
                         queries, depth, org_id, user_id, user_key, filters, time_range,
-                        virtual_record_ids_from_tool, selection, scopes, candidate_plan,
+                        virtual_record_ids_from_tool, selection, scopes, candidate_plan, code_vector_scope,
                     )
 
                 candidates, candidate_map = await self._diversity_candidates(
@@ -1796,7 +1804,7 @@ class RetrievalService:
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded,
             ),
-            self._get_user_cached(user_id),
+            self._get_user_cached(user_id, org_id),
         )
         admitted = effective_scope(
             ScopeInputs(principal_own=own, published=scope.published, caller_own=scope.caller_own)
@@ -1940,7 +1948,7 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return self._create_empty_response(
@@ -1997,7 +2005,7 @@ class RetrievalService:
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
         # user, and a read that ran first would answer for a user who is not there yet.
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
 
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
@@ -2057,11 +2065,30 @@ class RetrievalService:
         accessible_virtual_id_to_record_id: dict[str, str],
         virtual_record_ids: list[str] | None,
         selection: SelectionScope | None = None,
+        *,
+        code_vector_scope: str | None = None,
     ) -> tuple[Any, list[str] | None] | None:
         """The vector filter confining a search to what this user may reach, and
         the virtual record ids it is confined to (None when the containers decide
         and any number of records may match). None when nothing is reachable.
+        ``code_vector_scope`` may narrow it further (``summary_only_for_code``), never widen it.
         """
+        reach = await self._reachable_filter(
+            org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids, selection
+        )
+        if reach is None:
+            return None
+        vector_filter, scope_ids = reach
+        return summary_only_for_code(vector_filter, code_vector_scope), scope_ids
+
+    async def _reachable_filter(
+        self,
+        org_id: str,
+        containers: "AccessibleContainers | None",
+        accessible_virtual_id_to_record_id: dict[str, str],
+        virtual_record_ids: list[str] | None,
+        selection: SelectionScope | None,
+    ) -> tuple[Any, list[str] | None] | None:
         if containers is not None:
             clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection)
             if clauses is None:
@@ -2234,6 +2261,7 @@ class RetrievalService:
         selection: "SelectionScope | None",
         scopes: Sequence[SelectionScope],
         plan: "_QueryPlan",
+        code_vector_scope: str | None = None,
     ) -> "_RecordIdSearch":
         """The record-id path for a search the container filter could not serve.
 
@@ -2248,7 +2276,7 @@ class RetrievalService:
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
         permission_filter = await self._permission_filter(
-            org_id, None, enumerated, virtual_record_ids_from_tool, selection,
+            org_id, None, enumerated, virtual_record_ids_from_tool, selection, code_vector_scope=code_vector_scope,
         )
         if permission_filter is None:
             return _RecordIdSearch(empty_scope=True)
@@ -2810,7 +2838,7 @@ class RetrievalService:
             return permitted
         caller = (
             await search_trace.watch_check(
-                self._get_user_cached(caller_user_id), permitted, via="caller", form="node", nodes=permitted.values(),
+                self._get_user_cached(caller_user_id, org_id), permitted, via="caller", form="node", nodes=permitted.values(),
                 issued=False,
             )
             if caller_user_id else None
@@ -2906,27 +2934,28 @@ class RetrievalService:
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
+        The user node of ``org_id``: a person in two orgs has one node in each, so the cache is keyed by both.
         """
         global _user_cache
 
-        # Check cache
-        if user_id in _user_cache:
-            user_data, timestamp = _user_cache[user_id]
+        cache_key = (user_id, org_id)
+        if cache_key in _user_cache:
+            user_data, timestamp = _user_cache[cache_key]
             if time.time() - timestamp < USER_CACHE_TTL:
                 self.logger.debug(f"User cache hit for user_id: {user_id}")
                 return user_data
             else:
                 # Cache expired, remove it
-                del _user_cache[user_id]
+                del _user_cache[cache_key]
 
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:
@@ -2934,7 +2963,7 @@ class RetrievalService:
             return None
 
         # Store in cache
-        _user_cache[user_id] = (user_data, time.time())
+        _user_cache[cache_key] = (user_data, time.time())
 
         # Simple cache size management - keep only last MAX_USER_CACHE_SIZE users
         if len(_user_cache) > MAX_USER_CACHE_SIZE:
@@ -3140,6 +3169,8 @@ class RetrievalService:
             plan.degraded = True
             plan.degraded_reasons.update(degraded)
             SERVING_DEGRADED.inc("scopes" if requests and requests[0].scope_filter is not None and _SHADOW_SCOPE_FILTER.get() is None else "legacy")
+        # Before the record cut, so the cut keeps the pinned hit.
+        search_results = pin_exact_matches(queries, search_results)
         if record_cut is not None:
             search_results = self._cut_batches(record_cut, search_results, limit)
         # Measured after the cut, so "exhausted" still means a query came back

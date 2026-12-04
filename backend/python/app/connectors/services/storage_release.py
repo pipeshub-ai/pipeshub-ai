@@ -20,7 +20,14 @@ from uuid import uuid4
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
-from app.connectors.core.base.user_access import delete_all_connections
+from app.connectors.core.base.token_service.oauth_revoke import (
+    revoke_connector_grant,
+    revoke_user_connection_grant,
+)
+from app.connectors.core.base.user_access import (
+    delete_all_connections,
+    list_connections,
+)
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     exists_in_any_org,
@@ -36,7 +43,11 @@ from app.core.org_context import for_org, spawn_in_request
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.modules.record_metadata.schemas import delete_connector_schemas
+from app.services.cache.invalidation_hooks import (
+    notify_principals_changed,
+    retire_connector_epoch,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.services.messaging.utils import MessagingUtils
@@ -90,12 +101,29 @@ async def clear_pending_storage_release(config_service: ConfigurationService, in
     return await _STORE.clear(config_service, intent)
 
 
+async def read_pending_storage_release(
+    config_service: ConfigurationService, org_id: str, connector_id: str,
+) -> dict[str, Any] | None:
+    """The org's pending release of the connector, or None. Raises when the store cannot answer."""
+    return await _STORE.read(config_service, org_id, connector_id)
+
+
 async def list_pending_storage_releases(config_service: ConfigurationService) -> list[dict[str, Any]]:
     return await _STORE.list(config_service)
 
 
 def retry_delay_ms(attempts: int) -> int:
     return min(RETRY_MS * (2 ** attempts), RETRY_CAP_MS)
+
+
+async def _revoke_vendor_grants(logger: Logger, config_service: ConfigurationService, connector_id: str) -> None:
+    """Before the credentials go, so the tokens are still there to revoke. Never raises."""
+    try:
+        for connection in await list_connections(config_service, connector_id):
+            await revoke_user_connection_grant(config_service, connector_id, connection, logger)
+    except Exception as exc:
+        logger.warning("vendor_revoke connector=%s users not listed: %s", connector_id, type(exc).__name__)
+    await revoke_connector_grant(config_service, connector_id, logger)
 
 
 async def delete_connector_credentials(
@@ -105,6 +133,7 @@ async def delete_connector_credentials(
     directory, are gone. Never raises."""
     directory = f"/services/connectors/{connector_id}/"
     key = f"{directory}config"
+    await _revoke_vendor_grants(logger, config_service, connector_id)
     try:
         # Each user's own credential for a per-user connector goes with the connector's.
         users_gone = await delete_all_connections(config_service, connector_id)
@@ -154,6 +183,17 @@ async def release_connector_storage(
     if org_config_service is not None and not await delete_connector_credentials(
         logger, org_config_service, connector_id
     ):
+        completed = False
+    # The schema registry writes through the service-wide store, for KBs as for connectors.
+    try:
+        if not await delete_connector_schemas(config_service, connector_id):
+            logger.warning("Metadata schemas not deleted | connector=%s", connector_id)
+            completed = False
+    except Exception:
+        logger.warning("Metadata schemas not deleted | connector=%s", connector_id, exc_info=True)
+        completed = False
+    # The delete retired it already; again here, so a store that failed then is retried with the intent.
+    if not await retire_connector_epoch(connector_id, org_id):
         completed = False
     try:
         if completed:
@@ -367,9 +407,10 @@ def _connector_finisher(
     logger: Logger,
     graph_provider: IGraphDBProvider,
     kafka_service: KafkaService,
+    on_deleted: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
-    """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events.
-    The storage release is the next pass's. Never raises."""
+    """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
+    and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
     async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
         try:
             try:
@@ -397,6 +438,13 @@ def _connector_finisher(
                 except Exception as e:
                     log_cleanup_publish_failure(logger, event, f"connector {connector_id}", e)
             await free_lane_of_deleted_connector(logger, connector_id)
+            if on_deleted is not None:
+                # Still a success: a failed finish runs the whole graph delete again, and what the hook
+                # cleans is healed by the next connector delete of the org.
+                try:
+                    await on_deleted(org_id, connector_id)
+                except Exception:
+                    logger.warning("connector_deleted_hook failed | org=%s connector=%s", org_id, connector_id, exc_info=True)
             return {"success": True}
         except Exception:
             logger.exception("Connector delete could not be finished | org=%s connector=%s", org_id, connector_id)
@@ -410,6 +458,7 @@ async def run_storage_release_loop(
     graph_provider: IGraphDBProvider,
     *,
     config_service_for: Callable[[str], Awaitable[ConfigurationService]] | None = None,
+    on_connector_deleted: Callable[[str, str], Awaitable[None]] | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
 ) -> None:
     logger = app_container.logger()
@@ -435,7 +484,9 @@ async def run_storage_release_loop(
                     finish_kb_delete=_kb_finisher(
                         logger, graph_provider, app_container.kafka_service(), app_container.config_service(),
                     ),
-                    finish_connector_delete=_connector_finisher(logger, graph_provider, app_container.kafka_service()),
+                    finish_connector_delete=_connector_finisher(
+                        logger, graph_provider, app_container.kafka_service(), on_connector_deleted,
+                    ),
                     lease_held=lambda kb_id: lease_is_held(app_container.config_service(), kb_id),
                 )
                 outcome = await reconciler.tick()
