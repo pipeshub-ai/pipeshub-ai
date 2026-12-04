@@ -46,6 +46,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -981,6 +982,8 @@ class LinearConnector(BaseConnector):
         """Retrying the next step cannot help when the token is dead or the hourly
         allowance is spent; every other failure is local to the step that hit it."""
         return isinstance(error, (LinearAuthError, LinearRateLimited))
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped something after an error (a team, a page, a step) did
@@ -5443,6 +5446,8 @@ class LinearConnector(BaseConnector):
                 self.logger.error(f"❌ Connection test failed: {response.message if hasattr(response, 'message') else 'Unknown error'}")
                 return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}", exc_info=True)
             return False
 

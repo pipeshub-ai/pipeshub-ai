@@ -1,0 +1,168 @@
+"""Connector delete: what else it stops, and what it leaves for the reconciler."""
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.connectors.services.event_service import EventService
+
+MODULE = "app.connectors.services.event_service"
+
+
+def _service(result: dict) -> EventService:
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"id": "c1", "status": "DELETING", "type": "WEB"})
+    graph.update_node = AsyncMock()
+    graph.batch_upsert_nodes = AsyncMock()
+    graph.delete_connector_instance = AsyncMock(return_value=result)
+    container = MagicMock()
+    container.messaging_producer = AsyncMock()
+    container.config_service = MagicMock(return_value=AsyncMock())
+    svc = EventService(MagicMock(spec=logging.Logger), container, graph)
+    svc._release_storage = AsyncMock()
+    return svc
+
+
+async def _delete(svc: EventService, refresh_service: object) -> bool:
+    startup = MagicMock()
+    startup.get_token_refresh_service = MagicMock(return_value=refresh_service)
+    with patch(f"{MODULE}.get_coordinator", return_value=MagicMock(cancel_and_wait=AsyncMock())), \
+            patch(f"{MODULE}.reindex_task_manager") as rtm, \
+            patch(f"{MODULE}.build_connector_cleanup_events", return_value=[]), \
+            patch(f"{MODULE}.free_lane_of_deleted_connector", AsyncMock()), \
+            patch("app.connectors.core.base.token_service.startup_service.startup_service", startup):
+        rtm.cancel_by_prefix = AsyncMock()
+        return await svc._handle_delete("web", {"orgId": "o1", "connectorId": "c1"})
+
+
+class TestDeleteStopsTheTokenRefresh:
+    @pytest.mark.asyncio
+    async def test_delete_cancels_refresh_task(self) -> None:
+        svc = _service({"success": True})
+        refresh_service = MagicMock()
+
+        assert await _delete(svc, refresh_service) is True
+
+        refresh_service.cancel_connector_refresh.assert_called_once_with("c1")
+
+    @pytest.mark.asyncio
+    async def test_delete_runs_without_a_refresh_service(self) -> None:
+        svc = _service({"success": True})
+        assert await _delete(svc, None) is True
+
+    @pytest.mark.asyncio
+    async def test_a_failing_cancel_does_not_stop_the_delete(self) -> None:
+        svc = _service({"success": True})
+        refresh_service = MagicMock()
+        refresh_service.cancel_connector_refresh = MagicMock(side_effect=RuntimeError("boom"))
+
+        assert await _delete(svc, refresh_service) is True
+        svc.graph_provider.delete_connector_instance.assert_awaited_once()
+
+
+class TestConnectorDeletedHook:
+    @pytest.mark.asyncio
+    async def test_hook_called_after_success(self) -> None:
+        svc = _service({"success": True})
+        hook = AsyncMock()
+
+        with patch("app.edition_services.connector_deleted_hook", return_value=hook) as factory:
+            assert await _delete(svc, MagicMock()) is True
+
+        factory.assert_called_once_with(svc.app_container)
+        hook.assert_awaited_once_with("o1", "c1")
+
+    @pytest.mark.asyncio
+    async def test_hook_failure_does_not_fail_the_delete(self) -> None:
+        svc = _service({"success": True})
+
+        with patch("app.edition_services.connector_deleted_hook", return_value=AsyncMock(side_effect=RuntimeError("down"))):
+            assert await _delete(svc, MagicMock()) is True
+
+    @pytest.mark.asyncio
+    async def test_no_hook_on_a_partial_delete(self) -> None:
+        svc = _service({"success": False, "partial": True, "error": "x"})
+        hook = AsyncMock()
+
+        with patch("app.edition_services.connector_deleted_hook", return_value=hook):
+            assert await _delete(svc, MagicMock()) is False
+
+        hook.assert_not_awaited()
+
+
+class TestDeletedConnectorLeavesNoCacheEntries:
+    @pytest.mark.asyncio
+    async def test_cache_entries_and_epoch_are_dropped_after_success(self) -> None:
+        notify = AsyncMock()
+        with patch(f"{MODULE}.notify_connector_deleted", notify):
+            assert await _delete(_service({"success": True}), MagicMock()) is True
+        notify.assert_awaited_once_with("c1", "o1")
+
+    @pytest.mark.asyncio
+    async def test_kept_on_a_partial_delete(self) -> None:
+        notify = AsyncMock()
+        with patch(f"{MODULE}.notify_connector_deleted", notify):
+            assert await _delete(_service({"success": False, "partial": True, "error": "x"}), MagicMock()) is False
+        notify.assert_not_awaited()
+
+
+class TestPartialDelete:
+    @pytest.mark.asyncio
+    async def test_partial_result_stays_deleting(self) -> None:
+        svc = _service({"success": False, "partial": True, "error": "server gone"})
+
+        assert await _delete(svc, MagicMock()) is False
+
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failure_before_deleting_started_reverts(self) -> None:
+        svc = _service({"success": False, "partial": False, "error": "read failed"})
+
+        assert await _delete(svc, MagicMock()) is False
+
+        (nodes, _), _ = svc.graph_provider.batch_upsert_nodes.await_args
+        assert nodes[0]["status"] is None
+
+
+class TestPaidResultsGoWithTheConnector:
+    @pytest.mark.asyncio
+    async def test_record_ids_read_before_the_graph_delete_are_purged_after_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+        svc = _service({"success": True})
+        order: list[str] = []
+
+        async def records(*_a: object, **_k: object) -> list:
+            order.append("listed")
+            return [SimpleNamespace(id="r1"), SimpleNamespace(id="r2")]
+
+        async def delete(**_k: object) -> dict:
+            order.append("graph")
+            return {"success": True}
+
+        svc.graph_provider.get_records_by_status = records
+        svc.graph_provider.delete_connector_instance = delete
+        purge = AsyncMock()
+        with patch(f"{MODULE}.purge_paid_results", purge):
+            assert await _delete(svc, None) is True
+
+        assert order == ["listed", "graph"]
+        purge.assert_awaited_once()
+        assert purge.await_args.args[2:] == ("o1", ["r1", "r2"])
+
+    @pytest.mark.asyncio
+    async def test_a_partial_delete_purges_the_results_of_the_records_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+        svc = _service({"success": False, "partial": True, "error": "server gone"})
+        svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")])
+        svc.graph_provider.get_existing_keys = AsyncMock(return_value={"r2"})
+        purge = AsyncMock()
+        with patch("app.connectors.services.paid_results_cleanup.purge_paid_results", purge):
+            assert await _delete(svc, None) is False
+
+        purge.assert_awaited_once()
+        assert purge.await_args.args[2:] == ("o1", ["r1"])

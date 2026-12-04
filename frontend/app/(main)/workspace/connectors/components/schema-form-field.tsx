@@ -334,6 +334,7 @@ function FieldExamples({
         setCopiedValue((v) => (v === value ? null : v));
       }, 1800);
     } catch {
+      // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
       addToast({
         variant: 'error',
         title: 'Failed to copy',

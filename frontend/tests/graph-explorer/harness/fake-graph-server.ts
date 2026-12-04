@@ -1,6 +1,7 @@
 // An in-browser stand-in for the graph and code-graph APIs over a seeded synthetic code graph.
 // It follows the real contract: 20 anchors and 100 neighbours at most, an opaque offset cursor,
-// totals that are only a lower bound when truncated, one 404 for hidden and missing, 503 on an outage.
+// totals that are only a lower bound when truncated, one 404 for hidden and missing, 503 on an outage,
+// and a direction and edge-type filter per read. Functions call each other; every class extends Class_0.
 
 const FILES = 80;
 const PER_FILE = 25;
@@ -45,6 +46,14 @@ for (const b of blocks) {
     (into.get(target.id) ?? into.set(target.id, []).get(target.id)!).push(e);
   }
 }
+// Inheritance, so the explorer has more than one kind of link to tell apart: every class extends the first one.
+for (const b of blocks) {
+  if (b.kind !== 'class' || b.id === blocks[0].id) continue;
+  const e: Edge = { id: `e:${b.id}>${blocks[0].id}:INHERITS`, from: b.id, to: blocks[0].id, type: 'INHERITS', confidence: 'EXTRACTED', line: b.line };
+  edges.push(e);
+  (out.get(b.id) ?? out.set(b.id, []).get(b.id)!).push(e);
+  (into.get(blocks[0].id) ?? into.set(blocks[0].id, []).get(blocks[0].id)!).push(e);
+}
 const byId = new Map(blocks.map((b) => [b.id, b]));
 
 export const isTestFile = (file: number) => file % 9 === 4;
@@ -68,8 +77,9 @@ export const fake = {
   hubs: [...blocks.slice(0, HUBS)].map((b) => b.id),
   fileOf: (id: string) => byId.get(id)?.file,
   /** What a person who may read everything the current persona may would see: the oracle for paging tests. */
-  visibleNeighbours: (id: string, direction = 'any', includeTests = false) => {
-    const mine = [...(direction !== 'inbound' ? out.get(id) ?? [] : []), ...(direction !== 'outbound' ? into.get(id) ?? [] : [])];
+  visibleNeighbours: (id: string, direction = 'any', includeTests = false, types: string[] = []) => {
+    const mine = [...(direction !== 'inbound' ? out.get(id) ?? [] : []), ...(direction !== 'outbound' ? into.get(id) ?? [] : [])]
+      .filter((e) => types.length === 0 || types.includes(e.type));
     const far = new Set(mine.map((e) => (e.from === id ? e.to : e.from)).filter((x) => canSee(byId.get(x), includeTests)));
     return [...far];
   },
@@ -110,12 +120,16 @@ function expand(body: ExpandBody) {
   if (anchors.length === 0) fail(404, 'No readable node matches the request.');
   const dir = body.direction ?? 'any';
   if (fake.dense) {
+    // Each read (a direction and a kind of link) brings its own brand-new neighbours, on the side it asked for.
     const made: Edge[] = [];
+    const type = body.edgeTypes?.[0] ?? 'CALLS';
+    const tag = `${dir}-${type}`;
     for (const a of anchors) {
       for (let i = 0; i < limit; i++) {
-        const id = `${a}~${i}`;
-        if (!byId.has(id)) byId.set(id, { id, n: -1, file: byId.get(a)!.file, kind: 'function', label: `syn_${a.slice(7)}_${i}`, line: 1 });
-        made.push({ id: `e:${a}>${id}:CALLS`, from: a, to: id, type: 'CALLS', confidence: 'EXTRACTED', line: 1 });
+        const id = `${a}~${tag}~${i}`;
+        if (!byId.has(id)) byId.set(id, { id, n: -1, file: byId.get(a)!.file, kind: 'function', label: `syn_${a.slice(7)}_${tag}_${i}`, line: 1 });
+        const [from, to] = dir === 'inbound' ? [id, a] : [a, id];
+        made.push({ id: `e:${from}>${to}:${type}`, from, to, type, confidence: 'EXTRACTED', line: 1 });
       }
     }
     const ends = new Set([...anchors, ...made.flatMap((e) => [e.from, e.to])]);
@@ -166,7 +180,7 @@ function search(body: { repo: string; pattern: string; include_tests?: boolean; 
 }
 
 function resolve(body: { recordId?: string; repo?: string; filePath?: string; qualifiedName?: string; includeTests?: boolean }) {
-  if (body.repo === 'shop') fail(409, "'shop' matches 2 repositories: GitHub:acme/shop, GitLab:acme/shop. Call again with `repo` set to one of them.");
+  if (body.repo === 'shop') fail(409, 'Matching repositories: GitHub:acme/shop, GitLab:acme/shop.'); // the API's words for the view (graph_view._matching_repos)
   const file = body.recordId ? Number(/^rec-(\d+)$/.exec(body.recordId)?.[1] ?? NaN) : body.repo === 'acme/shop' ? fileNumber(body.filePath ?? '') : NaN;
   const wanted = body.qualifiedName;
   const found = blocks.find((b) => b.file === file && (!wanted || `${b.kind}:${b.label}` === wanted));

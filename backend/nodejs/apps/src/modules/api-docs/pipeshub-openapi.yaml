@@ -30,7 +30,9 @@ info:
 
     **No such route.** A method and path that no route handles get Express's own `404` page, `text/html`, reading `Cannot <METHOD> <path>`. Such pairs are not listed as operations.
 
-    **Relayed failures.** A route that calls another PipesHub service answers that service's failure with the service's status. A `4xx` keeps its status, the service's own message and, when the service sent one, `error.reasonCode`; a `4xx` about the gateway's own request or its hop to the service (`405`, `406`, `407`, `411`, `414`, `417`, `421`, `426`, `431`) is a `500`, and a `408` (the gateway's call timed out) is a `504`. A `5xx` is a `502 HTTP_BAD_GATEWAY` with a generic sentence, while the service's own words stay in its log under the same request id. A `501 HTTP_NOT_IMPLEMENTED` stays `501`, and a `503` or `504` (a `408` included) is transient and keeps the service's `Retry-After`. Of the `5xx` answered `502`, only a `502` from the service carries `error.reasonCode`; a `503` or `504` (and a `408`) carry it too. An error answer that is not JSON (a proxy's HTML page, a plain-text error) goes through the same status mapping; where the mapping keeps the service's words, the message is the status text, or the standard reason phrase. The local-repositories routes (`/local-repos`) are the exception: a `4xx` whose body is a JSON object is passed on with its status and body unchanged, so quota details reach the client. An operation lists these codes only where it is known to answer them (see `UpstreamFailure`).
+    **Relayed failures.** A route that calls another PipesHub service answers that service's failure with the service's status. A `4xx` keeps its status, the service's own message and, when the service sent one, `error.reasonCode`; a `4xx` about the gateway's own request or its hop to the service (`405`, `406`, `407`, `411`, `414`, `417`, `421`, `426`, `431`) is a `500`, and a `408` (the gateway's call timed out) is a `504`. A `5xx` is a `502 HTTP_BAD_GATEWAY` with a generic sentence, while the service's own words stay in its log under the same request id. A `501 HTTP_NOT_IMPLEMENTED` stays `501`, and a `503` or `504` (a `408` included) is transient and keeps the service's `Retry-After`. Of the `5xx` answered `502`, only a `502` from the service carries `error.reasonCode`; a `503` or `504` (and a `408`) carry it too. An error answer that is not JSON (a proxy's HTML page, a plain-text error) goes through the same status mapping; where the mapping keeps the service's words, the message is the status text, or the standard reason phrase. The local-repositories routes (`/local-repos`) are the exception: a `4xx` whose body is a JSON object is passed on with its status and body unchanged, so quota details reach the client. An operation lists these codes only where it is known to answer them (see `UpstreamFailure`). A service that does not answer at all is a `503 HTTP_SERVICE_UNAVAILABLE` when it could not be reached (connection refused or reset, host not found) and a `504 HTTP_GATEWAY_TIMEOUT` when the call timed out, on any route that calls one, whether or not the operation lists them. Nothing is wrong with the request; after a write, check whether it took effect before sending it again.
+
+    **Rate limits.** Every route except `/mcp` (which counts per account, see `POST /mcp`) and calls between PipesHub services is counted by the app-wide limiter: `MAX_REQUESTS_PER_MINUTE` a minute per address, since it runs before authentication. Past it, any operation answers `429` with a `Retry-After` header and the `RateLimitErrorResponse` body (`error.code` `HTTP_TOO_MANY_REQUESTS`, `error.retryAfter` in seconds), whether or not the operation lists a `429` (see `RateLimited`). A route's own stricter limiter answers the same body. An operation that can also refuse with a `429` of its own, such as a quota or a limit another service or source reported, lists both bodies: that refusal is an `ErrorResponse`.
 
     ## Base URLs
     All endpoints use the `/api/v1` prefix unless otherwise noted.
@@ -274,6 +276,8 @@ tags:
       way a browser's `maxLength` does, so an emoji counts as two characters.
   - name: Code Graph
     description: Code repositories indexed into a navigable code graph, and each one's graph status
+  - name: Data Explorer
+    description: An org admin's read-only, time-boxed view of the org's raw stored data (only when the server turns it on)
   - name: Local Repositories
     description: |
       Push a repository from a developer's machine (`pipeshub index`) so its code is indexed into the code
@@ -641,6 +645,12 @@ x-pipeshub-nav:
           - API Documentation
 components:
   parameters:
+    DataExplorerSession:
+      name: X-Data-Explorer-Session
+      in: header
+      required: true
+      description: The `token` of a data explorer session (`POST /data-explorer/session`).
+      schema: { type: string, maxLength: 1024 }
     SessionDeliveryHeader:
       name: x-pipeshub-session
       in: header
@@ -794,6 +804,10 @@ components:
         type: string
         enum: [turn]
   headers:
+    Retry-After:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
     X-Conversation-Id:
       description: |
         Id of the conversation this turn wrote to. Sent on success and on
@@ -987,6 +1001,78 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    DataExplorerStatus:
+      type: object
+      required: [enabled, reasons, session, limits]
+      properties:
+        enabled: { type: boolean }
+        reasons: { type: array, items: { type: string, enum: [debugging, incident, support, development] } }
+        session:
+          type: object
+          properties:
+            defaultMinutes: { type: integer }
+            maxMinutes: { type: integer }
+        limits:
+          type: object
+          properties:
+            countCap: { type: integer }
+            searchMax: { type: integer }
+            neighboursMax: { type: integer }
+    DataExplorerCollection:
+      type: object
+      required: [name, count, capped]
+      properties:
+        name: { type: string }
+        count: { type: integer }
+        capped: { type: boolean, description: The collection holds at least `count` items. }
+        fields:
+          type: array
+          description: |
+            Node collections only: the fields a search can filter on, from the collection's declared schema, `id`
+            first. Secret fields are left out (a search on one is refused). A collection without a declared schema
+            lists only `id`.
+          items:
+            type: object
+            required: [name, type]
+            properties:
+              name: { type: string }
+              type: { type: string, description: 'JSON Schema type: string, integer, number, boolean, array, object or any' }
+    DataExplorerGraphSchema:
+      type: object
+      required: [nodeCollections, edgeCollections]
+      properties:
+        nodeCollections: { type: array, items: { $ref: '#/components/schemas/DataExplorerCollection' } }
+        edgeCollections: { type: array, items: { $ref: '#/components/schemas/DataExplorerCollection' } }
+    DataExplorerNode:
+      type: object
+      required: [id, collection, key, label, missing]
+      properties:
+        id: { type: string, description: '`collection/key`' }
+        collection: { type: string }
+        key: { type: string }
+        label: { type: string, description: 'A caption: the first name-like field, else the key' }
+        props:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: The stored document, redacted. Null when `missing`.
+        missing: { type: boolean, description: An edge points at a node that does not exist. }
+    DataExplorerEdge:
+      type: object
+      required: [id, collection, from, to, props]
+      properties:
+        id: { type: string }
+        collection: { type: string }
+        from: { type: string, description: '`collection/key`' }
+        to: { type: string, description: '`collection/key`' }
+        props: { type: object, additionalProperties: true }
+    DataExplorerGraphPage:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes: { type: array, items: { $ref: '#/components/schemas/DataExplorerNode' } }
+        edges: { type: array, items: { $ref: '#/components/schemas/DataExplorerEdge' } }
+        nextCursor: { type: string, nullable: true }
     AgentHarnessDependencyStatus:
       type: object
       additionalProperties: false
@@ -1426,6 +1512,12 @@ components:
         stream:
           type: boolean
           default: false
+        store:
+          type: boolean
+          default: true
+          description: >-
+            With `false` the conversation is deleted as soon as the answer is sent and
+            is never listed in the chat history.
     OpenAIChatCompletion:
       type: object
       required: [id, object, created, model, choices]
@@ -1536,6 +1628,13 @@ components:
         stream:
           type: boolean
           default: false
+        store:
+          type: boolean
+          default: true
+          description: >-
+            With `false` the conversation is deleted as soon as the answer is sent and
+            the returned `id` cannot be passed as `previous_response_id`. Cannot be
+            combined with `previous_response_id` (400).
     OpenAIResponse:
       type: object
       required: [id, object, created_at, status, model, output]
@@ -5376,6 +5475,25 @@ components:
         deletedBy:
           type: string
           description: ID of user who deleted this user
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the user was deleted; the purge runs once the grace window after it has passed.
+        purge:
+          type: object
+          additionalProperties: false
+          description: The purge's progress on a deleted user.
+          properties:
+            requestedAt:
+              type: number
+              description: When the purge was asked for (epoch ms).
+            attempts:
+              type: integer
+            lastError:
+              type: string
+            heirUserId:
+              type: string
+              description: The admin who took over what the deleted user owned; absent when nobody could.
         codingEngine:
           type: string
           description: "The default chat's coding engine the user chose (ENGPICK): an engine kind or `none`; absent: the org's default"
@@ -6349,38 +6467,6 @@ components:
                   enum: [converter_unavailable, conversion_failed, conversion_timed_out]
                 message:
                   type: string
-    AuthError:
-      type: object
-      description: |
-        Authentication error response with details for debugging and user feedback.
-
-        **Common Error Codes:**
-
-        - `INVALID_CREDENTIALS` - Wrong password or OTP
-        - `ACCOUNT_BLOCKED` - Account locked after 10 failed attempts
-        - `SESSION_EXPIRED` - Session token has expired
-        - `OTP_EXPIRED` - OTP code has expired (10 min validity)
-        - `USER_NOT_FOUND` - Email not registered
-        - `INVALID_TOKEN` - JWT token is invalid or malformed
-        - `METHOD_NOT_ALLOWED` - Auth method not enabled for org
-      properties:
-        error:
-          type: string
-          description: Error type identifier
-          example: "INVALID_CREDENTIALS"
-        message:
-          type: string
-          description: Human-readable error message
-          example: "The password you entered is incorrect"
-        code:
-          type: string
-          description: Error code for programmatic handling
-          example: "AUTH_001"
-        statusCode:
-          type: integer
-          description: HTTP status code
-          example: 401
-
     # ==================== OAUTH PROVIDER SCHEMAS ====================
     KnowledgeLimit:
       type: object
@@ -6514,6 +6600,23 @@ components:
         client_secret:
           type: string
           description: Client secret (can also be sent via Basic auth header)
+        client_assertion_type:
+          type: string
+          maxLength: 128
+          description: |
+            `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` when the client authenticates
+            with `client_assertion` (`private_key_jwt`, RFC 7523 Section 2.2)
+        client_assertion:
+          type: string
+          minLength: 1
+          maxLength: 8192
+          description: |
+            A JWT the client signs with a key from its metadata document's `jwks_uri` or `jwks`
+            (`private_key_jwt`). Required, with `client_assertion_type`, on the authorization_code and
+            refresh_token grants of a client whose `client_id` is a metadata document URL declaring
+            `token_endpoint_auth_method: private_key_jwt`. `iss` and `sub` must be the `client_id`,
+            `aud` the token endpoint URL or the issuer, `exp` at most one hour after `iat` (or from
+            now), and `jti` unique. When `client_id` is left out it is read from `sub`.
         refresh_token:
           type: string
           description: Refresh token (required for refresh_token grant)
@@ -6640,53 +6743,6 @@ components:
           type: string
         reason:
           type: string
-        createdAt:
-          type: string
-          format: date-time
-    AgentCallEvent:
-      type: object
-      description: One call made with an access token, or the calls of one minute rolled up.
-      required: [id, userId, tokenId, tokenKind, method, route, statusCode, durationMs, scopeDenied, count, createdAt]
-      properties:
-        id:
-          type: string
-        userId:
-          type: string
-        tokenId:
-          type: string
-          description: The id of the stored token (the id the token lists and revocation use). Never the token or a hash of it.
-        tokenKind:
-          type: string
-          enum: [pat, oauth, delegated]
-        oauthClientId:
-          type: string
-          description: Present for tokens issued to an OAuth application.
-        userAgent:
-          type: string
-          description: The product token of the `User-Agent` header.
-        channel:
-          type: string
-          description: The `X-PipesHub-Channel` header, when it is well formed.
-        method:
-          type: string
-        route:
-          type: string
-          description: The route template, with `:name` placeholders; never the URL or query string.
-        mcpTool:
-          type: string
-          description: The tool name, for an MCP `tools/call`.
-        statusCode:
-          type: integer
-        durationMs:
-          type: integer
-        scopeDenied:
-          type: boolean
-          description: The call was refused because the token lacked a required scope.
-        requestId:
-          type: string
-        count:
-          type: integer
-          description: How many calls this row stands for; above 1 only for rolled-up `GET` calls.
         createdAt:
           type: string
           format: date-time
@@ -6858,7 +6914,8 @@ components:
             - `invalid_scope` - Requested scope is invalid or exceeds allowed
             - `access_denied` - User denied authorization
             - `server_error` - PipesHub's own failure, never a refusal (status `500`)
-            - `temporarily_unavailable` - PipesHub could not revoke or check a token now; retry (status `503`)
+            - `temporarily_unavailable` - PipesHub could not complete the request now (status `503`), or the
+              client sent too many requests (status `429`); retry after `Retry-After` when it is sent
             - `invalid_target` - The requested subject cannot be acted as
               (RFC 8693). Returned by the token-exchange grant for every
               refusal about the person asked for, with one wording, so a
@@ -7042,8 +7099,14 @@ components:
           type: array
           items:
             type: string
-          description: Supported client authentication methods
-          example: ["none", "client_secret_basic", "client_secret_post"]
+          description: Supported client authentication methods. `private_key_jwt` is listed unless `PIPESHUB_ENABLE_CIMD=false`; it is accepted only from metadata document clients that declare it.
+          example: ["none", "client_secret_basic", "client_secret_post", "private_key_jwt"]
+        token_endpoint_auth_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+          description: Algorithms a `private_key_jwt` `client_assertion` may be signed with. Omitted when `PIPESHUB_ENABLE_CIMD=false`.
+          example: ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"]
         subject_types_supported:
           type: array
           items:
@@ -7635,28 +7698,10 @@ components:
               $ref: '#/components/schemas/OAuthScopeInfo'
       required:
         - scopes
+    # The OAuth client limiter sends the same body as every other limiter. Kept only for the /oauth2 token, revoke,
+    # introspect, register and device_authorization 429s; delete it once they move to the OAuth error body.
     OAuthClientManagementRateLimitError:
-      type: object
-      description: JSON body when OAuth client management routes exceed the per-minute rate limit (same limiter as other `/oauth-clients/*` routes).
-      required:
-        - error
-      properties:
-        error:
-          type: object
-          required:
-            - code
-            - message
-          properties:
-            code:
-              type: string
-              example: TOO_MANY_REQUESTS
-            message:
-              type: string
-              example: Too many OAuth client requests. Please try again later.
-            retryAfter:
-              type: integer
-              nullable: true
-              description: Seconds until the limit window resets (when `Retry-After` is present); may be null.
+      $ref: '#/components/schemas/RateLimitErrorResponse'
     ApplicationJsonErrorResponse:
       type: object
       description: |
@@ -7687,20 +7732,31 @@ components:
               additionalProperties: true
     RateLimitErrorResponse:
       type: object
-      description: Rate-limit error payload (shape differs from standard error responses).
+      description: >-
+        The body every limiter in `rate-limit.middleware.ts` sends (the app-wide one and a route's own). It is not
+        the `ErrorResponse` envelope: it carries `retryAfter` and no `requestId`.
       properties:
         error:
           type: object
+          required:
+            - code
+            - message
           properties:
             code:
               type: string
-              description: Error code.
+              description: Always `HTTP_TOO_MANY_REQUESTS`.
+              example: HTTP_TOO_MANY_REQUESTS
             message:
               type: string
+              description: Names the limit that was reached.
+              example: Too many requests. Please try again later.
             retryAfter:
               type: integer
               nullable: true
-              description: Suggested seconds to wait before retrying.
+              description: >-
+                Seconds to wait before retrying, the same value as the `Retry-After` header (which CORS does not expose
+                to a browser on another origin); null when the limiter sent no header.
+              example: 42
       required:
         - error
     OAuthTokenListItem:
@@ -8105,6 +8161,25 @@ components:
         deletedBy:
           type: string
           description: ID of user who deleted this user
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the user was deleted; the purge runs once the grace window after it has passed.
+        purge:
+          type: object
+          additionalProperties: false
+          description: The purge's progress on a deleted user.
+          properties:
+            requestedAt:
+              type: number
+              description: When the purge was asked for (epoch ms).
+            attempts:
+              type: integer
+            lastError:
+              type: string
+            heirUserId:
+              type: string
+              description: The admin who took over what the deleted user owned; absent when nobody could.
         codingEngine:
           type: string
           description: "The default chat's coding engine the user chose (ENGPICK): an engine kind or `none`; absent: the org's default"
@@ -8217,6 +8292,25 @@ components:
         deletedBy:
           type: string
           description: ID of user who deleted this user
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the user was deleted; the purge runs once the grace window after it has passed.
+        purge:
+          type: object
+          additionalProperties: false
+          description: The purge's progress on a deleted user.
+          properties:
+            requestedAt:
+              type: number
+              description: When the purge was asked for (epoch ms).
+            attempts:
+              type: integer
+            lastError:
+              type: string
+            heirUserId:
+              type: string
+              description: The admin who took over what the deleted user owned; absent when nobody could.
         codingEngine:
           type: string
           description: "The default chat's coding engine the user chose (ENGPICK): an engine kind or `none`; absent: the org's default"
@@ -13641,7 +13735,7 @@ components:
         a JSON file matches a schema, every citation's quoted text is in its source, a command such as the tests exits
         0) run when the run says it is done; the run's timeline reads `verified` or `unverified` with reasons. A gate
         only narrows what a run may do, so any sender may ask for one. A gated turn the harness does not serve is
-        refused (400 `gates_need_harness`), never run ungated on today's loop. Gates on a turn of an agent's
+        refused (409 `HTTP_AGENT_HARNESS_GATES_NEED_RUNTIME`), never run ungated on today's loop. Gates on a turn of an agent's
         conversation hold its helpers too (a dry run's sub-agents are dry runs). WP-64: a message that answers a question
         from a gated run is held to that run's gates; when today's loop would serve it (the agent runtime turned off
         for the workspace, a body the harness cannot take, admission unavailable) it is refused with 409
@@ -19454,7 +19548,7 @@ components:
         with it. `planApproval` and `verify` as a turn's `TurnRunGates` take them; a dry run is a per-turn choice and
         is refused here (400 `GATES_DRY_RUN`), as is any other value that does not read as gates (400
         `GATES_INVALID`). Admission merges them with a turn's own: a gate only narrows, so a turn can add one but
-        never drop the agent's. An agent with gates is not run on today's loop (409 `gates_need_harness`). An empty
+        never drop the agent's. An agent with gates is not run on today's loop (409 `HTTP_AGENT_HARNESS_GATES_NEED_RUNTIME`). An empty
         object or null clears them.
       properties:
         planApproval: { type: string, enum: [required] }
@@ -22543,6 +22637,9 @@ components:
             - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
+            - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
+            - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES (advanced): Those tools also find colleagues, companies and extracted named entities (default: true)
+            - KNOWLEDGE_GRAPH_RECORD_QUERY (advanced): With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
             - ENABLE_ARTIFACT_WRITE (advanced): While indexing, also store each new version of a record's processed content as a set of files (default: false)
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
@@ -22572,6 +22669,121 @@ components:
                 `dismissed`: answered, never shown again.
         agentHarness:
           $ref: '#/components/schemas/AgentHarnessPlatformSettings'
+        dataRetention:
+          $ref: '#/components/schemas/DataRetention'
+
+    DataRetention:
+      type: object
+      additionalProperties: false
+      description: |
+        How long leftover data is kept, deployment-wide, and switches for each background clean-up (janitor) task.
+        Every key is optional; a missing key takes its default. GET returns every key with its default filled in.
+        A save replaces the stored value as a whole, except that a save without `tasks` keeps the stored task
+        switches. A stored value outside the bounds (edited by hand) is clamped by the readers.
+      properties:
+        softDeleteGraceDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days a soft-deleted item can be restored before it is purged }
+        userActivitiesDays: { type: integer, minimum: 31, maximum: 3650, default: 180, description: Days of sign-in history kept (above the 30-day refresh token lifetime) }
+        mailLogDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days the sent-mail log is kept }
+        docstoreChangesDays: { type: integer, minimum: 7, maximum: 3650, default: 14, description: Days the document store change log is kept }
+        expiredAuthArtifactsDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days revoked or expired sign-in artifacts are kept }
+        abandonedUploadHours: { type: integer, minimum: 1, maximum: 8760, default: 24, description: Hours an upload never attached to anything is kept }
+        feedbackAttachmentDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days feedback attachments are kept }
+        fileVersionsKeep: { type: integer, minimum: 1, maximum: 1000, default: 10, description: Versions of a replaced file kept (a count) }
+        orphanGraphNodeMinAgeDays: { type: integer, minimum: 1, maximum: 365, default: 7, description: Minimum age in days of an unconnected graph node before it is removed }
+        tempDirMaxAgeHours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Hours a temporary directory is kept }
+        skillCandidateMaxAgeDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days a skill suggestion nobody acted on is kept }
+        fullSyncDelete:
+          type: object
+          additionalProperties: false
+          description: |
+            Whether a complete full sync deletes the records, record groups, user groups and roles it no longer saw
+            (only for connectors that report reliably what they skipped), and the safety valve that stops it when too
+            large a share of the connector's records would go
+          properties:
+            enabled: { type: boolean, default: true }
+            dryRun: { type: boolean, default: true, description: Log and count what would be deleted, and delete nothing }
+            maxDeleteFraction: { type: number, minimum: 0, maximum: 1, default: 0.5, description: Largest share of the connector's live records one full sync may delete }
+            minDeletesForValve: { type: integer, minimum: 0, maximum: 1000000, default: 10, description: Below this many deletes the share is not checked }
+            maxDeleteFractionAfterScopeChange: { type: number, minimum: 0, maximum: 1, default: 0.9, description: The share of records allowed on the first full sync that reaches a decision after a filter save changed the sync scope }
+        indexingOffDeindex:
+          type: object
+          additionalProperties: false
+          description: Whether records an indexing filter now leaves out lose their vectors and stored content on the next full sync
+          properties:
+            enabled: { type: boolean, default: true }
+            dryRun: { type: boolean, default: true }
+        perUserDisconnectDelete:
+          type: object
+          additionalProperties: false
+          description: Whether a user leaving a per-user connector deletes the records nobody else can read
+          properties:
+            enabled: { type: boolean, default: true }
+            dryRun: { type: boolean, default: true }
+        vendorRevoke:
+          type: object
+          additionalProperties: false
+          description: Whether deleting a connector or disconnecting a user revokes the OAuth grant at the vendor, where the vendor supports it
+          properties:
+            enabled: { type: boolean, default: true }
+        tasks:
+          type: object
+          description: |
+            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task not listed
+            uses its own defaults
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            properties:
+              enabled: { type: boolean, description: Whether the task runs }
+              dryRun: { type: boolean, description: Count and log what the task would delete, and delete nothing }
+              includePreexisting: { type: boolean, description: For a purge task, also purge items deleted before the task first ran }
+              legacyStubUsers: { type: boolean, description: "orphanGraphNodes only: also remove stub users written before stubs were marked" }
+      example:
+        userActivitiesDays: 200
+        tasks:
+          heartbeat: { dryRun: true }
+
+    JanitorStatus:
+      type: object
+      additionalProperties: false
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt, cursor]
+            properties:
+              name: { type: string, example: heartbeat }
+              service: { type: string, enum: [python, node], description: The service that runs the task }
+              enabled: { type: boolean }
+              dryRun: { type: boolean, description: Whether the last run only counted what it would delete }
+              lastRunAt: { type: integer, nullable: true, description: Start of the last run, ms since the epoch }
+              lastFinishedAt: { type: integer, nullable: true, description: End of the last run that finished, ms since the epoch }
+              lastOutcome:
+                type: string
+                enum: [finished, paused, running, disabled, failed, lost_lease, settings_unreadable, '']
+                description: |
+                  `paused`: the run used its time or batch budget and continues on the next tick; `running`: a run
+                  is in progress, or stopped without ending (it continues on the next tick); `lost_lease`:
+                  another replica took the task over; `settings_unreadable`: the data retention settings could not
+                  be read, so nothing ran; empty before the first run.
+              lastCounts:
+                type: object
+                additionalProperties: false
+                properties:
+                  processed: { type: integer }
+                  deleted: { type: integer, description: Deleted, or would-delete in dry-run }
+                  skipped: { type: integer }
+                  failed: { type: integer }
+              consecutiveFailures: { type: integer }
+              nextAt: { type: integer, nullable: true, description: 'Earliest start of the next run, ms since the epoch (a failing task backs off); null when the task runs on its interval' }
+              cursor:
+                type: object
+                additionalProperties: true
+                description: Where the next run resumes, as the task stores it (for example the organization and the last id it reached); empty once a pass has finished
+              backlog: { type: integer, description: Items the task reported still waiting }
 
     AgentHarnessPlatformSettings:
       type: object
@@ -23330,7 +23542,8 @@ components:
             ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
-            ENABLE_KH_SCOPE_LISTING.
+            ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
+            KNOWLEDGE_GRAPH_RECORD_QUERY.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
         label:
@@ -26188,17 +26401,18 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Error body of `POST /oauth2/register` once the request has passed schema validation
-        (RFC 7591 Section 3.2.2). This is not the standard `ErrorResponse` envelope: `error` is a string.
+        Error body of a refused `POST /oauth2/register` (RFC 7591 Section 3.2.2). This is not the standard `ErrorResponse` envelope: `error` is a string.
       properties:
         error:
           type: string
           enum:
             - access_denied
             - invalid_client_metadata
+            - invalid_redirect_uri
           description: |
             - `access_denied` - dynamic client registration is disabled on this instance
-            - `invalid_client_metadata` - the metadata is well-formed but not allowed
+            - `invalid_client_metadata` - the metadata is malformed or not allowed
+            - `invalid_redirect_uri` - a redirect URI is malformed or not allowed
         error_description:
           type: string
           description: Human-readable explanation of the error
@@ -30669,6 +30883,70 @@ components:
                 maxUserBytes:
                   type: integer
   responses:
+    DataExplorerForbidden:
+      description: The caller is not an org admin, is a service, or its token lacks `data_explorer:read`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerSessionRequired:
+      description: No explorer session, or one that expired, was edited, or belongs to someone else. Start one with `POST /data-explorer/session`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerTooSlow:
+      description: The read took longer than the explorer allows. Narrow it with a filter.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DataExplorerRateLimited:
+      description: More than 240 explorer reads in a minute from this user. Retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RateLimitErrorResponse'
+    RateLimited:
+      description: >-
+        Too many requests in the current window (`HTTP_TOO_MANY_REQUESTS`): the app-wide limiter
+        (`MAX_REQUESTS_PER_MINUTE`, counted per address because it runs before authentication) or the route's own
+        stricter limiter, where it has one (counted per signed-in user, else per address). Nothing was done. Retry
+        after `Retry-After` seconds, also sent as `error.retryAfter`. See Rate limits in the introduction.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RateLimitErrorResponse'
+    DataExplorerUnavailable:
+      description: The store did not answer. Never sent as an empty graph.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    OAuthRateLimited:
+      description: >-
+        Too many requests from this client to the rate-limited OAuth routes: `/oauth2/token`, `/revoke`, `/introspect`,
+        `/register`, `/device_authorization`, `/device/verify` and `/device/consent` share one count (`/authorize` and
+        `/userinfo` are not counted). The flat OAuth body with `temporarily_unavailable` (RFC 6749 has no rate-limit
+        code); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          description: Seconds until the limit window resets.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OAuthErrorResponse'
+          example:
+            error: temporarily_unavailable
+            error_description: Too many OAuth client requests. Please try again later.
     StoreUnavailable:
       description: >-
         A store or service PipesHub depends on could not answer just now (the graph store, the config store or the
@@ -30950,11 +31228,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -32741,11 +33015,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -32803,11 +33073,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -32860,11 +33126,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -32932,11 +33194,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33004,11 +33262,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33078,11 +33332,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33152,11 +33402,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33226,11 +33472,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33629,124 +33871,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
-  /agent-activity:
-    get:
-      tags:
-        - OAuth Provider
-      summary: List calls made with access tokens
-      description: |
-        The calls made in your organisation with a personal access token, an OAuth access token or
-        a service token, newest first. Organisation administrators only; the organisation is the
-        one on the credential. Calls made from a signed-in browser session are not recorded.
-
-        Every write (any method other than `GET`), every call that ended with status 400 or above,
-        and every MCP tool call is one row. Successful `GET` calls are rolled up into one row per
-        token, route and minute, with `count` giving how many calls it stands for.
-
-        A row keeps who made the call (user, token id and kind, OAuth client), the client's
-        user-agent product token and channel, the method, the route template (for example
-        `/api/v1/knowledgeBase/{kbId}/records` written with a `:kbId` placeholder), the MCP tool
-        name, the status, whether a scope was missing, the duration and the request id. Request and
-        response bodies, query strings, addresses and token values are never stored. Rows are kept
-        for 30 days.
-
-        Pages are cut by an opaque `cursor`: pass the `nextCursor` of one page to get the next.
-      operationId: listAgentActivity
-      security:
-        - bearerAuth: []
-        - oauth2: [org:admin]
-      parameters:
-        - name: from
-          in: query
-          required: false
-          description: Only rows created at or after this time (ISO 8601).
-          schema:
-            type: string
-            format: date-time
-        - name: to
-          in: query
-          required: false
-          description: Only rows created at or before this time (ISO 8601).
-          schema:
-            type: string
-            format: date-time
-        - name: userId
-          in: query
-          required: false
-          description: Only calls made as this user.
-          schema:
-            type: string
-            pattern: '^[0-9a-fA-F]{24}$'
-        - name: tokenId
-          in: query
-          required: false
-          description: Only calls made with this token (its id in the token lists).
-          schema:
-            type: string
-            maxLength: 128
-        - name: tokenKind
-          in: query
-          required: false
-          schema:
-            type: string
-            enum: [pat, oauth, delegated]
-        - name: client
-          in: query
-          required: false
-          description: Only calls from this client, as named by the product token of its `User-Agent`.
-          schema:
-            type: string
-            maxLength: 80
-        - name: status
-          in: query
-          required: false
-          description: Only calls whose status was in this class.
-          schema:
-            type: string
-            enum: [2xx, 4xx, 5xx]
-        - name: cursor
-          in: query
-          required: false
-          description: The `nextCursor` of the previous page.
-          schema:
-            type: string
-            maxLength: 100
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-      responses:
-        '200':
-          description: One page of calls
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AgentCallEvent'
-                  nextCursor:
-                    type: string
-                    description: Present when there are older rows.
-        '400':
-          description: A filter or the cursor is malformed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: Not an organisation administrator, or the token lacks `org:admin`
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
   /service-account-delegations/capability:
     get:
       tags:
@@ -34103,6 +34227,8 @@ paths:
         Can be provided via:
         - HTTP Basic auth: `Authorization: Basic base64(client_id:client_secret)`
         - Request body: `client_id` and `client_secret` parameters
+        - `private_key_jwt` (RFC 7523 Section 2.2), for a client whose `client_id` is a metadata
+          document URL declaring it: `client_assertion_type` and a signed `client_assertion`
 
         **PKCE Verification:**
         If authorization used PKCE, the `code_verifier` must be provided and will be
@@ -34146,7 +34272,7 @@ paths:
               limit does not refuse it; the token carries the limit the user agreed to. Also a
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
-            - `unsupported_grant_type` - the app does not have the grant
+            - `unauthorized_client` - the app does not have the grant
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -34162,9 +34288,9 @@ paths:
               `unsupported_grant_type` - a refusal from the token-exchange grant (see above)
             - `invalid_grant` also for an unknown, revoked, expired or already rotated `refresh_token`
               ("Refresh token not found", "Refresh token has expired"): drop it and sign in again.
-            - `invalid_request` - a `client_credentials` grant whose identity is gone, disabled or
-              being restored ("The identity this application acts as no longer exists", "... is
-              disabled", "... is being restored. Try again once that has finished.").
+            - `unauthorized_client` - a `client_credentials` grant whose identity is gone or disabled
+              ("The identity this application acts as no longer exists", "... is disabled"). While the
+              identity is being restored the grant answers `503` instead.
 
             A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`.
 
@@ -34181,6 +34307,17 @@ paths:
             header, an unknown or inactive client, a wrong `client_secret`, or a confidential client
             using `authorization_code`, `refresh_token` or `device_code` without `client_secret`. Also
             a `client_credentials` request without `client_secret` ("client_secret is required").
+            Also, for a metadata document client that declares `private_key_jwt`, a missing, expired,
+            replayed or wrongly signed `client_assertion`, one whose `iss`, `sub` or `aud` is wrong,
+            or one whose `sub` is not the `client_id` sent. Also any client whose `client_id` is a
+            metadata document URL while `PIPESHUB_ENABLE_CIMD=false`.
+            When the client sent its credentials in the Basic header, the answer carries
+            `WWW-Authenticate: Basic realm="pipeshub"` (RFC 6749 Section 5.2).
+          headers:
+            WWW-Authenticate:
+              description: '`Basic realm="pipeshub"`, only when the request used the Basic header.'
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -34200,12 +34337,27 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/OAuthErrorResponse'
                   - $ref: '#/components/schemas/ErrorResponse'
-        '429':
-          description: Rate limit exceeded
+        '503':
+          description: |
+            The identity a `client_credentials` app acts as is being restored, or PipesHub reports a service it
+            depends on as unavailable. Flat OAuth body `{ "error": "temporarily_unavailable", "error_description": ... }`
+            with the reason ("The identity this application acts as is being restored. Try again once that has
+            finished."); retry later.
+
+            Also when a metadata document client's host could not answer for now (unreachable, timed out,
+            or it answered 408, 429 or 5xx) when PipesHub fetched the client's document or `jwks_uri` to
+            authenticate it, or when PipesHub's shared cache could not record the `client_assertion` as
+            used. The client was not refused: keep the code or refresh token, and retry with a newly
+            signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
+            `error_description` is then "The authorization server could not complete the request".
+
+            Any other failure on PipesHub's side is the `500`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+                $ref: '#/components/schemas/OAuthErrorResponse'
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/revoke:
     post:
       tags:
@@ -34248,13 +34400,15 @@ paths:
             Never answered when PipesHub failed to revoke it (that is a `503`).
         '400':
           description: |
-            The body fails validation (`VALIDATION_ERROR`)
+            The body fails schema validation: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/OAuthErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '401':
@@ -34277,11 +34431,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/introspect:
     post:
       tags:
@@ -34300,6 +34450,7 @@ paths:
         **Response:**
         - Active token: Returns `active: true` with token metadata
         - Invalid/expired/revoked token: Returns only `active: false`
+        - PipesHub could not read the token: `503 temporarily_unavailable`; keep the token and retry
       operationId: oauthIntrospect
       x-pipeshub-sdk: true
       security: []
@@ -34317,9 +34468,8 @@ paths:
         '200':
           description: |
             Token introspection result. `{active: false}` alone when the token is unknown, expired,
-            revoked or issued to another client, and also when PipesHub could not read the token
-            (it fails closed; the cause is in PipesHub's log). `username` is present only for a token
-            that acts as a user.
+            revoked or issued to another client. When PipesHub could not read the token the answer is
+            a `503`, never `active: false`. `username` is present only for a token that acts as a user.
           content:
             application/json:
               schema:
@@ -34343,27 +34493,35 @@ paths:
                     active: false
         '400':
           description: |
-            The body fails validation (`VALIDATION_ERROR`)
+            The body fails schema validation: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/OAuthErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: Client authentication failed (`invalid_client`) - unknown or inactive client, a missing or wrong `client_secret`
+          description: Client authentication failed (`invalid_client`) - a missing or malformed `client_id`, an unknown or inactive client, a missing or wrong `client_secret`
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
-        '429':
-          description: Rate limit exceeded
+        '503':
+          description: |
+            PipesHub could not read the token now (RFC 7662 Section 2.3). Keep the token and retry; this answer
+            does not say the token is active, and an earlier introspection result must not be used past its `exp`.
+            Flat OAuth body `{ "error": "temporarily_unavailable", "error_description":
+            "The authorization server could not complete the request" }`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+                $ref: '#/components/schemas/OAuthErrorResponse'
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/userinfo:
     get:
       tags:
@@ -34667,11 +34825,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The guide
           content:
@@ -34708,11 +34862,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The guide
           content:
@@ -34817,11 +34967,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
     post:
       tags:
         - OAuth Apps
@@ -34897,11 +35043,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/scopes:
     get:
       tags:
@@ -34966,16 +35108,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded for OAuth client management routes
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
-              example:
-                error:
-                  code: TOO_MANY_REQUESTS
-                  message: Too many OAuth client requests. Please try again later.
-                  retryAfter: 45
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}:
     get:
       tags:
@@ -35041,11 +35174,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
     put:
       tags:
         - OAuth Apps
@@ -35149,11 +35278,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
     delete:
       tags:
         - OAuth Apps
@@ -35222,11 +35347,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/regenerate-secret:
     post:
       tags:
@@ -35294,11 +35415,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/suspend:
     post:
       tags:
@@ -35331,7 +35448,7 @@ paths:
                 $ref: '#/components/schemas/SuspendOAuthAppResponse'
         '400':
           description: |
-            The app is already suspended, or `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
+            `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -35356,6 +35473,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+        '409':
+          description: |
+            The app is already suspended (`HTTP_CONFLICT`, "OAuth app is already suspended").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -35366,11 +35490,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/activate:
     post:
       tags:
@@ -35403,7 +35523,7 @@ paths:
                 $ref: '#/components/schemas/ActivateOAuthAppResponse'
         '400':
           description: |
-            The app is already active, or `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
+            `appId` is not a 24-character hex id (`VALIDATION_ERROR` naming `params.appId`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -35428,6 +35548,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+        '409':
+          description: |
+            The app is already active (`HTTP_CONFLICT`, "OAuth app is already active"). A revoked app
+            cannot be activated and stays `400`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -35438,11 +35566,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/tokens:
     get:
       tags:
@@ -35510,11 +35634,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/revoke-all-tokens:
     post:
       tags:
@@ -35587,11 +35707,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   # ==================== PERSONAL ACCESS TOKEN ENDPOINTS ====================
   /personal-access-tokens:
@@ -35643,11 +35759,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
     post:
       tags:
@@ -35728,11 +35840,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/scopes:
     get:
       tags:
@@ -35780,11 +35888,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/{tokenId}:
     patch:
       tags:
@@ -35862,11 +35966,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many token management requests from this user
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -35953,11 +36053,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/admin:
     get:
       tags:
@@ -36038,11 +36134,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/admin/{tokenId}:
     delete:
       tags:
@@ -36120,11 +36212,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   # ==================== AUTHENTICATION ENDPOINTS ====================
   /userAccount/initAuth:
@@ -36943,11 +37031,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
   /userAccount/password/reset:
     post:
       tags:
@@ -37531,6 +37615,14 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The identity service answered the organization create with a success but without the organization
+            (`HTTP_BAD_GATEWAY`, "Something went wrong while PipesHub tried to create the organisation. ...").
           content:
             application/json:
               schema:
@@ -38482,6 +38574,19 @@ paths:
             type: string
             pattern: '^[a-fA-F0-9]{24}$'
             example: "507f1f77bcf86cd799439011"
+        - name: deleteData
+          in: query
+          required: false
+          description: |
+            `true` deletes what only the user could reach instead of handing it to the calling admin:
+            their knowledge bases, agents, agent templates, personal skills and projects that no other
+            user, team or the organization can access are deleted when the account is purged, after the
+            grace window. Items shared with others still move to an admin. A restore inside the grace
+            window keeps everything. Default `false`: everything the user owned moves to an admin.
+          schema:
+            type: string
+            enum: ['true', 'false']
+            default: 'false'
       responses:
         '200':
           description: User soft-deleted successfully
@@ -40947,11 +41052,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /service-accounts:
     get:
       tags:
@@ -42403,6 +42504,10 @@ paths:
                     type: boolean
                     description: Whether an organization has been created
                     example: true
+                  telemetry:
+                    type: boolean
+                    description: Whether this deployment records telemetry, so the sign-up page shows what creating a workspace shares with PipesHub
+                    example: true
         '400':
           $ref: '#/components/responses/XssRejected'
         '500':
@@ -42548,6 +42653,11 @@ paths:
                     Domain of the site that linked to the signup page. Kept only when `ref` is
                     absent or not a valid tag, and only if it is a plain domain name.
                   example: "news.ycombinator.com"
+                contactOptOut:
+                  type: boolean
+                  description: |
+                    True when the admin ticked "Don't email me" in the sign-up notice. Recorded on the
+                    workspace-created telemetry event so PipesHub does not email them; any other value is ignored.
                 sendEmail:
                   type: boolean
                   description: When true, an account-creation mail is sent to `contactEmail` after the org is created.
@@ -45128,6 +45238,106 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /document/internal/connector/{connectorId}/documents:
+    get:
+      tags:
+        - Internal Storage
+      summary: List a connector's documents with their tags (service-to-service)
+      description: |
+        Pages the live documents a connector owns (under its storage prefixes,
+        or tagged with its id), in document-id order, with their string tags
+        and creation time. With `path`, only the documents uploaded to exactly
+        that folder are listed.
+      operationId: internalListConnectorDocuments
+      security:
+        - scopedToken: []
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+        - name: after
+          in: query
+          required: false
+          description: The `next` value of the previous page.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+        - name: limit
+          in: query
+          required: false
+          description: Documents per page (default 200).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: path
+          in: query
+          required: false
+          description: The folder the documents were uploaded to, as given at upload (relative, no `..` segments).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: One page of documents, and the cursor of the next page (null on the last).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        documentId:
+                          type: string
+                        documentName:
+                          type: string
+                          nullable: true
+                        documentPath:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: integer
+                          format: int64
+                          nullable: true
+                          description: Creation time, epoch milliseconds.
+                        tags:
+                          type: object
+                          description: The document's custom metadata entries whose value is a string.
+                          additionalProperties:
+                            type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: |
+            The paging parameters or the folder are not valid.
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The storage scoped token was missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /document/internal/missing:
     post:
       tags:
@@ -46663,6 +46873,20 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '409':
+          description: |
+            The document was stored on another storage vendor than the one configured now
+            (`HTTP_CONFLICT`, "Storage vendor mismatch, …").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: The version's file was removed by the version limit (`fileVersionsKeep`). The version stays listed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
   /document/internal/{documentId}/buffer:
@@ -46705,6 +46929,12 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '410':
+          description: The version's file was removed by the version limit (`fileVersionsKeep`). The version stays listed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
     put:
@@ -46857,6 +47087,12 @@ paths:
           description: The storage scoped token was missing or invalid.
         '404':
           description: No such document, or no such version.
+        '410':
+          description: The version's file was removed by the version limit (`fileVersionsKeep`); pick a later version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -46899,6 +47135,153 @@ paths:
           $ref: '#/components/responses/BodyParserFailure'
         '503':
           description: The upload link could not be issued. Safe to retry.
+  /document/internal/{documentId}/abandonUnstored:
+    post:
+      tags:
+        - Internal Storage
+      summary: Remove a placeholder whose file never reached storage (service-to-service)
+      description: |
+        For a writer whose upload failed before its file was stored. The document is removed only when it has no
+        versions, is not retired, holds no artifact set, has no write in flight, has no object at its path, and was
+        not written to while the check ran. Anything else keeps the document and answers 409.
+      operationId: internalAbandonUnstored
+      security:
+        - scopedToken: []
+      parameters:
+        - $ref: '#/components/parameters/InternalDocumentId'
+      responses:
+        '200':
+          description: The placeholder was removed (`deleted` true), or there was none (`deleted` false).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - deleted
+                properties:
+                  deleted:
+                    type: boolean
+        '400':
+          description: |
+            The document id is not a 24-character hex id, or the storage token's organization id is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The storage scoped token was missing or invalid.
+        '409':
+          description: The document holds content, is being written, or its file is in storage; it was kept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Storage could not confirm the file is absent; the document was kept. Safe to retry.
+  /document/internal/uploads/page:
+    get:
+      tags:
+        - Internal Storage
+      summary: Page the documents filed under a knowledge base folder (service-to-service)
+      description: |
+        Scans the caller's organization's documents filed under `prefix`, in path then id order, at most `scan` rows
+        per call, and returns those created inside `[createdAfter, createdBefore)`. Deleted documents are included.
+        Used to find uploads that never got a record.
+      operationId: internalPageUploads
+      security:
+        - scopedToken: []
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          description: A knowledge base folder, ending in `/`, such as `PipesHub/KnowledgeBase/private/`.
+          schema:
+            type: string
+            maxLength: 512
+            pattern: '^PipesHub/KnowledgeBase/([^/]+/)*$'
+        - name: createdAfter
+          in: query
+          required: true
+          description: Epoch milliseconds, inclusive.
+          schema:
+            type: integer
+            minimum: 0
+        - name: createdBefore
+          in: query
+          required: true
+          description: Epoch milliseconds, exclusive.
+          schema:
+            type: integer
+            minimum: 0
+        - name: afterPath
+          in: query
+          required: false
+          description: The `next.afterPath` of the previous page; sent together with `afterId`.
+          schema:
+            type: string
+            maxLength: 2048
+        - name: afterId
+          in: query
+          required: false
+          description: The `next.afterId` of the previous page.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+        - name: scan
+          in: query
+          required: false
+          description: Rows scanned per call (default and maximum 2000).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+      responses:
+        '200':
+          description: The matching documents of this page, and the cursor of the next page (null on the last).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        _id:
+                          type: string
+                        createdAt:
+                          type: integer
+                        awaitingDirectUpload:
+                          type: boolean
+                        tags:
+                          type: object
+                          properties:
+                            connectorId:
+                              type: string
+                  next:
+                    type: object
+                    nullable: true
+                    properties:
+                      afterPath:
+                        type: string
+                      afterId:
+                        type: string
+        '400':
+          description: The prefix is not a knowledge base folder, or the paging parameters are not valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The storage scoped token was missing or invalid.
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
   /document/internal/{documentId}/isModified:
     get:
       tags:
@@ -49948,7 +50331,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Failed to verify knowledge base or folder access.
@@ -52405,6 +52790,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -52880,6 +53271,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >
+            A sent message carries the attachment, so it is kept and removed with that
+            conversation instead. Forwarded from the query service with an empty body.
         '500':
           description: |
             Internal server error.
@@ -55006,6 +55401,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -55821,9 +56222,7 @@ paths:
                         description: Server processing time in milliseconds
         '400':
           description: |
-            Conversation is already archived
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+            Returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
@@ -55842,6 +56241,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation not found or caller lacks archive permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is already archived (`HTTP_CONFLICT`, "Conversation already archived").
           content:
             application/json:
               schema:
@@ -55929,9 +56335,7 @@ paths:
                         description: Server processing time in milliseconds
         '400':
           description: |
-            Conversation is not currently archived
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+            Returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
@@ -55950,6 +56354,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation not found or caller lacks unarchive permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is not archived (`HTTP_CONFLICT`, "Conversation is not archived").
           content:
             application/json:
               schema:
@@ -57529,6 +57940,76 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /projects/internal/purge:
+    post:
+      tags:
+        - Projects
+      summary: Purge deleted projects (service-to-service)
+      description: |
+        Removes for good the projects of the token's org that were deleted inside the
+        given window, in id order, after marking their conversations deleted. The
+        connectors service's janitor calls it once per org. With `dryRun` it only counts.
+        Not callable with a user's bearer token.
+      operationId: internalPurgeDeletedProjects
+      x-pipeshub-sdk: false
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - deletedBefore
+              properties:
+                deletedBefore:
+                  type: integer
+                  minimum: 0
+                  description: Epoch milliseconds; only projects deleted before it are purged.
+                deletedSince:
+                  type: integer
+                  minimum: 0
+                  nullable: true
+                  description: |
+                    Epoch milliseconds; only projects deleted at or after it are purged.
+                    With `null` (and not `dryRun`), projects deleted before the delete time
+                    was recorded are dated now, so they are purged one grace window later.
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+                  default: 50
+                dryRun:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: What was found and purged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - found
+                  - purged
+                  - more
+                properties:
+                  found:
+                    type: integer
+                    minimum: 0
+                  purged:
+                    type: integer
+                    minimum: 0
+                  more:
+                    type: boolean
+                    description: The page was full, so more projects may be due.
+        '400':
+          description: The body does not match the schema.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `project:purge`.
+
   /projects/{projectId}:
     get:
       tags:
@@ -58669,6 +59150,26 @@ paths:
           description: |
             No Speech-to-Text provider is configured. The client should fall
             back to the browser Web Speech API.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeechProxyError'
+        '422':
+          description: |
+            The speech-to-text provider couldn't read the recording: it
+            answered `400`, `413`, `415` or `422`, or `ffmpeg` could not
+            decode the audio for the `wispr` provider. The message asks the
+            person to record again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeechProxyError'
+        '424':
+          description: |
+            The speech-to-text provider rejected PipesHub's API key for it
+            (`401` or `403`, or Gemini's `400` "API key not valid"). The
+            message asks the person to have an admin check the key in
+            Workspace > AI Models.
           content:
             application/json:
               schema:
@@ -59993,8 +60494,7 @@ paths:
             Invalid request. `VALIDATION_ERROR` naming `params.searchId` when `searchId` is not
             a 24-character hex id. `HTTP_BAD_REQUEST` when a query filter is invalid: `shared`
             is not a boolean, `startDate` / `endDate` cannot be parsed, or `search` is over 1000
-            characters or contains HTML markup. An already archived search
-            is `404`, not `400`.
+            characters or contains HTML markup.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60017,10 +60517,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            No active search matched (`HTTP_NOT_FOUND`, "Search Id not found or no archive
+            No search matched (`HTTP_NOT_FOUND`, "Search Id not found or no archive
             permission"): the id does not exist in the caller's org, the caller does not own
-            the search, it is already archived, or a `shared`,
-            `startDate` or `endDate` query filter does not match it.
+            the search, or a `shared`, `startDate` or `endDate` query filter does not match it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The search is already archived (`HTTP_CONFLICT`, "Search already archived").
           content:
             application/json:
               schema:
@@ -60152,8 +60658,7 @@ paths:
             Invalid request. `VALIDATION_ERROR` naming `params.searchId` when `searchId` is not
             a 24-character hex id. `HTTP_BAD_REQUEST` when a query filter is invalid: `shared`
             is not a boolean, `startDate` / `endDate` cannot be parsed, or `search` is over 1000
-            characters or contains HTML markup. A search that is not
-            archived is `404`, not `400`.
+            characters or contains HTML markup.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -60176,10 +60681,17 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            No archived search matched (`HTTP_NOT_FOUND`, "Search Id not found or no unarchive
+            No search matched (`HTTP_NOT_FOUND`, "Search Id not found or no unarchive
             permission"): the id does not exist in the caller's org, the caller does not own
-            the search, it is not archived, it was deleted, or a
-            `shared`, `startDate` or `endDate` query filter does not match it.
+            the search, it was deleted, or a `shared`, `startDate` or `endDate` query filter
+            does not match it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The search is not archived (`HTTP_CONFLICT`, "Search is not archived").
           content:
             application/json:
               schema:
@@ -61420,6 +61932,141 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
 
+  /agents/{agentKey}/conversations/internal/soft-delete:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Soft-delete every conversation of an agent (service-to-service)
+      description: |
+        Marks every live conversation of the agent deleted, in the org named by the scoped
+        token. The connectors service's janitor calls it before it removes a deleted agent
+        for good. Idempotent: a second call finds nothing left to mark. Not callable with
+        a user's bearer token.
+      operationId: internalSoftDeleteAgentConversations
+      security:
+        - scopedToken: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          description: Stable key identifying the agent.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The number of conversations marked deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - deleted
+                properties:
+                  deleted:
+                    type: integer
+                    minimum: 0
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/exists:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which of the named conversations exist (service-to-service)
+      description: |
+        Answers which of the given conversation ids exist in the org named by the scoped token,
+        deleted ones included. The connectors service's artifact sweep calls it to find
+        artifacts whose conversation no longer exists at all. Not callable with a user's
+        bearer token.
+      operationId: internalConversationsExist
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - ids
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+                    pattern: '^[a-fA-F0-9]{24}$'
+      responses:
+        '200':
+          description: The ids among those asked that exist.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - existing
+                properties:
+                  existing:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 500 conversation ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/attachments/carried:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which of the named chat uploads a message carries (service-to-service)
+      description: |
+        Answers which of the given attachment record ids a message carries in the org named by the
+        scoped token, deleted conversations included. The connectors service's abandoned-upload sweep
+        calls it before it removes an upload. Not callable with a user's bearer token.
+      operationId: internalCarriedConversationAttachments
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a message carries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - carried
+                properties:
+                  carried:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:attachment-refs`.
+
   /agents/{agentKey}/conversations/attachments/{recordId}:
     delete:
       tags:
@@ -61481,6 +62128,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >
+            A sent message carries the attachment, so it is kept and removed with that
+            conversation instead. Forwarded from the query service with an empty body.
         '404':
           description: |
             The record exists but is not a chat attachment, or is not owned by
@@ -61583,7 +62234,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: The `projectId` names a project that does not exist or that the caller cannot see, or, where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -61740,7 +62391,9 @@ paths:
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or belongs to another
             agent, including an `agentKey` that names no agent
-            (`HTTP_NOT_FOUND`, "Conversation not found").
+            (`HTTP_NOT_FOUND`, "Conversation not found"); where the agent harness
+            serves the chat, also when no agent with this key is one the caller
+            may use (`HTTP_NOT_FOUND`, "Agent not found").
           content:
             application/json:
               schema:
@@ -62461,6 +63114,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -62542,8 +63201,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR` for a malformed `conversationId`, `HTTP_BAD_REQUEST`
-            for an `agentKey` that is not safe to forward or a conversation that
-            is already archived.
+            for an `agentKey` that is not safe to forward.
           content:
             application/json:
               schema:
@@ -62564,6 +63222,13 @@ paths:
           description: |
             No conversation of the caller with this id under this `agentKey`
             (missing, another user's, another agent's, or deleted).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is already archived (`HTTP_CONFLICT`, "Agent conversation already archived").
           content:
             application/json:
               schema:
@@ -62613,8 +63278,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR` for a malformed `conversationId`, `HTTP_BAD_REQUEST`
-            for an `agentKey` that is not safe to forward or a conversation that
-            is not archived.
+            for an `agentKey` that is not safe to forward.
           content:
             application/json:
               schema:
@@ -62635,6 +63299,13 @@ paths:
           description: |
             No conversation of the caller with this id under this `agentKey`
             (missing, another user's, another agent's, or deleted).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The conversation is not archived (`HTTP_CONFLICT`, "Agent conversation is not archived").
           content:
             application/json:
               schema:
@@ -63786,6 +64457,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -65352,7 +66029,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '503':
           description: The access check could not answer. Try again.
           content:
@@ -66122,11 +66799,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/user-access/link/authorize:
@@ -66168,11 +66841,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/user-access/link/complete:
@@ -66217,11 +66886,7 @@ paths:
                   error_message:
                     type: string
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
   /connectors/user-access/link/opt-out:
     post:
       tags:
@@ -66254,11 +66919,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/permissions/filter:
@@ -66434,8 +67095,11 @@ paths:
         a `403`.
 
         **A connected app with a limit:** the rendered text names nothing
-        outside the limit beside the record. Its `External Parent ID` reads
-        `N/A` for a parent the limit leaves out, and a code file's `Path:`
+        outside the limit beside the record. A parent the limit leaves out
+        is not named: a budgeted read (any of `maxChars`, `startBlock`,
+        `startRecord`, `query`, `mode` or `extract`) leaves its
+        `External Parent ID` line out, and a read with none of them shows it
+        as `N/A`. A code file's `Path:`
         line is left out unless the limit covers the whole app. Linked
         records, related tables, a deal's orgs and products, and live Jira
         parent, epic, sub-task and linked-issue lines appear only for
@@ -68039,7 +68703,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '502':
@@ -68497,7 +69163,13 @@ paths:
         <li>GitLab groups list (<code>filterKey=group_ids</code>)</li>
         <li>GitLab projects scoped to groups (<code>filterKey=project_ids&amp;contextGroupPath=myorg/team</code>)</li>
         </ul>
-        Query parameters other than the six below are dropped without an error.
+        <b>Labels of saved values:</b><br>
+        Pass the values a filter has saved as repeated <code>ids</code> parameters to get their labels instead of a
+        page of options, so a form can show them again (a renamed folder shows its new name). The answer holds one
+        option per value that still names something, with that value as its <code>id</code>, and <code>missing</code>
+        lists the values that name nothing any more. A connector that cannot look a filter's values up answers no
+        options and no <code>missing</code>.<br><br>
+        Query parameters other than the seven below are dropped without an error.
       operationId: getFilterFieldOptions
       x-pipeshub-sdk: true
       security:
@@ -68580,6 +69252,20 @@ paths:
               type: string
           style: form
           explode: true
+        - name: ids
+          in: query
+          description: |
+            Saved values of this filter to look up instead of listing options,
+            at most 100 (more is refused with `400`). Repeat the parameter:
+            `?ids=123&ids=456`; the bracketed form `?ids[]=123&ids[]=456` is
+            accepted too. Blank and repeated values are dropped.
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: string
+          style: form
+          explode: true
       responses:
         '200':
           description: Filter options
@@ -68615,6 +69301,13 @@ paths:
                     type: string
                     nullable: true
                     description: Informational message, only when the connector sets one
+                  missing:
+                    type: array
+                    items:
+                      type: string
+                    description: |
+                      Only for a lookup with `ids`, when the connector can look the
+                      filter's values up: the values that name nothing any more.
                 required:
                   - success
                   - options
@@ -68665,7 +69358,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '502':
@@ -73467,7 +74162,10 @@ paths:
           description: |
             An MCP server that could not be reached or answered with an error other than a sign-in request,
             or a sign-in that couldn't be renewed because its provider is down, rate-limiting or busy
-            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction).
+            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction). `error.reasonCode` says why:
+            `unreachable`, `timeout`, `blocked` (this deployment's URL guard or local-command policy) or
+            `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
+            PipesHub, not the MCP server's.
           content:
             application/json:
               schema:
@@ -76240,7 +76938,7 @@ paths:
                     type: string
         '400':
           description: |
-            The sign-in expired, was already used, or was refused by the API
+            The sign-in expired, was already used, or was refused by the API, or the API action was changed or removed while the sign-in was in progress. A sign-in is saved only while the action still has the auth scheme and the hosts it was started with.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -80172,8 +80870,8 @@ paths:
         '400':
           description: |
             Validation error or S3 health-check failure. When storageType is s3, a live
-            capability check runs before saving. If any check fails, the response includes
-            per-capability diagnostics.
+            capability check runs before saving. If any check fails, `message` names each
+            failed capability and its reason.
 
             Saving local storage on a deployment that may run more than one app replica
             (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
@@ -80235,19 +80933,6 @@ paths:
                             description: The half of the S3 credential pair that was left out
                             additionalProperties:
                               type: boolean
-                          s3HealthCheck:
-                            type: array
-                            items:
-                              type: object
-                              properties:
-                                capability:
-                                  type: string
-                                  enum: [bucketAccess, upload, read, getContent, signedUrlGet, signedUrlPut]
-                                passed:
-                                  type: boolean
-                                error:
-                                  type: string
-                                  description: Error message when passed is false
         '401':
           description: Unauthorized
           content:
@@ -83391,9 +84076,15 @@ paths:
         - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
+        - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)
+        - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
+        - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
+
+        `dataRetention` is optional; when sent it replaces the stored value as a whole, when omitted the stored
+        value is kept. A value outside its bounds, or an unknown key, is refused with 400.
 
         **Overrides (UX1):** `featureFlags` holds the flags the admin changed. A flag set to its
         release default follows that default from then on; a flag not sent keeps its stored choice.
@@ -83440,6 +84131,8 @@ paths:
                     durableAgentDefault: { type: string, enum: [adopted, kept, dismissed] }
                 agentHarness:
                   $ref: '#/components/schemas/AgentHarnessPlatformSettings'
+                dataRetention:
+                  $ref: '#/components/schemas/DataRetention'
                 expected:
                   type: object
                   additionalProperties: false
@@ -83538,7 +84231,8 @@ paths:
       description: |
         Retrieve the file upload limit and the feature flags. Every known flag the store lacks is
         filled with its default, and flags stored under unknown names are returned as well. With
-        nothing saved, the default limit (31457280 bytes) is returned. The query string is not read.
+        nothing saved, the default limit (31457280 bytes) is returned. `dataRetention` holds every
+        retention key with its default filled in. The query string is not read.
       operationId: getPlatformSettings
       security:
         - bearerAuth: []
@@ -83576,6 +84270,62 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/platform/janitor:
+    get:
+      tags:
+        - Platform Settings
+      summary: Get background clean-up status
+      description: |
+        The last run of each background clean-up (janitor) task of the deployment, in both the connectors service
+        and the API service, read from each task's saved state. A task that has never run is not listed. The
+        windows the tasks use are `dataRetention` in the platform settings. The query string is not read.
+      operationId: getJanitorStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: Janitor task status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JanitorStatus'
+              example:
+                tasks:
+                  - name: heartbeat
+                    service: python
+                    enabled: true
+                    dryRun: false
+                    lastRunAt: 1764100000000
+                    lastFinishedAt: 1764100000120
+                    lastOutcome: finished
+                    lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 }
+                    consecutiveFailures: 0
+                    nextAt: null
+                    cursor: {}
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
@@ -83703,6 +84453,11 @@ paths:
                       true exactly when the harness is on for the caller's org (ADR-OPS-08) and its infrastructure is ready
                       (replica set, relay and worker on, a durable journal). The UI offers the action only from this value;
                       otherwise the route answers 503.
+                  dataExplorer:
+                    type: boolean
+                    description: |
+                      Whether the server turned the data explorer on (`DATA_EXPLORER_ENABLED`). The UI lists it for
+                      admins only from this value; its routes still check that the caller is an org admin.
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -84178,10 +84933,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field;
-            `HTTP_BAD_REQUEST` when `agentId` is already linked to another config, or when another bot of the
-            organization already uses this bot token or signing secret ("This Slack app is already connected
-            to another bot in this organization"). Nothing is stored.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
+            Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -84202,6 +84955,17 @@ paths:
             The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
             Forbidden - Admin access required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            `HTTP_CONFLICT`: `agentId` is already linked to another config ("Selected agent is already
+            linked to another Slack Bot configuration"), or another bot of the organization already uses
+            this bot token or signing secret ("This Slack app is already connected to another bot in this
+            organization"); or someone else changed the Slack bot settings at the same time. Nothing is
+            stored.
           content:
             application/json:
               schema:
@@ -84651,10 +85415,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field;
-            `HTTP_BAD_REQUEST` when `agentId` is already linked to another config, or when another bot of the
-            organization already uses this bot token or signing secret ("This Slack app is already connected
-            to another bot in this organization"). Nothing changes.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
+            Nothing changes.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -84681,6 +85443,17 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No Slack bot config has this id (`Slack Bot configuration not found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            `HTTP_CONFLICT`: `agentId` is already linked to another config ("Selected agent is already
+            linked to another Slack Bot configuration"), or another bot of the organization already uses
+            this bot token or signing secret ("This Slack app is already connected to another bot in this
+            organization"); or someone else changed the Slack bot settings at the same time. Nothing
+            changes.
           content:
             application/json:
               schema:
@@ -85720,6 +86493,25 @@ paths:
                     scheduledTime: "2024-12-25T10:00:00Z"
                   priority: 1
       responses:
+        '200':
+          description: |
+            The schedule was sent with `isEnabled: false`: the connector's schedule, paused or not, is
+            removed and nothing new is created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                    example: "Schedule turned off"
+                  data:
+                    type: object
+                    nullable: true
+                    example: null
         '201':
           description: Crawling job scheduled successfully
           content:
@@ -85758,7 +86550,6 @@ paths:
             <ul>
             <li><code>connector</code> or <code>connectorId</code> is not a safe path segment (answered before the token is checked)</li>
             <li>The request validator refused the body (code <code>VALIDATION_ERROR</code>): <code>scheduleConfig</code> is missing or not valid for its <code>scheduleType</code>, or a field is out of range or of the wrong type. This is checked before the connector is looked up.</li>
-            <li>Schedule is disabled (<code>isEnabled: false</code>)</li>
             <li>The schedule never produces a run time: a cron expression that cannot be parsed, an unknown timezone, or a fraction in <code>minute</code>, <code>hour</code>, <code>interval</code>, <code>dayOfMonth</code> or <code>daysOfWeek</code></li>
             <li>Scheduled time is in the past for one-time jobs</li>
             </ul>
@@ -85791,6 +86582,15 @@ paths:
           description: |
             Connector instance not found, or not visible to the caller: a team-scoped connector
             for a member who cannot see it, or someone else's personal connector (for admins too).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            A one-time run of this connector is still running, so a new one-time run can't take its
+            place yet (`HTTP_CONFLICT`). Wait for it to finish and try again. A previous run that could
+            not be cleared for any other reason is a `500`.
           content:
             application/json:
               schema:
@@ -86190,7 +86990,7 @@ paths:
                         description: When the job was paused
         '400':
           description: |
-            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked), the connector has no active job to pause under the type given in `connector`, or the job is already paused
+            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -86217,7 +87017,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller
+          description: |
+            Connector instance not found or not visible to the caller, or the connector has no
+            schedule to pause under the type given in `connector` ("No active job found to pause").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The schedule is already paused (`HTTP_CONFLICT`, "Job is already paused").
           content:
             application/json:
               schema:
@@ -86285,7 +87094,7 @@ paths:
                         description: When the job was resumed
         '400':
           description: |
-            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked), or the connector has no paused job to resume under the type given in `connector`
+            Bad request — `connector` or `connectorId` is not a safe path segment (answered before the token is checked)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -86313,6 +87122,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Connector instance not found or not visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Nothing is paused for this connector under the type given in `connector`
+            (`HTTP_CONFLICT`, "No paused job found to resume").
           content:
             application/json:
               schema:
@@ -86618,6 +87435,9 @@ paths:
                         unreadable:
                           type: boolean
                           description: Only with connectorIds. Its settings could not be read; sync is null.
+                        deleting:
+                          type: boolean
+                          description: Only with connectorIds. The connector is being deleted.
                         sync:
                           type: object
                           nullable: true
@@ -87659,7 +88479,14 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
-        '429': { description: "Two uploads of the caller's are still being received" }
+        '429':
+          description: Two uploads of the caller's are still being received
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:chat }
@@ -87835,7 +88662,14 @@ paths:
                   admission: { type: object }
         '400': { description: "Invalid command, timeout or field" }
         '409': { description: "A run is active in this conversation (AGENT_HARNESS_RUN_ACTIVE), or the conversation is on the classic path" }
-        '429': { description: "Too many /run commands, or the admission quota (Retry-After)" }
+        '429':
+          description: Too many /run commands, or the admission quota (Retry-After)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:chat }
         '404': { description: "Session was not found, or the caller is not its owner" }
@@ -88035,7 +88869,8 @@ paths:
                 properties:
                   admission: { $ref: '#/components/schemas/AgentHarnessAdmission' }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not use this agent; nothing is written" }
+        '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason); nothing is written" }
+        '404': { description: "No agent with this key that the caller may use (`Agent not found`); nothing is written" }
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '503': { description: 'Rollout settings could not be read, or agent access could not be verified' }
 
@@ -88071,8 +88906,8 @@ paths:
                 properties:
                   admission: { $ref: '#/components/schemas/AgentHarnessAdmission' }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not use this agent, or the message to the running task names an attachment or record the caller cannot read; a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may); nothing is written" }
-        '404': { description: Session was not found in the authorized scope }
+        '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent or conversation (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason), or the message to the running task names an attachment or record the caller cannot read; a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may); nothing is written" }
+        '404': { description: "Session was not found in the authorized scope, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '503': { description: 'Rollout settings could not be read, agent access could not be verified, or who may start engine work in the session could not be verified' }
 
@@ -89045,7 +89880,14 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
-        '429': { description: "Two uploads of the caller's are still being received" }
+        '429':
+          description: Two uploads of the caller's are still being received
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:execute }
@@ -89226,7 +90068,14 @@ paths:
                   admission: { type: object }
         '400': { description: "Invalid command, timeout or field" }
         '409': { description: "A run is active in this conversation (AGENT_HARNESS_RUN_ACTIVE), or the conversation is on the classic path" }
-        '429': { description: "Too many /run commands, or the admission quota (Retry-After)" }
+        '429':
+          description: Too many /run commands, or the admission quota (Retry-After)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:execute }
         '404': { description: "Session was not found, or the caller is not its owner" }
@@ -89275,8 +90124,8 @@ paths:
         '400': { description: "Invalid engine" }
         '409': { description: "The engine cannot be used now (AGENT_HARNESS_ENGINE_UNAVAILABLE, AGENT_HARNESS_ENGINE_SANDBOX_MISSING, AGENT_HARNESS_ENGINE_RUNS_OFF, AGENT_HARNESS_ENGINE_ISOLATION_UNAVAILABLE, AGENT_HARNESS_ENGINE_PROFILE_WIDENING, or a vendor rule's code), or the agent's profile does not list it (AGENT_HARNESS_ENGINE_UNAVAILABLE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not run this agent" }
-        '404': { description: "Session was not found, or the caller is not its owner" }
+        '403': { description: OAuth token lacks agent:execute }
+        '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
 
   /agents/{agentKey}/conversations/{sessionId}/repository:
     get:
@@ -89335,7 +90184,7 @@ paths:
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:execute }
-        '404': { description: "Session was not found, or the caller is not its owner" }
+        '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
     delete:
@@ -91457,7 +92306,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run may not change memories, or memory is off" }
         '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
         '409': { description: The attempt is not the run's current attempt }
-        '429': { description: "More than 30 forget requests for this run in a minute" }
+        '429':
+          description: More than 30 forget requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forget:
@@ -91508,7 +92362,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_FORGET_NOT_APPROVED`, or `HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`" }
         '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
         '409': { description: The attempt is not the run's current attempt }
-        '429': { description: "More than 30 forget requests for this run in a minute" }
+        '429':
+          description: More than 30 forget requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories:
@@ -91620,7 +92479,12 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run's spec grants no write to that scope" }
         '404': { description: Run not found in the token tenant }
-        '429': { description: "`HTTP_AGENT_HARNESS_MEMORY_LIMIT`: the run already proposed 10" }
+        '429':
+          description: '`HTTP_AGENT_HARNESS_MEMORY_LIMIT`: the run already proposed 10'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /control-plane/bindings:
     get:
       tags: [Connections]
@@ -92282,7 +93146,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person in its journal, a denial, another call or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: the person can no longer make schedules" }
         '404': { description: "Run not found in the token tenant; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`; `HTTP_AGENT_HARNESS_SCHEDULE_APPROVAL_USED`: this approval already made its schedule and its person deleted it (its tombstone holds the id), so nothing is made again" }
-        '429': { description: "More than 30 schedule requests for this run in a minute" }
+        '429':
+          description: More than 30 schedule requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
     get:
       tags: [Agent Harness Internal]
       summary: Find the run's person's schedules
@@ -92314,7 +93183,12 @@ paths:
         '400': { description: Malformed query }
         '401': { description: "Missing, invalid, expired or superseded attempt token" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
-        '429': { description: "More than 30 schedule reads for this run in a minute" }
+        '429':
+          description: More than 30 schedule reads for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules/{scheduleId}:
     get:
       tags: [Agent Harness Internal]
@@ -92337,7 +93211,12 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '401': { description: "Missing, invalid, expired or superseded attempt token" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND`; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
-        '429': { description: "More than 30 schedule reads for this run in a minute" }
+        '429':
+          description: More than 30 schedule reads for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules/{scheduleId}/update:
     post:
       tags: [Agent Harness Internal]
@@ -92391,7 +93270,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person, a denial, another call, another schedule or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` (not the person's); `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
-        '429': { description: "More than 30 schedule changes for this run in a minute" }
+        '429':
+          description: More than 30 schedule changes for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules/{scheduleId}/delete:
     post:
       tags: [Agent Harness Internal]
@@ -92440,7 +93324,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person, a denial, another call, another schedule or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` (not the person's); `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
-        '429': { description: "More than 30 schedule changes for this run in a minute" }
+        '429':
+          description: More than 30 schedule changes for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/gateway-token:
     post:
       tags: [Agent Harness Internal]
@@ -93688,7 +94577,314 @@ paths:
         '401': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_TRIGGER_TOKEN_INVALID`: no credential, a wrong one, or a signature whose timestamp is more than 2 minutes from the server's clock" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '413': { description: "`HTTP_AGENT_HARNESS_TRIGGER_PAYLOAD_TOO_LARGE`" }
-        '429': { description: "`HTTP_AGENT_HARNESS_TRIGGER_RATE_LIMITED`, with `Retry-After`" }
+        '429':
+          description: '`HTTP_AGENT_HARNESS_TRIGGER_RATE_LIMITED`, with `Retry-After`'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+
+  # ── Data explorer ─────────────────────────────────────────────────
+  # Mounted only when the server runs with DATA_EXPLORER_ENABLED=true; otherwise every path below answers 404.
+  /data-explorer/status:
+    get:
+      tags:
+        - Data Explorer
+      summary: Data explorer status and limits
+      description: |
+        Whether the data explorer is on for this server, the reasons a session may be started for, the session
+        lengths and the read limits. Org admins only. With the explorer off this path answers `404`.
+      operationId: getDataExplorerStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      responses:
+        '200':
+          description: The explorer is on and the caller may use it
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerStatus'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '404':
+          description: The explorer is off on this server.
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+  /data-explorer/session:
+    post:
+      tags:
+        - Data Explorer
+      summary: Start a data explorer session
+      description: |
+        Every read needs a session: a short-lived grant for the calling admin in their own org, sent back in the
+        `X-Data-Explorer-Session` header. It names a reason, which is written to the audit log with the session id.
+        `minutes` defaults to 30 and is capped by the server's `DATA_EXPLORER_SESSION_MAX_MINUTES` (default 120,
+        at most 480). A session cannot be extended; start another when it expires. Org admins only.
+      operationId: startDataExplorerSession
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, enum: [debugging, incident, support, development] }
+                minutes: { type: integer, minimum: 5, maximum: 480 }
+      responses:
+        '200':
+          description: The session
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-store' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresAt, sessionId]
+                properties:
+                  token: { type: string, description: 'Send as the `X-Data-Explorer-Session` header on every read.' }
+                  expiresAt: { type: integer, format: int64, description: Epoch milliseconds }
+                  sessionId: { type: string, description: The id the audit log names this session by }
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          description: The body fails validation (an unknown reason, minutes out of range).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+  /data-explorer/graph/schema:
+    post:
+      tags:
+        - Data Explorer
+      summary: List the graph's collections
+      description: |
+        The node and edge collections of the caller's org that hold anything, with counts. A count stops at
+        `countCap` (100,000): `capped` then says the collection holds at least that many.
+      operationId: getDataExplorerGraphSchema
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: The collections
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerGraphSchema'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          $ref: '#/components/responses/DataExplorerTooSlow'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
+  /data-explorer/graph/search:
+    post:
+      tags:
+        - Data Explorer
+      summary: Find nodes in a collection
+      description: |
+        Nodes of one collection in id order, optionally filtered on one top-level field compared as text:
+        `eq`, `prefix`, or `contains` (case-insensitive). The field `id` is the node's key. Page with `nextCursor`.
+        Secrets are replaced by `[redacted]` wherever they are, embeddings are summarised and long text is cut. A
+        filter on a field whose name marks it as secret (tokens, passwords, keys) is refused with 400: repeated
+        prefix searches would otherwise spell out its value.
+      operationId: searchDataExplorerGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [collection]
+              properties:
+                collection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                filter:
+                  type: object
+                  additionalProperties: false
+                  required: [field, value]
+                  properties:
+                    field: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,63}$' }
+                    op: { type: string, enum: [eq, prefix, contains], default: eq }
+                    value: { type: string, minLength: 1, maxLength: 512 }
+                limit: { type: integer, minimum: 1, maximum: 500, default: 50 }
+                cursor: { type: string, maxLength: 256, description: '`nextCursor` of the previous page, with the same other fields.' }
+      responses:
+        '200':
+          description: One page of nodes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerGraphPage'
+        '400':
+          description: A malformed cursor, or a filter on a secret field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          $ref: '#/components/responses/DataExplorerTooSlow'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
+  /data-explorer/graph/node:
+    post:
+      tags:
+        - Data Explorer
+      summary: Read one node and its edge counts
+      description: |
+        One node and, per edge collection and direction, how many edges it has (each count stops at 100,000).
+      operationId: getDataExplorerGraphNode
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [collection, id]
+              properties:
+                collection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                id: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        '200':
+          description: The node
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [node, edgeCounts]
+                properties:
+                  node: { $ref: '#/components/schemas/DataExplorerNode' }
+                  edgeCounts:
+                    type: array
+                    items:
+                      type: object
+                      required: [edgeCollection, direction, count, capped]
+                      properties:
+                        edgeCollection: { type: string }
+                        direction: { type: string, enum: [out, in] }
+                        count: { type: integer }
+                        capped: { type: boolean }
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '404':
+          description: No node with that id in this collection of the caller's org.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
+  /data-explorer/graph/expand:
+    post:
+      tags:
+        - Data Explorer
+      summary: Read a node's neighbours along one edge collection
+      description: |
+        The edges of one edge collection leaving (`out`) or reaching (`in`) a node, with the node at the other
+        end, at most 200 per page. A far node that no longer exists is returned with `missing: true`. Page with
+        `nextCursor`, an opaque value valid only for the same other fields.
+      operationId: expandDataExplorerGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [data_explorer:read]
+      parameters:
+        - $ref: '#/components/parameters/DataExplorerSession'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [collection, id, edgeCollection, direction]
+              properties:
+                collection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                id: { type: string, minLength: 1, maxLength: 256 }
+                edgeCollection: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$' }
+                direction: { type: string, enum: [out, in] }
+                limit: { type: integer, minimum: 1, maximum: 200, default: 100 }
+                cursor: { type: string, maxLength: 1024 }
+      responses:
+        '200':
+          description: One page of neighbours
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExplorerGraphPage'
+        '400':
+          description: A malformed cursor, or an edge collection the store does not have.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '412':
+          $ref: '#/components/responses/DataExplorerSessionRequired'
+        '403':
+          $ref: '#/components/responses/DataExplorerForbidden'
+        '422':
+          $ref: '#/components/responses/DataExplorerTooSlow'
+        '429':
+          $ref: '#/components/responses/DataExplorerRateLimited'
+        '503':
+          $ref: '#/components/responses/DataExplorerUnavailable'
 
   # ── MCP (Model Context Protocol) ──────────────────────────────────
   # These endpoints are mounted at /mcp (root-level, NOT under /api/v1).
@@ -94484,8 +95680,8 @@ paths:
         - Redirect URIs must be `https`, a private-use scheme, or `http` on a loopback host
         - Scopes are limited to those a non-admin member may hold
 
-        **Errors:** schema failures use the standard error envelope; everything decided after
-        that uses the RFC 7591 body (`error` is a string).
+        **Errors:** every refusal, a schema failure included, uses the RFC 7591 body (`error` is a
+        string). Only the app-wide filters before the endpoint answer with the standard error envelope.
       operationId: oauthRegisterClient
       security: []
       requestBody:
@@ -94524,10 +95720,9 @@ paths:
                 scope: "kb:read semantic:write"
         '400':
           description: |
-            Either the body fails schema validation (standard error envelope, `VALIDATION_ERROR`),
-            or registration is enabled and the metadata is not allowed (`invalid_client_metadata`):
-            an unsupported grant or response type, `client_credentials`, a missing or disallowed
-            redirect URI, or a scope the client may not hold.
+            The metadata is malformed or not allowed (`invalid_client_metadata`): an unsupported grant
+            or response type, `client_credentials`, a missing redirect URI, or a scope the client may not
+            hold. A malformed or disallowed redirect URI is `invalid_redirect_uri`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -94546,13 +95741,27 @@ paths:
                 error: access_denied
                 error_description: dynamic client registration is disabled
         '500':
-          $ref: '#/components/responses/BodyParserFailure'
-        '429':
-          description: Rate limit exceeded
+          description: |
+            PipesHub could not complete the request: the flat OAuth body `{ "error": "server_error",
+            "error_description": "The authorization server could not complete the request" }`. The
+            standard error envelope (`INTERNAL_ERROR`) instead when the failure happens before the
+            endpoint (see Body parsers in the introduction).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+                oneOf:
+                  - $ref: '#/components/schemas/OAuthErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The instance has no organization yet, so there is nowhere to register the client. Flat OAuth body `{ "error": "temporarily_unavailable", "error_description": ... }`
+            with the reason ("Instance is not initialized"); retry later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthErrorResponse'
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/device_authorization:
     post:
       tags:
@@ -94576,8 +95785,8 @@ paths:
         instance's built-in public client for this flow. Apps created through `/oauth-clients`
         cannot have this grant; dynamically registered clients can ask for it.
 
-        **Errors:** schema failures use the standard error envelope; everything decided after
-        that uses the OAuth body (`error` is a string).
+        **Errors:** every refusal, a schema failure included, uses the OAuth body (`error` is a
+        string). Only the app-wide filters before the endpoint answer with the standard error envelope.
       operationId: oauthDeviceAuthorization
       security: []
       requestBody:
@@ -94606,9 +95815,9 @@ paths:
                 interval: 5
         '400':
           description: |
-            Either the body fails schema validation (standard error envelope, `VALIDATION_ERROR`),
-            or the request is refused with an OAuth error: `unsupported_grant_type` when the app
-            does not have the device_code grant or the grant is disabled on this instance, and
+            The request is refused with an OAuth error: `invalid_request` when the body fails schema
+            validation, `unauthorized_client` when the app does not have the device_code grant,
+            `unsupported_grant_type` when the grant is disabled on this instance, and
             `invalid_scope` when a requested scope is unknown or none of them is allowed for the app.
             Scopes the app does not allow are otherwise dropped from the grant.
 
@@ -94644,11 +95853,7 @@ paths:
                   - $ref: '#/components/schemas/OAuthErrorResponse'
                   - $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/OAuthRateLimited'
   /oauth2/device/verify:
     post:
       tags:
@@ -94738,11 +95943,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth2/device/consent:
     post:
       tags:
@@ -94822,11 +96023,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   /agent/identity:
     post:
@@ -94869,11 +96066,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/identity/claim:
     post:
       tags:
@@ -94912,11 +96105,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/identity/claim/verify:
     post:
       tags:
@@ -94971,11 +96160,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/identity/claim/complete:
     post:
       tags:
@@ -95034,11 +96219,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/registrations:
     get:
       tags:
@@ -95072,11 +96253,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/registrations/{id}:
     delete:
       tags:
@@ -95137,11 +96314,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   # ==================== OPENID CONNECT DISCOVERY ENDPOINTS ====================
   /users/email/exists:
@@ -97485,11 +98658,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -97535,11 +98704,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -97570,11 +98735,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -97611,11 +98772,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Either the documentation could not be built, which this route reports in its own
@@ -97670,11 +98827,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiDocsSpecUnavailableResponse'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -98133,11 +99286,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.

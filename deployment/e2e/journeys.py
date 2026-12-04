@@ -142,9 +142,9 @@ SUPPORT: dict[str, tuple[str, ...]] = {
     # R49-PLAN (ADR-MEM-01 D7): a memory kept for one conversation, on the loop paths whose runs the person starts.
     "memory.session": ("assistant.agent", "agent.quick", "assistant.mode"),
     # ADR-MEM-04: "forget that" asks its person on a card; denied it keeps the memory, allowed it forgets it for good.
-    # MEM04-FU-1: the turn's own chat model is offered it, before any hand-off; an engine or a child never is (deep
-    # mode's coordinator holds only its planning tools: MEM04-FU-2).
-    "memory.forget": ("assistant.agent", "agent.quick", "assistant.mode", "job.opencode", "job.codex",
+    # MEM04-FU-1/2: the turn's own chat model is offered it (deep mode's coordinator too), before any hand-off; an
+    # engine or a child never is.
+    "memory.forget": ("assistant.agent", "agent.quick", "assistant.mode", "agent.deep", "job.opencode", "job.codex",
                       "job.claude_code", "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen",
                       "job.acp-dsh"),
     "memory": ("assistant.agent", "agent.quick", "agent.deep", "job.opencode", "job.codex", "job.claude_code",
@@ -1390,13 +1390,25 @@ def card_turn(ctx: Ctx, features: list[str], decision: str) -> list[Line]:
             ok = effects == 0 and status in ("completed", "failed", "cancelled", "ended") and (bool(cards) or ctx.path == "classic")
             out.append((f, ok, f"{head}; nothing sent: {effects == 0}"))
         elif f == "approval.org_rule":
-            ok = (bool(cards) and "org" in rule) or (ctx.path == "classic" and effects == 0)
-            out.append((f, ok, f"{head}; the card's rule {rule or 'none'}"))
+            ok = (bool(cards) and names_seeded_rule(cards[0])) or (ctx.path == "classic" and effects == 0)
+            out.append((f, ok, f"{head}; the card's rule {rule or 'none'} (want {RULE_LAYER}/tool)"))
         elif f == "approval.allow":
             ok = bool(cards) and effects == 1 and t.last == "RUN_FINISHED" and say in sh.answer(t.frames) and child_ok
             detail = f"{head}; {child_detail}; written once {effects == 1}, answered after it {say in sh.answer(t.frames)}"
             out.append((f, ok, detail))
     return out
+
+
+# Where the stack's admin rule lives: seed_config.py writes create_ticket's Ask into the operator's approvals document.
+# Org approval policy is an edition's (edition_config.org_approval_rules; owner, 2026-11-19), so a card on this tree
+# names the deployment's rule; an edition that seeds an org rule sets this to "org".
+RULE_LAYER = "deployment"
+
+
+def names_seeded_rule(card: Json) -> bool:
+    """The card says the admin's tool rule asks (``rule: tool``) and whose it is, not the tool kind's default."""
+    reason = card.get("reason") or {}
+    return reason.get("layer") == RULE_LAYER and reason.get("rule") == "tool"
 
 
 def rule_of(card: Json) -> str:
@@ -3493,8 +3505,13 @@ def engine_setting(stack: Any, org: str | None, choice: str) -> Iterator[None]:
 
 
 # The service shape: a saved agent that runs as a service account (principal agent_service), made for the run as the
-# seeded loop agent is (its knowledge, the org's MCP server by its named tools, its skill), removed after.
+# seeded loop agent is (the org's MCP server by its named tools, its skill), removed after. An agent anyone in the org
+# runs takes a collection only when an admin binds it to a service account (#5873, #4175), which then searches as that
+# account: so the run makes one, shares the Team handbook with it (the travel policy the knowledge turn reads) and
+# binds the agent to it. The Admin-only notes stay off an agent everyone in the org can run.
 SERVICE_AGENT: dict[str, str] = {}
+SERVICE_ACCOUNTS = "/api/v1/service-accounts"
+SERVICE_KNOWLEDGE = ("kbTeam",)
 
 
 @contextmanager
@@ -3503,13 +3520,22 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
         return
     loop = (stack.api.ok("GET", f"/api/v1/agents/{stack.seed['agentLoop']}") or {}).get("agent") or {}
-    made = stack.api.ok("POST", "/api/v1/agents/create", {
-        "name": f"Journeys service agent {secrets.token_hex(3)}", "description": "Runs as the org's service account.",
-        "systemPrompt": "You are a workplace productivity assistant.", "shareWithOrg": True, "isServiceAccount": True})
-    key = str(((made or {}).get("agent") or made or {}).get("_key") or "")
+    tag = secrets.token_hex(3)
+    account = str((stack.api.ok("POST", SERVICE_ACCOUNTS, {
+        "slug": f"journeys-{tag}", "fullName": f"Journeys service account {tag}",
+        "description": "The journeys' service agent searches as it."}) or {}).get("id") or "")
+    key = ""
     try:
+        collections = [stack.seed[kb] for kb in SERVICE_KNOWLEDGE]
+        for kb_id in collections:
+            share_collection(stack, kb_id, account)
+        made = stack.api.ok("POST", "/api/v1/agents/create", {
+            "name": f"Journeys service agent {tag}", "description": "Runs as the org's service account.",
+            "systemPrompt": "You are a workplace productivity assistant.", "shareWithOrg": True, "isServiceAccount": True,
+            "serviceAccountUserId": account})
+        key = str(((made or {}).get("agent") or made or {}).get("_key") or "")
         stack.api.ok("PUT", f"/api/v1/agents/{key}", {
-            "knowledge": [{"connectorId": k.get("connectorId")} for k in loop.get("knowledge") or [] if k.get("connectorId")],
+            "knowledge": [{"connectorId": kb_id} for kb_id in collections],
             "mcpServers": [{"instanceId": m.get("instanceId"), "name": m.get("name"),
                             "tools": [{"name": t.get("name"), "fullName": t.get("fullName")} for t in m.get("tools") or []]}
                            for m in loop.get("mcpServers") or []],
@@ -3528,8 +3554,43 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
     finally:
         SERVICE_AGENT.clear()
-        if key:
-            stack.api.request("DELETE", f"/api/v1/agents/{key}")
+        try:
+            if key:
+                cleaned(stack, f"/api/v1/agents/{key}", "the service agent")
+        finally:
+            # A failed agent delete must not leave the run's service account in the test organization.
+            if account:
+                cleaned(stack, f"{SERVICE_ACCOUNTS}/{account}", "the service account")
+
+
+def cleaned(stack: Any, path: str, what: str) -> bool:
+    """Deletes what a run made, and says so when it stays: ``Api.request`` answers an HTTP error instead of raising,
+    and a cleanup raises nothing of its own, so the run's real failure is never hidden behind it and its report is
+    still written. A transport failure (a read that timed out, a connection refused through ``Http``'s retries) is an
+    ``OSError`` and is reported the same way. Gone already is cleaned (404)."""
+    try:
+        answer = stack.api.request("DELETE", path)
+    except OSError as error:
+        print(f"journeys: cleanup left {what} behind: DELETE {path} -> {type(error).__name__}: {error}", file=sys.stderr)
+        return False
+    if answer.status < 300 or answer.status == 404:
+        return True
+    print(f"journeys: cleanup left {what} behind: DELETE {path} -> {answer.status}", file=sys.stderr)
+    return False
+
+
+def share_collection(stack: Any, kb_id: str, user_id: str, wait_s: float = 60) -> None:
+    """A collection shared with a new account once the graph has it: the user-created event is asynchronous, so a share
+    right after the create is refused for a moment (as seed_human.share)."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        answer = stack.api.request("POST", f"/api/v1/knowledgeBase/{kb_id}/permissions",
+                                   {"userIds": [user_id], "role": "READER"})
+        if answer.status < 300:
+            return
+        if answer.status != 400 or time.monotonic() > deadline:
+            raise StackError(f"sharing collection {kb_id} with the service account -> {answer.status}: {answer.body}")
+        time.sleep(2)
 
 
 # --- the run ---------------------------------------------------------------------------------------------------------

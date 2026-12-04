@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import weakref
 from typing import Any, AsyncIterator, Optional
 
 from redis.asyncio import Redis
@@ -40,8 +41,9 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         self._config = config
         self._lock = threading.Lock()
         self._clients: dict[int, tuple[RedisCluster, Optional[asyncio.AbstractEventLoop]]] = {}
-        self._created_clients: list[RedisCluster] = []
-        self._pubsub_clients: list[Redis] = []
+        # Weak: a caller that closes and drops its own client must not leave it here for the life of the process.
+        self._created_clients: weakref.WeakSet[RedisCluster] = weakref.WeakSet()
+        self._pubsub_clients: weakref.WeakSet[Redis] = weakref.WeakSet()
         self._created_lock = threading.Lock()
         logger.info(
             "Redis connection provider: mode=cluster endpoints=%s namespace=%s tls=%s "
@@ -122,7 +124,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
 
     def _track(self, client: RedisCluster) -> RedisCluster:
         with self._created_lock:
-            self._created_clients.append(client)
+            self._created_clients.add(client)
         return client
 
     def get_client(self) -> RedisCluster:
@@ -180,7 +182,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         kwargs["socket_timeout"] = None
         client = Redis(host=host, port=port, **kwargs)
         with self._created_lock:
-            self._pubsub_clients.append(client)
+            self._pubsub_clients.add(client)
         return client
 
     def _pubsub_endpoint(self) -> tuple[str, int]:

@@ -1,10 +1,9 @@
-import mongoose, { Types } from 'mongoose';
 import {
   scheduledTurnOf,
   scheduledTurnOrigin,
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { CONVERSATION_STATUS } from '../constants/constants';
-import { IChatSession } from '../types/conversation.interfaces';
+import type { NewSession } from '../../../libs/repositories/conversation';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   AppendedTurn,
@@ -23,21 +22,21 @@ export type { FirstTurnInput } from '../services/conversation/turn/turn-extensio
  */
 const scheduledSessionFields = (
   input: FirstTurnInput,
-): Partial<IChatSession> & { _id?: Types.ObjectId } => {
+): Pick<NewSession, 'id' | 'title' | 'metadata'> => {
   const mark = scheduledTurnOf(input.req);
   if (mark === null) return {};
   return {
-    _id: new Types.ObjectId(mark.conversationId),
+    id: mark.conversationId,
     title: mark.title,
-    metadata: new Map(Object.entries({ origin: scheduledTurnOrigin(mark) })),
+    metadata: { origin: scheduledTurnOrigin(mark) },
   };
 };
 
 const sessionFields = (
   input: FirstTurnInput,
-  authorUserId: Types.ObjectId,
-  orgId: Types.ObjectId,
-): Partial<IChatSession> & { _id?: Types.ObjectId } => {
+  authorUserId: string,
+  orgId: string,
+): NewSession => {
   const { target, link } = input;
   const body = input.body as FollowUpBody;
   return {
@@ -59,7 +58,9 @@ const sessionFields = (
     ...scheduledSessionFields(input),
     ...(link.projectId
       ? {
-          projectId: new mongoose.Types.ObjectId(link.projectId),
+          // The id of the project that passed the access check: a request may spell it in capitals, which listings
+          // of the project never match.
+          projectId: link.project?._id ?? link.projectId,
           projectVisibility: link.projectVisibility,
         }
       : {}),
@@ -71,8 +72,8 @@ export async function createPlainFirstTurn(
   input: FirstTurnInput,
 ): Promise<AppendedTurn> {
   const body = input.body as FollowUpBody;
-  const authorUserId = new Types.ObjectId(String(input.userId));
-  const orgId = new Types.ObjectId(String(input.orgId));
+  const authorUserId = String(input.userId);
+  const orgId = String(input.orgId);
   const userMessage = buildUserQueryMessage(
     body.query,
     body.appliedFilters,

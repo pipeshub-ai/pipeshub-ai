@@ -15,7 +15,7 @@ verdict current again.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
 
 EPOCH_KEY_PREFIX = "state:epoch:"
+# How long the counter of a deleted connector outlives it. Far past the longest a verdict is relied on (VERDICT_TTL_MS in the Node API, 30 s), so when the counter
+# expires and reads as 0 again, every verdict saved under any value it had, or under 0 before it existed, has long expired.
+RETIRED_TTL_S = 3600
 
 
 def _part(what: str, value: object) -> str:
@@ -52,10 +55,15 @@ class EpochCounters(Protocol):
         """Move each counter by one, creating it above every earlier value; raises when the store cannot be written."""
         ...
 
+    async def retire(self, keys: Sequence[str], ttl_s: int) -> None:
+        """Move each counter by one, as :meth:`bump`, and let it expire ``ttl_s`` seconds later: what it keyed is gone."""
+        ...
+
 
 class _RedisLike(Protocol):
     async def set(self, name: str, value: str, ex: int | None = None, *, nx: bool = False) -> object: ...
     async def incr(self, name: str) -> int: ...
+    def pipeline(self, *, transaction: bool = True) -> Any: ...  # noqa: ANN401
 
 
 def _base() -> int:
@@ -80,6 +88,18 @@ class RedisEpochCounters:
             await client.set(full, base, nx=True)
             await client.incr(full)
 
+    async def retire(self, keys: Sequence[str], ttl_s: int) -> None:
+        # One MULTI/EXEC per key: the move and its expiry land together or not at all, so a counter is never left moved and without its TTL.
+        client = self._client()
+        base = str(_base())
+        for key in keys:
+            full = self._key(key)
+            async with client.pipeline(transaction=True) as pipe:
+                pipe.set(full, base, nx=True)
+                pipe.incr(full)
+                pipe.expire(full, ttl_s)
+                await pipe.execute()
+
 
 class _PgCounterState(Protocol):
     async def incr_from(self, key: str, base: int) -> int: ...
@@ -100,6 +120,10 @@ class PgEpochCounters:
         for key in keys:
             await self._state.incr_from(key, base)
 
+    async def retire(self, keys: Sequence[str], ttl_s: int) -> None:
+        # shortcut: the row stays (platform.kv_entries has no expiry for a counter made by incr_from); add one if PostgreSQL-only installs need the rows gone
+        await self.bump(keys)
+
 
 async def create_epoch_counters(config_service: ConfigurationService) -> EpochCounters:
     """The counters of this deployment: PostgreSQL without a Redis server (``REDIS_MODE=postgres``), else its Redis."""
@@ -119,6 +143,7 @@ async def create_epoch_counters(config_service: ConfigurationService) -> EpochCo
 
 __all__ = [
     "EPOCH_KEY_PREFIX",
+    "RETIRED_TTL_S",
     "EpochCounters",
     "PgEpochCounters",
     "RedisEpochCounters",

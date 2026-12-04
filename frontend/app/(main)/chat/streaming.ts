@@ -42,6 +42,7 @@ import {
   mergeAskUserQuestionPayloads,
 } from './components/message-area/ask-user-question-card';
 import { i18n } from '@/lib/i18n';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
 import { showNoModelToast } from './utils/no-model-toast';
 import {
@@ -91,7 +92,6 @@ import {
 import {
   StreamDroppedError,
   StreamError,
-  CHAT_STREAM_ERROR_MESSAGES,
 } from '@/lib/api/stream-errors';
 import {
   readAccessNotices,
@@ -604,10 +604,12 @@ export function editWasNotTaken(error: unknown): boolean {
  */
 function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
   const refused = error instanceof ChatStreamError || (error instanceof StreamError && error.status !== undefined && error.status < 500);
-  const reason = refused ? chatExtension.stream.refusalText?.(error) ?? error.message : '';
+  const own = refused ? chatExtension.stream.refusalText?.(error) : null;
+  const reason = refused ? own ?? error.message : '';
   // One toast. The server's own words win, so a refusal only an admin can lift is never told to try again; the fixed
-  // line says less than the edit's own does.
-  if (editLost && (!reason || reason === CHAT_STREAM_ERROR_MESSAGES.unavailable)) toast.error(i18n.t('chat.editNotSaved'));
+  // "unavailable" line (chat's or the resumed run stream's) says less than the edit's own does.
+  const fixedLine = own == null && error instanceof StreamError && error.kind === 'unavailable';
+  if (editLost && (!reason || fixedLine)) toast.error(i18n.t('chat.editNotSaved'));
   else if (reason) toast.error(reason);
 }
 
@@ -3356,6 +3358,9 @@ export async function followDurableRunInSlot(
           artifacts: [],
           hasLoaded: true,
           conversationModelInfo: data.conversation.modelInfo,
+          // The stored rows too, as a fresh send keeps them: who asked each turn is read from them, so a resumed run's
+          // finished answer keeps its asker (the owner's, in a chat shared with the viewer).
+          rawMessages: data.conversation.messages,
           ...(unansweredAskUserQuestion
             ? { pendingAskUserQuestion: unansweredAskUserQuestion }
             : {}),
@@ -3398,7 +3403,7 @@ export async function followDurableRunInSlot(
         ? {
             messages: withStreamingErrorMessage(
               slot.messages,
-              error instanceof Error ? error.message : 'Failed to resume agent run',
+              getUserFacingErrorMessage(error, i18n.t('chatStream.errorFallback')),
             ),
           }
         : {}),

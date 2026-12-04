@@ -6,6 +6,8 @@ import shutil
 import signal
 import threading
 
+from app.utils.temp_sweep import drop_owner_marker, owner_marker
+
 """Process-exit safety net for coding-sandbox working directories.
 
 `CodingSandboxBackend.destroy()` is async and is the primary cleanup path
@@ -31,9 +33,15 @@ _prev_sigint = None
 
 
 def register_sandbox_dir(path: str) -> None:
-    """Track `path` for best-effort removal on process exit."""
+    """Track `path` for best-effort removal on process exit, and mark it as
+    this process's so the temp sweep removes it if the process is killed
+    (SIGKILL, OOM) before either path below runs."""
     with _lock:
         _registered_dirs.add(path)
+    try:
+        owner_marker(path)
+    except OSError:
+        logger.warning("could not write the owner marker of %s", path, exc_info=True)
     _ensure_installed()
 
 
@@ -42,6 +50,7 @@ def unregister_sandbox_dir(path: str) -> None:
     so the atexit sweep doesn't redundantly try to remove an already-gone dir."""
     with _lock:
         _registered_dirs.discard(path)
+    drop_owner_marker(path)
 
 
 def _cleanup_all() -> None:
@@ -51,6 +60,7 @@ def _cleanup_all() -> None:
     for path in dirs:
         try:
             shutil.rmtree(path, ignore_errors=True)
+            drop_owner_marker(path)
         except Exception:
             logger.warning("coding sandbox cleanup failed for %s", path, exc_info=True)
 
