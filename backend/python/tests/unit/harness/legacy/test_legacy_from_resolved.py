@@ -127,7 +127,10 @@ def test_leg10a_without_bindings_every_credential_is_read_as_today(rig: Rig) -> 
     _served(rig.agent_stream(header=rig.header()))
     reads = rig.world.config.reads
     assert reads.count(toolset_path("inst-1", "u-bob")) == reads.count(toolset_path("inst-2", "u-bob")) == 1
-    assert reads.count(mcp_credentials_path("u-bob")) == 1
+    # Read, then once more by the compare-and-set that stamps a record saved before targets were recorded.
+    assert reads.count(mcp_credentials_path("u-bob")) == 2
+    _served(rig.agent_stream(header=rig.header()))
+    assert rig.world.config.reads.count(mcp_credentials_path("u-bob")) == 3, "a stamped record is read once"
 
 
 def test_leg10a_a_binding_of_another_owner_is_not_this_turn_s(rig: Rig) -> None:

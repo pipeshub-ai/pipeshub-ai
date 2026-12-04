@@ -51,18 +51,18 @@ describe('CPD-6 Labs stages in the pin (CPD6-15)', () => {
   describe('the stores behind a pin', () => {
     beforeEach(() => {
       sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as never);
-      sinon.stub(EncryptionService, 'getInstance').returns({ decrypt: (value: string) => value } as never);
+      sinon.stub(EncryptionService, 'getInstance').returns({ decrypt: (value: string) => value.replace('encrypted:', '') } as never);
     });
     afterEach(() => sinon.restore());
 
     it('PlatformLabsStages reads the stored settings document', async () => {
-      const kv = { get: async () => JSON.stringify({ featureFlags: { ENABLE_SKILLS: false } }) };
+      const kv = { get: async () => `encrypted:${JSON.stringify({ featureFlags: { ENABLE_SKILLS: false } })}` };
       expect((await new PlatformLabsStages(singleStoreOrgSettings(kv as never)).read('org-1')).ENABLE_SKILLS).to.equal(false);
     });
 
     it('AiModelsConfiguredLlms reads the stored models without what reaches them; none stored: none', async () => {
       const stored = { llm: [{ modelKey: 'mk-1', provider: 'openAI', isDefault: true, configuration: { model: 'gpt-x', apiKey: 'k' } }] };
-      const read = await new AiModelsConfiguredLlms(singleStoreOrgSettings({ get: async () => JSON.stringify(stored) } as never)).read('org-1');
+      const read = await new AiModelsConfiguredLlms(singleStoreOrgSettings({ get: async () => `encrypted:${JSON.stringify(stored)}` } as never)).read('org-1');
       expect(read.llms.map((model) => without(model, 'configDigest'))).to.deep.equal([
         { modelKey: 'mk-1', provider: 'openai', modelNames: ['gpt-x'], isDefault: true },
       ]);

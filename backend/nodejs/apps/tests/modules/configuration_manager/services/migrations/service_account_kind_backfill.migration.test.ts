@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -22,20 +23,23 @@ const makeLogger = () => ({
   warn: sinon.stub(),
 });
 
-/**
- * How the connector service stores a value: the ciphertext, JSON-encoded. Its
- * store JSON-decodes the bytes before handing them to the decrypter.
- */
-const seal = (state: ServiceAccountKindState): string =>
+/** A plain state: this release reads it. */
+const seal = (state: ServiceAccountKindState): string => JSON.stringify(state);
+
+/** Read as an earlier release's connector service reads it: JSON-decode, then decrypt, so a rollback reads what we wrote. */
+const unseal = (raw: string): ServiceAccountKindState =>
+  JSON.parse(
+    EncryptionService.getInstance(algorithm, secretKey).decrypt(
+      JSON.parse(raw) as string,
+    ),
+  );
+
+/** What an earlier release stored and this one still writes: the ciphertext, JSON-encoded. */
+const legacySeal = (state: ServiceAccountKindState): string =>
   JSON.stringify(
     EncryptionService.getInstance(algorithm, secretKey).encrypt(
       JSON.stringify(state),
     ),
-  );
-
-const unseal = (raw: string): ServiceAccountKindState =>
-  JSON.parse(
-    EncryptionService.getInstance(algorithm, secretKey).decrypt(JSON.parse(raw)),
   );
 
 const makeKvStore = (stored: string | null = null) => ({
@@ -43,6 +47,7 @@ const makeKvStore = (stored: string | null = null) => ({
     Promise.resolve(path === configPaths.serviceAccountKindBackfill ? stored : null),
   ),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 /** Stubs the `find().select().batchSize().lean().cursor()` chain. */
@@ -108,7 +113,7 @@ describe('ServiceAccountKindBackfillMigration', () => {
     });
   });
 
-  it('writes something the connector service can read back', async () => {
+  it('writes the form an earlier release of the connector service reads back', async () => {
     stubCursor(accounts);
     const kvStore = makeKvStore();
 
@@ -118,6 +123,23 @@ describe('ServiceAccountKindBackfillMigration', () => {
     expect(state.version).to.equal(SERVICE_ACCOUNT_KIND_STATE_VERSION);
     expect(state.userIds).to.deep.equal([String(first), String(second)]);
     expect(state.stagedAt).to.be.a('number');
+  });
+
+  it('still reads a state an earlier release stored encrypted', async () => {
+    stubCursor(accounts);
+    const kvStore = makeKvStore(
+      legacySeal({
+        version: SERVICE_ACCOUNT_KIND_STATE_VERSION,
+        done: true,
+        userIds: [String(first), String(second)],
+        disabledUserIds: [],
+      }),
+    );
+
+    const result = await run(kvStore);
+
+    expect(result.skipped).to.equal(true); // the legacy state was read: nothing new to stage
+    expect(kvStore.set.called).to.equal(false);
   });
 
   it('never records the work as done itself', async () => {
@@ -150,7 +172,7 @@ describe('ServiceAccountKindBackfillMigration', () => {
     stubCursor(accounts);
     const kvStore = makeKvStore(
       JSON.parse(
-        seal({
+        legacySeal({
           version: SERVICE_ACCOUNT_KIND_STATE_VERSION,
           done: true,
           userIds: [String(first), String(second)],

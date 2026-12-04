@@ -1,3 +1,8 @@
+import {
+  NO_CHANGE,
+  readConfig,
+  updateConfig,
+} from '../../secrets/updateConfig';
 import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
 import axios from 'axios';
@@ -176,20 +181,26 @@ export class TelemetryService implements ITelemetryService {
         () => String(METRICS_CONSENT_DEFAULT),
       ],
     ];
-    let changed = false;
-    for (const [key, makeDefault] of defaults) {
-      const stored = config[key];
-      if (stored == null || stored.trim() === '') {
-        config[key] = makeDefault();
-        changed = true;
-      }
-    }
-    if (changed) {
-      await this.kvStore.set<string>(
-        configPaths.metricsCollection,
-        this.getEncryptionService().encrypt(JSON.stringify(config)),
-      );
-    }
+    // Fills in only what is missing, in the stored value as it is now: a concurrent change to another field
+    // (an admin's toggle) is kept, and an unreadable stored value raises instead of being replaced.
+    await updateConfig<MetricsConfig>(
+      this.kvStore,
+      this.getEncryptionService(),
+      configPaths.metricsCollection,
+      (current) => {
+        const next: MetricsConfig = { ...(current ?? {}) };
+        let changed = false;
+        for (const [key, makeDefault] of defaults) {
+          const stored = next[key];
+          if (stored == null || stored.trim() === '') {
+            next[key] = makeDefault();
+            config[key] = next[key];
+            changed = true;
+          }
+        }
+        return changed ? next : NO_CHANGE;
+      },
+    );
   }
 
   private watchKeysForMetricsCollection(key: string): void {
@@ -216,29 +227,14 @@ export class TelemetryService implements ITelemetryService {
   }
 
   private async getConfig(): Promise<MetricsConfig> {
-    const raw = await this.kvStore.get<string>(configPaths.metricsCollection);
-    if (raw == null || raw === '') {
-      return {};
-    }
-
-    let serialized: string;
-    try {
-      serialized = this.getEncryptionService().decrypt(raw);
-    } catch {
-      serialized = raw;
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(serialized);
-      return typeof parsed === 'object' && parsed !== null
-        ? (parsed as MetricsConfig)
-        : {};
-    } catch (error) {
-      logger.warn('Failed to parse metrics config:', {
-        error: error instanceof Error ? error.message : error,
-      });
-      return {};
-    }
+    // Absent is {}; unreadable raises SecretUnavailable. Plaintext is tolerated for this key until the startup
+    // re-encryption has run (see libs/secrets).
+    const { value } = await readConfig<MetricsConfig>(
+      this.kvStore,
+      this.getEncryptionService(),
+      configPaths.metricsCollection,
+    );
+    return value !== null && typeof value === 'object' ? value : {};
   }
 
   private async startMetricsPush(): Promise<void> {

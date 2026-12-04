@@ -27,6 +27,7 @@ from app.connectors.sources.azure_files.connector import AzureFilesConnector
 from app.sources.client.azure.connection_string import INVALID_ACCOUNT_KEY
 from app.sources.external.azure.azure_blob import azure_error_text
 from app.sources.external.azure.azure_files import describe_error
+from tests.support.config_double import bridge_cas
 
 GOOD_KEY = base64.b64encode(bytes(range(64))).decode()
 
@@ -161,6 +162,7 @@ def _auth_save(stored_connection_string: str, body_auth: dict[str, Any]) -> tupl
         side_effect=lambda path, **kwargs: copy.deepcopy(stored) if path == _CONFIG_PATH else kwargs.get("default", {})
     )
     config_service.set_config = AsyncMock(return_value=True)
+    bridge_cas(config_service)  # the route saves through update_config; the double records what it writes
     registry = AsyncMock()
     registry.get_connector_instance = AsyncMock(return_value=dict(_INSTANCE))
     registry.get_connector_metadata = AsyncMock(return_value=copy.deepcopy(_METADATA))

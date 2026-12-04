@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.config.configuration_service import NO_CHANGE
 from app.utils.env_config import env_seconds
 
 if TYPE_CHECKING:
@@ -120,11 +121,18 @@ class CollectionEpochs:
         return bool(await self._config.create_config_if_absent(key, value))
 
     async def _overwrite(self, key: str, value: dict) -> None:
-        """Write the key and read it back; raises when it did not land (``set_config`` answers False instead)."""
-        if not await self._config.set_config(key, value, keep_in_cache=False):
-            raise RuntimeError("the epoch could not be written")
+        """Replace the key with ``value`` (a fresh token, so any value differs from what was there) and check it changed;
+        raises when it did not (``update_config`` raises when the store cannot take it). The check is "no longer what the
+        write replaced", not "equal to ``value``": two concurrent bumps each change the key, and the later one stays."""
+        replaced: list[object] = []
+
+        def bump(current: object) -> object:
+            replaced[:] = [current]
+            return value
+
+        await self._config.update_config(key, bump, keep_in_cache=False)
         stored = await self._read(key)
-        if stored != value:
+        if not isinstance(stored, dict) or not stored.get("token") or (replaced and stored == replaced[0]):
             raise RuntimeError("the epoch could not be written")
 
     async def current(self, collection: str) -> str | None:
@@ -186,8 +194,21 @@ class CollectionEpochs:
             seen.add(previous)
         fresh = RESET_TOKEN_PREFIX + uuid.uuid4().hex
         await self._create(self._state_key(collection, fresh, ISSUING), {"at": int(self._clock() * 1000)})
-        if not await self._config.set_config(self._pointer(collection), {"token": fresh}, keep_in_cache=False):
-            raise RuntimeError("the epoch of the collection could not be moved")
+        moved = {"by_us": False}
+
+        def move_pointer(current: object) -> object:
+            # Only the pointer this reset checked moves: when another reset (or a first capture) moved it since, the pointer
+            # is left where it is and this reset fails, instead of the last writer silently winning.
+            token = current.get("token") if isinstance(current, dict) else None
+            if (token if isinstance(token, str) and token else None) != previous:
+                moved["by_us"] = False
+                return NO_CHANGE
+            moved["by_us"] = True
+            return {"token": fresh}
+
+        await self._config.update_config(self._pointer(collection), move_pointer, keep_in_cache=False)
+        if not moved["by_us"]:
+            raise RuntimeError("the epoch of the collection could not be moved: another reset moved it first")
         named = await self.current(collection)
         if named is None or named == previous:
             raise RuntimeError("the epoch of the collection could not be moved")

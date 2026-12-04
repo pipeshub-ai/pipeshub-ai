@@ -3,6 +3,7 @@ import json
 import logging
 import uuid
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
@@ -11,6 +12,7 @@ from fastapi import HTTPException
 
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 OAUTH_APP_SAVE_FAILED = "Failed to save the OAuth app. Please try again."
 
@@ -397,6 +399,7 @@ class TestGetOauthCredentialsForToolset:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "google",
@@ -412,6 +415,7 @@ class TestGetOauthCredentialsForToolset:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "jira",
@@ -441,6 +445,7 @@ class TestGetOauthCredentialsForToolset:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "microsoft",
@@ -463,6 +468,7 @@ class TestGetOauthCredentialsForToolset:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "jira",
@@ -478,6 +484,7 @@ class TestGetOauthCredentialsForToolset:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value="not a list")
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "jira",
@@ -499,6 +506,7 @@ class TestGetOauthCredentialsForToolset:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "jira",
@@ -520,6 +528,7 @@ class TestGetOauthCredentialsForToolset:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "jira",
@@ -535,6 +544,7 @@ class TestGetOauthCredentialsForToolset:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=RuntimeError("connection failed"))
+        bridge_cas(config_service)
 
         toolset_config = {
             "toolsetType": "jira",
@@ -558,6 +568,7 @@ class TestGetToolsetByIdLookup:
             {"_id": "inst-1", "name": "Jira"},
             {"_id": "inst-2", "name": "Slack"},
         ])
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result["name"] == "Jira"
 
@@ -568,6 +579,7 @@ class TestGetToolsetByIdLookup:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "inst-1", "name": "Jira"},
         ])
+        bridge_cas(cs)
         result = await get_toolset_by_id("nonexistent", cs)
         assert result is None
 
@@ -576,6 +588,7 @@ class TestGetToolsetByIdLookup:
         from app.api.routes.toolset_resolvers import get_toolset_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result is None
 
@@ -584,6 +597,7 @@ class TestGetToolsetByIdLookup:
         from app.api.routes.toolset_resolvers import get_toolset_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result is None
 
@@ -821,6 +835,7 @@ class TestLoadToolsetInstancesResults:
             {"_id": "2", "orgId": "org-1"},
             {"_id": "3", "orgId": "org-2"},
         ])
+        bridge_cas(cs)
         result = await _load_toolset_instances("org-1", cs)
         assert [i["_id"] for i in result] == ["1", "2"]
 
@@ -829,6 +844,7 @@ class TestLoadToolsetInstancesResults:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         result = await _load_toolset_instances("org-1", cs)
         assert result == []
 
@@ -983,6 +999,7 @@ class TestLoadToolsetInstancesDeep:
             {"_id": "3", "toolsetType": "jira", "orgId": "org-1"},
         ]
         cs.get_config = AsyncMock(return_value=items)
+        bridge_cas(cs)
         result = await _load_toolset_instances("org-1", cs)
         assert len(result) == 3
         assert result[0]["_id"] == "1"
@@ -992,6 +1009,7 @@ class TestLoadToolsetInstancesDeep:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=None)
+        bridge_cas(cs)
         # None with allow_empty=True returns []
         result = await _load_toolset_instances("org-1", cs)
         assert result == []
@@ -1001,6 +1019,7 @@ class TestLoadToolsetInstancesDeep:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value="not a list")
+        bridge_cas(cs)
         with pytest.raises(HTTPException) as exc:
             await _load_toolset_instances("org-1", cs)
         assert exc.value.status_code == 400
@@ -1012,6 +1031,7 @@ class TestLoadToolsetInstancesDeep:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"key": "val"})
+        bridge_cas(cs)
         with pytest.raises(HTTPException) as exc:
             await _load_toolset_instances("org-1", cs)
         # Should be the 400 from _validate_list, not wrapped 500
@@ -1268,6 +1288,7 @@ class TestGetOAuthConfigsForType:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "1"}, {"_id": "2"}])
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert len(result) == 2
 
@@ -1276,6 +1297,7 @@ class TestGetOAuthConfigsForType:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value="bad data")
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert result == []
 
@@ -1297,6 +1319,7 @@ class TestGetOAuthConfigsForType:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert result == []
 
@@ -1314,6 +1337,7 @@ class TestGetOAuthConfigById:
             {"_id": "cfg-1", "orgId": "org-1", "config": {"clientId": "x"}},
             {"_id": "cfg-2", "orgId": "org-1", "config": {"clientId": "y"}},
         ])
+        bridge_cas(cs)
         result = await _get_oauth_config_by_id("jira", "cfg-2", "org-1", cs)
         assert result["config"]["clientId"] == "y"
 
@@ -1324,6 +1348,7 @@ class TestGetOAuthConfigById:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "cfg-1", "orgId": "org-1"},
         ])
+        bridge_cas(cs)
         result = await _get_oauth_config_by_id("jira", "cfg-999", "org-1", cs)
         assert result is None
 
@@ -1334,6 +1359,7 @@ class TestGetOAuthConfigById:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "cfg-1", "orgId": "org-2"},
         ])
+        bridge_cas(cs)
         result = await _get_oauth_config_by_id("jira", "cfg-1", "org-1", cs)
         assert result is None
 
@@ -1342,6 +1368,7 @@ class TestGetOAuthConfigById:
         from app.api.routes.toolsets import _get_oauth_config_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         result = await _get_oauth_config_by_id("jira", "cfg-1", "org-1", cs)
         assert result is None
 
@@ -1493,6 +1520,7 @@ class TestCreateOrUpdateToolsetOAuthConfig:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -1544,6 +1572,7 @@ class TestCreateOrUpdateToolsetOAuthConfig:
             "updatedAtTimestamp": 100,
         }
         config_service.get_config = AsyncMock(return_value=[existing_cfg])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -1583,6 +1612,7 @@ class TestCreateOrUpdateToolsetOAuthConfig:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -1624,6 +1654,7 @@ class TestCreateOrUpdateToolsetOAuthConfig:
         config_service = AsyncMock()
         # get_config succeeds (returns empty list), but set_config fails
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(side_effect=RuntimeError("etcd write failed"))
 
         registry = MagicMock()
@@ -1755,6 +1786,7 @@ class TestPrepareToolsetAuthConfig:
         config_service.get_config = AsyncMock(return_value={
             "frontend": {"publicEndpoint": "https://frontend.example.com"}
         })
+        bridge_cas(config_service)
 
         auth_config = {"type": "OAUTH"}
         result = await _prepare_toolset_auth_config(
@@ -1788,6 +1820,7 @@ class TestDeauthAllInstanceUsersCounts:
             return_value=["/services/toolsets/inst-1/user-1", "/services/toolsets/inst-1/user-2"]
         )
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         count = await _deauth_all_instance_users("inst-1", config_service)
@@ -1817,6 +1850,7 @@ class TestDeauthAllInstanceUsersCounts:
         )
         # get_config returns None for this user
         config_service.get_config = AsyncMock(return_value=None)
+        bridge_cas(config_service)
 
         count = await _deauth_all_instance_users("inst-1", config_service)
         # Still counts since list_keys returned 1
@@ -1839,6 +1873,7 @@ class TestDeauthAllInstanceUsersDeep:
         )
         # get_config returns a string, not a dict
         config_service.get_config = AsyncMock(return_value="not a dict")
+        bridge_cas(config_service)
 
         count = await _deauth_all_instance_users("inst-1", config_service)
         assert count == 1
@@ -1858,6 +1893,7 @@ class TestDeauthAllInstanceUsersDeep:
             ]
         )
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(side_effect=RuntimeError("write fail"))
 
         count = await _deauth_all_instance_users("inst-1", config_service)
@@ -1873,6 +1909,7 @@ class TestDeauthAllInstanceUsersDeep:
             return_value=["/services/toolsets/inst-1/user-1"]
         )
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         await _deauth_all_instance_users("inst-1", config_service)
@@ -1968,6 +2005,7 @@ class TestPrepareToolsetAuthConfigDeep:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=RuntimeError("etcd down"))
+        bridge_cas(config_service)
 
         auth_config = {"type": "OAUTH"}
         result = await _prepare_toolset_auth_config(
@@ -2178,6 +2216,7 @@ class TestCreateOrUpdateToolsetOAuthConfigDeep:
             "updatedAtTimestamp": 100,
         }
         config_service.get_config = AsyncMock(return_value=[existing_cfg])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -2224,6 +2263,7 @@ class TestCreateOrUpdateToolsetOAuthConfigDeep:
             "config": {"clientId": "old-id"},
         }
         config_service.get_config = AsyncMock(return_value=[existing_cfg])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -2604,7 +2644,7 @@ class TestCreateToolsetInstance:
     @pytest.mark.asyncio
     async def test_unconfirmed_role_creates_nothing(self) -> None:
         """Read as "member", an administrator's new instance would become personal for good."""
-        from app.api.middlewares.caller_role import CallerRoleStatus
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
 
         request = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
@@ -2613,7 +2653,7 @@ class TestCreateToolsetInstance:
 
         with patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False), \
              patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=MagicMock(status=CallerRoleStatus.UNKNOWN)):
+                   return_value=CallerRole(CallerRoleStatus.UNKNOWN)):
 
             with pytest.raises(HTTPException) as exc:
                 await create_toolset_instance(request, config_service=config_service)
@@ -2638,6 +2678,7 @@ class TestGetToolsetInstances:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             result = await get_toolset_instances(request, page=1, limit=50, search=None, config_service=config_service)
@@ -2660,6 +2701,7 @@ class TestGetToolsetInstances:
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "instanceName": "My Jira"},
             {"_id": "i2", "orgId": "o1", "toolsetType": "slack", "instanceName": "My Slack"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             result = await get_toolset_instances(request, page=1, limit=50, search="jira", config_service=config_service)
@@ -2683,6 +2725,7 @@ class TestGetToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False):
@@ -2698,6 +2741,7 @@ class TestGetToolsetInstance:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False):
@@ -2722,6 +2766,7 @@ class TestGetToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"},
         ])
+        bridge_cas(config_service)
         config_service.list_keys_in_directory = AsyncMock(return_value=["key1", "key2"])
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -2758,6 +2803,7 @@ class TestDeleteToolsetInstance:
         request = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -2779,6 +2825,7 @@ class TestDeleteToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -2799,6 +2846,7 @@ class TestDeleteToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
         config_service.list_keys_in_directory = AsyncMock(return_value=[])
 
@@ -2822,6 +2870,7 @@ class TestGetMyToolsets:
         request = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             result = await get_my_toolsets(
@@ -2880,6 +2929,7 @@ class TestGetMyToolsets:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         instances = [
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "instanceName": "Jira 1", "authType": "OAUTH"},
             {"_id": "i2", "orgId": "o1", "toolsetType": "slack", "instanceName": "Slack 1", "authType": "OAUTH"},
@@ -2913,6 +2963,7 @@ class TestAuthenticateToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN"},
         ])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -2929,6 +2980,7 @@ class TestAuthenticateToolsetInstance:
         request = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             with pytest.raises(HTTPException) as exc:
@@ -2944,6 +2996,7 @@ class TestAuthenticateToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "authType": "OAUTH"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             with pytest.raises(HTTPException) as exc:
@@ -2961,6 +3014,7 @@ class TestUpdateToolsetCredentials:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {"apiToken": "old-token"}})
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -2978,6 +3032,7 @@ class TestUpdateToolsetCredentials:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=None)
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets.json_object", return_value={"auth": {"apiToken": "t"}}):
@@ -3033,6 +3088,7 @@ class TestReauthenticateToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1"},
         ])
+        bridge_cas(config_service)
         config_service.delete_config = AsyncMock()
 
         mock_startup = MagicMock()
@@ -3052,6 +3108,7 @@ class TestReauthenticateToolsetInstance:
         request = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             with pytest.raises(HTTPException) as exc:
@@ -3075,6 +3132,7 @@ class TestListToolsetOAuthConfigs:
             {"_id": "cfg-1", "orgId": "o1", "oauthInstanceName": "My Config",
              "config": {"clientId": "cid", "clientSecret": "cs"}},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -3094,6 +3152,7 @@ class TestListToolsetOAuthConfigs:
             {"_id": "cfg-1", "orgId": "o1", "oauthInstanceName": "My Config",
              "config": {"clientId": "cid", "clientSecret": "cs"}},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False):
@@ -3125,6 +3184,7 @@ class TestDeleteToolsetOAuthConfig:
         request = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -3148,6 +3208,7 @@ class TestDeleteToolsetOAuthConfig:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -3171,6 +3232,7 @@ class TestDeleteToolsetOAuthConfig:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -3202,6 +3264,7 @@ class TestGetInstanceStatus:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             result = await get_instance_status("i1", request, config_service=config_service)
@@ -3215,6 +3278,7 @@ class TestGetInstanceStatus:
         request = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
             with pytest.raises(HTTPException) as exc:
@@ -3299,6 +3363,7 @@ class TestUpdateToolsetInstance:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
@@ -3319,6 +3384,7 @@ class TestUpdateToolsetInstance:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "instanceName": "Old Name", "authType": "API_TOKEN"},
         ])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -3390,6 +3456,7 @@ class TestDeleteToolsetInstanceWithCredentials:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
         config_service.list_keys_in_directory = AsyncMock(return_value=[
             "/services/toolsets/i1/user-1",
@@ -3417,6 +3484,7 @@ class TestDeleteToolsetInstanceWithCredentials:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -3438,6 +3506,7 @@ class TestDeleteToolsetInstanceWithCredentials:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True):
@@ -3476,6 +3545,7 @@ class TestUpdateToolsetOAuthConfig:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
@@ -3528,6 +3598,7 @@ class TestUpdateToolsetOAuthConfig:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
         config_service.list_keys_in_directory = AsyncMock(return_value=[])
 
@@ -3556,6 +3627,7 @@ class TestAuthenticateBasicAuth:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "BASIC_AUTH"},
         ])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -3575,6 +3647,7 @@ class TestAuthenticateBasicAuth:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "authType": "API_TOKEN"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets.json_object", return_value={}):
@@ -3610,6 +3683,7 @@ class TestCreateToolsetInstanceFull:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -3638,6 +3712,7 @@ class TestCreateToolsetInstanceFull:
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "existing", "orgId": "o1", "toolsetType": "jira", "instanceName": "My Jira"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
@@ -3664,6 +3739,7 @@ class TestCreateToolsetInstanceFull:
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
@@ -3699,6 +3775,7 @@ class TestCreateToolsetInstanceFull:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -3749,6 +3826,7 @@ class TestCreateToolsetInstanceFull:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
@@ -3787,6 +3865,7 @@ class TestUpdateToolsetInstanceOAuth:
             return default
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
         config_service.list_keys_in_directory = AsyncMock(return_value=[])
 
@@ -3810,6 +3889,7 @@ class TestUpdateToolsetInstanceOAuth:
             {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "instanceName": "My Jira", "authType": "API_TOKEN"},
             {"_id": "i2", "orgId": "o1", "toolsetType": "jira", "instanceName": "Existing Jira", "authType": "API_TOKEN"},
         ])
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=True), \
@@ -3843,6 +3923,7 @@ class TestGetOauthCredentialsEdgeCases:
                 return [{"_id": "other"}]
             return default
         cs.get_config = mock_gc
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "instanceId": "inst-1", "auth": {}}
         with pytest.raises(ValueError, match="No oauthConfigId"):
             await get_oauth_credentials_for_toolset(config, cs)
@@ -3856,6 +3937,7 @@ class TestGetOauthCredentialsEdgeCases:
                 raise RuntimeError("fail")
             return default
         cs.get_config = mock_gc
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "instanceId": "inst-1", "auth": {}}
         with pytest.raises(ValueError, match="No oauthConfigId"):
             await get_oauth_credentials_for_toolset(config, cs, logger=MagicMock())
@@ -3869,6 +3951,7 @@ class TestGetOauthCredentialsEdgeCases:
                 return [{"_id": "other", "config": {}}]
             return default
         cs.get_config = mock_gc
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "missing", "auth": {}}
         with pytest.raises(ValueError, match="not found"):
             await get_oauth_credentials_for_toolset(config, cs, logger=MagicMock())
@@ -3882,6 +3965,7 @@ class TestGetOauthCredentialsEdgeCases:
                 return [{"_id": "cfg1", "config": "not a dict"}]
             return default
         cs.get_config = mock_gc
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "cfg1", "auth": {}}
         with pytest.raises(ValueError, match="invalid or empty"):
             await get_oauth_credentials_for_toolset(config, cs)
@@ -4132,6 +4216,7 @@ class TestLoadToolsetInstances:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "i1", "orgId": "o1"}])
+        bridge_cas(cs)
         result = await _load_toolset_instances("o1", cs)
         assert len(result) == 1
 
@@ -4140,6 +4225,7 @@ class TestLoadToolsetInstances:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=RuntimeError("fail"))
+        bridge_cas(cs)
         with pytest.raises(HTTPException) as exc:
             await _load_toolset_instances("o1", cs)
         assert exc.value.status_code == 500
@@ -4168,6 +4254,7 @@ class TestDeauthAllInstanceUsers:
         cs = AsyncMock()
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/inst-1/user-1"])
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
         result = await _deauth_all_instance_users("inst-1", cs)
         assert result == 1
@@ -4179,6 +4266,7 @@ class TestGetOauthConfigsForType:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "c1"}])
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert len(result) == 1
 
@@ -4187,6 +4275,7 @@ class TestGetOauthConfigsForType:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value="not a list")
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert result == []
 
@@ -4195,7 +4284,8 @@ class TestGetOauthConfigsForType:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
-        with pytest.raises(Exception, match="fail"):
+        bridge_cas(cs)
+        with pytest.raises(Exception, match="fail"):  # not "no apps stored"
             await _get_oauth_configs_for_type("jira", cs)
 
 
@@ -4205,6 +4295,7 @@ class TestGetOauthConfigById:
         from app.api.routes.toolsets import _get_oauth_config_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "c1", "orgId": "o1"}])
+        bridge_cas(cs)
         result = await _get_oauth_config_by_id("jira", "c1", "o1", cs)
         assert result["_id"] == "c1"
 
@@ -4213,6 +4304,7 @@ class TestGetOauthConfigById:
         from app.api.routes.toolsets import _get_oauth_config_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "c1", "orgId": "o2"}])
+        bridge_cas(cs)
         result = await _get_oauth_config_by_id("jira", "c1", "o1", cs)
         assert result is None
 
@@ -4247,6 +4339,7 @@ class TestGetOauthCredentialsDebugLogging:
             return default
 
         cs.get_config = mock_get_config
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "cfg-1"}
         result = await get_oauth_credentials_for_toolset(config, cs, logger=mock_logger)
         assert result["clientId"] == "cid"
@@ -4258,6 +4351,7 @@ class TestGetOauthCredentialsDebugLogging:
         mock_logger = MagicMock()
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=RuntimeError("connection dropped"))
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "cfg-1"}
         with pytest.raises(ValueError, match="Failed to retrieve"):
             await get_oauth_credentials_for_toolset(config, cs, logger=mock_logger)
@@ -4290,6 +4384,7 @@ class TestGetOauthCredentialsMissingOauthConfigIdWithLogger:
             return default
 
         cs.get_config = mock_get_config
+        bridge_cas(cs)
         config = {"toolsetType": "google", "instanceId": "inst-1", "auth": {}}
         result = await get_oauth_credentials_for_toolset(config, cs, logger=mock_logger)
         assert result["clientId"] == "cid"
@@ -4302,6 +4397,7 @@ class TestGetOauthCredentialsMissingOauthConfigIdWithLogger:
         mock_logger = MagicMock()
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("etcd down"))
+        bridge_cas(cs)
         config = {"toolsetType": "google", "instanceId": "inst-1", "auth": {}}
         with pytest.raises(ValueError, match="No oauthConfigId"):
             await get_oauth_credentials_for_toolset(config, cs, logger=mock_logger)
@@ -4316,6 +4412,7 @@ class TestGetToolsetById:
         from app.api.routes.toolset_resolvers import get_toolset_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "inst-1", "name": "Jira"}])
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result["_id"] == "inst-1"
 
@@ -4324,6 +4421,7 @@ class TestGetToolsetById:
         from app.api.routes.toolset_resolvers import get_toolset_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "other"}])
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result is None
 
@@ -4332,6 +4430,7 @@ class TestGetToolsetById:
         from app.api.routes.toolset_resolvers import get_toolset_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value="not-a-list")
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result is None
 
@@ -4340,6 +4439,7 @@ class TestGetToolsetById:
         from app.api.routes.toolset_resolvers import get_toolset_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=RuntimeError("boom"))
+        bridge_cas(cs)
         result = await get_toolset_by_id("inst-1", cs)
         assert result is None
 
@@ -4394,6 +4494,7 @@ class TestCreateOrUpdateOauthConfigNoExistingConfig:
             "_id": "oc-1", "orgId": "o1",
             # Note: no "config" key
         }])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -4433,6 +4534,7 @@ class TestCreateOrUpdateOauthConfigNewCreate:
         from app.api.routes.toolsets import _create_or_update_toolset_oauth_config
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -4467,6 +4569,7 @@ class TestCreateOrUpdateOauthConfigNewCreate:
         from app.api.routes.toolsets import _create_or_update_toolset_oauth_config
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock(side_effect=Exception("etcd down"))
 
         registry = MagicMock()
@@ -4506,6 +4609,7 @@ class TestPrepareToolsetAuthConfigFallback:
 
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"frontend": {"publicEndpoint": "https://app.example.com"}})
+        bridge_cas(cs)
 
         registry = MagicMock()
         mock_oauth = MagicMock()
@@ -4533,6 +4637,7 @@ class TestPrepareToolsetAuthConfigFallback:
 
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
+        bridge_cas(cs)
 
         registry = MagicMock()
         mock_oauth = MagicMock()
@@ -4571,6 +4676,7 @@ class TestPrepareToolsetAuthConfigExtraFields:
         from app.api.routes.toolsets import _prepare_toolset_auth_config
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={})
+        bridge_cas(cs)
 
         registry = MagicMock()
         mock_oauth = MagicMock()
@@ -4677,6 +4783,7 @@ class TestDeauthAllInstanceUsersWithExceptions:
         cs = AsyncMock()
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/inst-1/user-1"])
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
         result = await _deauth_all_instance_users("inst-1", cs)
         assert result == 1
@@ -4690,6 +4797,7 @@ class TestDeauthAllInstanceUsersWithExceptions:
         cs = AsyncMock()
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/inst-1/user-1"])
         cs.get_config = AsyncMock(return_value=None)
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
         result = await _deauth_all_instance_users("inst-1", cs)
         # Still returns len(user_keys)=1 but set_config should not be called
@@ -4702,6 +4810,7 @@ class TestDeauthAllInstanceUsersWithExceptions:
         cs = AsyncMock()
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/inst-1/user-1"])
         cs.get_config = AsyncMock(side_effect=Exception("read fail"))
+        bridge_cas(cs)
         result = await _deauth_all_instance_users("inst-1", cs)
         # Returns 1 since user_keys has 1 entry, but the exception is caught
         assert result == 1
@@ -4961,7 +5070,8 @@ class TestGetOauthConfigByIdEdge:
         from app.api.routes.toolsets import _get_oauth_config_by_id
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
-        with pytest.raises(Exception, match="fail"):
+        bridge_cas(cs)
+        with pytest.raises(Exception, match="fail"):  # not "no such app"
             await _get_oauth_config_by_id("jira", "c1", "o1", cs)
 
 
@@ -4973,6 +5083,7 @@ class TestCreateOrUpdateOauthConfigUpdateNotFoundFallsThrough:
         from app.api.routes.toolsets import _create_or_update_toolset_oauth_config
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "other-id", "orgId": "o1", "config": {}}])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         registry = MagicMock()
@@ -5148,6 +5259,7 @@ class TestGetOauthCredentialsInvalidConfigData:
             return default
 
         cs.get_config = mock_get_config
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "cfg-1"}
         with pytest.raises(ValueError, match="invalid or empty"):
             await get_oauth_credentials_for_toolset(config, cs)
@@ -5163,6 +5275,7 @@ class TestGetOauthCredentialsInvalidConfigData:
             return default
 
         cs.get_config = mock_get_config
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "cfg-1"}
         with pytest.raises(ValueError, match="missing clientId or clientSecret"):
             await get_oauth_credentials_for_toolset(config, cs)
@@ -5178,6 +5291,7 @@ class TestGetOauthCredentialsInvalidConfigData:
             return default
 
         cs.get_config = mock_get_config
+        bridge_cas(cs)
         config = {"toolsetType": "jira", "oauthConfigId": "missing-cfg"}
         with pytest.raises(ValueError, match="not found"):
             await get_oauth_credentials_for_toolset(config, cs)
@@ -5231,6 +5345,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5260,6 +5375,7 @@ class TestCreateToolsetInstanceRoute:
             return default or []
 
         cs.get_config = mock_get
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5296,6 +5412,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5320,6 +5437,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "oc-1", "orgId": "o1", "config": {}}])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5345,6 +5463,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5370,6 +5489,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5396,6 +5516,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5426,6 +5547,7 @@ class TestCreateToolsetInstanceRoute:
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={
@@ -5451,19 +5573,27 @@ class TestCreateToolsetInstanceRoute:
     @pytest.mark.asyncio
     async def test_create_instance_not_admin(self) -> None:
         """A member's new instance is their own, under their key, never in the org list."""
-        from app.api.middlewares.caller_role import CallerRoleStatus
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
-        cs = AsyncMock()
+        cs = bridge_cas(AsyncMock())
         cs.list_keys_in_directory = AsyncMock(return_value=[])
         req = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
         req.app.state.toolset_registry = _make_registry("jira")
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False), \
              patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=MagicMock(status=CallerRoleStatus.VALID)):
+                   return_value=CallerRole(CallerRoleStatus.VALID)):
             result = await create_toolset_instance(req, cs)
         assert result["instance"]["scope"] == "personal"
         (path, _record), _ = cs.set_config.call_args
         assert path == f"/services/toolset-user-instances/o1/u1/{result['instance']['_id']}"
+
+
+def _holds_the_instances(cs: Any, instances: Any) -> None:  # noqa: ANN401
+    """The store answers the stored instance list (what the save's update_config reads) and None for other keys."""
+    async def get_config(key: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
+        return instances() if key.endswith("/services/toolset-instances") else default
+
+    cs.get_config = get_config
 
 
 class TestUpdateToolsetInstanceRoute:
@@ -5474,8 +5604,8 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
-        # The write replays its change onto a fresh read of the whole list (TSC-21).
-        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Old Name", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request(body_dict={"instanceName": "New Name"})
@@ -5494,8 +5624,8 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
-        # The write replays its change onto a fresh read of the whole list (TSC-21).
-        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [
             {
@@ -5530,8 +5660,8 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
-        # The write replays its change onto a fresh read of the whole list (TSC-21).
-        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [
             {
@@ -5577,8 +5707,8 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
-        # The write replays its change onto a fresh read of the whole list (TSC-21).
-        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-old"}]
         req = _make_request(body_dict={"oauthConfigId": "oc-new"})
@@ -5616,8 +5746,8 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
-        # The write replays its change onto a fresh read of the whole list (TSC-21).
-        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]
         req = _make_request(body_dict={
@@ -5641,6 +5771,8 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock(side_effect=Exception("etcd down"))
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request(body_dict={"instanceName": "Updated"})
@@ -5659,7 +5791,7 @@ class TestUpdateToolsetInstanceRoute:
         cs = AsyncMock()
 
         call_count = 0
-        async def mock_get(path, default=None, use_cache=True, **_kw):
+        async def mock_get(path, default=None, use_cache=True, raise_on_error=False):
             nonlocal call_count
             if "endpoints" in path:
                 # Frontend config with nested dict
@@ -5667,6 +5799,8 @@ class TestUpdateToolsetInstanceRoute:
             return default or []
 
         cs.get_config = mock_get
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
         cs.set_config = AsyncMock()
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]
@@ -5690,12 +5824,14 @@ class TestUpdateToolsetInstanceRoute:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()
 
-        async def mock_get(path, default=None, use_cache=True, **_kw):
+        async def mock_get(path, default=None, use_cache=True, raise_on_error=False):
             if "endpoints" in path:
                 raise Exception("config fail")
             return default or []
 
         cs.get_config = mock_get
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
         cs.set_config = AsyncMock()
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]
@@ -5724,6 +5860,7 @@ class TestDeleteToolsetInstanceRoute:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=[])
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira"}]
@@ -5749,6 +5886,7 @@ class TestDeleteToolsetInstanceRoute:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/i1/user-1", "/services/toolsets/i1/user-2"])
         cs.delete_config = AsyncMock(return_value=True)
 
@@ -5782,6 +5920,7 @@ class TestDeleteToolsetInstanceRoute:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=[
             "/services/toolsets/i1/user-1",
             "/services/other/path",  # different prefix
@@ -5809,6 +5948,7 @@ class TestDeleteToolsetInstanceRoute:
         from app.api.routes.toolsets import delete_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock(side_effect=Exception("etcd fail"))
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=[])
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira"}]
@@ -5834,6 +5974,7 @@ class TestDeleteToolsetInstanceRoute:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/i1/user-1"])
         cs.delete_config = AsyncMock(side_effect=Exception("fail"))
 
@@ -5885,6 +6026,7 @@ class TestGetMyToolsetsRoute:
         from app.api.routes.toolsets import get_my_toolsets
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=None)
+        bridge_cas(cs)
         req = _make_request()
         registry = MagicMock()
 
@@ -5936,6 +6078,7 @@ class TestGetMyToolsetsRoute:
         from app.api.routes.toolsets import get_my_toolsets
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(cs)
         req = _make_request()
         registry = _make_registry("jira")
         req.app.state.toolset_registry = registry
@@ -5960,6 +6103,7 @@ class TestGetMyToolsetsRoute:
         from app.api.routes.toolsets import get_my_toolsets
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=None)
+        bridge_cas(cs)
         req = _make_request()
         registry = MagicMock()
         registry.list_toolsets.return_value = ["jira", "slack"]
@@ -5997,6 +6141,7 @@ class TestGetMyToolsetsRoute:
         from app.api.routes.toolsets import get_my_toolsets
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=None)
+        bridge_cas(cs)
         req = _make_request()
         registry = MagicMock()
         registry.list_toolsets.return_value = ["internal_tool", "broken"]
@@ -6026,6 +6171,7 @@ class TestGetMyToolsetsRoute:
         from app.api.routes.toolsets import get_my_toolsets
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {"apiToken": "tok123"}})
+        bridge_cas(cs)
         req = _make_request()
         registry = _make_registry("jira")
         req.app.state.toolset_registry = registry
@@ -6050,6 +6196,7 @@ class TestAuthenticateToolsetInstanceRoute:
         from app.api.routes.toolsets import authenticate_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request(body_dict={"auth": {"apiToken": "my-token"}})
@@ -6092,6 +6239,7 @@ class TestAuthenticateToolsetInstanceRoute:
         from app.api.routes.toolsets import authenticate_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock(side_effect=Exception("etcd down"))
+        bridge_cas(cs)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request(body_dict={"auth": {"apiToken": "tok"}})
@@ -6110,6 +6258,7 @@ class TestUpdateToolsetCredentialsRoute:
         from app.api.routes.toolsets import update_toolset_credentials
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {"apiToken": "old"}})
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={"auth": {"apiToken": "new-token"}})
@@ -6122,6 +6271,7 @@ class TestUpdateToolsetCredentialsRoute:
         from app.api.routes.toolsets import update_toolset_credentials
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=None)
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"auth": {"apiToken": "new"}})
 
@@ -6135,6 +6285,7 @@ class TestUpdateToolsetCredentialsRoute:
         from app.api.routes.toolsets import update_toolset_credentials
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {}})
+        bridge_cas(cs)
         cs.set_config = AsyncMock(side_effect=Exception("fail"))
 
         req = _make_request(body_dict={"auth": {"apiToken": "new"}})
@@ -6229,6 +6380,7 @@ class TestGetInstanceStatusRoute:
         from app.api.routes.toolsets import get_instance_status
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(cs)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request()
@@ -6244,6 +6396,7 @@ class TestGetInstanceStatusRoute:
         from app.api.routes.toolsets import get_instance_status
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
+        bridge_cas(cs)
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Jira", "toolsetType": "jira", "authType": "API_TOKEN"}]
         req = _make_request()
@@ -6264,10 +6417,11 @@ class TestGetInstanceDetailRoute:
         from app.api.routes.toolsets import get_toolset_instance
         cs = AsyncMock()
 
-        async def mock_get(path, default=None, use_cache=True):
+        async def mock_get(path, default=None, use_cache=True, raise_on_error=False):
             return default or []
 
         cs.get_config = mock_get
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=["/services/toolsets/i1/u1", "/services/toolsets/i1/u2"])
 
         instances = [{"_id": "i1", "orgId": "o1", "instanceName": "Google", "toolsetType": "google", "authType": "OAUTH", "oauthConfigId": "oc-1"}]
@@ -6333,12 +6487,13 @@ class TestUpdateToolsetOauthConfig:
         from app.api.routes.toolsets import update_toolset_oauth_config
         cs = AsyncMock()
 
-        async def mock_get(path, default=None, use_cache=True):
+        async def mock_get(path, default=None, use_cache=True, raise_on_error=False):
             if "endpoints" in path:
                 return {"frontend": {"publicEndpoint": "http://localhost:3000"}}
             return default or []
 
         cs.get_config = mock_get
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={"authConfig": {"clientId": "new-id", "clientSecret": "new-sec"}})
@@ -6371,12 +6526,13 @@ class TestUpdateToolsetOauthConfig:
         from app.api.routes.toolsets import update_toolset_oauth_config
         cs = AsyncMock()
 
-        async def mock_get(path, default=None, use_cache=True):
+        async def mock_get(path, default=None, use_cache=True, raise_on_error=False):
             if "endpoints" in path:
                 raise Exception("fail")
             return default or []
 
         cs.get_config = mock_get
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         req = _make_request(body_dict={"authConfig": {"clientId": "c", "clientSecret": "s"}})
@@ -6401,6 +6557,7 @@ class TestDeleteToolsetOauthConfig:
         from app.api.routes.toolsets import delete_toolset_oauth_config
         cs = AsyncMock()
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         req = _make_request()
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=True), \
@@ -6433,6 +6590,7 @@ class TestDeleteToolsetOauthConfig:
         from app.api.routes.toolsets import delete_toolset_oauth_config
         cs = AsyncMock()
         cs.set_config = AsyncMock(side_effect=Exception("etcd fail"))
+        bridge_cas(cs)
 
         req = _make_request()
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=True), \
@@ -6467,6 +6625,7 @@ class TestGetOauthCredentialsFetchFromInstance:
             return default
 
         cs.get_config = AsyncMock(side_effect=side_effect)
+        bridge_cas(cs)
         lg = logging.getLogger("test")
 
         config = {
@@ -6493,6 +6652,7 @@ class TestGetOauthCredentialsFetchFromInstance:
             return default
 
         cs.get_config = AsyncMock(side_effect=side_effect)
+        bridge_cas(cs)
         config = {"toolsetType": "google", "instanceId": "inst1"}
         with pytest.raises(ValueError, match="No oauthConfigId found"):
             await get_oauth_credentials_for_toolset(config, cs, lg)
@@ -6510,6 +6670,7 @@ class TestGetOauthCredentialsFetchFromInstance:
             return default
 
         cs.get_config = AsyncMock(side_effect=side_effect)
+        bridge_cas(cs)
         config = {"toolsetType": "google", "instanceId": "inst1"}
         with pytest.raises(ValueError, match="No oauthConfigId found"):
             await get_oauth_credentials_for_toolset(config, cs, lg)
@@ -6598,12 +6759,13 @@ class TestMyToolsetsFetchAuthException:
         from app.api.routes.toolsets import get_my_toolsets
         cs = AsyncMock()
 
-        async def config_side_effect(path, default=None, use_cache=True):
+        async def config_side_effect(path, default=None, use_cache=True, raise_on_error=False):
             if "/services/toolsets/i1/" in str(path):
                 raise RuntimeError("etcd fail")
             return default
 
         cs.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(cs)
 
         registry = _make_registry("jira")
         req = _make_request()
@@ -6631,6 +6793,7 @@ class TestAuthenticateApiTokenEmpty:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "authType": "API_TOKEN"}
         ])
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"auth": {"apiToken": "   "}})
         with pytest.raises(HTTPException) as exc:
@@ -6648,6 +6811,7 @@ class TestRemoveCredentialsException:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "authType": "API_TOKEN"}
         ])
+        bridge_cas(cs)
         cs.delete_config = AsyncMock()
 
         req = _make_request()
@@ -6670,6 +6834,7 @@ class TestReauthenticateRefreshTaskException:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "i1", "orgId": "o1", "authType": "API_TOKEN"}
         ])
+        bridge_cas(cs)
         cs.delete_config = AsyncMock()
 
         req = _make_request()
@@ -6717,12 +6882,13 @@ class TestListToolsetOAuthConfigsNonAdmin:
             {"_id": "oc-1", "orgId": "o1", "config": {"clientId": "cid", "clientSecret": "secret"}}
         ]
 
-        async def config_side_effect(path, default=None, use_cache=True, **_kwargs):
+        async def config_side_effect(path, default=None, use_cache=True, raise_on_error=False):
             if "oauths/" in path:
                 return configs
             return default
 
         cs.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(cs)
         req = _make_request()
 
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False):
@@ -6748,6 +6914,7 @@ class TestListToolsetOAuthConfigsNonAdmin:
             return default
 
         cs.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(cs)
         req = _make_request()
 
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=True):
@@ -6892,6 +7059,7 @@ class TestLoadToolsetInstancesFullCoverage:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "i1", "orgId": "org1"}])
+        bridge_cas(cs)
         result = await _load_toolset_instances("org1", cs)
         assert len(result) == 1
 
@@ -6900,6 +7068,7 @@ class TestLoadToolsetInstancesFullCoverage:
         from app.api.routes.toolsets import _load_toolset_instances
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=RuntimeError("etcd down"))
+        bridge_cas(cs)
         with pytest.raises(HTTPException) as exc:
             await _load_toolset_instances("org1", cs)
         assert exc.value.status_code == 500
@@ -7007,6 +7176,7 @@ class TestGetOAuthConfigsForTypeFullCoverage:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[{"_id": "cfg1"}])
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert len(result) == 1
 
@@ -7015,15 +7185,17 @@ class TestGetOAuthConfigsForTypeFullCoverage:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value="not a list")
+        bridge_cas(cs)
         result = await _get_oauth_configs_for_type("jira", cs)
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_exception_is_raised(self) -> None:
+    async def test_an_exception_is_not_read_as_no_apps(self) -> None:
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
-        with pytest.raises(Exception, match="fail"):
+        bridge_cas(cs)
+        with pytest.raises(Exception, match="fail"):  # a store error is not "no apps stored"
             await _get_oauth_configs_for_type("jira", cs)
 
 
@@ -7116,6 +7288,7 @@ class TestCreateOrUpdateToolsetOAuthConfigFullCoverage:
         cs.get_config = AsyncMock(return_value=[
             {"_id": "cfg-1", "orgId": "org1", "config": {"clientId": "old"}}
         ])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._prepare_toolset_auth_config", new_callable=AsyncMock, return_value={"clientId": "new", "clientSecret": "cs"}):
@@ -7130,6 +7303,7 @@ class TestCreateOrUpdateToolsetOAuthConfigFullCoverage:
         from app.api.routes.toolsets import _create_or_update_toolset_oauth_config
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
         cs.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._prepare_toolset_auth_config", new_callable=AsyncMock, return_value={"clientId": "new"}):
@@ -7144,6 +7318,7 @@ class TestCreateOrUpdateToolsetOAuthConfigFullCoverage:
         from app.api.routes.toolsets import _create_or_update_toolset_oauth_config
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
+        bridge_cas(cs)
 
         with patch("app.api.routes.toolsets._prepare_toolset_auth_config", new_callable=AsyncMock, side_effect=Exception("fail")), \
              pytest.raises(HTTPException) as exc:
@@ -7209,6 +7384,7 @@ class TestPrepareToolsetAuthConfigFullCoverage:
         }
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"frontend": {"publicEndpoint": "https://app.example.com"}})
+        bridge_cas(cs)
         result = await _prepare_toolset_auth_config(
             {"type": "OAUTH"}, "jira", registry, cs
         )
@@ -7257,6 +7433,7 @@ class TestAgentScopedToolsets:
         assert mock_build.await_args.kwargs["expose_non_oauth_auth"] is True
         fetch_auth_fn = mock_build.await_args.kwargs["fetch_auth_for_instance"]
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
+        bridge_cas(config_service)
         await fetch_auth_fn("inst-99")
         config_service.get_config.assert_awaited_with("/services/toolsets/inst-99/a1", default=None)
 
@@ -7493,6 +7670,7 @@ class TestAgentScopedToolsets:
         request = _make_request(body_dict={"auth": {"apiToken": "my-token"}})
         config_service = AsyncMock()
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN"}]
 
         with patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
@@ -7563,6 +7741,7 @@ class TestAgentScopedToolsets:
         request = _make_request(body_dict={"auth": {"apiToken": "new-tok"}})
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=None)
+        bridge_cas(config_service)
 
         with patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}):
             with pytest.raises(HTTPException) as exc:
@@ -7578,6 +7757,7 @@ class TestAgentScopedToolsets:
         config_service.get_config = AsyncMock(
             return_value={"isAuthenticated": True, "auth": {"apiToken": "old-tok"}, "authType": "API_TOKEN"}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock()
 
         with patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}):
@@ -7783,6 +7963,7 @@ class TestGetAuthenticatedToolsets:
             return None
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_toolset_metadata.return_value = {
             "display_name": "Jira",
@@ -7821,6 +8002,7 @@ class TestGetAuthenticatedToolsets:
             return None
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_toolset_metadata.return_value = {
             "display_name": "Test",
@@ -7850,6 +8032,7 @@ class TestGetAuthenticatedToolsets:
             return None
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_toolset_metadata.return_value = {
             "display_name": "Jira",
@@ -7886,6 +8069,7 @@ class TestGetAuthenticatedToolsets:
             return None
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_toolset_metadata.return_value = None
 
@@ -7916,6 +8100,7 @@ class TestGetAuthenticatedToolsets:
             return {"isAuthenticated": True}
 
         config_service.get_config = mock_get_config
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_toolset_metadata.return_value = {
             "display_name": "Jira App",
@@ -7958,6 +8143,7 @@ class TestIsActionsEnabled:
         cfg.get_config = AsyncMock(
             return_value={"featureFlags": {"ENABLE_ACTIONS": True}}
         )
+        bridge_cas(cfg)
         assert await is_actions_enabled(cfg) is True
 
     @pytest.mark.asyncio
@@ -7968,6 +8154,7 @@ class TestIsActionsEnabled:
         cfg.get_config = AsyncMock(
             return_value={"featureFlags": {"ENABLE_ACTIONS": False}}
         )
+        bridge_cas(cfg)
         assert await is_actions_enabled(cfg) is False
 
     @pytest.mark.asyncio
@@ -7976,15 +8163,18 @@ class TestIsActionsEnabled:
 
         cfg = MagicMock()
         cfg.get_config = AsyncMock(return_value={"featureFlags": {}})
+        bridge_cas(cfg)
         assert await is_actions_enabled(cfg) is True
 
     @pytest.mark.asyncio
-    async def test_platform_settings_read_failure_stays_enabled(self) -> None:
+    async def test_platform_settings_read_failure_answers_the_safe_value(self) -> None:
+        """A store that cannot be read never switches Actions back on over an admin's opt-out."""
         from app.api.routes.toolsets import is_actions_enabled
 
         cfg = MagicMock()
         cfg.get_config = AsyncMock(side_effect=RuntimeError("etcd down"))
-        assert await is_actions_enabled(cfg) is True
+        bridge_cas(cfg)
+        assert await is_actions_enabled(cfg) is False
 
     @pytest.mark.asyncio
     async def test_falls_back_to_feature_flag_service(self) -> None:

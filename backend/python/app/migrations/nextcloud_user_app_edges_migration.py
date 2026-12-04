@@ -4,6 +4,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org, of_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # The @ConnectorBuilder name, which an app document stores as its type.
@@ -38,6 +39,8 @@ class NextcloudUserAppEdgesMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
             return False
@@ -100,10 +103,7 @@ class NextcloudUserAppEdgesMigrationService:
             )
             return {"success": False, "removed": removed, "unresolved": unresolved}
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {"done": True, "removed": removed, "timestamp": get_epoch_timestamp_in_ms()},
-            )
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "removed": removed, "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
             self.logger.warning(f"⚠️ Failed to set the Nextcloud user-app edges flag: {e}; it will re-run (harmlessly)")
         return {"success": True, "removed": removed}

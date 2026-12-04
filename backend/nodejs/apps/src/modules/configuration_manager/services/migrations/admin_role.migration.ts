@@ -1,3 +1,4 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { configPaths } from '../../paths/paths';
@@ -37,10 +38,18 @@ export class AdminRoleMigration {
         };
       }
     } catch (error) {
-      this.logger.warn(
-        'Failed to read admin-role migration flag; proceeding with idempotent run',
+      // An unreadable flag is not "not done": skipping is safe, a re-run is not.
+      this.logger.error(
+        'Admin-role migration skipped: its completion flag could not be read',
         { error: error instanceof Error ? error.message : 'Unknown error' },
       );
+      return {
+        adminGroupsProcessed: 0,
+        usersPromoted: 0,
+        usersDefaultedToMember: 0,
+        adminGroupsSoftDeleted: 0,
+        errored: 0,
+      };
     }
 
     this.logger.info('Starting admin-role migration');
@@ -160,7 +169,7 @@ export class AdminRoleMigration {
     }
 
     try {
-      await this.kvStore.set(configPaths.adminRoleMigration, MIGRATION_FLAG_DONE);
+      await setMigrationFlag(this.kvStore, configPaths.adminRoleMigration, MIGRATION_FLAG_DONE);
     } catch (error) {
       this.logger.warn(
         'Admin-role migration succeeded but failed to write completion flag; will retry on next boot',

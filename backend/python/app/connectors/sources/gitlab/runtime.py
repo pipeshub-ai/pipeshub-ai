@@ -27,6 +27,7 @@ from app.connectors.core.base.connector.failure_notices import NO_REFRESH_TOKEN
 from app.connectors.core.base.token_service.oauth_service import RefreshTokenInvalidError
 from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 from .constants import (
     GITLAB_CLOUD_URL,
@@ -156,6 +157,8 @@ class RuntimeHelper:
                 self.logger.debug("Updating GitLab client with refreshed OAuth token")
                 self._apply_access_token_to_clients(fresh_token)
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning("Could not refresh GitLab token: %s", e)
             return False
@@ -256,6 +259,8 @@ class RuntimeHelper:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             self._cannot_refresh = "GitLab also rejected the refresh token"
             return False
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False

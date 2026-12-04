@@ -415,38 +415,24 @@ describe('Configuration manager routes log each failure once', function () {
     afterEach(() => s.close())
     const unparsable = () => encryptor().encrypt(`{"botToken":${STORED_TEXT}}`)
 
-    it('Slack bot settings: one ERROR (the middleware\'s), the stored text in no line', async () => {
-      kv.values.set(configPaths.slackBot, unparsable())
-      const r = await send(s, 'GET', '/slack-bot')
-      expect(r.status).to.equal(500)
-      expect(fromController(r.lines)).to.deep.equal([])
-      const errors = r.lines.filter((x) => level(x) === 'error')
-      expect(errors.map((x) => x.message)).to.deep.equal(['http.request.error'])
-      expect((errors[0]!.metadata.error as any).cause).to.include({ name: 'SyntaxError', message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
-
-    it('metrics collection settings: one WARN, then the empty config; the stored text in no line', async () => {
-      kv.values.set(configPaths.metricsCollection, unparsable())
-      const r = await send(s, 'GET', '/metricsCollection')
-      expect(r.status).to.equal(200)
-      const mine = fromController(r.lines)
-      expect(mine.map((x) => [level(x), x.message])).to.deep.equal([
-        ['warn', 'Failed to parse metrics collection config, using empty config'],
-      ])
-      expect(mine[0]!.metadata.error).to.include({ message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
-
-    it('platform settings: one WARN, then the defaults; the stored text in no line', async () => {
-      kv.values.set(configPaths.platform.settings, unparsable())
-      const r = await send(s, 'GET', '/platform/settings')
-      expect(r.status).to.equal(200)
-      const warns = r.lines.filter((x) => level(x) === 'warn')
-      expect(warns.map((x) => x.message)).to.deep.equal(['Failed to decrypt/parse platform settings; using defaults'])
-      expect(warns[0]!.metadata.error).to.include({ message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
+    for (const [name, key, path] of [
+      ['Slack bot', configPaths.slackBot, '/slack-bot'],
+      ['metrics collection', configPaths.metricsCollection, '/metricsCollection'],
+      ['platform', configPaths.platform.settings, '/platform/settings'],
+    ] as const) {
+      it(`${name} settings: 503, never the empty settings or the defaults; one line, the stored text in no line`, async () => {
+        const stored = unparsable()
+        kv.values.set(key, stored)
+        const r = await send(s, 'GET', path)
+        expect(r.status).to.equal(503)
+        expect(JSON.parse(r.text).error.code).to.equal('CONFIG_UNREADABLE')
+        expect(fromController(r.lines).filter(atLeastInfo)).to.deep.equal([])
+        expect(failureLines(r.lines)).to.have.length(1)
+        expect(written(r.lines)).to.not.contain(STORED_TEXT)
+        expect(r.text).to.not.contain(STORED_TEXT)
+        expect(kv.values.get(key), 'left as it is').to.equal(stored)
+      })
+    }
   })
 
   describe('AI service and embedding server proxies', () => {

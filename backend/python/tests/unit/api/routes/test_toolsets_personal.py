@@ -16,12 +16,14 @@ from fastapi import HTTPException
 from starlette.datastructures import QueryParams
 
 from app.agents import toolset_store
-from app.api.middlewares.caller_role import CallerRoleStatus
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes import toolsets
 from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.url_fetcher import FetchError
 from tests.support.bound_org import bind_test_org
@@ -128,7 +130,9 @@ class _RecordDeleteAnswersFalse(FakeConfigService):
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *,  # noqa: ANN401
                          raise_on_error: bool = False, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
-        if key == self.RECORD and raise_on_error and self.unreadable and self.deletes:
+        # Only the read-back after the delete: the owner's own record is read (raising) before it, and a real service
+        # answers an unreachable store as ConfigStoreUnavailable, a ConnectionError.
+        if key == self.RECORD and raise_on_error and self.unreadable and self.RECORD in self.deletes:
             raise ConnectionError("store down")
         return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache)
 
@@ -145,7 +149,7 @@ def _roles() -> Iterator[None]:
         return user_id == "admin-1"
 
     with patch.object(toolsets, "_check_user_is_admin", new=_is_admin), \
-         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.VALID))):
+         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID))):
         yield
 
 
@@ -277,9 +281,31 @@ class TestAMemberAddsTheirOwn:
 
     async def test_an_unconfirmed_role_creates_nothing(self) -> None:
         store = _store()
-        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.UNKNOWN))):
+        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))):
             assert await _status(toolsets.create_toolset_instance(_as(store, "u-carol", _jira()), config_service=store)) == 503
         assert store.writes == []
+
+    async def test_an_administrator_whose_check_failed_still_gets_an_org_one(self) -> None:
+        # The check answers "no" when it cannot run; by the time the role is read the store may be back.
+        store = _store()
+        admin = AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID, "admin"))
+        with patch.object(toolsets, "_check_user_is_admin", new=AsyncMock(return_value=False)), \
+             patch.object(toolsets, "fetch_caller_role", new=admin):
+            result = await toolsets.create_toolset_instance(
+                _as(store, "admin-1", _jira(authConfig={"baseUrl": "https://x.atlassian.net"})), config_service=store
+            )
+        assert result["instance"].get("scope", "org") == "org"
+        assert not any("toolset-user-instances" in key for key in store.writes)
+
+
+async def test_a_listing_that_fails_deletes_nothing() -> None:
+    # Read as "no sign-ins", the instance would go and its sign-ins would stay.
+    store = _store()
+    alice = store.data[USER_PATH.format("u-alice", "alice-jira")]
+    with patch.object(store, "list_keys_in_directory", side_effect=ConfigStoreUnavailable("/services/toolsets/", read=True)), \
+         pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.delete_personal_instance(store, alice)
+    assert store.deletes == []
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:
@@ -534,6 +560,23 @@ class TestCleanup:
         assert not [key for key in store.data if "alice" in key]
         assert USER_PATH.format("u-bob", "bob-jira") in store.data
         assert CRED_PATH.format("bob-jira", "u-bob") in store.data
+
+    async def test_a_deleted_users_unreadable_instance_goes_too(self) -> None:
+        """One unreadable record never stops the cleanup, and is deleted itself: its path names its owner."""
+        store = _store(**{CRED_PATH.format("alice-gmail", "u-alice"): {"isAuthenticated": True}})
+        unreadable = USER_PATH.format("u-alice", "alice-gmail")
+        real_get = store.get_config
+
+        async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if key == unreadable:
+                raise SecretUnavailable(key, "tag_failure")
+            return await real_get(key, *args, **kwargs)
+
+        store.get_config = get_config  # type: ignore[method-assign]
+        assert await toolset_store.remove_user_personal_instances(store, "org-1", "u-alice") == 2  # type: ignore[arg-type]
+
+        assert not [key for key in store.data if "alice" in key]
+        assert USER_PATH.format("u-bob", "bob-jira") in store.data
 
     async def test_a_deleted_orgs_all_go(self) -> None:
         store = _store()

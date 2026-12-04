@@ -11,6 +11,8 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from tests.support.config_double import bridge_cas_class
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -44,6 +46,10 @@ class _Store:
 
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [key for key in self.values if key.startswith(prefix)]
+
+bridge_cas_class(_Store)
+
+bridge_cas_class(_Store)
 
 
 @pytest.fixture

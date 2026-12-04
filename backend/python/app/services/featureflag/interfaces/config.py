@@ -17,3 +17,8 @@ class IConfigProvider(ABC):
     def refresh(self) -> None:
         """Refresh configuration from source"""
         pass
+
+    def flags_known(self) -> bool:
+        """Whether the flags have been read from their source at least once (a provider with no remote source always
+        knows them)."""
+        return True

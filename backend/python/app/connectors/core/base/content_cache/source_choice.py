@@ -21,7 +21,7 @@ import math
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 from urllib.parse import quote, unquote
 
 from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
@@ -463,6 +463,7 @@ class KeyValueConfig(Protocol):
 
     async def get_config(self, key: str, default: object = None, *, raise_on_error: bool = False, **kw: object) -> object: ...
     async def set_config(self, key: str, value: object, **kw: object) -> bool: ...
+    async def update_config(self, key: str, mutate: Callable[[Any], Any], **kw: object) -> bool: ...
     async def delete_config(self, key: str) -> bool: ...
     async def list_keys_in_directory(self, directory: str) -> list[str]: ...
 
@@ -558,7 +559,11 @@ class OwedLedger:
             raise PermissionError("a ledger key is written only by its owning connector")
         if _count(snapshot) is None:
             raise ValueError("snapshot must be a non-negative integer")
-        stored = await self._kv.set_config(ledger_key(account, key), {"snapshot": snapshot, "persisted": bool(persisted)})
+        owed = {"snapshot": snapshot, "persisted": bool(persisted)}
+        try:
+            stored = await self._kv.update_config(ledger_key(account, key), lambda _current: owed)
+        except ConnectionError as e:
+            raise LedgerUnavailable("owed snapshot not stored") from e
         if not stored:
             raise LedgerUnavailable("owed snapshot not stored")
 

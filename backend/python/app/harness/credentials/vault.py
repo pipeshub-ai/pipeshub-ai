@@ -10,8 +10,7 @@ a document, so rotating the key re-encrypts every document under a new one and
 then drops the old key: a stolen old key no longer opens anything.
 
 Node writes model accounts into the same documents with compare-and-set
-(P2.4b); Python's configuration service has none, so a key rotation here is an
-operator action with one writer.
+(P2.4b), and so does this store (``update_config``).
 
 Every read raises on a store failure (``raise_on_error``): an outage must never
 read as "no keyring" (provisioning a new one over the real one would strand
@@ -30,7 +29,8 @@ import re
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from app.utils.encryption.encryption_service import EncryptionService
+from app.config.configuration_service import NO_CHANGE, ConfigStoreUnavailable
+from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 from harness_core.credentials.errors import (
     CredentialRevoked,
     CredentialStoreUnavailable,
@@ -66,7 +66,7 @@ class VaultConfig(Protocol):
         raise_on_error: bool = False,
     ) -> Any: ...  # noqa: ANN401
 
-    async def set_config(self, key: str, value: Any) -> bool: ...  # noqa: ANN401
+    async def update_config(self, key: str, mutate: Callable[[Any], Any]) -> bool: ...
 
     async def create_config_if_absent(self, key: str, value: Any) -> bool: ...  # noqa: ANN401
 
@@ -81,6 +81,10 @@ def vault_path(tenant: str, name: str | None = None) -> str:
     if not all(_SEGMENT.match(s) and s not in (".", "..") for s in segments):
         raise ValueError("vault secret names are path-safe segments")
     return "/".join([VAULT_ROOT, *segments])
+
+
+def _as_document(stored: object) -> dict[str, Any]:
+    return dict(cast("dict[str, Any]", stored)) if isinstance(stored, dict) else {}
 
 
 def _versions(document: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -144,8 +148,7 @@ class VaultSecretStore:
         return ring
 
     async def _document(self, path: str, tenant: str | None = None) -> dict[str, Any]:
-        stored = await self._get(path, tenant)
-        return dict(cast("dict[str, Any]", stored)) if isinstance(stored, dict) else {}
+        return _as_document(await self._get(path, tenant))
 
     def _live(self, versions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         horizon = self._clock.now() - self._retention
@@ -213,36 +216,60 @@ class VaultSecretStore:
         ring = await self._keyring(provision=True)
         assert ring is not None
         active = str(ring["active"])
-        document = await self._document(path, tenant)
-        versions = _versions(document)
-        number = _last_version(document, versions) + 1
-        if versions:
-            versions[-1]["supersededAt"] = self._clock.now().isoformat()
-        versions = self._live(versions)
         ciphertext = self._cipher(cast("dict[str, str]", ring["keys"])[active]).encrypt(json.dumps(material, sort_keys=True))
-        versions.append({"version": str(number), "keyVersion": active, "ciphertext": ciphertext, "supersededAt": None})
-        stored: dict[str, Any] = {k: v for k, v in document.items() if k != "revoked"}
-        stored.update(fields or {})
-        stored.update({"versions": versions, "lastVersion": number})
-        if not await self._config.set_config(path, stored):
-            raise RuntimeError("the vault could not store the secret")
+        number = 0
+
+        def add(stored: object) -> dict[str, Any]:
+            nonlocal number
+            document = _as_document(stored)
+            versions = _versions(document)
+            number = _last_version(document, versions) + 1
+            if versions:
+                versions[-1]["supersededAt"] = self._clock.now().isoformat()
+            versions = self._live(versions)
+            versions.append({"version": str(number), "keyVersion": active, "ciphertext": ciphertext, "supersededAt": None})
+            changed: dict[str, Any] = {k: v for k, v in document.items() if k != "revoked"}
+            changed.update(fields or {})
+            changed.update({"versions": versions, "lastVersion": number})
+            return changed
+
+        await self._change(path, add, "the vault could not store the secret", tenant)
         return str(number)
+
+    async def _change(
+        self, path: str, change: Callable[[object], object], failed: str, org: str | None = None
+    ) -> None:
+        """A compare-and-set on the stored document (``update_config``): never over one that cannot be read, nor over
+        another process's write. A store that cannot be read or reached is ``CredentialStoreUnavailable``, as for a read."""
+        try:
+            stored = await self._config.update_config(path, change)
+        except (SecretUnavailable, ConfigStoreUnavailable) as exc:
+            self._log.warning(
+                "credential.vault_unreadable", reason="store_unavailable", orgId=org, errorType=type(exc).__name__
+            )
+            raise CredentialStoreUnavailable("the vault could not be written") from None
+        if not stored:
+            raise RuntimeError(failed)
 
     async def revoke(self, tenant: str, name: str, *, by: str) -> bool:
         """Every version unreadable at once (``credential_revoked``); False when nothing was live."""
-        path = vault_path(tenant, name)
-        document = await self._document(path, tenant)
-        versions = _versions(document)
-        if not versions or document.get("revoked"):
-            return False
-        tombstone: dict[str, object] = {
-            "versions": [],
-            "lastVersion": _last_version(document, versions),
-            "revoked": {"at": self._clock.now().isoformat(), "by": by},
-        }
-        if not await self._config.set_config(path, tombstone):
-            raise RuntimeError("the vault could not revoke the secret")
-        return True
+        revoked = False
+
+        def tombstone(stored: object) -> object:
+            nonlocal revoked
+            document = _as_document(stored)
+            versions = _versions(document)
+            revoked = bool(versions) and not document.get("revoked")
+            if not revoked:
+                return NO_CHANGE
+            return {
+                "versions": [],
+                "lastVersion": _last_version(document, versions),
+                "revoked": {"at": self._clock.now().isoformat(), "by": by},
+            }
+
+        await self._change(vault_path(tenant, name), tombstone, "the vault could not revoke the secret", tenant)
+        return revoked
 
     async def names(self, tenant: str, prefix: str) -> list[str]:
         """The names of the tenant's secrets under the directory ``prefix``."""
@@ -271,30 +298,45 @@ class VaultSecretStore:
         Returns the number of documents re-encrypted."""
         ring = await self._keyring(provision=True)
         assert ring is not None
-        keys = dict(cast("dict[str, str]", ring["keys"]))
-        new_version = str(max(int(v) for v in keys) + 1)
-        keys[new_version] = self._new_key()
-        if not await self._config.set_config(KEYRING_PATH, {"active": new_version, "keys": keys}):
-            raise RuntimeError("the vault keyring could not be updated")
-        new_cipher = self._cipher(keys[new_version])
+        keys: dict[str, str] = {}
+        new_version = ""
+        new_key = self._new_key()
+
+        def activate(stored: object) -> dict[str, Any]:
+            nonlocal keys, new_version
+            current = cast("dict[str, Any]", stored if isinstance(stored, dict) else ring)
+            keys = dict(cast("dict[str, str]", current["keys"]))
+            new_version = str(max(int(v) for v in keys) + 1)
+            keys[new_version] = new_key
+            return {"active": new_version, "keys": keys}
+
+        await self._change(KEYRING_PATH, activate, "the vault keyring could not be updated")
+        new_cipher = self._cipher(new_key)
         moved = 0
         for path in await self._config.list_keys_in_directory(VAULT_ROOT + "/"):
-            document = await self._document(path)
-            versions = _versions(document)
             changed = False
-            for entry in versions:
-                old = keys.get(str(entry.get("keyVersion")))
-                if old is None or str(entry.get("keyVersion")) == new_version:
-                    continue
-                plaintext = self._cipher(old).decrypt(str(entry.get("ciphertext")))
-                entry["ciphertext"], entry["keyVersion"] = new_cipher.encrypt(plaintext), new_version
-                changed = True
-            if changed:
-                if not await self._config.set_config(path, {**document, "versions": versions}):
-                    raise RuntimeError("the vault could not re-encrypt a secret")
-                moved += 1
-        if not await self._config.set_config(KEYRING_PATH, {"active": new_version, "keys": {new_version: keys[new_version]}}):
-            raise RuntimeError("the vault keyring could not drop the old keys")
+
+            def reencrypt(stored: object) -> object:
+                nonlocal changed
+                changed = False
+                document = _as_document(stored)
+                versions = _versions(document)
+                for entry in versions:
+                    old = keys.get(str(entry.get("keyVersion")))
+                    if old is None or str(entry.get("keyVersion")) == new_version:
+                        continue
+                    plaintext = self._cipher(old).decrypt(str(entry.get("ciphertext")))
+                    entry["ciphertext"], entry["keyVersion"] = new_cipher.encrypt(plaintext), new_version
+                    changed = True
+                return {**document, "versions": versions} if changed else NO_CHANGE
+
+            await self._change(path, reencrypt, "the vault could not re-encrypt a secret")
+            moved += changed
+        await self._change(
+            KEYRING_PATH,
+            lambda _ring: {"active": new_version, "keys": {new_version: new_key}},
+            "the vault keyring could not drop the old keys",
+        )
         self._log.info("credential.key_rotated", keyVersion=new_version, secrets=moved)
         return moved
 

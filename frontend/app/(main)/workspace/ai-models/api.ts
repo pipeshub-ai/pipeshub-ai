@@ -64,6 +64,8 @@ export const AIModelsApi = {
       }>;
       defaultModel?: string;
       connectionId?: string;
+      /** Explicit recovery of unreadable stored models: admin sessions only, every secret field fresh. */
+      replaceUnreadable?: boolean;
     },
     options: SSEStreamingOptions,
     // Rows fail one by one through onError while others are saved, so refresh however it ends.
@@ -146,6 +148,8 @@ export const AIModelsApi = {
     isReasoning?: boolean;
     isDefault?: boolean;
     contextLength?: number | null;
+    /** Explicit recovery of unreadable stored models: admin sessions only, every secret field fresh. */
+    replaceUnreadable?: boolean;
   }) => {
     const { modelName, ...rest } = payload;
     const body =

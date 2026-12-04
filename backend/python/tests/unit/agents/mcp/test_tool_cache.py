@@ -16,6 +16,7 @@ from app.agents.mcp import tool_cache
 from app.agents.mcp.discovery import tool_infos_from_listing
 from app.agents.mcp.models import MCPToolInfo
 from app.agents.mcp.service import instance_config_from_dict
+from tests.support.config_double import bridge_cas_class
 
 
 class _ConfigService:
@@ -48,6 +49,8 @@ class _ConfigService:
     async def delete_config(self, key: str) -> bool:
         self.deletes.append(key)
         return self.values.pop(key, None) is not None
+
+bridge_cas_class(_ConfigService)
 
 
 def _instance(**overrides: Any) -> dict[str, Any]:  # noqa: ANN401

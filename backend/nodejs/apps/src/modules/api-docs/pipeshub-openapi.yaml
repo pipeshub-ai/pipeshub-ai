@@ -24499,6 +24499,9 @@ components:
                     model:
                       not:
                         pattern: ','
+        replaceUnreadable:
+          type: boolean
+          description: Explicit recovery when the stored AI models cannot be read (503 `CONFIG_UNREADABLE`). Honoured only from an interactive admin session (not a token) and only when the model supplies every secret field of its provider fresh; the unreadable settings are then replaced by this model alone and an audit event is written. Never stored.
         isMultimodal:
           type: boolean
           description: Whether the model supports multimodal inputs
@@ -31069,6 +31072,35 @@ components:
           description: Seconds to wait before retrying (5).
           schema:
             type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ConfigUnavailable:
+      description: >-
+        A stored setting this route needs cannot be used just now, so nothing was read as missing and nothing was
+        changed. The `error.code` says which:
+        `CONFIG_STORE_UNAVAILABLE`, the configuration store (or another store the route depends on) could not be
+        reached or did not answer in time; retry after `Retry-After` seconds. For a write, the change may still land
+        once the store answers, so read it back before you send it again.
+        `CONFIG_UNREADABLE`, a stored value is there but cannot be decrypted, almost always because the server's
+        `SECRET_KEY` is not the one it was written with; retrying does not help. Start the server with the original
+        key, or follow the lost secret key recovery guide (`docs/deployment/lost-secret-key-recovery.md`).
+        A process started with another `SECRET_KEY` than the install's refuses writes of stored secrets the same way
+        (`SECRET_KEY_MISMATCH`).
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying, when the store could not be reached.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ConfigConflict:
+      description: >-
+        The stored setting changed while this request was changing it (`CONFIG_CONFLICT`), so nothing was written.
+        Read it again and resend the change.
       content:
         application/json:
           schema:
@@ -65856,12 +65888,6 @@ paths:
                 required:
                   - success
                   - connectors
-        '401':
-          description: Missing or invalid access token
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '400':
           description: |
             A query parameter failed validation (`VALIDATION_ERROR`): `scope` outside
@@ -65870,6 +65896,12 @@ paths:
             empty, or `page` / `limit` / `search` sent more than once.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid access token
           content:
             application/json:
               schema:
@@ -65890,7 +65922,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/agents/active:
     get:
       tags:
@@ -66825,7 +66857,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/user-access/users:
     get:
       tags:
@@ -68591,7 +68623,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Connector Configuration
@@ -68741,7 +68773,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/config/auth:
     put:
       tags:
@@ -68840,7 +68872,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/config/filters-sync:
     put:
       tags:
@@ -68954,7 +68986,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/toggle:
     post:
       tags:
@@ -69189,7 +69221,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/oauth/callback:
     get:
       tags:
@@ -69299,6 +69331,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Connector Filters --------------------
   /connectors/{connectorId}/filters:
@@ -70024,6 +70058,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/registry/{toolsetType}/schema:
     get:
       tags:
@@ -70139,6 +70175,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Toolset Instances --------------------
   /toolsets:
@@ -70232,6 +70270,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -70241,6 +70281,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/configured:
     get:
       tags:
@@ -70286,7 +70328,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/{toolsetId}/status:
     get:
       tags:
@@ -70377,6 +70419,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Toolset Configuration --------------------
   /toolsets/{toolsetId}/config:
@@ -70468,6 +70512,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     # TODO: to remove from backend as well
     post:
       tags:
@@ -70562,6 +70608,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `instances`, `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something
@@ -70572,6 +70620,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Toolset Configuration
@@ -70673,6 +70723,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something went wrong while
@@ -70683,6 +70735,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Toolset Configuration
@@ -70742,6 +70796,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something went wrong while
@@ -70752,6 +70808,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/{toolsetId}/reauthenticate:
     post:
       tags:
@@ -70804,6 +70862,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `instances`, `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something
@@ -70814,6 +70874,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Toolset OAuth --------------------
   /toolsets/{toolsetId}/oauth/authorize:
@@ -70883,6 +70945,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/oauth/callback:
     get:
       tags:
@@ -70975,6 +71039,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/my-toolsets:
     get:
       tags:
@@ -71226,7 +71292,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -71328,6 +71394,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The body is JSON but not an object (the handler fails and Node answers
@@ -71340,7 +71408,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -71434,6 +71502,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The agent's permissions could not be checked, or the credentials could not be stored.
@@ -71444,7 +71514,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -71511,6 +71581,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The agent's permissions could not be checked.
@@ -71603,6 +71675,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The agent's permissions could not be checked, or the saved record could not be deleted.
@@ -71728,7 +71802,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances:
     get:
       tags:
@@ -71824,7 +71898,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Toolset Instances
@@ -72085,7 +72159,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -72473,6 +72547,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The body is JSON but not an object (the handler fails and Node answers
@@ -72484,7 +72560,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances/{instanceId}/credentials:
     put:
       tags:
@@ -72578,6 +72654,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The credentials could not be stored.
@@ -72588,7 +72666,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -72647,6 +72725,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -72729,6 +72809,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The saved record could not be deleted.
@@ -72849,7 +72931,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances/{instanceId}/status:
     get:
       tags:
@@ -72937,7 +73019,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances/{instanceId}/github/repositories:
     get:
       tags:
@@ -72988,7 +73070,7 @@ paths:
         '502':
           description: GitHub could not be reached or refused the sign-in
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   /toolsets/instances/{instanceId}/github/branches:
     get:
@@ -73032,7 +73114,7 @@ paths:
         '502':
           description: GitHub could not be reached or refused the sign-in
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   /toolsets/instances/{instanceId}/tool-rules:
     get:
@@ -73107,7 +73189,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -73181,6 +73263,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The rules could not be saved.
@@ -73191,7 +73275,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/oauth-configs/{toolsetType}:
     get:
       tags:
@@ -73266,7 +73350,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/oauth-configs/{toolsetType}/{oauthConfigId}:
     put:
       tags:
@@ -73374,6 +73458,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: "`baseUrl` is not text (`baseUrl must be text.`)."
           content:
@@ -73390,7 +73476,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -73474,7 +73560,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- MCP Servers --------------------
   # Proxied to the connectors service (`backend/python/app/api/routes/mcp_servers.py`).
@@ -73579,7 +73665,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/catalog/{typeId}:
     get:
       tags:
@@ -73641,7 +73727,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/popular:
     get:
       tags:
@@ -73724,7 +73810,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/my-mcp-servers:
     get:
       tags:
@@ -73809,7 +73895,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/logos:
     get:
       tags:
@@ -73865,7 +73951,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances:
     get:
       tags:
@@ -73920,7 +74006,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - MCP Server Instances
@@ -74015,7 +74101,121 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
+  /mcp-servers/instances/delete-unreadable:
+    post:
+      tags:
+        - MCP Server Instances
+      summary: Delete the MCP server instances whose stored settings cannot be read
+      description: |
+        Recovery after the server's `SECRET_KEY` changed or was lost: while an instance's stored record
+        cannot be read, listing instances answers 503 `CONFIG_UNREADABLE`, and the record cannot be
+        replaced because its id is generated by the server. This deletes every such record of the
+        organization (organization instances and every user's personal ones), with the credentials and
+        OAuth app configuration stored for it; the administrator then creates the servers again.
+        Readable instances are not touched. Agents that had a deleted instance attached lose it; the answer lists them.
+
+        Honoured only for an administrator's signed-in session (not an OAuth token, a personal access
+        token or a service token) whose body is `replaceUnreadable: true`. Each record is deleted only if
+        it still holds the unreadable bytes that were read, and each deletion writes an audit event.
+      operationId: deleteUnreadableMcpInstances
+      security:
+        - bearerAuth: []
+        - oauth2:
+            - mcp:delete
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - replaceUnreadable
+              properties:
+                replaceUnreadable:
+                  type: boolean
+                  enum:
+                    - true
+                  description: Confirms the explicit deletion. Never stored.
+      responses:
+        '200':
+          description: Deleted (the list is empty when no record was unreadable)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - success
+                  - deleted
+                properties:
+                  success:
+                    type: boolean
+                  deleted:
+                    type: array
+                    description: |
+                      The instances deleted, each with the agents of the organization that had it attached. Those
+                      agents no longer have the server; attach the recreated server to them again. The same list is
+                      in each deletion's audit event.
+                    items:
+                      type: object
+                      required:
+                        - instanceId
+                        - referencingAgents
+                      properties:
+                        instanceId:
+                          type: string
+                        referencingAgents:
+                          type: array
+                          items:
+                            type: object
+                            required:
+                              - id
+                              - name
+                            properties:
+                              id:
+                                type: string
+                                description: The agent's key.
+                              name:
+                                type: string
+        '400':
+          description: |
+            Bad request.
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Forbidden — one of:
+            - the caller is not an administrator, is not a signed-in session (an OAuth, personal access or service token), or the body lacks `replaceUnreadable: true`; nothing is deleted
+            - the OAuth token lacks the `mcp:delete` scope
+            - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A record changed while it was being deleted (`CONFIG_CONFLICT`); it was left as it is. Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure in the gateway or in the connectors service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}:
     get:
       tags:
@@ -74077,7 +74277,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -74273,7 +74473,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/logo:
     put:
       tags:
@@ -74362,6 +74562,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: '`logo` is missing, not a string, or longer than allowed'
           content:
@@ -74378,7 +74580,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - MCP Server Instances
@@ -74432,6 +74634,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: Unexpected failure in the gateway or in the connectors service, including a failed removal.
           content:
@@ -74439,7 +74643,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/tools:
     get:
       tags:
@@ -74543,7 +74747,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/my-tool-rules:
     get:
       tags:
@@ -74603,7 +74807,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -74658,6 +74862,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: A rule or a tool name isn't valid, or more than 500 tools have one
           content:
@@ -74674,7 +74880,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -74738,6 +74944,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -74755,7 +74963,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/credentials:
     put:
       tags:
@@ -74817,6 +75025,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -74834,7 +75044,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - MCP Server Credentials
@@ -74889,6 +75099,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -74981,7 +75193,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/reauthenticate:
     post:
       tags:
@@ -75036,6 +75248,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -75147,7 +75361,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/oauth/refresh:
     post:
       tags:
@@ -75229,7 +75443,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/oauth-config:
     get:
       tags:
@@ -75306,7 +75520,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - MCP Server OAuth
@@ -75396,6 +75610,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -75413,7 +75629,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/oauth/discover:
     post:
       tags:
@@ -75485,6 +75701,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -75502,7 +75720,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/oauth/callback:
     get:
       tags:
@@ -75571,7 +75789,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/agents/{agentKey}:
     get:
       tags:
@@ -75654,7 +75872,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -75720,6 +75938,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -75737,7 +75957,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -75806,6 +76026,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -75823,7 +76045,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - MCP Servers for Agents
@@ -75880,6 +76102,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -75964,6 +76188,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -76068,7 +76294,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Local repositories --------------------
   /local-repos:
@@ -76436,6 +76662,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -76448,7 +76676,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances:
     get:
       tags:
@@ -76493,7 +76721,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - API Toolsets
@@ -76545,6 +76773,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -76557,7 +76787,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances/{instanceId}:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -76603,7 +76833,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - API Toolsets
@@ -76661,6 +76891,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -76813,7 +77045,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances/{instanceId}/credentials:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -76862,6 +77094,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -76874,7 +77108,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -76912,6 +77146,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -76983,6 +77219,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -76995,7 +77233,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -77040,6 +77278,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -77117,7 +77357,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances/{instanceId}/test:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -77183,6 +77423,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -77213,7 +77455,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
         '504':
           description: |
             The connectors service did not answer within 150 seconds (`HTTP_GATEWAY_TIMEOUT`).
@@ -77272,7 +77514,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/oauth/callback:
     get:
       tags:
@@ -77320,7 +77562,7 @@ paths:
         '401':
           description: Unauthorized
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Skills --------------------
           content:
@@ -80248,6 +80490,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /oauth/registry/{connectorType}:
     get:
       tags:
@@ -80345,6 +80589,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /oauth:
     get:
       tags:
@@ -80541,7 +80787,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - OAuth Configuration
@@ -80638,7 +80884,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /oauth/{connectorType}/{configId}:
     get:
       tags:
@@ -80721,7 +80967,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - OAuth Configuration
@@ -80851,7 +81097,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -80922,8 +81168,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # ==================== CONFIGURATION MANAGER ENDPOINTS ====================
 
@@ -81010,6 +81258,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Storage Configuration
@@ -81320,6 +81570,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -81329,6 +81581,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- SMTP Configuration --------------------
   /configurationManager/smtpConfig:
@@ -81438,6 +81692,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -81447,6 +81703,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -81499,6 +81757,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - SMTP Configuration
@@ -81538,12 +81798,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: The mail service could not be told to reload its settings
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/smtpConfig/enabled:
     put:
       tags:
@@ -81609,12 +81873,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: The mail service could not be told to reload its settings
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/smtpConfig/status:
     get:
       tags:
@@ -81662,6 +81930,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Authentication Configuration --------------------
   /configurationManager/authConfig/microsoft:
@@ -81724,6 +81994,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -81733,6 +82005,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     get:
       tags:
         - Authentication Configuration
@@ -81783,6 +82057,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/authConfig/google:
     post:
       tags:
@@ -81842,6 +82118,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -81851,6 +82129,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -81900,6 +82180,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/{modelType}:
     get:
       tags:
@@ -81966,6 +82248,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/available/{modelType}:
     get:
       tags:
@@ -82210,6 +82494,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/discover:
     post:
       tags:
@@ -82275,6 +82561,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -82284,6 +82572,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/providers/batch:
     post:
       tags:
@@ -82309,6 +82599,9 @@ paths:
                   type: object
                   additionalProperties: true
                   description: Shared connection settings. A modelFriendlyName here is ignored; set it per model.
+                replaceUnreadable:
+                  type: boolean
+                  description: Explicit recovery when the stored AI models cannot be read (503 `CONFIG_UNREADABLE`). Honoured only from an interactive admin session (not a token) and only when the model supplies every secret field of its provider fresh; the unreadable settings are then replaced by this model alone and an audit event is written. Never stored.
                 connectionId:
                   type: string
                   format: uuid
@@ -82391,6 +82684,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -82400,6 +82695,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/connections/{connectionId}/credentials:
     put:
       tags:
@@ -82490,6 +82787,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -82499,6 +82798,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/connections/{connectionId}/identity-forwarding:
     put:
       tags:
@@ -82585,6 +82886,10 @@ paths:
             Admin access required
         '404':
           description: Connection not found
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/identity-policy:
     get:
       tags:
@@ -82614,6 +82919,8 @@ paths:
           description: Authentication required
         '403':
           description: Admin access required
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - AI Models Providers
@@ -82651,6 +82958,8 @@ paths:
             Admin access required
         '409':
           description: The policy changed while saving
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/identity/preview:
     post:
       tags:
@@ -82722,8 +83031,12 @@ paths:
           description: Admin access required
         '404':
           description: Connection or user not found
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: Unknown workload
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/providers:
     post:
       tags:
@@ -82781,6 +83094,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The health check failed for a reason other than the settings, for
@@ -82792,6 +83107,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AddAIModelProviderErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
         '504':
           description: The health check timed out waiting for the provider.
           content:
@@ -82901,6 +83218,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpdateAIModelProviderErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     delete:
       tags:
@@ -83042,20 +83361,20 @@ paths:
                 error:
                   code: HTTP_CONFLICT
                   message: "Cannot delete model 'gpt-4o-mini': currently in use by agent 'Research Assistant'. Remove it from the agent first."
-        '503':
-          description: |
-            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
-            answer, or an answer that is not a list of agents), so the model is kept: `HTTP_SERVICE_UNAVAILABLE`,
-            "We couldn't check which agents use this model, so it wasn't deleted. Please try again in a few seconds."
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
+            answer, or an answer that is not a list of agents), so the model is kept: `HTTP_SERVICE_UNAVAILABLE`,
+            "We couldn't check which agents use this model, so it wasn't deleted. Please try again in a few seconds."
           content:
             application/json:
               schema:
@@ -83162,6 +83481,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AIModelProviderSimpleError'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The health check's own 500 (`{error: {status, message, details}}`) when it failed for a reason other than the model's settings.
@@ -83277,6 +83598,8 @@ paths:
                       detail:
                         type: string
                         example: "trust_remote_code is disabled on this server. Set environment variable EMBEDDING_SERVER_ALLOW_REMOTE_CODE=true to enable it."
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The embedding server could not be reached, or returned an error
@@ -83287,6 +83610,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/download-progress:
     get:
       tags:
@@ -83376,6 +83701,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Web Search --------------------
   /configurationManager/web-search:
@@ -83438,6 +83765,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/web-search/settings:
     put:
       tags:
@@ -83505,6 +83834,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -83514,6 +83845,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/web-search/providers:
     post:
       tags:
@@ -83587,15 +83920,6 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
-        '408':
-          description: |
-            The provider health check did not get an answer in time (DuckDuckGo within 20
-            seconds, the others within 33). Nothing is changed. The health check's answer is
-            relayed with its own status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '401':
           description: Unauthorized
           content:
@@ -83611,6 +83935,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '408':
+          description: |
+            The provider health check did not get an answer in time (DuckDuckGo within 20
+            seconds, the others within 33). Nothing is changed. The health check's answer is
+            relayed with its own status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Also the health check's own
@@ -83623,6 +83958,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/web-search/providers/{providerKey}:
     put:
       tags:
@@ -83698,15 +84035,6 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
-        '408':
-          description: |
-            The provider health check did not get an answer in time (DuckDuckGo within 20
-            seconds, the others within 33). Nothing is changed. The health check's answer is
-            relayed with its own status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '401':
           description: Unauthorized
           content:
@@ -83728,6 +84056,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebSearchConfigError'
+        '408':
+          description: |
+            The provider health check did not get an answer in time (DuckDuckGo within 20
+            seconds, the others within 33). Nothing is changed. The health check's answer is
+            relayed with its own status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '409':
           description: The stored configuration changed while this update was being saved; retry
           content:
@@ -83746,6 +84083,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     delete:
       tags:
@@ -83850,20 +84189,20 @@ paths:
                         creatorName:
                           type: string
                           nullable: true
-        '503':
-          description: |
-            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
-            answer, or an answer that is not a list of agents), so the provider is kept: `HTTP_SERVICE_UNAVAILABLE`,
-            "We couldn't check which agents use this web search provider, so it wasn't deleted. Please try again in a few seconds."
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
+            answer, or an answer that is not a list of agents), so the provider is kept: `HTTP_SERVICE_UNAVAILABLE`,
+            "We couldn't check which agents use this web search provider, so it wasn't deleted. Please try again in a few seconds."
           content:
             application/json:
               schema:
@@ -83937,15 +84276,6 @@ paths:
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
                   - $ref: '#/components/schemas/WebSearchConfigError'
                   - $ref: '#/components/schemas/ErrorResponse'
-        '408':
-          description: |
-            The provider health check did not get an answer in time (DuckDuckGo within 20
-            seconds, the others within 33). Nothing is changed. The health check's answer is
-            relayed with its own status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '401':
           description: Unauthorized
           content:
@@ -83967,6 +84297,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebSearchConfigError'
+        '408':
+          description: |
+            The provider health check did not get an answer in time (DuckDuckGo within 20
+            seconds, the others within 33). Nothing is changed. The health check's answer is
+            relayed with its own status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Also the health check's own
@@ -83979,6 +84320,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Connector Credentials (legacy, org-wide) --------------------
   # TODO: Cleanup: remove these deprecated APIs from the backend code as well
@@ -84045,6 +84388,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -84054,6 +84399,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -84106,6 +84453,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/public/desktopFrontendUrl:
     get:
       tags:
@@ -84179,6 +84528,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectorPublicUrl:
     post:
       tags:
@@ -84242,6 +84593,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -84251,6 +84604,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -84303,6 +84658,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Platform Settings --------------------
   /configurationManager/mcp/access:
@@ -84382,6 +84739,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '503':
           description: The settings could not be saved yet
           content:
@@ -84424,6 +84783,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/platform/settings:
     post:
       tags:
@@ -84578,6 +84939,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Someone else changed a setting this save decides since the admin read it (`reasonCode: labs_changed`); nothing was written"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -84589,12 +84956,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: "`CP_UNAVAILABLE`: the save could not be recorded in the audit chain, so it was not applied"
-        '409':
-          description: "Someone else changed a setting this save decides since the admin read it (`reasonCode: labs_changed`); nothing was written"
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
 
     get:
       tags:
@@ -84646,6 +85007,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/platform/janitor:
     get:
       tags:
@@ -84756,6 +85119,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/platform/feature-flags/effective:
     get:
       tags:
@@ -84847,6 +85212,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/secretReveal:
     get:
       tags:
@@ -84908,6 +85275,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/prompts/system:
     put:
       tags:
@@ -85000,6 +85369,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -85009,6 +85380,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -85055,6 +85428,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Metrics Collection --------------------
   /configurationManager/metricsCollection:
@@ -85117,6 +85492,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/metricsCollection/toggle:
     put:
       tags:
@@ -85204,6 +85581,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -85213,6 +85592,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot:
     get:
       tags:
@@ -85268,6 +85649,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -85351,6 +85734,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/internal/slack-bot:
     get:
       tags:
@@ -85397,6 +85782,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/internal/slack-bot/identity:
     post:
       tags:
@@ -85467,14 +85854,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
+        '401':
+          description: The scoped token was missing, invalid, or did not include slack-bot:verify
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: The scoped token was missing, invalid, or did not include slack-bot:verify
+        '403':
+          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -85485,6 +85872,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links/requests/inspect:
     post:
       tags:
@@ -85561,12 +85952,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '410':
           description: The link expired or was already used; the message says to ask the bot for a new one
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links/requests/decide:
     post:
       tags:
@@ -85626,12 +86021,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '410':
           description: The link expired or was already used
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links:
     get:
       tags:
@@ -85686,6 +86085,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links/{teamId}/{slackUserId}:
     delete:
       tags:
@@ -85742,6 +86143,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/{configId}:
     put:
       tags:
@@ -85839,6 +86244,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Configuration Manager
@@ -85893,6 +86300,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -85902,6 +86311,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/metricsCollection/pushInterval:
     patch:
       tags:
@@ -85966,6 +86377,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -85975,6 +86388,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/metricsCollection/serverUrl:
     patch:
       tags:
@@ -86054,6 +86469,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -86063,6 +86480,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/aiModelsConfig:
     get:
       tags:
@@ -86114,6 +86533,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     post:
       tags:
@@ -86181,6 +86602,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '500':
+          description: |
+            A health check failed in a way that is not the provider's answer, for example a reply
+            that is not the model service's own JSON: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to
+            do health check of llm configuration, check credentials again` (or `... of embedding
+            configuration ...`). Nothing is stored.
+
+            Also `INTERNAL_ERROR` when the body leaves out `llm` or `embedding` (a defect: the
+            validator accepts any one model type).
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
             A model check failed because the provider answered with a fault (`HTTP_BAD_GATEWAY`).
@@ -86203,21 +86641,6 @@ paths:
           description: |
             A model check timed out (`HTTP_GATEWAY_TIMEOUT`), with `error.reason` and
             `error.reasonCode` when it said why. Nothing is stored.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            A health check failed in a way that is not the provider's answer, for example a reply
-            that is not the model service's own JSON: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to
-            do health check of llm configuration, check credentials again` (or `... of embedding
-            configuration ...`). Nothing is stored.
-
-            Also `INTERNAL_ERROR` when the body leaves out `llm` or `embedding` (a defect: the
-            validator accepts any one model type).
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
             application/json:
               schema:
@@ -86272,6 +86695,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- AI Model Role Assignments --------------------
   /configurationManager/ai-models/roles:
@@ -86325,6 +86750,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     put:
       tags:
@@ -86414,6 +86841,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -86423,6 +86852,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- AI Model Registry (Python backend proxy) --------------------
   /configurationManager/ai-models/registry:
@@ -98314,6 +98745,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -98380,6 +98813,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -98389,6 +98824,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/onedrive/config:
     get:
       tags:
@@ -98443,6 +98880,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -98506,6 +98945,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -98515,6 +98956,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/sharepoint/config:
     get:
       tags:
@@ -98569,6 +99012,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -98632,6 +99077,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -98641,6 +99088,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/googleWorkspaceOauthConfig:
     get:
       tags:
@@ -98695,6 +99144,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -98793,6 +99244,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -98802,6 +99255,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/googleWorkspaceCredentials:
     get:
       tags:
@@ -98871,6 +99326,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -99046,8 +99503,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '413':
-          $ref: '#/components/responses/UploadTooLarge'
         '401':
           description: Unauthorized
           content:
@@ -99063,6 +99518,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '413':
+          $ref: '#/components/responses/UploadTooLarge'
         '500':
           description: |
             Internal server error.
@@ -99072,6 +99531,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Public URLs --------------------
   /docs:

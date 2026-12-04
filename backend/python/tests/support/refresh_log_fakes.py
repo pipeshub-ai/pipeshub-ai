@@ -8,9 +8,11 @@ Fixtures stay in each test file: an autouse one here would need a conftest.py.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import NO_CHANGE, ConfigStoreUnavailable
 from app.utils.logger import JsonFormatter, TextFormatter, log_record_fields
 
 if TYPE_CHECKING:
@@ -104,6 +106,19 @@ class FakeConfigStore:
         if self.save_result is not False:
             self.store[key] = copy.deepcopy(value)
         return self.save_result
+
+    async def update_config(self, key: str, mutate: Any, *, default: object = None, **_: object) -> bool:  # noqa: ANN401
+        """ConfigurationService.update_config: a read that fails raises, a store write that fails raises (the
+        services write secret-bearing keys only through it)."""
+        current = await self.get_config(key, default)
+        updated = mutate(current)
+        if inspect.isawaitable(updated):
+            updated = await updated
+        if updated is NO_CHANGE:
+            return True
+        if await self.set_config(key, updated) is not True:
+            raise ConfigStoreUnavailable(key)
+        return True
 
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [key for key in self.store if key.startswith(prefix)]

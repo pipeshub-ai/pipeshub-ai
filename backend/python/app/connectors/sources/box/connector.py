@@ -6,7 +6,7 @@ import uuid
 import weakref
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -315,7 +315,9 @@ async def _keep_service_account_id(
 ) -> None:
     """Keep the app's own Box id for the next run. A store that cannot keep it logs that itself; that run then asks
     Box again."""
-    await config_service.set_config(path, {**app, "userId": user_id}, keep_in_cache=False)
+    kept = {**app, "userId": user_id}
+    with suppress(ConnectionError):  # the store logs it; the next run asks Box again
+        await config_service.update_config(path, lambda _current: kept, keep_in_cache=False)
 
 
 def box_person(user: dict | None) -> SourcePerson | None:
@@ -2318,9 +2320,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
     async def _note_hold_told(self, *, told: bool) -> None:
         try:
-            saved = await self.config_service.set_config(
-                self._hold_told_path(), {"told": told, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
-            )
+            note = {"told": told, "at": get_epoch_timestamp_in_ms()}
+            saved = await self.config_service.update_config(self._hold_told_path(), lambda _current: note, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.accounts.hold_notice_write_failed", e, include_error_text=False)
             saved = False
@@ -2352,9 +2353,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self.logger.info("box.owner_edges.not_noted_records_kept")
             return
         try:
-            saved = await self.config_service.set_config(
-                self._owner_edges_path(), {"complete": True, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
-            )
+            note = {"complete": True, "at": get_epoch_timestamp_in_ms()}
+            saved = await self.config_service.update_config(self._owner_edges_path(), lambda _current: note, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.owner_edges.write_failed", e, include_error_text=False)
             saved = False
@@ -3248,7 +3248,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
         kept = dict(list(owners.items())[-_MAX_OWNER_HINTS:])
         try:
-            await self.config_service.set_config(self._chosen_owners_path(), {"owners": kept}, keep_in_cache=False)
+            await self.config_service.update_config(self._chosen_owners_path(), lambda _current: {"owners": kept}, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
 
@@ -3649,7 +3649,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             except Exception as e:
                 error_class.log_failure(self.logger, "box.scope.held_notice_failed", e, include_error_text=False)
                 return
-        await self.config_service.set_config(path, {"told": now, "left_out": left_out}, keep_in_cache=False)
+        await self.config_service.update_config(path, lambda _current: {"told": now, "left_out": left_out}, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""

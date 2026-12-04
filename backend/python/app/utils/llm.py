@@ -21,6 +21,7 @@ from app.utils.aimodels import (
     get_tts_model,
     is_local_cpu_embedding_provider,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.model_placement import model_placement
 from app.utils.run_model_scope import scoped_helper_model, scoped_image_model
 from harness_core.access.errors import AccessPolicyUnavailable
@@ -449,6 +450,12 @@ async def is_local_cpu_embedding_configured(
         return is_local_cpu_embedding_provider(
             config.get("provider"), configuration.get("endpoint")
         )
+    except SecretUnavailable as e:
+        # Only sizes a CPU reservation at start: a boot that fails here would also block replacing the unreadable models.
+        logger.warning(
+            "The AI model settings cannot be read (%s); assuming a local CPU embedding model", e.reason,
+        )
+        return True
     except Exception:
         logger.warning(
             "Could not resolve the embedding provider; assuming a local CPU model",

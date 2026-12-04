@@ -126,6 +126,7 @@ from app.sources.external.postgres.postgres_ import (
     countable_column_names,
     looks_personal,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -712,6 +713,8 @@ class PostgreSQLConnector(BaseConnector):
             return True
 
         except ConnectorInitError:
+            raise
+        except SecretUnavailable:
             raise
         except Exception as e:
             self.logger.error(f"Failed to initialize PostgreSQL connector: {e}", exc_info=True)

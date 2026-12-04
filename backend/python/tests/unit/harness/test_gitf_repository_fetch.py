@@ -1017,8 +1017,8 @@ async def test_gitf34_the_cache_never_grows_into_its_disk_reserve_and_says_so(
         def __init__(self) -> None:
             self.written: list[tuple[str, dict[str, Any]]] = []
 
-        async def set_config(self, key: str, value: dict[str, Any]) -> bool:
-            self.written.append((key, value))
+        async def update_config(self, key: str, mutate: Any) -> bool:  # noqa: ANN401
+            self.written.append((key, mutate(None)))
             return True
 
     store, now = _Store(), [0.0]

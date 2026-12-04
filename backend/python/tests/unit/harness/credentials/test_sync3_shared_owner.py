@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.agents.credential_target import FINGERPRINT_FIELD
 from app.agents.mcp import service as mcp_service
 from app.harness.credentials import legacy_records as legacy_records_module
 from app.harness.credentials.bindings import BindingDocuments
@@ -42,6 +43,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> tuple[DictConfig, FakeBindingWrite
     seam = LegacyCredentialRecords(config, node)  # type: ignore[arg-type]
     monkeypatch.setattr(legacy_records_module, "legacy_records", lambda _config: seam)
     return config, writer, seam
+
+
+def _unstamped(record: dict[str, Any]) -> dict[str, Any]:
+    """The record without the stamp of the target it was obtained for (credential_target.py)."""
+    return {k: v for k, v in record.items() if k != FINGERPRINT_FIELD}
 
 
 async def durable(config: DictConfig) -> Any:  # noqa: ANN401
@@ -106,7 +112,7 @@ async def test_sync3_s2_on_an_admin_disconnect_leaves_nothing_to_resolve(
 async def test_sync3_s3_off_is_main_the_old_record_moves_to_the_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
     config, writer, _ = world(monkeypatch)
-    assert await mcp_service.resolve_effective_user_auth(dict(INSTANCE), CALLER, config) == FROZEN
-    assert config.values[SHARED_PATH] == FROZEN and CREATOR_PATH not in config.values
+    assert _unstamped(await mcp_service.resolve_effective_user_auth(dict(INSTANCE), CALLER, config)) == FROZEN
+    assert _unstamped(config.values[SHARED_PATH]) == FROZEN and CREATOR_PATH not in config.values
     assert writer.calls == []
-    assert await durable(config) == FROZEN
+    assert _unstamped(await durable(config)) == FROZEN

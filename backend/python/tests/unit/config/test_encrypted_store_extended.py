@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.utils.encryption.encryption_service import SecretUnavailable
+
 
 _TEST_SECRET_KEY = "test-encrypted-store-key"
 
@@ -215,7 +217,7 @@ class TestWatchKeyDelegation:
         await ekv.watch_key("/test/key", callback)
         on_change = mock_store.watch_key.await_args.args[1]
 
-        with pytest.raises(json.JSONDecodeError):
+        with pytest.raises(SecretUnavailable):
             on_change("enc:not json")
         callback.assert_not_called()
 

@@ -6,7 +6,10 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
 
+
+@bridge_cas_class
 @dataclass
 class DictConfig:
     values: dict[str, Any] = field(default_factory=dict[str, Any])

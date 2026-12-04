@@ -96,6 +96,8 @@ const createOAuthConfigSchema = z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required'),
     config: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of an unreadable stored list, carried to the connector service (which decides).
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -121,6 +123,7 @@ const updateOAuthConfigSchema = z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required').optional(),
     config: z.any().optional(),
     baseUrl: z.string().optional(),
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 

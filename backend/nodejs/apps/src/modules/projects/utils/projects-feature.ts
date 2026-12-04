@@ -1,3 +1,5 @@
+import { SecretUnavailable } from '../../../libs/errors/encryption.errors';
+import { flagSafeValue } from '../../../libs/secrets/secretKeys';
 import { NextFunction, Request, Response } from 'express';
 import { ForbiddenError } from '../../../libs/errors/http.errors';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -71,9 +73,11 @@ let flagSource: IFeatureFlags | null = null;
  * Whether the ENABLE_PROJECTS Labs flag is on. Turning it off used to hide
  * only the UI while the API kept creating projects and running project chats.
  *
- * Reads that cannot happen (store not connected yet) or fail leave Projects
- * on: the flag hides a feature, it is not an access boundary, and failing
- * closed would break every project for a settings-store hiccup.
+ * A read that cannot happen (store not connected yet) or fails answers the
+ * flag's registry safe value (off), as an unreadable one does: a store that
+ * cannot be reached is not "never saved", and answering the default (on)
+ * would undo an admin's opt-out. The answer is not cached, so Projects
+ * returns as soon as the settings read again.
  */
 export const ProjectsFeature = {
   settingsStore(): KeyValueStoreService {
@@ -104,7 +108,7 @@ export const ProjectsFeature = {
     try {
       const source = resolveSource();
       if (!source) {
-        return true;
+        return flagSafeValue('ENABLE_PROJECTS') === true;
       }
       const hit = cached.get(source.cacheKey);
       if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
@@ -117,10 +121,18 @@ export const ProjectsFeature = {
       remember(source.cacheKey, value);
       return value;
     } catch (error) {
-      logger.warn('Could not read the Projects flag; leaving Projects on', {
-        error,
-      });
-      return true;
+      // Stored but unreadable (a changed SECRET_KEY), or a store that cannot be reached: enforce the flag's safe value,
+      // never its default, so an admin's opt-out is not undone. Labs shows unreadable settings with their recovery.
+      const safe = flagSafeValue('ENABLE_PROJECTS') === true;
+      logger.warn(
+        'Could not read the Projects flag; it is enforced as its safe value',
+        {
+          safe,
+          unreadable: error instanceof SecretUnavailable,
+          error: error instanceof Error ? error.name : 'unknown',
+        },
+      );
+      return safe;
     }
   },
 

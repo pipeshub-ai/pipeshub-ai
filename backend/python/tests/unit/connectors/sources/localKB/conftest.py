@@ -8,6 +8,7 @@ import pytest
 from app.connectors.sources.localKB.handlers import kb_service as kb_module
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import for_org
+from tests.support.config_double import bridge_cas
 
 TEST_ORG = "org1"
 
@@ -78,7 +79,8 @@ def make_mock_file_record(**kwargs):
 
 @pytest.fixture
 def mock_config_service():
-    return AsyncMock()
+    # update_config goes through the double's own get_config/set_config, so a test that makes set_config fail sees it.
+    return bridge_cas(AsyncMock())
 
 
 @pytest.fixture

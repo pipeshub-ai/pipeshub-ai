@@ -17,13 +17,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.connectors.api import router as routes
-from app.connectors.core.base.token_service.oauth_service import (
-    OAuthStoreUnavailableError,
-)
 from app.connectors.core.registry import connector_registry as registry_module
 from app.connectors.core.registry.connector_registry import (
     ConnectorInstanceNotDeletedError,
@@ -98,6 +98,27 @@ class KV(InMemoryKeyValueStore):
             await super().create_key(key, copy.deepcopy(value), overwrite, ttl)
             raise ConnectionError("kv down")
         return await super().create_key(key, copy.deepcopy(value), overwrite, ttl)
+
+    async def get_raw(self, key: str) -> bytes | None:
+        """The read of a read-modify-write (update_config) counts and fails as get_key does."""
+        self.reads[key] = n = self.reads.get(key, 0) + 1
+        if self.before_read:
+            await self.before_read(key, n)
+        if self.fail_read(key, n):
+            raise ConnectionError("kv down")
+        return await super().get_raw(key)
+
+    async def compare_and_set(self, key: str, expected_raw: bytes | None, new_value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        """The write of a read-modify-write counts and fails as create_key does."""
+        self.writes[key] = n = self.writes.get(key, 0) + 1
+        if self.before_write:
+            await self.before_write(key, n)
+        if self.fail_write(key, n):
+            raise ConnectionError("kv down")
+        saved = await super().compare_and_set(key, expected_raw, copy.deepcopy(new_value), **kwargs)
+        if self.lost_reply(key, n):
+            raise ConnectionError("kv down")
+        return saved
 
     async def delete_key(self, key: str) -> bool:
         if self.fail_write(key, self.writes.get(key, 0) + 1):
@@ -298,7 +319,7 @@ async def test_an_app_list_read_that_fails_after_the_instance_leaves_no_connecto
 ) -> None:
     # Read 1 is the check before the instance; read 2 is the app write's own, after it.
     kv.fail_read = lambda key, n: key == APPS_PATH and n == 2
-    _refused(await _create(config, graph), 500)
+    _refused(await _create(config, graph), 503)  # the store could not be reached
     assert graph.connectors() == []
     assert kv.saved(APPS_PATH) is None
     await _retry_succeeds(config, graph)
@@ -326,7 +347,7 @@ async def test_a_config_save_that_fails_removes_the_connector_and_keeps_the_app_
     kv.fail_write = _first_connector_config_write()
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         answer = _refused(await _create(config, graph), 500, KEPT_APP)
-    assert isinstance(answer.__cause__, OAuthStoreUnavailableError)
+    assert isinstance(answer.__cause__, ConfigStoreUnavailable)
     assert classify_error(answer) == "unavailable"
     assert graph.connectors() == [] and graph.edges == []
     (app,) = kv.saved(APPS_PATH)
@@ -443,8 +464,7 @@ async def test_a_failed_update_of_a_named_app_removes_the_connector_and_writes_n
         kv.fail_write = lambda key, n: key == APPS_PATH and n == 2  # write 1 is the seed, write 2 the update
     else:
         kv.lost_reply = lambda key, n: key == APPS_PATH and n == 2
-    answer = _refused(await _create(config, graph, _body(oauthConfigId="app-1", scope="team")), 500, SET_UP_FAILED)
-    assert retry_later(answer.__cause__)  # the store's outage: re-sending the same update is safe, so 503
+    _refused(await _create(config, graph, _body(oauthConfigId="app-1", scope="team")), 503)  # the store did not confirm the update
     assert kv.writes[APPS_PATH] == 2
     assert (kv.saved(APPS_PATH) == [SHARED_APP]) is (update == "refused")  # an applied update stays, as on main
     assert graph.connectors() == []
@@ -460,7 +480,7 @@ async def test_a_new_app_whose_save_answered_failure_may_be_saved_and_the_answer
     else:
         kv.lost_reply = lambda key, n: key == APPS_PATH and n == 1
     answer = _refused(await _create(config, graph), 500, MAYBE_KEPT_APP)
-    assert retry_later(answer.__cause__)  # the store's outage, so the client is told to try again (503)
+    assert isinstance(answer.__cause__, ConfigStoreUnavailable)
     assert graph.connectors() == []
     if save == "refused":
         assert kv.saved(APPS_PATH) is None
@@ -529,7 +549,7 @@ async def test_a_failure_whose_rollback_stops_says_the_connector_is_left(
     kv.fail_write = lambda key, n: key == APPS_PATH and n == 1
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         answer = _refused(await _create(config, graph, _body()), 500, FINISH_IT)  # not the bare 500 of the failure
-    assert retry_later(answer.__cause__)
+    assert isinstance(answer.__cause__, HTTPException) and answer.__cause__.status_code == 503  # the store did not confirm the app write
     assert [c["name"] for c in graph.connectors()] == [NAME]
     (line,) = _rollback_lines(caplog)
     assert line.step == "instance"

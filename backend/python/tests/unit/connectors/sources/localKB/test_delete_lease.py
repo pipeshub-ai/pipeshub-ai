@@ -13,6 +13,7 @@ from app.connectors.sources.localKB.handlers.delete_lease import (
     lease_is_held,
     lease_key,
 )
+from tests.support.config_double import bridge_cas_class
 
 
 class Config:
@@ -34,6 +35,8 @@ class Config:
 
     async def delete_config(self, key) -> bool:
         return self.kv.pop(key, None) is not None
+
+bridge_cas_class(Config)
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@ from typing import Any
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # The only module that names the pre-rename edge: a guard test exempts it by
@@ -45,21 +46,20 @@ class NodeRelationMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
             return False
 
     async def _mark_migration_done(self, result: dict) -> None:
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {
                     "done": True,
                     "migrated": result.get("migrated", 0),
                     "already_current": result.get("already_current", False),
                     "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
+                })
             self.logger.info("✅ Node relation migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(

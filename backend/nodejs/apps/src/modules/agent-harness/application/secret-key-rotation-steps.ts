@@ -1,3 +1,4 @@
+import { FENCE_KEY, parseFence } from '../../../libs/secrets/keyFence';
 import type { DataKeyStore, KeyEncryptionKeyRing } from '../ports/data-keys';
 import {
   emptyReport,
@@ -299,6 +300,59 @@ export class OAuthClientSecretStep implements RotationStep {
       });
       context.progress(report);
     }
+    return report;
+  }
+}
+
+/**
+ * Moves the key fence (libs/secrets/keyFence.ts) to the current key, last: every service that holds the ring accepts
+ * a fence naming either key meanwhile, and once SECRET_KEY_PREVIOUS is removed only the new key's. A fence naming a
+ * third key, or one that cannot be read, is `unreadable`.
+ */
+export class KeyFenceStep implements RotationStep {
+  readonly name = 'key-fence';
+
+  constructor(
+    private readonly kv: RotationKeyValueStore,
+    /** The ring's fingerprints, the current key's first (`acceptedFingerprints`). */
+    private readonly accepted: readonly string[],
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  async run(context: StepContext): Promise<StepReport> {
+    const report = emptyReport(this.name);
+    const raw = await this.kv.get<string>(FENCE_KEY);
+    const fence = parseFence(raw);
+    if (fence.state === 'absent' || raw === null) return report;
+    report.total = 1;
+    if (fence.state === 'ok' && fence.fp === this.accepted[0]) {
+      report.current = 1;
+    } else if (fence.state !== 'ok' || !this.accepted.includes(fence.fp)) {
+      report.unreadable = 1;
+    } else if (!context.apply) {
+      report.previous = 1;
+    } else {
+      context.checkpoint();
+      const record = JSON.stringify({
+        v: 1,
+        fp: this.accepted[0],
+        since: this.now().toISOString(),
+      });
+      // Kept in the layering it was stored in: Python writes the record JSON-quoted.
+      const quoted = typeof JSON.parse(raw) === 'string';
+      const moved = await this.kv.compareAndSet<string>(
+        FENCE_KEY,
+        raw,
+        quoted ? JSON.stringify(record) : record,
+      );
+      if (moved) {
+        report.moved = 1;
+        report.current = 1;
+      } else {
+        report.previous = 1; // changed since it was read: the final check reads it again
+      }
+    }
+    context.progress(report);
     return report;
   }
 }

@@ -14,6 +14,7 @@ import time
 from typing import TYPE_CHECKING
 
 from app.core.org_context import spawn_in_request
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -34,6 +35,8 @@ async def lease_is_held(config_service: ConfigurationService, kb_id: str) -> boo
     answers True: the finisher then waits a tick instead of racing a live delete."""
     try:
         return await config_service.get_config(lease_key(kb_id), use_cache=False, raise_on_error=True) is not None
+    except SecretUnavailable:
+        raise
     except Exception:
         return True
 

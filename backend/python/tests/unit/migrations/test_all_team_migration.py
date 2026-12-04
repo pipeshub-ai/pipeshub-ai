@@ -29,6 +29,10 @@ class Flags:
         self.values[key] = value
         return True
 
+    async def update_config(self, key: str, mutate, **_kw: object) -> bool:
+        self.values[key] = mutate(self.values.get(key))
+        return True
+
 
 class PgLikeGraph:
     """Answers as the PostgreSQL provider does: the org list needs a bound context (every org under a system one), and one org's

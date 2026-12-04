@@ -6,12 +6,17 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional  # noqa: UP035 - keep aliases for legacy callers
 from urllib.parse import quote, urlparse
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthStoreUnavailableError,
 )
 from app.connectors.core.constants import AuthFieldKeys
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -543,6 +548,8 @@ async def fetch_toolset_oauth_config_by_id(
             logger.warning("Requested toolset OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching toolset OAuth config")
@@ -622,6 +629,8 @@ async def fetch_oauth_config_by_id(
             logger.warning("Requested OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching OAuth config")
@@ -680,17 +689,23 @@ async def remove_personal_oauth_apps(config_service: ConfigurationService, org_i
     """Remove a deleted user's personal OAuth apps of every connector type. Returns how many went."""
     removed = 0
     for key in await config_service.list_keys_in_directory(OAUTH_APPS_PREFIX):
-        # A failed read must fail the cleanup, not read as a type with no apps.
-        apps = await config_service.get_config(key, default=[], use_cache=False, raise_on_error=True)
-        if not isinstance(apps, list):
-            continue
-        kept = [
-            app for app in apps
-            if not (isinstance(app, dict) and app.get("orgId") == org_id and oauth_app_owner(app) == user_id)
-        ]
-        if len(kept) == len(apps):
-            continue
-        if not await config_service.set_config(key, kept):
+        dropped = 0
+
+        # One compare-and-set: an app another request adds meanwhile is kept, and a list that
+        # cannot be read raises instead of reading as a type with no apps.
+        def drop_theirs(apps: Any) -> Any:  # noqa: ANN401
+            nonlocal dropped
+            if not isinstance(apps, list):
+                return NO_CHANGE
+            kept = [
+                app for app in apps
+                if not (isinstance(app, dict) and app.get("orgId") == org_id and oauth_app_owner(app) == user_id)
+            ]
+            dropped = len(apps) - len(kept)
+            return kept if dropped else NO_CHANGE
+
+        # False with nothing dropped: the list holds none of theirs.
+        if not await update_config_changed(config_service, key, drop_theirs, default=[]) and dropped:
             raise RuntimeError(f"Could not save {key} without the deleted user's OAuth apps")
-        removed += len(apps) - len(kept)
+        removed += dropped
     return removed

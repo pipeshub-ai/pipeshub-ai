@@ -36,7 +36,7 @@ class _FakeInnerStore:
     def __init__(self) -> None:
         self._data: dict = {}
 
-    async def get_key(self, key: str):
+    async def get_key(self, key: str, *, raise_on_error: bool = False):
         return self._data.get(key)
 
     async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:

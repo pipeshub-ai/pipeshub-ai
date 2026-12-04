@@ -95,7 +95,10 @@ from app.api.routes.chatbot import (
 )
 from app.api.routes.control_plane_directory import directory_events, owner_team_from
 from app.config.ai_models.display import model_display_name
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
@@ -180,6 +183,7 @@ from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
@@ -1173,6 +1177,8 @@ async def _enrich_agent_models(agent: dict[str, Any], config_service: Configurat
                 })
 
         agent["models"] = enriched_models
+    except SecretUnavailable:
+        raise
     except Exception as e:
         error_class.log_failure(logger, "agent.route.failed", e, op="enrich_models", include_error_text=False)
 # The base implementations, under names nothing rebinds. An edition may replace
@@ -2968,6 +2974,8 @@ async def _resolve_toolset_configs(
             etcd_path = get_toolset_config_path(lookup_key, credential_lookup_id)
             config = await config_service.get_config(etcd_path)
             return toolset, config
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {exc}")
             return toolset, None
@@ -3788,6 +3796,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 async with aclosing(generator):
                     async for _evt in generator:
                         yield _evt
+            except SecretUnavailable:
+                raise
             except Exception as exc:
                 error_code, user_message = classify_exception(exc)
                 log_turn_end(
@@ -3935,6 +3945,8 @@ async def get_assistant_agent(
                 registry=toolset_registry,
                 include_withdrawn=include_withdrawn_toolsets,
             )
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise  # an unreadable or unreachable store must fail the turn, not run it without tools
         except Exception as e:
             logger.error(f"Error fetching authenticated toolsets: {e}", exc_info=True)
             authenticated_toolsets_list = []
@@ -3957,8 +3969,8 @@ async def get_assistant_agent(
                 instances=mcp_instances,
                 resolved=mcp_prefetch,
             )
-        except MCPInstancesUnavailable:
-            # The org's servers are unknown, not absent: the run says so instead of losing their tools (FB-3).
+        except (SecretUnavailable, ConfigStoreUnavailable, MCPInstancesUnavailable):
+            # An unreadable or unreachable store fails the turn: the org's servers are unknown, not absent (FB-3).
             raise
         except Exception as e:
             logger.error(f"Error fetching authenticated MCP servers: {e}", exc_info=True)

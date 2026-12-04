@@ -11,7 +11,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.config.configuration_service import delete_config_or_raise
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
@@ -138,7 +138,7 @@ async def _indexing_gate(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str,
     state = state if isinstance(state, dict) else {}
     since = state.get("since")
     if not isinstance(since, (int, float)):
-        await deps.config_service.set_config(key, {"since": now}, keep_in_cache=False)
+        await deps.config_service.update_config(key, lambda _current: {"since": now}, keep_in_cache=False)
         return {"state": "busy", "at": now, "reason": "indexing", "waitingSince": now}
     wait_ms = env_seconds("ORG_PURGE_INDEXING_WAIT_SECONDS", DEFAULT_INDEXING_WAIT_SECONDS) * 1000
     if now - since < wait_ms:
@@ -149,7 +149,7 @@ async def _indexing_gate(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str,
         org_id, int((now - since) / 1000), stuck,
     )
     if not state.get("skipped"):
-        await deps.config_service.set_config(key, {"since": since, "skipped": stuck}, keep_in_cache=False)
+        await deps.config_service.update_config(key, lambda _current: {"since": since, "skipped": stuck}, keep_in_cache=False)
     return None
 
 
@@ -162,7 +162,12 @@ async def _settle(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] |
         return None
     settle_from = state.get("settleFrom")
     if not isinstance(settle_from, (int, float)):
-        await deps.config_service.set_config(key, {**state, "settleFrom": now}, keep_in_cache=False)
+        await deps.config_service.update_config(
+            key,
+            lambda current: {**current, "settleFrom": now}
+            if isinstance(current, dict) and not isinstance(current.get("settleFrom"), (int, float)) else NO_CHANGE,
+            keep_in_cache=False,
+        )
         settle_from = now
     if now - settle_from < sweep_window_seconds() * 1000:
         return {"state": "busy", "at": now, "reason": "indexingSettle", "indexingSkipped": state["skipped"]}

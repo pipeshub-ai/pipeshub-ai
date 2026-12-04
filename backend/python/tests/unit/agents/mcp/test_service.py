@@ -72,6 +72,16 @@ class TestLoadOrgInstances:
         assert len(result) == 1
         assert result[0]["_id"] == "inst-1"
 
+    @pytest.mark.asyncio
+    async def test_an_instance_stored_but_unreadable_is_an_error_not_a_hole_in_the_list(self) -> None:
+        from app.utils.encryption.encryption_service import SecretUnavailable
+
+        cfg = MagicMock()
+        cfg.list_keys_in_directory = AsyncMock(return_value=["/a", "/b"])
+        cfg.get_config = AsyncMock(side_effect=[SecretUnavailable("/a", "tag_failure"), _instance()])
+        with pytest.raises(SecretUnavailable):
+            await load_org_instances(cfg, "org-1")
+
 
 class TestBelongsToOrg:
     def test_same_org(self) -> None:
@@ -155,8 +165,8 @@ class TestResolveEffectiveUserAuth:
         cfg = MagicMock()
         cfg.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await resolve_effective_user_auth(instance, "user-2", cfg)
-        called_path = cfg.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in cfg.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_missing_record_returns_none(self) -> None:
@@ -208,7 +218,7 @@ class TestGetAuthenticatedMcpServers:
             return_value=["/services/mcp/instances/inst-1", "/services/mcp/instances/inst-2"]
         )
 
-        async def _get_config_side_effect(path, default=None, use_cache=False):
+        async def _get_config_side_effect(path, default=None, use_cache=False, raise_on_error=False):
             if path.endswith("/inst-1"):
                 return authenticated
             if path.endswith("/inst-2"):
@@ -234,7 +244,7 @@ class TestGetAuthenticatedMcpServers:
             return_value=["/services/mcp/instances/inst-1", "/services/mcp/instances/inst-2"]
         )
 
-        async def _get_config_side_effect(path: str, default: object = None, use_cache: bool = False) -> object:
+        async def _get_config_side_effect(path: str, default: object = None, use_cache: bool = False, raise_on_error: bool = False) -> object:
             if path.endswith("/inst-1"):
                 return first
             if path.endswith("/inst-2"):
@@ -264,7 +274,7 @@ class TestGetAuthenticatedMcpServers:
         cfg = MagicMock()
         cfg.list_keys_in_directory = AsyncMock(return_value=list(records))
 
-        async def _get_config(path: str, default: object = None, use_cache: bool = False) -> object:
+        async def _get_config(path: str, default: object = None, use_cache: bool = False, raise_on_error: bool = False) -> object:
             if path in records:
                 return records[path]
             return {"isAuthenticated": True}
@@ -307,7 +317,7 @@ class TestGetAuthenticatedMcpServers:
             return_value=["/services/mcp/instances/inst-1", "/services/mcp/instances/inst-2"]
         )
 
-        async def _get_config_side_effect(path, default=None, use_cache=False):
+        async def _get_config_side_effect(path, default=None, use_cache=False, raise_on_error=False):
             if path.endswith("/inst-1"):
                 return good
             if path.endswith("/inst-2"):
@@ -421,7 +431,7 @@ class TestPrefixReadsAreBounded:
             async def list_keys_in_directory(self, prefix: str) -> list[str]:
                 return [f"{prefix}inst-{i}" for i in range(40)]
 
-            async def get_config(self, key: str, default: object = None, use_cache: bool = False) -> object:
+            async def get_config(self, key: str, default: object = None, use_cache: bool = False, raise_on_error: bool = False) -> object:
                 nonlocal in_flight, peak
                 in_flight += 1
                 peak = max(peak, in_flight)

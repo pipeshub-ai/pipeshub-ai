@@ -5,10 +5,8 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import AppStatus, CollectionNames
-from app.connectors.core.constants import ConnectorStateKeys
 from app.config.configuration_service import ConfigurationService
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
@@ -16,6 +14,7 @@ from app.connectors.core.base.connector.connector_service import (
 
 # from app.connectors.core.interfaces.data_store.data_store_provider import DataStoreProvider
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector import (
     AirtableConnector,
     CalendarConnector,
@@ -54,15 +53,16 @@ from app.connectors.sources.atlassian.jira_data_center_personal.connector import
 from app.connectors.sources.azure_blob.connector import AzureBlobConnector
 from app.connectors.sources.azure_files.connector import AzureFilesConnector
 from app.connectors.sources.bookstack.connector import BookStackConnector
-from app.connectors.sources.drupal_wiki.connector import DrupalWikiConnector
 from app.connectors.sources.box.connector import BoxConnector
 from app.connectors.sources.cloudflare_r2.connector import CloudflareR2Connector
+from app.connectors.sources.demo.connector import DemoConnector
 from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox_individual.connector import (
     DropboxIndividualConnector,
 )
-from app.connectors.sources.demo.connector import DemoConnector
+from app.connectors.sources.drupal_wiki.connector import DrupalWikiConnector
 from app.connectors.sources.github.connector import GithubConnector
+from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
 from app.connectors.sources.google.drive.individual.connector import (
@@ -74,36 +74,37 @@ from app.connectors.sources.google.gmail.individual.connector import (
 )
 from app.connectors.sources.google.gmail.team.connector import GoogleGmailTeamConnector
 from app.connectors.sources.google_cloud_storage.connector import GCSConnector
-from app.connectors.sources.localKB.connector import KnowledgeBaseConnector
 from app.connectors.sources.linear.connector import LinearConnector
 from app.connectors.sources.local_fs.connector import LocalFsConnector
+from app.connectors.sources.localKB.connector import KnowledgeBaseConnector
 from app.connectors.sources.mariadb.connector import MariaDBConnector
 from app.connectors.sources.microsoft.onedrive.connector import OneDriveConnector
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
-from app.connectors.sources.microsoft.outlook_individual.connector import OutlookIndividualConnector
-from app.connectors.sources.microsoft.sharepoint_online.connector import SharePointConnector
-from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.microsoft.outlook_individual.connector import (
+    OutlookIndividualConnector,
+)
+from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    SharePointConnector,
+)
 from app.connectors.sources.minio.connector import MinIOConnector
 from app.connectors.sources.nextcloud.connector import NextcloudConnector
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion_personal.connector import NotionPersonalConnector
+from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.connectors.sources.rss.connector import RSSConnector
 from app.connectors.sources.s3.connector import S3Connector
 from app.connectors.sources.salesforce.connector import SalesforceConnector
 from app.connectors.sources.servicenow.servicenow.connector import ServiceNowConnector
 from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
 from app.connectors.sources.slack.team.connector import SlackConnector
+from app.connectors.sources.smb.connector import SmbConnector
+from app.connectors.sources.snowflake.connector import SnowflakeConnector
 from app.connectors.sources.web.connector import WebConnector
 from app.connectors.sources.zammad.connector import ZammadConnector
 from app.connectors.sources.zendesk.connector import ZendeskConnector
 from app.connectors.sources.zoom.connector import ZoomConnector
-
-
-
-from app.connectors.sources.snowflake.connector import SnowflakeConnector
-from app.connectors.sources.postgres.connector import PostgreSQLConnector
-from app.connectors.sources.smb.connector import SmbConnector
-
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -293,7 +294,9 @@ class ConnectorFactory:
             notification_service = kwargs.pop("notification_service", None)
             connector_instance_name = kwargs.pop("connector_instance_name", None)
             last_synced_by = kwargs.pop("last_synced_by", None)
-            from app.connectors.core.base.data_processor.data_source_entities_processor import DataSourceEntitiesProcessor
+            from app.connectors.core.base.data_processor.data_source_entities_processor import (
+                DataSourceEntitiesProcessor,
+            )
             processor_cls = data_entities_processor_cls or DataSourceEntitiesProcessor
             # A connector that needs its own processor subclass declares it here
             # rather than building a second processor in create_connector().
@@ -445,6 +448,8 @@ class ConnectorFactory:
             config = await config_service.get_config(
                 f"/services/connectors/{connector_id}/config"
             )
+        except SecretUnavailable:
+            raise
         except Exception:
             return False
         return (config or {}).get("sync", {}).get(

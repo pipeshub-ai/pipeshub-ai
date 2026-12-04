@@ -12,6 +12,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.migrations.record_link_migration import RecordLinkMigrationService
 from app.schema.node_validator import NodeSchemaValidator
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.config_double import bridge_cas
 
 
 def _provider(rows=None) -> tuple[Neo4jProvider, list]:
@@ -123,7 +124,9 @@ class TestMigration:
     def _service(provider, done=False) -> tuple[RecordLinkMigrationService, MagicMock]:
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"done": True} if done else None)
+        bridge_cas(config)
         config.set_config = AsyncMock()
+        bridge_cas(config)
         return RecordLinkMigrationService(provider, config, MagicMock()), config
 
     @pytest.mark.asyncio

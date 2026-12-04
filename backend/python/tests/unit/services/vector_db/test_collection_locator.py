@@ -28,6 +28,7 @@ from app.services.vector_db.strategies.per_connector_type import (
 from tests.unit.services.vector_db.test_strategy_contract import (
     PerOrgStrategy,
 )
+from tests.support.config_double import bridge_cas
 
 
 def _manifest_store(entries=()) -> CollectionManifestStore:
@@ -42,6 +43,7 @@ def _manifest_store(entries=()) -> CollectionManifestStore:
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(svc)
     store = CollectionManifestStore(svc, MagicMock())
     store._cache = {e.name: e for e in entries}
     store._cached_at = float("inf")
