@@ -6046,9 +6046,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         {unwind}
         CALL {scope}
           MATCH (r:Record)
-          {using}
+          {using  # vocabulary: closed (using is the index hint constant of the branch above, or "" for the unhinted twin)
+          }
           WHERE r.connectorId = $connector_id
-            {status_pred}
+            {status_pred  # vocabulary: closed (empty, or "AND r.<field> IN $status_filters" where field passed record_status_field: one of RECORD_STATUS_FIELDS, any other raises)
+            }
             AND r.id > $after_key
             AND r.orgId = $org_id
             AND {cypher_record_visibility_flat("r", visibility)}
