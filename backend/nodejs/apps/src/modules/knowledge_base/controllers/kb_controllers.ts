@@ -81,6 +81,8 @@ import {
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
+import { createUploadCleanup } from '../utils/upload-cleanup';
+import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
@@ -962,6 +964,19 @@ const streamKbUpload = async (opts: {
       appConfig.scopedJwtSecret,
       userId,
     );
+    const cleanup = createUploadCleanup({
+      storageUrl: () =>
+        storedServiceEndpoint(
+          keyValueStoreService,
+          'storage',
+          appConfig.storage.endpoint,
+        ),
+      storageToken,
+      connectorBackend: appConfig.connectorBackend,
+      kbId,
+      headers: req.headers as Record<string, string>,
+      logger,
+    });
 
     // 1) Files the processor rejected up front (oversize / unsupported type).
     for (const rf of rejectedFiles) {
@@ -1025,6 +1040,7 @@ const streamKbUpload = async (opts: {
             keyValueStoreService,
             appConfig.storage,
             storageToken,
+            kbId,
           );
           return { placeholderResult, metadata };
         } catch (placeholderError: any) {
@@ -1067,6 +1083,7 @@ const streamKbUpload = async (opts: {
           userId: String(userId ?? ''),
           folderId,
         },
+        cleanup,
       );
       succeeded += counts.succeeded;
       failed += counts.failed;

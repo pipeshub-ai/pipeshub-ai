@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     )
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
     from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
+    from app.services.janitor.settings import RetentionSettings
 
 # Which indexing lane a connector is given on Redis Streams, whether an
 # administrator may move it, and which pool of lanes an org belongs in. An
@@ -177,7 +178,7 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from fastapi import FastAPI
     from langchain_core.embeddings import Embeddings
@@ -189,10 +190,13 @@ if TYPE_CHECKING:
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.janitor.org_redis_keys import OrgRedisKeyPurger
+    from app.services.janitor.task import JanitorTask
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
     from app.services.messaging.scheduling.interface import IndexingFairness
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
     from app.services.model_identity.groups import GroupMembershipResolver
+    from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -227,6 +231,17 @@ def split_record_continuation(
 def configure_app(app: "FastAPI", service: str) -> None:
     """Edition setup on a freshly built FastAPI app. `service` names the process. OSS: no-op."""
     pass
+
+
+def extra_retained_streams() -> tuple[str, ...]:
+    """Streams an edition produces beyond ``Topic`` and the Node topics, for the Redis Streams trimmer. OSS: none."""
+    return ()
+
+
+def external_stream_max_age_ms(settings: "RetentionSettings | None" = None) -> dict[str, int]:
+    """Retained streams a reader outside PipesHub consumes, with the longest an entry stays (ms) while no group reads
+    the stream, from ``settings`` (the stored ``dataRetention``) when given. The janitor never removes their groups. OSS: none."""
+    return {}
 
 
 def decorate_chat_model(model: "BaseChatModel", provider: str, model_name: str, config: dict) -> "BaseChatModel":
@@ -278,6 +293,12 @@ def get_web_access_gate() -> "WebAccessGate":
 
     return DefaultWebAccessGate()
 
+
+
+def entity_sweep_collections() -> dict[str, str]:
+    """Entity types of this edition whose points the entity index sweep also checks, mapped to the node
+    collection that holds them. OSS: none beyond the shared ones."""
+    return {}
 
 
 def harness_edition() -> "HarnessEdition":
@@ -339,3 +360,32 @@ async def stop_sync_reaper(task) -> None:
 
 def sync_executor_enabled() -> bool:
     return False
+
+
+def connector_deleted_hook(app_container: Any) -> "Callable[[str, str], Awaitable[None]] | None":  # noqa: ANN401 - an untyped dependency-injection object
+    """Called as ``hook(org_id, connector_id)`` once a connector's graph delete is done. OSS: nothing more to clean."""
+    return None
+
+
+async def janitor_settings_config(app_container: Any) -> "ConfigurationService":  # noqa: ANN401 - an untyped dependency-injection object
+    """The config service the janitor reads ``dataRetention`` through. OSS: the service's own."""
+    return app_container.config_service()
+
+
+async def janitor_extra_tasks(app_container: Any, graph_provider: "IGraphDBProvider | None") -> list["JanitorTask"]:  # noqa: ANN401 - an untyped dependency-injection object
+    """Janitor tasks an edition runs after the shared ones (``app.services.janitor.registry``). OSS: none."""
+    return []
+
+
+def org_redis_key_purgers() -> list["OrgRedisKeyPurger"]:
+    """The edition's own per-organisation Redis keys, which the janitor's ``orgRedisKeys`` task removes once their
+    organisation is gone. OSS: none."""
+    return []
+
+
+def org_purge_extension(app_container: Any) -> "OrgPurgeExtension":  # noqa: ANN401 - an untyped dependency-injection object
+    """What an org purge erases beyond the shared steps (``app.services.principal_lifecycle.org_purge``). OSS: nothing:
+    the settings outside the per-connector and per-toolset keys are the install's, and a new org reuses them."""
+    from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
+
+    return OrgPurgeExtension()

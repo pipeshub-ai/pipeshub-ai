@@ -370,14 +370,20 @@ export const newChatRepositorySchema = sessionRepositorySchema.optional();
 export const turnGatesSchema = contract(runGatesSchema).optional();
 
 export const enterpriseSearchStreamCreateSchema = z.object({
-  body: enterpriseSearchCreateBodySchema.extend({
-    chatMode: assistantChatModeSchema,
-    compareTurn: compareTurnSchema,
-    harness: assistantHarnessSchema,
-    gates: turnGatesSchema,
-    codingEngine: newChatCodingEngineSchema,
-    repository: newChatRepositorySchema,
-  }),
+  body: enterpriseSearchCreateBodySchema
+    .extend({
+      chatMode: assistantChatModeSchema,
+      compareTurn: compareTurnSchema,
+      harness: assistantHarnessSchema,
+      gates: turnGatesSchema,
+      codingEngine: newChatCodingEngineSchema,
+      repository: newChatRepositorySchema,
+      temporary: z.boolean().optional(),
+    })
+    .refine((body) => !(body.temporary && body.projectId), {
+      message: 'Temporary chats cannot be added to a project',
+      path: ['temporary'],
+    }),
 });
 
 /**
@@ -1910,6 +1916,33 @@ export const agentAttachmentRecordIdParamsSchema = z.object({
 export const compareBranchParamsSchema = z.object({
   params: z.object(conversationIdParam),
   body: z.object({ userMessageId: objectId('message ID') }),
+});
+
+/** The agent purge's soft-delete of a deleted agent's chats: no body. */
+export const agentChatsSoftDeleteSchema = z.object({
+  params: z.object(agentKeyParam),
+});
+
+/** The artifact sweep's question: which of these conversations exist (the org is the token's). */
+export const conversationsExistSchema = z.object({
+  body: z
+    .object({ ids: z.array(objectId('conversation ID')).min(1).max(500) })
+    .strict(),
+});
+
+/** As many ids as the connectors service's abandoned-upload sweep reads in one page. */
+export const CARRIED_ATTACHMENTS_MAX = 200;
+
+/** The abandoned-upload sweep's question: which of these chat uploads a message carries (the org is the token's). */
+export const carriedAttachmentsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(CARRIED_ATTACHMENTS_MAX),
+    })
+    .strict(),
 });
 
 export const compareListParamsSchema = z.object({

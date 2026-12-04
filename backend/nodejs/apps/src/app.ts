@@ -14,6 +14,7 @@ import http from 'http';
 import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
+import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
@@ -48,7 +49,15 @@ import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
 import { useRunTokenMinter } from './libs/services/token-class';
 import { OutboxDispatcher } from './libs/services/outbox/outbox.dispatcher';
-import { TtlSweeper } from './libs/services/ttl-sweeper.service';
+import {
+  JanitorRunner,
+  buildJanitorTasks,
+  janitorDisabled,
+  kvLeaseFactory,
+  readRetention,
+  setJanitorRetentionReader,
+  type JanitorKv,
+} from './libs/services/janitor';
 import { docStore } from './libs/repositories/store-select';
 import { IMessageProducer } from './libs/types/messaging.types';
 import { xssSanitizationMiddleware } from './libs/middlewares/xss-sanitization.middleware';
@@ -68,6 +77,8 @@ import {
 } from './libs/services/telemetry/telemetry-impl';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { enforceDataEdition } from './libs/config/data-edition';
+import { installOrgErase } from './modules/user_management/services/org-erase.boot';
+import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
 import {
   createStorageRouter,
@@ -198,7 +209,6 @@ import {
 import { ProjectsContainer } from './modules/projects/container/project.container';
 import { createProjectsRouter } from './modules/projects/routes/project.routes';
 import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.routes';
-import { createAgentActivityRouter } from './modules/agent_activity/agent-activity.routes';
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
@@ -347,7 +357,7 @@ export class Application {
   private notificationContainer!: Container;
   private desktopProxyContainer!: Container;
   private outboxDispatcher: OutboxDispatcher | null = null;
-  private ttlSweeper: TtlSweeper | null = null;
+  private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
@@ -383,6 +393,31 @@ export class Application {
   private track(server: http.Server): http.Server {
     this.drains.push(trackRequests(server));
     return server;
+  }
+
+  private startJanitor(
+    configurationManagerConfig: ReturnType<
+      typeof loadConfigurationManagerConfig
+    >,
+    appConfig: AppConfig,
+  ): void {
+    if (janitorDisabled()) {
+      this.logger.info('Janitor not started: JANITOR_DISABLED=true');
+      return;
+    }
+    const kv = KeyValueStoreService.getInstance(configurationManagerConfig);
+    const deps = { logger: this.logger, kv, appConfig };
+    const settingsStore = async (): Promise<Pick<JanitorKv, 'get'>> =>
+      (await editionBoot.janitorSettingsStore?.(deps)) ?? kv;
+    setJanitorRetentionReader(async () => readRetention(await settingsStore()));
+    this.janitor = new JanitorRunner({
+      tasks: buildJanitorTasks(deps, editionBoot),
+      settingsStore,
+      stateStore: kv,
+      lease: kvLeaseFactory(kv),
+      logger: this.logger,
+    });
+    this.janitor.start();
   }
 
   async initialize(): Promise<void> {
@@ -453,6 +488,7 @@ export class Application {
         const cache =
           this.tokenManagerContainer.get<ICacheService>('RedisService');
         useRateLimitCache(cache);
+        useClientAssertionReplayStore(cache);
       }
 
       this.configurationManagerContainer =
@@ -499,6 +535,19 @@ export class Application {
         configurationManagerConfig,
         appConfig,
       );
+      installOrgErase({
+        logger: this.logger,
+        appConfig,
+        scheduler: () =>
+          this.crawlingManagerContainer.get<CrawlingSchedulerService>(
+            CrawlingSchedulerService,
+          ),
+        events: () =>
+          this.entityManagerContainer.get<EntitiesEventProducer>(
+            'EntitiesEventProducer',
+          ),
+        kv: KeyValueStoreService.getInstance(configurationManagerConfig),
+      });
       this.desktopProxyContainer =
         await DesktopProxyContainer.initialize(appConfig);
 
@@ -589,11 +638,10 @@ export class Application {
       );
       this.outboxDispatcher.start();
 
-      // Mongo expires old notifications by itself; on PostgreSQL this does it (as the jobs role).
+      // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
+      this.startJanitor(configurationManagerConfig, appConfig);
       if (docStore() === 'postgres' && process.env.PG_JOBS_URL) {
-        this.ttlSweeper = new TtlSweeper(this.logger);
-        this.ttlSweeper.start();
         configureInbox(new PgInbox());
       } else {
         // shortcut: MESSAGE_BROKER=postgres or KV_STORE_TYPE=postgres with MongoDB documents has no jobs pool here, so no inbox; add one when that layout ships
@@ -1189,11 +1237,6 @@ export class Application {
     );
 
     this.app.use(
-      '/api/v1/agent-activity',
-      createAgentActivityRouter(this.oauthProviderContainer),
-    );
-
-    this.app.use(
       '/api/v1/personal-access-tokens',
       createPatRouter(this.oauthProviderContainer),
     );
@@ -1443,8 +1486,8 @@ export class Application {
       // containers below are about to disconnect.
       await this.outboxDispatcher?.stop();
       this.outboxDispatcher = null;
-      await this.ttlSweeper?.stop();
-      this.ttlSweeper = null;
+      await this.janitor?.stop();
+      this.janitor = null;
 
       await NotificationContainer.dispose();
       await StorageContainer.dispose();

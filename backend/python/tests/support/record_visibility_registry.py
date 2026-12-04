@@ -94,6 +94,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_permitted_entity_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
     "get_record_ids_matching": (Rule.LIVE, "callers list these records to users"),
     "record_filter_page": (Rule.LIVE, "a filtered search's candidates; the access check then decides what is shown"),
+    "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (
         Rule.LIVE, "the Location trail's ancestor check: the access check admits no trashed folder",
@@ -119,6 +121,10 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.ALL,
         "per-user sync drops grants a user lost and deletes records nobody holds; a trashed record's grant goes too",
     ),
+    "get_records_without_grants": (
+        Rule.ALL, "a record nobody can read goes whether or not it is in the trash; the delete then follows the trash flag",
+    ),
+    "get_unseen_records_to_keep": (Rule.ALL, "reports trashed records on purpose, so a full sync never deletes them"),
     "get_file_record_by_id": (Rule.ALL, _BY_KEY),
     "get_record_by_path": (Rule.ALL, _SYNC_LOOKUP),
     "get_records_by_file_path": (

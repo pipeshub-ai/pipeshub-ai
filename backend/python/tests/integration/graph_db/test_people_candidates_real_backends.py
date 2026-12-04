@@ -143,9 +143,9 @@ async def test_in_edges_for_mentioned(store: Store) -> None:
     await cases.check_in_edges_for_mentioned(store.read)
 
 
-async def test_decoy_edges_in_the_wrong_direction_are_ignored(store: Store) -> None:
+async def test_a_role_edge_stored_the_other_way_round_counts(store: Store) -> None:
     await store.load(cases.decoy_world())
-    await cases.check_decoy_edges_are_ignored(store.read)
+    await cases.check_role_edges_count_either_way(store.read)
 
 
 async def test_other_org_ref_returns_nothing(store: Store) -> None:

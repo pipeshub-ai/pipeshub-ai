@@ -531,6 +531,10 @@ export function ChatInput({
     if (!slot || slotWaitingCount(slot) === 0) return null;
     return slot.isStreaming ? 'interaction.composerWaiting' : 'interaction.composerQuestion';
   });
+  // A temporary chat's box wears a dashed orange edge, so the mode shows where the person types.
+  const temporaryChat = useChatStore((s) =>
+    variant !== 'widget' && s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
   // The workspace's name, from the org request the sidebar already made (memoised: no second request).
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const wantsWorkspaceName = useWorkspacePlaceholder && placeholder === undefined && !isAgentChat;
@@ -2853,7 +2857,11 @@ export function ChatInput({
             : 'none',
         transition:
           'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease)',
-        border: composerActive ? '1px solid var(--accent-11)' : '1px solid var(--border-subtle)',
+        border: composerActive
+          ? '1px solid var(--accent-11)'
+          : temporaryChat
+            ? '1px dashed var(--orange-8)'
+            : '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
       }}
     >

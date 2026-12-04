@@ -53,6 +53,9 @@ export function ChatInputWrapper() {
   const composerSend = chatSlots.useComposerSend({ isAgentChat, agentId: effectiveAgentId ?? null });
   const queueSends = composerSend.queueSends !== false;
   const openSlotId = useChatStore((s) => s.activeSlotId);
+  const isTemporaryChat = useChatStore((s) =>
+    s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
 
   useEffect(() => {
     if (effectiveAgentId) {
@@ -237,7 +240,7 @@ export function ChatInputWrapper() {
       <QueueList slotId={openSlotId} />
       <ChatInput
         onSend={handleSend}
-        placeholder={composerSend.placeholder}
+        placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}
         sendDuringRun={composerSend.sendDuringRun}
         queueDuringRun={queueSends}
         onUploadFile={handleUploadFile}

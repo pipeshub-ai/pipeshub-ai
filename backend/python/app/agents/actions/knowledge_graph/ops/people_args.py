@@ -35,7 +35,7 @@ from app.agents.actions.knowledge_graph.ops.people import (
     _people,
 )
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
-from app.agents.agent_loop.entity_search_tool import entity_search_offered_in
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.core import org_context
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
@@ -317,7 +317,9 @@ def _ambiguous_reply(position: int, groups: list[list[dict[str, Any]]]) -> str:
 
 def _no_match_reply(state: ChatState, position: int, context: EntityAccessContext | None) -> str:
     text_tool = (
-        "knowledgegraph__search_by_entities" if entity_search_offered_in(state) else "knowledgegraph__search"
+        "knowledgegraph__search_by_entities"
+        if knowledge_graph_policy_in(state).search_by_entities
+        else "knowledgegraph__search"
     )
     return " ".join(filter(None, (
         f"No readable records are linked by those roles to a person matching people[{position}].person, "

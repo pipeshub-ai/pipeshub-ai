@@ -74,7 +74,7 @@ def leaking_world() -> World:
 
 
 def decoy_world() -> World:
-    """The spec world plus edges of the right type in the wrong direction: a user -> record AUTHORED_BY and a record -> user MENTIONED_IN."""
+    """The spec world plus edges stored the other way round: a user -> record AUTHORED_BY and a record -> user MENTIONED_IN."""
     world = build_spec_world()
     world.edges += [
         Edge("users", PRIYA, "records", K2, "AUTHORED_BY"),
@@ -132,13 +132,16 @@ async def check_in_edges_for_mentioned(read: Read) -> None:
     assert keys(await read(ORG_A, [("users", MEI)], ["mentioned", "involved"])) == {J1}
 
 
-async def check_decoy_edges_are_ignored(read: Read) -> None:
-    """Needs ``decoy_world()`` loaded: author reads only record -> person edges, mentioned only person -> record ones."""
-    assert keys(await read(ORG_A, [("users", PRIYA)], ["author"])) == {P1}  # not K2, her decoy
-    assert keys(await read(ORG_A, [("users", ARJUN)], ["author"])) == set()  # not P2
-    assert keys(await read(ORG_A, [("users", PRIYA)], ["mentioned"])) == set()  # not K1
-    assert keys(await read(ORG_A, [("users", MEI)], ["mentioned"])) == {J1}  # not P2
-    assert keys(await read(ORG_A, [("users", PRIYA)], ["author", "mentioned"])) == {P1}
+async def check_role_edges_count_either_way(read: Read) -> None:
+    """Needs ``decoy_world()`` loaded: a role is its edge type in either direction, as a connector may store it either
+    way (``person_query_ref``), with the far end a users or person node."""
+    assert keys(await read(ORG_A, [("users", PRIYA)], ["author"])) == {P1, K2}
+    assert keys(await read(ORG_A, [("users", ARJUN)], ["author"])) == {P2}
+    assert keys(await read(ORG_A, [("users", PRIYA)], ["mentioned"])) == {K1}
+    assert keys(await read(ORG_A, [("users", MEI)], ["mentioned"])) == {J1, P2}
+    assert keys(await read(ORG_A, [("users", PRIYA)], ["author", "mentioned"])) == {P1, K1, K2}
+    # another role's edge still never counts: K1 is Priya's by CREATED_BY, not AUTHORED_BY
+    assert keys(await read(ORG_A, [("users", PRIYA)], ["editor"])) == set()
 
 
 async def check_other_org_ref_returns_nothing(read: Read) -> None:

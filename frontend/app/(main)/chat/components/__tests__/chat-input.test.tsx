@@ -1087,6 +1087,21 @@ function holdQuestionCard(slotId: string, messageId = 'msg-7'): void {
   });
 }
 
+describe('ChatInput — temporary chat', () => {
+  const edge = () => (document.querySelector('[data-composer-card]') as HTMLElement).style.border;
+
+  it('draws the box with a dashed orange edge only while the chat is temporary', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot(null);
+    store.setActiveSlot(slotId);
+    renderInput();
+    expect(edge()).not.toContain('dashed');
+
+    act(() => store.setTemporaryChat(slotId, true));
+    expect(edge()).toContain('dashed');
+  });
+});
+
 describe('ChatInput — regenerate and edit a previous message', () => {
   function openActiveConversation(): string {
     const store = useChatStore.getState();

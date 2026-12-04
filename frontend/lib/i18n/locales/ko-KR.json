@@ -1224,6 +1224,14 @@
     "failedToLoad": "불러오기 실패",
     "generatingTitle": "채팅 생성 중…",
     "newChat": "새 채팅",
+    "temporaryChat": "임시 채팅",
+    "temporaryChatToggleAria": "임시 또는 시크릿 채팅 시작",
+    "temporaryChatTooltip": "임시 채팅을 시작합니다. 기록이나 검색에 저장되지 않습니다.",
+    "temporaryChatClose": "임시 채팅 닫기",
+    "temporaryChatDeleted": "임시 채팅이 삭제되었습니다",
+    "temporaryChatNoticeSaved": "채팅 기록이나 검색에 나타나지 않으며, 공유·고정·포크할 수 없습니다.",
+    "temporaryChatNoticeDeleted": "닫으면 삭제되며, 늦어도 24시간 후에는 삭제됩니다. 새로고침해도 유지됩니다.",
+    "temporaryChatPlaceholder": "무엇이든 물어보세요. 이 채팅은 저장되지 않습니다",
     "startChat": "채팅 시작",
     "backToAgents": "모든 에이전트",
     "agentSidebarLabel": "에이전트",
@@ -1631,7 +1639,7 @@
         "failed": "프로젝트를 삭제하지 못했습니다",
         "filesDeleted": "프로젝트에 업로드한 파일이 영구적으로 삭제됩니다.",
         "membersLoseAccess": "공유된 모든 사람이 액세스 권한을 잃습니다.",
-        "chatsKept": "채팅은 유지되지만 더 이상 프로젝트에 속하지 않습니다."
+        "chatsDeleted": "프로젝트에 있는 모든 사용자의 채팅도 삭제됩니다."
       },
       "roles": {
         "owner": "소유자",
@@ -2372,6 +2380,8 @@
         "removeUserThisOrg": "이 조직",
         "removeUserErases": "이 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
         "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다. 관리자에게 넘어가므로 공유받은 사람은 계속 볼 수 있습니다.",
+        "removeUserDeleteData": "데이터도 함께 삭제",
+        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 지식 베이스, 에이전트, 템플릿, 스킬, 프로젝트는 계정이 영구 삭제될 때 관리자에게 넘어가지 않고 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
         "removeButton": "제거",
         "cancelButton": "취소",
         "removeSuccess": "사용자가 성공적으로 제거되었습니다",
@@ -2624,6 +2634,15 @@
           "alerts": "알림을 설정하고 규정 준수 검토용으로 로그 내보내기"
         }
       },
+      "agentActivity": {
+        "heading": "에이전트 활동은 Enterprise Edition에서 사용할 수 있습니다",
+        "message": "에이전트와 통합이 워크스페이스의 액세스 토큰으로 수행하는 모든 호출을 확인하세요.",
+        "benefits": {
+          "everyCall": "각 호출의 사용자, 토큰, 경로 또는 MCP 도구, 상태, 소요 시간",
+          "filters": "토큰 유형과 상태별로 필터링하고, 범위가 없어 거부된 호출 찾기",
+          "retention": "성공한 읽기는 분 단위로 묶고, 항목은 30일 동안 보관"
+        }
+      },
       "usage": {
         "heading": "사용량 및 결제는 Enterprise Edition에서 사용할 수 있습니다",
         "message": "AI 지출을 확인하고 제어하세요. 사용자, 에이전트, 커넥터, 모델별로 추적하고, 사용자마다 쓸 수 있는 금액을 정하고, 크레딧과 청구서를 관리합니다.",
@@ -2757,6 +2776,10 @@
           "auditLogs": {
             "name": "감사 로그",
             "description": "모든 작업을 행위자, 시간, IP 주소, 결과별로 추적합니다. 필터, 알림, 내보내기."
+          },
+          "agentActivity": {
+            "name": "에이전트 활동",
+            "description": "에이전트가 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행하는 호출을 확인합니다."
           },
           "usage": {
             "name": "사용량 및 결제",
@@ -4484,6 +4507,7 @@
         "loadingOptions": "옵션을 불러오는 중…",
         "noResults": "결과를 찾을 수 없습니다",
         "optionsLoadFailed": "이 필터의 옵션을 불러오지 못했습니다. 목록을 닫았다가 다시 열어 재시도하세요.",
+        "savedValueNotFound": "{{value}} (찾을 수 없음)",
         "loadingMore": "더 불러오는 중…",
         "folderPaths": {
           "help": "경로는 최상위 수준에서 시작합니다. *는 폴더 이름 하나 안의 모든 문자, **는 임의 개수의 폴더, ?는 문자 하나와 일치합니다. 일치하는 폴더 안의 모든 항목이 포함됩니다. 아무것도 일치하지 않는 패턴은 커넥터 카드에 표시됩니다.",
@@ -4546,6 +4570,12 @@
         "typePrompt": "확인하려면 {{token}}을(를) 입력하세요."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "전체 테스트 회사",
+            "help": "지식 그래프를 대량 데이터로 테스트할 수 있도록 레코드 수백 개(엔지니어링, 영업, 지원, 회사 전반의 업무와 더 많은 사람)를 추가합니다. 동기화와 인덱싱에 몇 배 더 오래 걸립니다."
+          }
+        },
         "web": {
           "url": {
             "label": "시작 URL",
@@ -6448,29 +6478,6 @@
         "write": "먼저 사용자에게 확인",
         "destructive": "에이전트의 액션 규칙에서 허용하지 않으면 차단"
       }
-    },
-    "agentActivity": {
-      "title": "에이전트 활동",
-      "subtitle": "이 워크스페이스에서 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행된 호출이며 최신 순으로 표시됩니다. 성공한 읽기 호출은 분 단위로 묶입니다. 로그인한 대시보드에서 수행된 호출은 기록되지 않으며, 항목은 30일 동안 보관됩니다.",
-      "filterKind": "토큰 유형",
-      "filterStatus": "상태",
-      "allKinds": "모든 토큰 유형",
-      "allStatuses": "모든 상태",
-      "kindPat": "개인 액세스 토큰",
-      "kindOauth": "OAuth 앱",
-      "kindDelegated": "서비스 토큰",
-      "columnUser": "사용자",
-      "columnToken": "토큰",
-      "columnRequest": "요청",
-      "columnStatus": "상태",
-      "columnTime": "시간",
-      "scopeDenied": "범위 없음",
-      "rolledUp": "호출 {{calls}}회",
-      "loadMore": "더 불러오기",
-      "retry": "다시 시도",
-      "loadError": "에이전트 활동을 불러올 수 없습니다.",
-      "emptyTitle": "아직 호출이 없습니다",
-      "emptyDescription": "액세스 토큰으로 수행된 호출이 여기에 표시됩니다."
     }
   },
   "filePreview": {
@@ -7228,6 +7235,9 @@
       "confirmPasswordPlaceholder": "비밀번호를 다시 입력하세요",
       "passwordHint": "8자 이상: 소문자, 대문자, 숫자, 기호를 포함해야 합니다.",
       "continueButton": "계속",
+      "telemetryNotice": "PipesHub Community Edition은 무료입니다. 그 대신 이 워크스페이스를 만들 때 이름과 이메일, 사용 데이터를 받으며, 저희 팀이 PipesHub에 관한 이메일을 보낼 수 있습니다. 언제든지 무료로 이 이메일 수신을 거부할 수 있습니다.",
+      "telemetryOptOut": "이메일 받지 않기",
+      "telemetryLearnMore": "자세히 알아보기",
       "savingToast": "정보를 저장하는 중...",
       "savingToastDescription": "몇 초 정도 걸립니다",
       "successToast": "계정이 성공적으로 생성되었습니다!",
@@ -7653,7 +7663,17 @@
     "preconditionFailed": "연 이후에 변경되었습니다. 새로고침한 후 다시 시도하세요.",
     "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
     "notImplemented": "서버에서 아직 지원하지 않습니다.",
-    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요."
+    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요.",
+    "stream": {
+      "sessionExpired": "세션이 만료되었습니다. 계속하려면 다시 로그인하세요.",
+      "forbidden": "이 항목에 대한 액세스 권한이 없습니다. 필요하면 워크스페이스 관리자에게 요청하세요.",
+      "offline": "PipesHub에 연결할 수 없습니다. 인터넷 연결을 확인한 후 다시 시도하세요.",
+      "interrupted": "작업이 끝나기 전에 PipesHub와의 연결이 끊어졌습니다. 다시 시도해 주세요.",
+      "unavailable": "PipesHub에 지금 문제가 있습니다. 1분 후에 다시 시도해 주세요.",
+      "chatInterrupted": "답변이 끝나기 전에 중단되었습니다. 다시 생성을 클릭하거나 메시지를 다시 보내세요.",
+      "chatUnavailable": "PipesHub가 지금 답변할 수 없습니다. 1분 후에 다시 시도해 주세요.",
+      "uploadStalled": "이 업로드가 끝나기 전에 PipesHub가 응답을 멈췄습니다. 이 파일들을 다시 업로드해 주세요."
+    }
   },
   "errorToast": {
     "reconnecting": "다시 연결하는 중…",
@@ -7836,12 +7856,12 @@
       },
       "people": {
         "title": "사람",
-        "description": "샘플 직원입니다. 레코드 작성자로 이름이 표시되며, 이 중 두 명만 로그인할 수 있습니다.",
+        "description": "샘플 직원입니다. 레코드 작성자로 이름이 표시되며, 이 중 일부만 로그인할 수 있습니다.",
         "canSignIn": "로그인 가능"
       },
       "restricted": {
         "title": "누가 무엇을 볼 수 있나요",
-        "description": "Demo 커넥터를 추가한 사람은 대부분을 읽을 수 있고, Alice와 Bob은 각자의 팀이 볼 수 있는 내용을 읽을 수 있습니다. 조직의 다른 사람은 아무것도 읽을 수 없으며, 데모를 내 답변에 표시해도 접근 권한이 생기지 않습니다. 아래 각 레코드는 해당 그룹의 구성원만 읽을 수 있으므로, 같은 질문이라도 묻는 사람에 따라 답이 달라집니다.",
+        "description": "Demo 커넥터를 추가한 사람은 대부분을 읽을 수 있고, 각 샘플 계정은 해당 팀이 볼 수 있는 내용을 읽을 수 있습니다. 조직의 다른 사람은 아무것도 읽을 수 없으며, 데모를 내 답변에 표시해도 접근 권한이 생기지 않습니다. 아래 각 레코드는 해당 그룹의 구성원만 읽을 수 있으므로, 같은 질문이라도 묻는 사람에 따라 답이 달라집니다.",
         "readers": "열람 가능: {{names}}",
         "noReaders": "어느 샘플 계정도 열 수 없습니다."
       },
@@ -7850,7 +7870,7 @@
       },
       "accounts": {
         "title": "로그인용 샘플 계정",
-        "description": "다른 브라우저에서 Alice나 Bob으로 로그인하면 같은 질문이 다른 권한으로 어떻게 답변되는지 볼 수 있습니다.",
+        "description": "다른 브라우저에서 이 샘플 계정 중 하나로 로그인하면 같은 질문이 다른 권한으로 어떻게 답변되는지 볼 수 있습니다.",
         "state": {
           "checking": "확인 중…",
           "active": "로그인 가능",
@@ -7860,7 +7880,7 @@
         },
         "password": "PipesHub 설치 시 정한 초기 비밀번호(PIPESHUB_DEMO_PASSWORD)를 사용합니다. PipesHub는 암호화된 형태로만 보관하므로 여기에 표시할 수 없습니다.",
         "lostPassword": "아무도 모른다면 비밀번호 찾기는 도움이 되지 않습니다. .example 주소는 이메일을 받을 수 없기 때문입니다. 서버 운영자가 PipesHub 컨테이너에서 다음 명령을 실행하면 새 비밀번호를 정하는 링크를 받을 수 있습니다:",
-        "missing": "샘플 계정은 설치 시 PIPESHUB_DEMO_PERSONAS=1이 설정된 경우에만 생성됩니다. 계정이 없어도 데모는 작동하지만, Alice나 Bob으로 로그인할 수는 없습니다.",
+        "missing": "샘플 계정은 설치 시 PIPESHUB_DEMO_PERSONAS=1이 설정된 경우에만 생성됩니다. 계정이 없어도 데모는 작동하지만, 샘플 계정으로 로그인할 수는 없습니다.",
         "retry": "다시 시도"
       },
       "close": "닫기"
@@ -7890,27 +7910,26 @@
       "unexpected": "문제가 발생했습니다.",
       "ambiguous": "이름이 같은 저장소가 여러 개입니다. 검색 상자에서 저장소를 선택하세요.",
       "full": "이 보기가 가득 찼습니다. 노드를 열어 새 보기를 시작하세요.",
-      "revoked": "보고 있던 항목을 더 이상 사용할 수 없습니다."
+      "revoked": "보고 있던 항목을 더 이상 사용할 수 없습니다.",
+      "partial": "일부 연결 그룹을 불러오지 못했습니다. 다시 시도하세요."
     },
     "title": "코드 그래프",
     "ui": {
       "back": "뒤로",
       "forward": "앞으로",
       "fit": "화면에 맞추기",
-      "showTable": "표로 보기",
+      "showTable": "목록으로 보기",
       "showGraph": "그래프로 보기",
       "direction": {
-        "any": "둘 다",
-        "inbound": "호출자",
-        "outbound": "피호출자"
+        "any": "모두",
+        "inbound": "사용하는 곳",
+        "outbound": "사용하는 대상"
       },
       "includeTests": "테스트 포함",
-      "showMore": "더 보기",
-      "expand": "확장",
-      "open": "열기",
+      "expand": "연결 보기",
+      "open": "여기를 중심으로",
       "nothingSelected": "세부 정보를 보려면 노드를 선택하세요.",
       "details": "세부 정보",
-      "links": "링크: {{n}}",
       "table": {
         "caption": "이 보기의 노드",
         "name": "이름",
@@ -7918,13 +7937,12 @@
         "file": "파일",
         "actions": "작업",
         "moreRows": "행 더 보기",
-        "callersShown": "표시된 호출자",
-        "calleesShown": "표시된 피호출자",
-        "focus": "중심"
+        "focus": "중심",
+        "relationship": "관계"
       },
       "emptyPrompt": "위에서 함수, 메서드 또는 클래스를 검색하여 무엇이 호출하고 무엇을 호출하는지 확인하세요.",
       "disclosure": "접근할 수 있는 항목만 표시합니다.",
-      "legendInferred": "점선은 이름으로 추정한 링크입니다.",
+      "legendInferred": "점선: 추론된 연결",
       "disabled": "코드 그래프가 사용 설정되어 있지 않습니다.",
       "search": {
         "repo": "저장소",
@@ -7934,6 +7952,7 @@
         "results": "검색 결과",
         "noRepos": "읽을 수 있는 코드 저장소가 없습니다.",
         "noMatches": "일치하는 항목이 없습니다.",
+        "noneShown": "처음 검색한 결과 중 열 수 있는 항목이 없습니다. 이름을 더 입력해 검색을 좁히세요.",
         "chooseFirst": "먼저 저장소를 선택하세요",
         "minChars": "2자 이상 입력하세요.",
         "more": "처음 일치 항목만 표시합니다. 검색을 좁히려면 더 입력하세요."
@@ -7945,20 +7964,27 @@
       "loading": "불러오는 중…",
       "legend": {
         "functions": "함수와 메서드",
-        "classes": "클래스와 인터페이스",
-        "focus": "이 보기의 중심"
+        "classes": "클래스와 인터페이스"
       },
-      "openHint": "열기: 이것을 새 보기의 중심으로 만듭니다.",
-      "expandHint": "확장: 화면의 내용을 유지한 채 이웃을 여기에 표시합니다.",
+      "openHint": "여기를 중심으로: 이 항목을 새 보기의 중심으로 만듭니다.",
+      "expandHint": "화면에 있는 내용은 그대로 두고 이 항목의 연결을 여기에 표시합니다.",
       "announce": {
         "opened": "항목 {{n}}개를 표시하는 중입니다.",
         "added": "항목 {{n}}개를 추가했습니다."
       },
-      "canvasHint": "그래프 그림은 화면 낭독기에서 사용할 수 없습니다. 모든 노드를 읽고 사용하려면 ‘표로 보기’ 버튼을 사용하세요.",
+      "canvasHint": "그래프 그림은 화면 낭독기에서 사용할 수 없습니다. 모든 노드를 읽고 사용하려면 ‘목록으로 보기’ 버튼을 사용하세요.",
       "selectionGone": "선택한 항목을 더 이상 사용할 수 없습니다.",
       "viewGraph": "그래프 보기",
       "viewGraphOf": "{{repo}} 그래프 보기",
-      "fillerNode": "{{file}}의 {{kind}}"
+      "fillerNode": "{{file}}의 {{kind}}",
+      "topLevelNode": "{{file}} · 최상위",
+      "line": "{{n}}행",
+      "relationships": "관계",
+      "relationshipsHint": "하나를 클릭하면 해당 연결만 표시합니다.",
+      "familiesLabel": "표시된 연결",
+      "moreRow": "더 보기",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "그림에는 이 보기의 일부만 표시됩니다. 표에는 모두 나열됩니다.",
     "crowded": "이 보기가 복잡해지고 있습니다. 필터로 좁히세요.",
@@ -7966,7 +7992,107 @@
       "testsOff": "테스트 파일은 숨겨져 있습니다. 항목이 테스트 코드에 있으면 “테스트 포함”을 켜세요."
     },
     "nothingNew": "이 노드에 더 표시할 항목이 없습니다.",
-    "tableOnly": "원활한 동작을 위해 표만 표시합니다."
+    "tableOnly": "원활한 동작을 위해 표만 표시합니다.",
+    "edge": {
+      "title": "연결",
+      "found": "찾은 방법",
+      "where": "위치",
+      "inferredNote": "추론된 연결은 확인된 참조가 아니라 타입이나 이름으로 연결됩니다. 대개 정확하지만 확실히 하려면 코드를 확인하세요."
+    },
+    "confidence": {
+      "EXTRACTED": "코드에서 읽음",
+      "INFERRED": "타입이나 이름으로 추론",
+      "none": "파일 구조에서"
+    },
+    "family": {
+      "calls": "호출",
+      "types": "상속",
+      "imports": "가져오기",
+      "members": "멤버"
+    },
+    "group": {
+      "in": {
+        "calls": "호출하는 곳",
+        "types": "하위 타입 및 재정의",
+        "imports": "가져오는 곳",
+        "members": "소속"
+      },
+      "out": {
+        "calls": "호출 대상",
+        "types": "확장, 구현, 재정의",
+        "imports": "가져오는 대상",
+        "members": "멤버"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "호출",
+        "in": "호출됨"
+      },
+      "INDIRECT_CALL": {
+        "out": "간접 호출",
+        "in": "간접 호출됨"
+      },
+      "INHERITS": {
+        "out": "확장",
+        "in": "확장됨"
+      },
+      "IMPLEMENTS": {
+        "out": "구현",
+        "in": "구현됨"
+      },
+      "OVERRIDES": {
+        "out": "재정의",
+        "in": "재정의됨"
+      },
+      "IMPORTS": {
+        "out": "가져옴",
+        "in": "가져와짐"
+      },
+      "IMPORTS_FROM": {
+        "out": "다음에서 가져옴",
+        "in": "가져와짐"
+      },
+      "EXPORTS": {
+        "out": "내보냄",
+        "in": "내보내짐"
+      },
+      "RE_EXPORTS": {
+        "out": "다시 내보냄",
+        "in": "다시 내보내짐"
+      },
+      "METHOD": {
+        "out": "메서드 보유",
+        "in": "메서드 소속"
+      },
+      "DEFINES": {
+        "out": "정의",
+        "in": "정의된 위치"
+      },
+      "CONTAINS": {
+        "out": "포함",
+        "in": "포함됨"
+      }
+    },
+    "code": {
+      "title": "코드",
+      "loading": "코드를 불러오는 중…",
+      "failed": "코드를 불러오지 못했습니다.",
+      "open": "저장소에서 열기",
+      "atLine": "{{n}}행의 코드"
+    },
+    "path": {
+      "start": "연결 방식 찾기",
+      "startHint": "이 심볼이 다른 심볼에 어떻게 닿는지 찾습니다.",
+      "picking": "{{name}}의 연결을 찾는 중입니다. 위에서 다른 심볼을 검색하거나 그래프에서 선택하세요.",
+      "cancel": "취소",
+      "toHere": "여기까지 경로 찾기",
+      "title": "{{from}}에서 {{to}}까지",
+      "reversed": "{{to}}은(는) {{from}}에 닿지 않아 이 경로는 반대 방향입니다.",
+      "none": "볼 수 있는 코드에서 최대 6단계 안에 두 심볼을 잇는 경로가 없습니다.",
+      "limited": "모든 연결을 확인하기 전에 검색이 멈췄고, 확인한 범위에서는 경로를 찾지 못했습니다. 더 먼 곳에서 두 심볼이 이어져 있을 수 있습니다.",
+      "back": "그래프로 돌아가기"
+    }
   },
   "accessNotice": {
     "permissions_updating": "일부 소스가 권한을 업데이트하고 있어 몇 분 동안 일부 결과가 보이지 않을 수 있습니다.",

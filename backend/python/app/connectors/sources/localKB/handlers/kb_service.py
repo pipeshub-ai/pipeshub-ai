@@ -41,7 +41,13 @@ from app.connectors.services.storage_release import (
     release_connector_storage,
 )
 from app.connectors.services.trash_purge import load_purge_settings
+from app.connectors.services.paid_results_cleanup import (
+    connector_record_ids,
+    purge_paid_results,
+    purge_paid_results_of_gone,
+)
 from app.connectors.services.vector_cleanup_events import (
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
     build_stored_document_cleanup_events,
@@ -49,10 +55,11 @@ from app.connectors.services.vector_cleanup_events import (
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import RestoreRefused
 from app.core.db.errors import CommitOutcomeUnknown
-from app.core.org_context import current_org_id
+from app.core.org_context import bound_org_id, current_org_id
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
+from app.agents.knowledge_cleanup import drop_from_agent_knowledge
 from app.harness.knowledge.service import KnowledgePublications, container_id
 from app.models.entities import FileRecord, RecordType, SourcePerson
 from app.models.source_dates import (
@@ -71,6 +78,7 @@ from app.services.graph_db.common.cascade_retry import backoff as cascade_backof
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.common.record_visibility import RecordVisibility, is_live_record
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH, RESTORED_AT_FIELD
+from app.services.storage_documents import KB_UPLOADS_PREFIX, StorageDocuments, StorageUploadError
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
     free_lane_of_deleted_connector,
@@ -112,6 +120,7 @@ ConnectionCheck = Callable[[str, list[str], list[dict]], Awaitable[set[str]]]
 RESTORE_FILE_ROLES = ("OWNER", "WRITER")
 RESTORE_BATCH_ROLES = ("OWNER", "WRITER")
 MAX_RESTORE_RECORD_IDS = 100
+MAX_ABANDONED_UPLOAD_IDS = 500
 # "name (restored)", "name (restored 2)", ... before giving up on a free name.
 MAX_RESTORED_NAME_ATTEMPTS = 50
 RESTORE_TURNED_OFF_REASON = (
@@ -153,6 +162,14 @@ FOLDER_DEPTH_LIMIT_REASON = (
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
+# A request with no organization bound reads no user at all: the same answer the routes give for a missing orgId.
+NO_ORG_REASON = "userId and orgId are required"
+
+
+def _no_org() -> dict:
+    return {"success": False, "code": 400, "reason": NO_ORG_REASON}
+
+
 OWNER_USER_ID_HIDDEN_ONLY_REASON = (
     "ownerUserId is only valid when creating a hidden knowledge base"
 )
@@ -233,6 +250,8 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "create_knowledge_base": "exempt",
     "delete_knowledge_base": "exempt",
     "finish_delete": "exempt",
+    "delete_unchecked": "exempt",
+    "abandon_uploads": "exempt",
 }
 
 _KEEP_STATUS = object()
@@ -492,7 +511,8 @@ class KnowledgeBaseService:
         code = _provider_refusal_code(result)
         if code is not None and isinstance(result, dict) and result.get("reason"):
             return {"success": False, "code": code, "reason": result["reason"]}
-        self.logger.error("❌ Graph provider could not %s: %s", action, result)
+        # The provider's own text can carry driver detail: the log names the action and the code only.
+        self.logger.error("❌ Graph provider could not %s (code %s)", action, result.get("code") if isinstance(result, dict) else None)
         return {"success": False, "code": 500, "reason": action_failed(action)}
 
     async def _destination_folder_refusal(
@@ -540,6 +560,7 @@ class KnowledgeBaseService:
         permission_denied_reason: Optional[str] = None,
         *,
         for_write: bool = False,
+        org_id: str | None = None,
     ) -> tuple[Optional[str], Optional[str], Optional[Dict]]:
         """
         Resolve user + KB access in one place, minimising DB round-trips.
@@ -562,8 +583,14 @@ class KnowledgeBaseService:
                 insufficient (overrides the generic message).
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
+            org_id: the request's org when the caller has it; else the bound one. With neither, no user is read.
         """
-        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        org_id = org_id or bound_org_id()
+        if not org_id:
+            return None, None, _no_org()
+        user, refusal = await self._read_or_refusal(
+            get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+        )
         if refusal:
             return None, None, refusal
         if not user:
@@ -583,11 +610,12 @@ class KnowledgeBaseService:
                 f"❌ User record for {user_id} has no 'id' or '_key' field — "
                 f"keys present: {list(user.keys())}"
             )
-            return None, None, {"success": False, "code": 500, "reason": "Internal error: user record is malformed"}
+            return None, None, {"success": False, "code": 500, "reason": action_failed("check your access")}
 
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
-        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+        # The request's org (a job binds none and gets no role): never the org of a team or collection
+        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org())
 
         if not user_role:
             # No permission edge at all → 404 (do NOT reveal whether the KB exists;
@@ -629,7 +657,9 @@ class KnowledgeBaseService:
         """Resolve Mongo userIds to graph user _keys for KB permission graph ops."""
         if not user_ids:
             return [], None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        if not bound_org_id():
+            return None, _no_org()
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         try:
             mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -657,7 +687,9 @@ class KnowledgeBaseService:
         """Error dict unless every team exists in the requester's org."""
         if not team_ids:
             return None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        if not bound_org_id():
+            return _no_org()
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         teams = await self.graph_provider.get_nodes_by_field_in(
             CollectionNames.TEAMS.value, "id", team_ids, ["id", "orgId"]
@@ -785,7 +817,9 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 400, "reason": reason}
 
             # Step 1: Look up user
-            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            user, refusal = await self._read_or_refusal(
+                get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            )
             if refusal:
                 return refusal
             if not user:
@@ -803,7 +837,7 @@ class KnowledgeBaseService:
             created_by = user_id
             owner_key = requester_key
             if owner_user_id and owner_user_id != user_id:
-                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id)
+                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id, org_id=org_id)
                 if not owner:
                     self.logger.warning(f"⚠️ Owner not found in org {org_id}: {owner_user_id}")
                     return {
@@ -1070,7 +1104,9 @@ class KnowledgeBaseService:
             self.logger.info(f" Listing knowledge bases for user {user_id}")
 
             self.logger.info(f"Looking up user by user_id: {user_id}")
-            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            user, refusal = await self._read_or_refusal(
+                get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            )
             if refusal:
                 return refusal
             if not user:
@@ -1231,7 +1267,7 @@ class KnowledgeBaseService:
             self.logger.info(f"🚀 Deleting knowledge base {kb_id}")
             user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
-                permission_denied_reason="Only KB owners can delete knowledge bases",
+                permission_denied_reason="Only KB owners can delete knowledge bases", org_id=org_id,
             )
             if err:
                 # _resolve_user_and_kb_access already logged the denial at warning level;
@@ -1248,37 +1284,8 @@ class KnowledgeBaseService:
 
             self.logger.info(f"🔐 User {user_key} has {user_role} permission - proceeding with deletion")
 
-            # Recorded before anything is removed: a lost deleteConnectorEntities
-            # is then still reconciled by the indexing service, and an unfinished
-            # storage release and what indexing writes after the delete by the
-            # connectors service.
-            try:
-                await record_pending_entity_cleanup(
-                    self.config_service, org_id=org_id, connector_id=kb_id,
-                    connector_name=Connectors.KNOWLEDGE_BASE.value,
-                )
-                await record_pending_storage_release(
-                    self.config_service, org_id=org_id, connector_id=kb_id,
-                )
-                await record_pending_late_write_sweep(
-                    self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
-                )
-            except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError) as e:
-                self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
-                return _failed(e, action_failed("delete this knowledge base"))
-            self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
-
-            # Committed before the cascade collects anything: a push that commits
-            # after this sees the marker and refuses; one that committed before it
-            # is collected. A failure before the cascade starts puts the status back.
-            previous = await self._mark_deleting(kb_id)
-            if previous is None:
-                return {"success": False, "code": 404, "reason": "Knowledge base not found"}
-            restore = _KEEP_STATUS if previous[0] == APP_STATUS_DELETING else previous[0]
-
-            result = await self._run_delete(kb_id, org_id, restore_status=restore)
+            result = await self.delete_unchecked(kb_id, org_id)
             if result.get("success"):
-                self._start_storage_cleanup(org_id, kb_id)
                 self.logger.info(f"✅ Knowledge base {kb_id} deleted successfully by user_key={user_key}")
             return result
 
@@ -1292,6 +1299,43 @@ class KnowledgeBaseService:
                 self.logger.error(f"❌ Traceback: {traceback.format_exc()}")
 
             return _failed(e, action_failed("delete this knowledge base"))
+
+    async def delete_unchecked(self, kb_id: str, org_id: str) -> dict:
+        """Delete a knowledge base with no check of who asks: the caller decided (the owner path above, or the purge
+        of a removed user deleting what only they could reach). Same result shape as ``delete_knowledge_base``; may
+        raise."""
+        # Recorded before anything is removed: a lost deleteConnectorEntities
+        # is then still reconciled by the indexing service, and an unfinished
+        # storage release and what indexing writes after the delete by the
+        # connectors service.
+        try:
+            await record_pending_entity_cleanup(
+                self.config_service, org_id=org_id, connector_id=kb_id,
+                connector_name=Connectors.KNOWLEDGE_BASE.value,
+            )
+            await record_pending_storage_release(
+                self.config_service, org_id=org_id, connector_id=kb_id,
+            )
+            await record_pending_late_write_sweep(
+                self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
+            )
+        except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError) as e:
+            self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
+            return _failed(e, action_failed("delete this knowledge base"))
+        self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
+
+        # Committed before the cascade collects anything: a push that commits
+        # after this sees the marker and refuses; one that committed before it
+        # is collected. A failure before the cascade starts puts the status back.
+        previous = await self._mark_deleting(kb_id)
+        if previous is None:
+            return {"success": False, "code": 404, "reason": "Knowledge base not found"}
+        restore = _KEEP_STATUS if previous[0] == APP_STATUS_DELETING else previous[0]
+
+        result = await self._run_delete(kb_id, org_id, restore_status=restore)
+        if result.get("success"):
+            self._start_storage_cleanup(org_id, kb_id)
+        return result
 
     async def finish_delete(self, org_id: str, kb_id: str) -> dict:
         """Run the rest of a delete the owner started: the cascade and its cleanup events.
@@ -1360,6 +1404,7 @@ class KnowledgeBaseService:
                 if restore_status is not _KEEP_STATUS:
                     await self._restore_status(kb_id, restore_status)
                 return refused
+            paid_result_record_ids = await connector_record_ids(self.graph_provider, self.logger, org_id, kb_id)
 
             # From here the cascade may have removed part of the KB, so the status stays DELETING.
             try:
@@ -1408,6 +1453,10 @@ class KnowledgeBaseService:
                     "⚠️ Failed to delete knowledge base %s: %s",
                     kb_id, (result or {}).get("error"),
                 )
+                # What this attempt did delete: the retry lists only what is left.
+                await purge_paid_results_of_gone(
+                    self.graph_provider, self.config_service, self.logger, org_id, paid_result_record_ids,
+                )
                 return {
                     "success": False,
                     "reason": action_failed("delete this knowledge base"),
@@ -1427,6 +1476,8 @@ class KnowledgeBaseService:
                 )
             await free_lane_of_deleted_connector(self.logger, kb_id)
             await self._erase_publications(org_id, kb_id)
+            await purge_paid_results(self.config_service, self.logger, org_id, paid_result_record_ids)
+            await self._drop_from_agent_knowledge(kb_id)
             return _deleted()
 
     def _start_storage_cleanup(self, org_id: str, kb_id: str) -> None:
@@ -1439,6 +1490,13 @@ class KnowledgeBaseService:
         )
         _BACKGROUND_TASKS.add(task)
         task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+    async def _drop_from_agent_knowledge(self, kb_id: str) -> None:
+        """Agents whose knowledge limit named the KB lose it. A failure leaves a stale id that matches nothing."""
+        try:
+            await drop_from_agent_knowledge(self.graph_provider, kb_id)
+        except Exception as e:
+            self.logger.warning("agent_knowledge.drop_failed errorType=%s choice=left_stale", type(e).__name__)
 
     async def _erase_publications(self, org_id: str, kb_id: str) -> None:
         """A deleted knowledge base takes its publications with it (P2.13, C-14 rule), flag on or off. A failure
@@ -1497,6 +1555,67 @@ class KnowledgeBaseService:
                     ),
                 }
         return None
+
+    async def abandon_uploads(
+        self, kb_id: str, user_id: str, org_id: str, document_ids: list[str]
+    ) -> dict:
+        """Schedule the removal of uploaded files whose record creation had an unknown outcome.
+
+        The consumer keeps any file a record of this knowledge base lists, so a
+        record that was committed before the failure keeps its file.
+        """
+        ids = sorted({d for d in document_ids if isinstance(d, str) and d})
+        if len(ids) > MAX_ABANDONED_UPLOAD_IDS:
+            return {
+                "success": False,
+                "code": 400,
+                "reason": f"At most {MAX_ABANDONED_UPLOAD_IDS} files can be abandoned at once.",
+            }
+        _user_key, _role, error = await self._resolve_user_and_kb_access(
+            kb_id, user_id, required_roles=["OWNER", "WRITER"]
+        )
+        if error:
+            return error
+        try:
+            infos = await StorageDocuments(self.config_service, self.logger).info_many(org_id, ids) if ids else {}
+        except StorageUploadError as e:
+            self.logger.warning("Could not read the uploads abandoned in KB %s; nothing removed: %s", kb_id, e)
+            return {
+                "success": False,
+                "code": 503,
+                "reason": "We couldn't check these files. Please try again.",
+            }
+        # Only this caller's own uploads to this knowledge base: the ids come from the request body. Storage files
+        # a document under "<org>/PipesHub/<path>" (getFullDocumentPath, storage/utils/utils.ts).
+        folder = f"{org_id}/PipesHub/{KB_UPLOADS_PREFIX}{user_id}"
+        owned = [
+            d for d in ids
+            if (info := infos.get(d)) is not None
+            and info.tags.get("connectorId") == kb_id
+            and info.document_path is not None
+            and (info.document_path == folder or info.document_path.startswith(f"{folder}/"))
+        ]
+        if len(owned) < len(ids):
+            self.logger.warning(
+                "Ignoring %d of %d abandoned upload id(s) for KB %s: gone, or not uploaded to it by the caller",
+                len(ids) - len(owned), len(ids), kb_id,
+            )
+        for event in build_stored_document_cleanup_events(
+            org_id=org_id,
+            document_ids=owned,
+            connector_id=kb_id,
+            reason=STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+        ):
+            try:
+                await self._publish_with_retry(event, kb_id)
+            except Exception as e:
+                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
+                return {
+                    "success": False,
+                    "code": 503,
+                    "reason": "We couldn't schedule the removal of these files. Please try again.",
+                }
+        return {"success": True, "code": 202, "count": len(owned)}
 
     async def _org_of_records(self, kb_id: str, record_ids: List[str]) -> str:
         # Reads raise: a failed read must stop the delete, not look like "no organisation".
@@ -1586,7 +1705,7 @@ class KnowledgeBaseService:
             name = name.strip()
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
@@ -1649,7 +1768,7 @@ class KnowledgeBaseService:
             name = name.strip()
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
@@ -1872,7 +1991,11 @@ class KnowledgeBaseService:
     async def _record_edit_context(self, user_id: str, record_id: str) -> tuple[dict | None, dict | None]:
         """(the record's KB context, None) when the user may edit it, else (None, refusal)."""
         # The user first: the KB context read answers None when it fails, so an outage would read as a missing record.
-        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        if not bound_org_id():
+            return None, _no_org()
+        user, refusal = await self._read_or_refusal(
+            get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=bound_org_id())
+        )
         if refusal:
             return None, refusal
         kb_context = await self.graph_provider._get_kb_context_for_record(record_id)
@@ -1890,7 +2013,7 @@ class KnowledgeBaseService:
             }
         user_key = user.get("id") or user.get("_key")
         user_role = await self.graph_provider.get_user_kb_permission(
-            kb_context.get("kb_id"), user_key
+            kb_context.get("kb_id"), user_key, org_id=_ambient_org()
         )
         if not user_role:
             # No role on the KB → hide existence (404), consistent with the read path.
@@ -2202,7 +2325,7 @@ class KnowledgeBaseService:
                     ),
                 }
             kb_id = record.get("connectorId")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True)
+            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True, org_id=org_id)
             if err:
                 return err
             if is_live_record(record):
@@ -2604,7 +2727,7 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 404, "reason": "Knowledge base not found"}
             _user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=list(RESTORE_FILE_ROLES),
-                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON,
+                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON, org_id=org_id,
             )
             if err:
                 return err
@@ -2894,7 +3017,9 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                if not bound_org_id():
+                    return _no_org()
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -3113,7 +3238,9 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                if not bound_org_id():
+                    return _no_org()
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(

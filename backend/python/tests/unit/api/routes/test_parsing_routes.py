@@ -376,15 +376,81 @@ def test_no_model_that_reads_images_is_a_422_carrying_the_reason_to_store() -> N
 
 
 def test_any_other_document_processing_error_is_still_a_500() -> None:
-    """Reading the AI settings can fail during an outage; that stays retryable."""
+    """A parser's plain DocumentProcessingError (here: a model client VLM OCR could not build) stays a 500."""
     from app.exceptions.indexing_exceptions import DocumentProcessingError
 
     response = _post_pdf_to_parser_raising(
-        DocumentProcessingError("Failed to get multimodal LLM: store unavailable")
+        DocumentProcessingError("Failed to get multimodal LLM: unknown model")
     )
 
     assert response.status_code == 500
     assert response.json()["error"]["message"] == "Unexpected error while parsing the document"
+
+
+def test_ai_settings_that_cannot_be_read_are_answered_424_without_a_sent_flag(caplog: pytest.LogCaptureFixture) -> None:
+    """No ``sent``: the indexer counts the retry, as it does in process (a ``sent: false`` would hand it back uncounted).
+    Logged once at WARNING without the store's error text, which can name its host."""
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+
+    outage = AISettingsUnavailableError("Could not read the workspace's AI settings", details={"error": "kv-host-7 refused"})
+    outage.__cause__ = ConnectionError("kv-host-7 refused")
+    with caplog.at_level(logging.DEBUG, logger="app.api.routes.parsing"):
+        response = _post_pdf_to_parser_raising(outage)
+
+    assert response.status_code == 424
+    error = response.json()["error"]
+    assert error["code"] == ParseErrorCode.PARSE_BACKPRESSURE.value
+    assert error["message"] == "The workspace's AI settings could not be read; retry later"
+    assert list(error["details"]) == ["requestId"]
+    (line,) = [r for r in caplog.records if r.name == "app.api.routes.parsing" and r.levelno >= logging.WARNING]
+    assert line.levelno == logging.WARNING and line.exc_info is None
+    assert line.getMessage() == "Parse deferred: provider=default, the AI settings could not be read"
+    assert_text_free(caplog.records, "kv-host-7", "Could not read the workspace")
+
+
+_ONE_MULTIMODAL_MODEL = {
+    "llm": [{"provider": "openai", "isDefault": True, "isMultimodal": True, "configuration": {"model": "gpt-4o"}}],
+}
+
+
+def _ocr_resolving_its_model(settings: AsyncMock) -> MagicMock:
+    """A parser that is VLM OCR picking its model from the org's AI settings, the step before any page."""
+    from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
+
+    async def parse(*_args: object, **_kwargs: object) -> None:
+        await VLMOCRStrategy(logging.getLogger("ocr"), settings)._get_multimodal_llm()
+
+    parser = MagicMock()
+    parser.parse = parse
+    return parser
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["placement", "ai_settings"])
+async def test_a_model_lookup_whose_store_does_not_answer_is_answered_once_and_not_charged_to_the_parsing_breaker(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """VLM OCR cannot read the org's placement rule or AI settings to pick its model. As a 500 the client re-sent the
+    parse and charged its breaker, which, open, fails every parse of every file type. Retried and counted, as in process."""
+    from tests.support.model_placement import placement_unreadable
+
+    if store == "placement":
+        placement_unreadable(monkeypatch)
+        settings = AsyncMock(get_config=AsyncMock(return_value=_ONE_MULTIMODAL_MODEL))
+    else:
+        settings = AsyncMock(get_config=AsyncMock(side_effect=ConnectionError("store unreachable")))
+    parser = _ocr_resolving_its_model(settings)
+    statuses: list[int] = []
+    client = _indexer_client(parser, statuses)
+
+    for _ in range(client.circuit_breaker.failure_threshold + 1):
+        _, raised = await _indexer_parses(parser, client)
+        assert isinstance(raised, ParsingClientError) and raised.code == ParseErrorCode.PARSE_BACKPRESSURE
+        assert not isinstance(raised, RequeueWithoutAttempt)
+        assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TRANSIENT
+
+    assert statuses == [424] * (client.circuit_breaker.failure_threshold + 1)
+    assert not client.circuit_breaker.is_open
 
 
 # ---------------------------------------------------------------------------

@@ -145,12 +145,13 @@ class TestReleaseOrdering:
         assert order == ["status:SYNCING", "status:IDLE", "end"]
 
     @pytest.mark.asyncio
-    async def test_release_still_runs_when_the_idle_write_fails(self) -> None:
+    async def test_release_still_runs_when_the_idle_write_fails(self, monkeypatch) -> None:
         """write_app_status swallows its own errors, so the release must follow.
 
         This is why the reaper is mandatory rather than optional: the status can
         silently stay SYNCING while the lease is correctly gone.
         """
+        monkeypatch.setattr("app.connectors.core.sync.sync_runner._IDLE_WRITE_RETRY_DELAYS_S", ())
         gp = _graph_provider()
         gp.update_node = AsyncMock(side_effect=RuntimeError("db down"))
         manager = AsyncMock()

@@ -467,11 +467,15 @@ async def _turn_scope(
     if not universal:
         knowledge = await bounded_agent_knowledge(knowledge, run.knowledge.source_limits, graph, run.org_id)
     reader = knowledge_user_id or user_info.get("userId")
+    # As main's agent route (chat_stream): anyone the agent is shared with may use a service-account agent, so it keeps
+    # only what the whole org shares, and a collection only when it is bound to a service account. An unbound one reads
+    # as its creator, so no collection is put back either, the caller's own project collections included.
+    collections_allowed = agent is None or not agent.get("isServiceAccount", False) or bool(
+        agent.get("serviceAccountUserId")
+    )
     if agent is not None and agent.get("isServiceAccount", False):
-        # Anyone the agent is shared with may use a service agent, so it keeps only the sources shared with the
-        # org, and a collection only when it is bound, as main's agent route does.
         knowledge = await service_account_knowledge(
-            graph, knowledge, str(reader or ""), run.org_id, logger, bound=bool(agent.get("serviceAccountUserId")),
+            graph, knowledge, str(reader or ""), run.org_id, logger, bound=collections_allowed,
         )
     # The turn's people and types pass through, and narrow inside the agent's sources.
     requested = {**requested_filters(run.knowledge), **run.turn_filters}
@@ -486,6 +490,7 @@ async def _turn_scope(
             logger=logger,
             project_sources=None,
             retrieval_user_id=reader,
+            admit_project_collections=collections_allowed,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc

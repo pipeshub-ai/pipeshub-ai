@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager, contextmanager
 import copy
 import json
 from logging import Logger
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, ClassVar, Dict, List, Literal, Optional
 import weakref
 
 from fastapi.responses import StreamingResponse
@@ -25,6 +25,7 @@ from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
 from app.connectors.core.registry.filters import (
     FilterCollection,
+    FilterOption,
     FilterOptionsResponse,
     SyncFilterCheck,
 )
@@ -478,6 +479,11 @@ class BaseConnector(ABC):
         """Called once a full sync of this connector ran to the end and the platform unlinked every node it did not see,
         so every node still linked was written or kept as stored by that run. Nothing by default."""
 
+    #: Whether a complete full sync deletes the records, record groups, user groups and roles it no longer saw,
+    #: instead of only unlinking them. Only for a connector whose ``full_sync_coverage`` reports ``complete``
+    #: from real tracking of what it skipped: a sync that drops part of the source silently would delete it.
+    full_sync_deletes_unseen: ClassVar[bool] = False
+
     @abstractmethod
     def handle_webhook_notification(self, notification: Dict) -> None:
         raise NotImplementedError("This method is not supported")
@@ -631,6 +637,13 @@ class BaseConnector(ABC):
             FilterOptionsResponse object with options and pagination metadata
         """
         raise NotImplementedError("This method should be implemented by the subclass")
+
+    async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
+        """The labels of saved values of a dynamic filter, so the form shows them again when it reopens: one option
+        per value that still names something, with that value as its id. A value left out names nothing any more.
+        None (the default) when this connector cannot look the filter's values up; the form then keeps the labels it
+        saved."""
+        return None
 
     def _get_inherited_org_id(self, auth_config: dict) -> str | None:
         return None

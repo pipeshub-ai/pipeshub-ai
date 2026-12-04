@@ -345,7 +345,7 @@ async def check_matching_parity(store: Store) -> None:
         (ARJUN, AUTHOR, "ada"), (ARJUN, AUTHOR, "o'br"), (ARJUN, AUTHOR, "leif"),
     ):
         got = await lookup(store, world, ORG_A, user, q, roles)
-        readable = {r: r for r in allowed(world, ORG_A, user, people=None, types=None, time_range=None)}
+        readable = {r: r for r in allowed(world, ORG_A, user, people=None, time_range=None)}
         with bind(OrgContext(store.org(ORG_A), token(user), "user", "jwt", "req-it")):
             nodes = await readable_people_named(
                 store.provider, org_id=store.org(ORG_A), query=q, edge_types=edge_types_for(roles), accessible=readable,

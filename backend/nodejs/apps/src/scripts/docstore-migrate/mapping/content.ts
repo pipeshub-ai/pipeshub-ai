@@ -181,6 +181,7 @@ const projects: CollectionMapping = {
     { col: 'archived_by', path: 'archivedBy', type: 'oid' },
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 'deleted_by', path: 'deletedBy', type: 'oid' },
+    { col: 'deleted_at', path: 'deletedAt', type: 'epoch_ms' },
     { col: 'last_activity_at', path: 'lastActivityAt', type: 'epoch_ms' },
     { col: 'metadata', path: 'metadata', type: 'json' },
     ...CREATED,
@@ -442,6 +443,7 @@ const oauthApps: CollectionMapping = {
     { col: 'knowledge_limit', path: 'knowledgeLimit', type: 'json' },
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 'deleted_by', path: 'deletedBy', type: 'oid' },
+    { col: 'deleted_at', path: 'deletedAt', type: 'bigint' },
     ...CREATED,
   ],
   derived: [],
@@ -850,12 +852,6 @@ export const CONTENT_MAPPINGS: CollectionMapping[] = LISTED.map((m) =>
 );
 
 export const CONTENT_IGNORED: IgnoredCollection[] = [
-  // shortcut: a store move starts the agent activity log afresh; map it (import access, change-log trigger) if it must survive a move
-  {
-    collection: 'agentCallEvents',
-    reason:
-      'agent activity log with a 30-day retention: a store move starts a new log on the target rather than copying the old one',
-  },
   {
     collection: 'crawlingManagerConfigs',
     reason:

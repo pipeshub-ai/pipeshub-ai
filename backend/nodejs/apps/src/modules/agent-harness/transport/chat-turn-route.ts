@@ -120,6 +120,8 @@ const ROUTING_FIELDS = new Set([
  * field a client starts sending never moves its turns to today's loop unnoticed.
  */
 export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
+  temporary:
+    "the harness keeps its own record of a run, which the temporary chat's purge does not delete",
   compareTurn:
     "Compare models answers one question with two models side by side, which only today's loop does",
   toolApproval:
@@ -135,10 +137,6 @@ export function chatTurnFieldRole(
   if (ROUTING_FIELDS.has(key)) return 'routing';
   return key in LEGACY_ONLY_FIELDS ? 'legacy' : undefined;
 }
-
-/** A gated turn that only today's loop could serve (the harness is off for it, or routing chose the classic path). */
-export const GATES_NEED_HARNESS =
-  'gates_need_harness: dry runs, plan approval and verification run only on the agent harness, which is not serving this chat';
 
 /**
  * The body field a turn asks for the durable harness with (ASSIST1). Only the
@@ -186,6 +184,11 @@ export interface ChatTurnRouteOptions {
    * ModelGroupStep holds harness turns to them. Absent: group access is not composed.
    */
   modelGroups?: Pick<ChatModelGroups, 'admits'>;
+  /** An existing conversation whose turns today's loop must serve, whatever routing says. */
+  legacyOnly?: (
+    identity: RequestIdentity,
+    sessionId: string,
+  ) => Promise<boolean>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
 }
@@ -505,7 +508,7 @@ export function chatTurnMiddleware(
     const legacy = async (route?: ResolvedRoute): Promise<void> => {
       if (sentGates.kind === 'gates') {
         // Today's loop has no gates: a dry run there would act for real, so the turn is refused, never run ungated.
-        next(new BadRequestError(GATES_NEED_HARNESS));
+        next(transportError(gatesNeedRuntime()));
         return;
       }
       // Without group access nothing is awaited: today's loop is reached in the same tick (QA6-F11).
@@ -678,7 +681,12 @@ export function chatTurnMiddleware(
     const turn = options.turn ?? 'send';
     const input = chatTurnInput(body, options.kind, turn, expandedCommand(res));
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit.
-    if (input === null || knowledgeLimited(req)) {
+    if (
+      input === null ||
+      knowledgeLimited(req) ||
+      (sessionId !== undefined &&
+        (await options.legacyOnly?.(identity, sessionId)) === true)
+    ) {
       if (await refusedAsGatedAnswer(identity)) return;
       service.declined({ ...who, chatMode }, 'surface_request_not_supported');
       await legacy();

@@ -18,7 +18,7 @@ ARANGO_RECORD_FILTER_INDEXES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (CollectionNames.ENTITY_RELATIONS.value, ("_from", "edgeType", "_to")),
 )
 
-# PostgreSQL: the names graph_0029 builds online (``backend/db/versions/graph/0029_record_filter_indexes.py``).
+# PostgreSQL: the names graph_0031 builds online (``backend/db/versions/graph/0031_record_filter_indexes.py``).
 POSTGRES_RECORD_FILTER_INDEXES: tuple[str, ...] = ("edges_er_by_person_out", "edges_er_by_person_in")
 
 __all__ = ["ARANGO_RECORD_FILTER_INDEXES", "POSTGRES_RECORD_FILTER_INDEXES"]
