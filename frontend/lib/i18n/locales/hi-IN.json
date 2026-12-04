@@ -1382,6 +1382,7 @@
     "sidebarRunning": "पृष्ठभूमि में काम हो रहा है",
     "sidebarRunningOpen": "काम हो रहा है",
     "pinFailed": "चैट पिन नहीं की जा सकी",
+    "answerInProgressSidebar": "उत्तर पूरा होने तक प्रतीक्षा करें, या पहले रोकें दबाएँ।",
     "unpinFailed": "चैट अनपिन नहीं की जा सकी",
     "export": {
       "menuItem": "एक्सपोर्ट करें",
@@ -3865,6 +3866,8 @@
       "saveConfig": "कॉन्फ़िगरेशन सहेजें",
       "continueToConfiguration": "Continue to configuration →",
       "oauthSigningIn": "Finish signing in with your provider…",
+      "oauthNotConfirmed": "हम साइन-इन की पुष्टि नहीं कर सके। अगर आपने विंडो बंद की थी, तो दोबारा कोशिश करने के लिए साइन इन चुनें। अगर आपने साइन-इन पूरा कर लिया था, तो यह पैनल बंद करके फिर से खोलें और देखें कि स्थिति कनेक्टेड दिख रही है या नहीं।",
+      "oauthTimedOut": "5 मिनट बाद साइन-इन का समय समाप्त हो गया। दोबारा कोशिश करने के लिए साइन इन चुनें।",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",
       "backFromConfigure": "Back",
@@ -5286,6 +5289,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "सेव किए गए प्रॉम्प्ट लोड नहीं हो सके"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -6976,6 +6982,7 @@
     "chatLabelNoName": "एजेंट संस्करण {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "आपके ब्राउज़र ने फ़ुलस्क्रीन की अनुमति नहीं दी।",
     "sections": {
       "documentSummary": "सारांश",
       "documentFields": "दस्तावेज़",
