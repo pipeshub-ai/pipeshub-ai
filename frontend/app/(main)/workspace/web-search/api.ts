@@ -96,9 +96,9 @@ export const WebSearchApi = {
     throw new Error(data.message || '');
   },
 
-  /** Switches web search on or off; the stored providers are kept. The endpoint also takes the image settings. */
-  async setEnabled(enabled: boolean, settings: WebSearchSettings): Promise<void> {
-    const { data } = await apiClient.put(`${BASE_URL}/settings`, { ...settings, enabled });
+  /** Switches web search on or off. Only the flag is sent, so the stored providers and image settings are kept. */
+  async setEnabled(enabled: boolean): Promise<void> {
+    const { data } = await apiClient.put(`${BASE_URL}/settings`, { enabled });
     if (data.status !== 'success') throw new Error(data.message || '');
   },
 

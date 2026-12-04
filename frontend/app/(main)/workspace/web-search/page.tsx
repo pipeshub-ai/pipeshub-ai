@@ -141,9 +141,10 @@ export default function WebSearchPage() {
     async (next: boolean) => {
       setIsTogglingEnabled(true);
       try {
-        await WebSearchApi.setEnabled(next, settings);
+        await WebSearchApi.setEnabled(next);
         setEnabled(next);
-        revalidateSwrNamespace(SWR_NS.webSearchConfig);
+        // `configured` (chat's switch, the "not set up" notice) depends on the flag, so read it again.
+        await loadData(false);
         addToast({
           variant: 'success',
           title: t(next ? 'workspace.webSearch.toasts.enabled' : 'workspace.webSearch.toasts.disabled'),
@@ -155,7 +156,7 @@ export default function WebSearchPage() {
         setIsTogglingEnabled(false);
       }
     },
-    [settings, addToast, t, onImageSettingsFailed],
+    [loadData, addToast, t, onImageSettingsFailed],
   );
 
   // ── Handlers: images on fetched pages ─────────────────────
@@ -377,7 +378,7 @@ export default function WebSearchPage() {
             <Text as="label" htmlFor="web-search-enabled" size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
               {t('workspace.webSearch.enabledTitle')}
             </Text>
-            <Text size="1" style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+            <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
               {t('workspace.webSearch.enabledDescription')}
             </Text>
           </Box>

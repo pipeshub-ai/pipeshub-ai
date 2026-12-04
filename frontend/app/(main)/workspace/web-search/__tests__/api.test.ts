@@ -65,24 +65,18 @@ describe('WebSearchApi — switching web search on and off', () => {
     expect((await WebSearchApi.getConfig()).enabled).toBe(expected);
   });
 
-  it('sends the flag with the current image settings', async () => {
+  it('sends only the flag, so it cannot overwrite a newer image setting', async () => {
     client.put.mockResolvedValue({ data: { status: 'success' } });
 
-    await WebSearchApi.setEnabled(false, { includeImages: true, maxImages: 4 });
+    await WebSearchApi.setEnabled(false);
 
-    expect(client.put).toHaveBeenCalledWith(expect.stringMatching(/\/settings$/), {
-      includeImages: true,
-      maxImages: 4,
-      enabled: false,
-    });
+    expect(client.put).toHaveBeenCalledWith(expect.stringMatching(/\/settings$/), { enabled: false });
   });
 
   it('a refused switch carries the server message', async () => {
     client.put.mockResolvedValue({ data: { status: 'error', message: 'Only admins can change this' } });
 
-    await expect(WebSearchApi.setEnabled(true, { includeImages: false, maxImages: 3 })).rejects.toThrow(
-      'Only admins can change this',
-    );
+    await expect(WebSearchApi.setEnabled(true)).rejects.toThrow('Only admins can change this');
   });
 });
 
