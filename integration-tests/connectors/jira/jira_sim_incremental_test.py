@@ -52,6 +52,12 @@ async def _record(world: JiraSimWorld, ext: str) -> dict[str, Any] | None:
     return next((r for r in await world.records() if str(r["ext"]) == ext), None)
 
 
+def _in_scope(world: JiraSimWorld, email: str) -> int:
+    """How many issues of the connector's projects Jira shows ``email`` now."""
+    scope = {i for i, t in World.read(world.sim).issues.items() if t["project"] in world.scope_keys}
+    return len(world.visible_to(email) & scope)
+
+
 class TestJiraSimIncremental:
     async def test_tc_jsim_inc_001_new_issue_with_attachment(self, jira_sim_world: JiraSimWorld, inc) -> None:
         w = jira_sim_world
@@ -176,12 +182,14 @@ class TestJiraSimAccessChanges:
         role = next(h for h in w.browse_holders(project) if h["type"] == "projectRole")["parameter"]
         person = w.outsider_of(project)
         account = w.account_of(person.email)
+        before = _in_scope(w, person.email)
         try:
             w.sim.jira("POST", f"/rest/api/3/project/{project}/role/{role}", json={"user": [account]})
             w.on_teardown(lambda: w.sim.jira("DELETE", f"/rest/api/3/project/{project}/role/{role}",
                                              params={"user": account}))
             await w.sync()
-            await w.assert_matches_source(f"TC-JSIM-ACC-003 {person.email} given role {role} in {project}")
+            counts = await w.assert_matches_source(f"TC-JSIM-ACC-003 {person.email} given role {role} in {project}")
+            assert counts[person.email] > before, f"the role gave {person.email} nothing: the case proves nothing"
             w.undo()
             await w.sync()
             await w.assert_matches_source(f"TC-JSIM-ACC-003 {person.email} lost role {role} in {project}")
@@ -200,13 +208,16 @@ class TestJiraSimAccessChanges:
                       and {i for i, t in world.issues.items() if t["level"] and t["project"] == project}
                       - w.visible_to(v.email))
         account = w.account_of(person.email)
+        before = _in_scope(w, person.email)
         step = {"op": "level_member", "project": project, "level": levels[0]["name"], "holder": "user",
                 "parameter": account}
         try:
             w.sim.mutate(step)
             w.on_teardown(lambda: w.sim.mutate({**step, "present": False}))
             await w.sync()
-            await w.assert_matches_source(f"TC-JSIM-ACC-004 {person.email} added to level {levels[0]['name']}")
+            counts = await w.assert_matches_source(
+                f"TC-JSIM-ACC-004 {person.email} added to level {levels[0]['name']}")
+            assert counts[person.email] > before, f"the level gave {person.email} nothing: the case proves nothing"
             w.undo()
             await w.sync()
             await w.assert_matches_source(f"TC-JSIM-ACC-004 {person.email} removed from level {levels[0]['name']}")
