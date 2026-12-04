@@ -2598,6 +2598,15 @@
           "alerts": "알림을 설정하고 규정 준수 검토용으로 로그 내보내기"
         }
       },
+      "agentActivity": {
+        "heading": "에이전트 활동은 Enterprise Edition에서 사용할 수 있습니다",
+        "message": "에이전트와 통합이 워크스페이스의 액세스 토큰으로 수행하는 모든 호출을 확인하세요.",
+        "benefits": {
+          "everyCall": "각 호출의 사용자, 토큰, 경로 또는 MCP 도구, 상태, 소요 시간",
+          "filters": "토큰 유형과 상태별로 필터링하고, 범위가 없어 거부된 호출 찾기",
+          "retention": "성공한 읽기는 분 단위로 묶고, 항목은 30일 동안 보관"
+        }
+      },
       "usage": {
         "heading": "사용량 및 결제는 Enterprise Edition에서 사용할 수 있습니다",
         "message": "AI 지출을 확인하고 제어하세요. 사용자, 에이전트, 커넥터, 모델별로 추적하고, 사용자마다 쓸 수 있는 금액을 정하고, 크레딧과 청구서를 관리합니다.",
@@ -2731,6 +2740,10 @@
           "auditLogs": {
             "name": "감사 로그",
             "description": "모든 작업을 행위자, 시간, IP 주소, 결과별로 추적합니다. 필터, 알림, 내보내기."
+          },
+          "agentActivity": {
+            "name": "에이전트 활동",
+            "description": "에이전트가 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행하는 호출을 확인합니다."
           },
           "usage": {
             "name": "사용량 및 결제",
@@ -6429,29 +6442,6 @@
         "write": "먼저 사용자에게 확인",
         "destructive": "에이전트의 액션 규칙에서 허용하지 않으면 차단"
       }
-    },
-    "agentActivity": {
-      "title": "에이전트 활동",
-      "subtitle": "이 워크스페이스에서 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행된 호출이며 최신 순으로 표시됩니다. 성공한 읽기 호출은 분 단위로 묶입니다. 로그인한 대시보드에서 수행된 호출은 기록되지 않으며, 항목은 30일 동안 보관됩니다.",
-      "filterKind": "토큰 유형",
-      "filterStatus": "상태",
-      "allKinds": "모든 토큰 유형",
-      "allStatuses": "모든 상태",
-      "kindPat": "개인 액세스 토큰",
-      "kindOauth": "OAuth 앱",
-      "kindDelegated": "서비스 토큰",
-      "columnUser": "사용자",
-      "columnToken": "토큰",
-      "columnRequest": "요청",
-      "columnStatus": "상태",
-      "columnTime": "시간",
-      "scopeDenied": "범위 없음",
-      "rolledUp": "호출 {{calls}}회",
-      "loadMore": "더 불러오기",
-      "retry": "다시 시도",
-      "loadError": "에이전트 활동을 불러올 수 없습니다.",
-      "emptyTitle": "아직 호출이 없습니다",
-      "emptyDescription": "액세스 토큰으로 수행된 호출이 여기에 표시됩니다."
     }
   },
   "filePreview": {

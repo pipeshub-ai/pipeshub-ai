@@ -1,7 +1,7 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { eraseAgentCallsForUser } from '../../../libs/middlewares/agent-call-hooks';
 import { envSeconds, retentionMs } from '../../../libs/janitor/data-retention';
 import { getActivityRepository } from '../../../libs/repositories/activity';
-import { getAgentCallRepository } from '../../../libs/repositories/agent-call-event';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
@@ -124,7 +124,7 @@ export async function eraseUserDocs(
     shared: false,
   });
   await getActivityRepository().deleteForUser(orgId, userId);
-  await getAgentCallRepository().deleteForUser(orgId, userId);
+  await eraseAgentCallsForUser(orgId, userId);
   await getResetLinkRepository().deleteForUser(orgId, userId);
   await getSessionFamilyRepository().deleteForUser(orgId, userId);
   await getPictureRepository().remove(orgId, userId);

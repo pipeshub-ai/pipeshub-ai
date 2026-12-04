@@ -2598,6 +2598,15 @@
           "alerts": "設定提醒，並匯出記錄用於合規審查"
         }
       },
+      "agentActivity": {
+        "heading": "代理程式活動功能僅在企業版中提供",
+        "message": "查看代理程式和整合使用工作區存取權杖發出的每次呼叫。",
+        "benefits": {
+          "everyCall": "每次呼叫的使用者、權杖、路由或 MCP 工具、狀態和耗時",
+          "filters": "依權杖類型和狀態篩選，找出因缺少權限範圍而被拒絕的呼叫",
+          "retention": "成功的讀取依分鐘合併，記錄保留 30 天"
+        }
+      },
       "usage": {
         "heading": "用量和帳單功能僅在企業版中提供",
         "message": "查看並控制 AI 支出。依使用者、代理程式、連接器和模型追蹤，設定每位使用者可用的額度，並管理額度和發票。",
@@ -2731,6 +2740,10 @@
           "auditLogs": {
             "name": "稽核記錄",
             "description": "依執行者、時間、IP 位址和結果追蹤每項操作。可篩選、提醒和匯出。"
+          },
+          "agentActivity": {
+            "name": "代理程式活動",
+            "description": "查看代理程式使用個人存取權杖、OAuth 應用程式權杖和服務權杖發出的呼叫。"
           },
           "usage": {
             "name": "用量和帳單",
@@ -6429,29 +6442,6 @@
         "write": "先詢問使用者",
         "destructive": "除非代理程式的動作規則允許，否則會被封鎖"
       }
-    },
-    "agentActivity": {
-      "title": "代理程式活動",
-      "subtitle": "此工作區中使用個人存取權杖、OAuth 應用程式權杖和服務權杖發出的呼叫，依時間由新到舊排列。成功的讀取呼叫會按分鐘合併。已登入的控制台發出的呼叫不會被記錄，項目保留 30 天。",
-      "filterKind": "權杖類型",
-      "filterStatus": "狀態",
-      "allKinds": "所有權杖類型",
-      "allStatuses": "所有狀態",
-      "kindPat": "個人存取權杖",
-      "kindOauth": "OAuth 應用程式",
-      "kindDelegated": "服務權杖",
-      "columnUser": "使用者",
-      "columnToken": "權杖",
-      "columnRequest": "請求",
-      "columnStatus": "狀態",
-      "columnTime": "時間",
-      "scopeDenied": "缺少權限範圍",
-      "rolledUp": "{{calls}} 次呼叫",
-      "loadMore": "載入更多",
-      "retry": "重試",
-      "loadError": "無法載入代理程式活動。",
-      "emptyTitle": "尚無呼叫",
-      "emptyDescription": "使用存取權杖發出的呼叫會顯示在這裡。"
     }
   },
   "filePreview": {
