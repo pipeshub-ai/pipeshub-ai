@@ -1,0 +1,88 @@
+import React from 'react';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { screen, cleanup, waitFor } from '@testing-library/react';
+import { SWRConfig } from 'swr';
+import '@/lib/__tests__/test-i18n';
+
+const getDeletionStatus = vi.fn();
+vi.mock('../../../api', () => ({
+  ConnectorsApi: { getDeletionStatus: (...a: unknown[]) => getDeletionStatus(...a) },
+}));
+
+import { DeletionProgress, DELETION_POLL_MS } from '../deletion-progress';
+import { useConnectorsStore } from '../../../store';
+import { useToastStore } from '@/lib/store/toast-store';
+import { installDomShims, renderInTheme, makeInstance } from '../../../__tests__/fixtures';
+import type { ConnectorDeletionStatus } from '../../../types';
+
+const instance = makeInstance({ _key: 'c1', name: 'Team Drive', status: 'DELETING' });
+const deleting = (over: Partial<ConnectorDeletionStatus> = {}): ConnectorDeletionStatus => ({
+  connectorId: 'c1',
+  status: 'DELETING',
+  startedAt: Date.now() - 5 * 60_000,
+  recordsLeft: 1234,
+  retry: null,
+  ...over,
+});
+const notFound = Object.assign(new Error('gone'), { statusCode: 404 });
+
+function renderProgress() {
+  return renderInTheme(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <DeletionProgress instance={instance} />
+    </SWRConfig>
+  );
+}
+const toasts = () => useToastStore.getState().toasts.map((t) => [t.variant, t.title]);
+
+beforeEach(() => {
+  installDomShims();
+  getDeletionStatus.mockReset();
+  useToastStore.setState({ toasts: [] });
+  useConnectorsStore.setState({ activeConnectors: [instance], instances: [instance], deletedInstanceIds: [] });
+});
+afterEach(cleanup);
+
+describe('DeletionProgress', () => {
+  it('shows the records left and when the removal started', async () => {
+    getDeletionStatus.mockResolvedValue(deleting());
+    renderProgress();
+    expect(await screen.findByText(/Records left: 1,234 · started 5 minutes ago/)).toBeTruthy();
+    expect(screen.queryByText(/Retrying automatically/)).toBeNull();
+  });
+
+  it('says when a step is being retried', async () => {
+    getDeletionStatus.mockResolvedValue(deleting({ retry: { attempts: 2, nextAttemptAt: Date.now() + 60_000 } }));
+    renderProgress();
+    expect(await screen.findByText(/Taking longer than usual\. Retrying automatically at/)).toBeTruthy();
+  });
+
+  it('drops the card with a "removed" toast once the connector is gone', async () => {
+    getDeletionStatus.mockResolvedValueOnce(deleting()).mockRejectedValue(notFound);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderProgress();
+      await screen.findByText(/Records left/);
+      await vi.advanceTimersByTimeAsync(DELETION_POLL_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(useConnectorsStore.getState().instances).toEqual([]));
+    expect(toasts()).toContainEqual(['success', 'Team Drive removed']);
+  });
+
+  it('says the removal failed and shows the connector as it is again when its status left DELETING', async () => {
+    getDeletionStatus.mockResolvedValue(deleting({ status: null, recordsLeft: null, startedAt: null }));
+    renderProgress();
+    await waitFor(() => expect(toasts()).toContainEqual(['error', 'Team Drive could not be removed']));
+    expect(useConnectorsStore.getState().instances[0].status).toBeNull();
+  });
+
+  it('a 404 before any answer (someone who may not follow the removal) changes nothing', async () => {
+    getDeletionStatus.mockRejectedValue(notFound);
+    renderProgress();
+    await waitFor(() => expect(getDeletionStatus).toHaveBeenCalled());
+    expect(useConnectorsStore.getState().instances).toHaveLength(1);
+    expect(toasts()).toEqual([]);
+  });
+});

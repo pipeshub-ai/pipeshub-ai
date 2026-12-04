@@ -17,6 +17,7 @@ import {
   FullSyncButton,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
+import { DeletionProgress } from './deletion-progress';
 import {
   InstanceActionNeededBadge,
   InstanceSyncOperationIndicator,
@@ -300,6 +301,8 @@ export function InstanceCard({
         )}
 
         <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')} value={lastSynced} />
+
+        {instance.status === CONNECTOR_INSTANCE_STATUS.DELETING && <DeletionProgress instance={instance} />}
 
         {instance._key && instance.supportsSync && (
           <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'} style={{ marginTop: 2 }}>

@@ -69,6 +69,7 @@ import {
   getActiveAgentInstances,
   getConnectorStats,
   getPermissionStatus,
+  getConnectorDeletionStatus,
   setPermissionFilter,
   listMyPerUserConnectors,
   getMyConnectorConnection,
@@ -1025,6 +1026,18 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
     ValidationMiddleware.validate(connectorIdParamSchema),
     deleteConnectorInstance(config, scheduler)
+  );
+
+  /**
+   * GET /:connectorId/deletion
+   * How far a connector's removal has got (an admin or the creator; 404 once it is gone)
+   */
+  router.get(
+    '/:connectorId/deletion',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(connectorIdParamSchema),
+    getConnectorDeletionStatus(config),
   );
 
   // ============================================================================

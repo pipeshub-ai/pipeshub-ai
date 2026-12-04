@@ -19,7 +19,7 @@ import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
 import { removeElectronLocalSync } from '../../utils/electron-local-sync';
-import type { ConnectorScope, InstancePanelTab } from '../../types';
+import type { Connector, ConnectorScope, InstancePanelTab } from '../../types';
 import { OverviewTab } from './overview-tab';
 import { SettingsTab } from './settings-tab';
 import { DisableFirstDialog } from '../disable-first-dialog';
@@ -47,7 +47,7 @@ export function InstanceManagementPanel() {
     setInstancePanelTab,
     openPanel,
     openInstancePanel,
-    removeConnectorInstance,
+    upsertConnectorInstance,
   } = useConnectorsStore();
 
   const [statsLoading, setStatsLoading] = useState(false);
@@ -101,15 +101,18 @@ export function InstanceManagementPanel() {
     if (!id || deleteBusy) return;
     setDeleteBusy(true);
     try {
-      await ConnectorsApi.deleteConnectorInstance(id);
+      const removing = await ConnectorsApi.deleteConnectorInstance(id);
+      const target = instances.find((i) => i._key === id) ?? selectedInstance;
+      const name = target?.name?.trim() || target?.type || '';
       setDeleteOpen(false);
       setPendingDeleteId(null);
       closeInstancePanel();
-      removeConnectorInstance(id);
+      // The card stays, marked DELETING, and follows the removal until the connector is gone.
+      upsertConnectorInstance({ _key: id, status: removing.status } as Connector);
       addToast({
         variant: 'success',
-        title: t('workspace.connectors.removeInstanceDialog.successTitle'),
-        duration: 3000,
+        title: t('workspace.connectors.removeInstanceDialog.startedTitle', { name }),
+        description: t('workspace.connectors.removeInstanceDialog.startedDescription'),
       });
       // Purge the desktop's journal for this connector too. Unmounting alone
       // leaves its meta on disk, and the next launch remounts a watcher that
@@ -133,7 +136,9 @@ export function InstanceManagementPanel() {
   }, [
     pendingDeleteId,
     deleteBusy,
-    removeConnectorInstance,
+    instances,
+    selectedInstance,
+    upsertConnectorInstance,
     addToast,
     closeInstancePanel,
     t,

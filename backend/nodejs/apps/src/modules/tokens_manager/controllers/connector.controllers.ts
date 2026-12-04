@@ -1610,6 +1610,31 @@ export const getPermissionStatus =
     }
   };
 
+/** How far a connector's removal has got. The connector service applies the delete's gate (an admin or the creator). */
+export const getConnectorDeletionStatus =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const response = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(req.params.connectorId as string)}/deletion`,
+        HttpMethod.GET,
+        buildProxyHeaders(req),
+      );
+      handleConnectorResponse(
+        response,
+        res,
+        'Getting connector deletion status',
+        'Connector not found',
+      );
+    } catch (error) {
+      next(handleBackendError(error, 'get connector deletion status'));
+    }
+  };
+
 /** Admin only, decided by the connector service as for the status: it writes the connector's own permission filter mode and answers with the status. */
 export const setPermissionFilter =
   (appConfig: AppConfig) =>

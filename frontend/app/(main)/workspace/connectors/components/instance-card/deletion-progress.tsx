@@ -1,0 +1,82 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import useSWR from 'swr';
+import { useTranslation } from 'react-i18next';
+import { Flex, Text } from '@radix-ui/themes';
+import { formatDateTime, formatRelativeTime } from '@/lib/utils/formatters';
+import { useToastStore } from '@/lib/store/toast-store';
+import type { ProcessedError } from '@/lib/api/api-error';
+import { ConnectorsApi } from '../../api';
+import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
+import { useConnectorsStore } from '../../store';
+import type { Connector, ConnectorInstance } from '../../types';
+
+export const DELETION_POLL_MS = 10_000;
+
+/**
+ * Shown on a card whose connector is being removed: records left, when it started, and the next retry when a step
+ * keeps failing. When the connector is gone the card goes with a "removed" toast; when its status leaves DELETING the
+ * removal failed and it was put back, which is said too. A 404 before any answer means this person may not follow the
+ * removal (only an admin or the creator may), so the card stays as it is and polling stops.
+ */
+export function DeletionProgress({ instance }: { instance: ConnectorInstance }) {
+  const { t } = useTranslation();
+  const addToast = useToastStore((s) => s.addToast);
+  const upsertConnectorInstance = useConnectorsStore((s) => s.upsertConnectorInstance);
+  const removeConnectorInstance = useConnectorsStore((s) => s.removeConnectorInstance);
+  const id = instance._key;
+  const name = instance.name?.trim() || instance.type;
+  const [stopped, setStopped] = useState(false);
+  const followed = useRef(false);
+
+  const { data, error } = useSWR(
+    id && !stopped ? ['connector-deletion', id] : null,
+    () => ConnectorsApi.getDeletionStatus(id as string),
+    { refreshInterval: DELETION_POLL_MS, shouldRetryOnError: false, revalidateOnFocus: false }
+  );
+  if (data?.status === CONNECTOR_INSTANCE_STATUS.DELETING) followed.current = true;
+  const notFound = (error as ProcessedError | undefined)?.statusCode === 404;
+  const revertedTo = data && data.status !== CONNECTOR_INSTANCE_STATUS.DELETING ? data.status : undefined;
+
+  useEffect(() => {
+    if (!id || !notFound) return;
+    setStopped(true);
+    if (!followed.current) return;
+    removeConnectorInstance(id);
+    addToast({ variant: 'success', title: t('workspace.connectors.removeInstanceDialog.removedTitle', { name }) });
+  }, [id, notFound, name, removeConnectorInstance, addToast, t]);
+
+  useEffect(() => {
+    if (!id || revertedTo === undefined) return;
+    setStopped(true);
+    upsertConnectorInstance({ _key: id, status: revertedTo } as Connector);
+    addToast({
+      variant: 'error',
+      title: t('workspace.connectors.removeInstanceDialog.revertedTitle', { name }),
+      description: t('workspace.connectors.removeInstanceDialog.revertedDescription'),
+    });
+  }, [id, revertedTo, name, upsertConnectorInstance, addToast, t]);
+
+  if (data?.status !== CONNECTOR_INSTANCE_STATUS.DELETING) return null;
+  const started = formatRelativeTime(data.startedAt);
+  return (
+    <Flex direction="column" gap="1" role="status" aria-live="polite">
+      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        {data.recordsLeft === null
+          ? t('workspace.connectors.instanceCard.removalStarted', { time: started })
+          : t('workspace.connectors.instanceCard.removalProgress', {
+              records: data.recordsLeft.toLocaleString(),
+              time: started,
+            })}
+      </Text>
+      {data.retry && (
+        <Text size="1" style={{ color: 'var(--amber-11)' }}>
+          {data.retry.nextAttemptAt
+            ? t('workspace.connectors.instanceCard.removalRetrying', { time: formatDateTime(data.retry.nextAttemptAt) })
+            : t('workspace.connectors.instanceCard.removalRetryingSoon')}
+        </Text>
+      )}
+    </Flex>
+  );
+}
