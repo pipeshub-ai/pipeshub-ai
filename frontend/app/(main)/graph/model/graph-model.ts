@@ -77,7 +77,10 @@ export function mergeExpand(model: GraphModel, request: ExpandRequest, answer: E
 
   let groups = { ...model.groups };
   const truncated = response.page.truncated;
-  const more = truncated && response.page.nextCursor ? { cursor: response.page.nextCursor, anchors: request.nodeIds } : undefined;
+  // A cursor continues one query: it keeps the types and test setting it was read with, whatever the filters say later.
+  const more = truncated && response.page.nextCursor
+    ? { cursor: response.page.nextCursor, anchors: request.nodeIds, types: request.edgeTypes, includeTests: request.includeTests }
+    : undefined;
   const touched: NodeId[] = [];
   for (const anchor of request.nodeIds) {
     if (!nodes[anchor]) continue;

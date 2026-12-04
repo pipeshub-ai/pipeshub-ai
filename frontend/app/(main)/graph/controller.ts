@@ -253,9 +253,9 @@ export class ExplorerController {
     const read: GroupRead = {
       side: group.side,
       family: group.family,
-      types: typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes)),
+      types: group.more.types ?? typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes)),
     };
-    await this.readPage(group.more.anchors, read, group.more.cursor);
+    await this.readPage(group.more.anchors, read, group.more.cursor, group.more.includeTests);
   }
 
   /** Do the last thing again (the Retry on a failure); on a partial view, read the groups that did not load. */
@@ -316,8 +316,8 @@ export class ExplorerController {
     }
   }
 
-  private request(anchors: NodeId[], read: GroupRead, cursor?: string): ExpandRequest {
-    const { includeTests } = useGraphStore.getState();
+  private request(anchors: NodeId[], read: GroupRead, cursor?: string, tests?: boolean): ExpandRequest {
+    const includeTests = tests ?? useGraphStore.getState().includeTests;
     return {
       source: 'code',
       nodeIds: anchors,
@@ -392,13 +392,16 @@ export class ExplorerController {
   }
 
   /** One page of one group, continuing `cursor`. */
-  private async readPage(anchors: NodeId[], read: GroupRead, cursor?: string): Promise<boolean> {
+  private async readPage(anchors: NodeId[], read: GroupRead, cursor?: string, tests?: boolean): Promise<boolean> {
     const generation = this.generation;
+    // A page belongs to the view it was asked for: one opened meanwhile (its generation taken before this began) is not it.
+    const view = this.snapshot.model.view;
+    const stale = () => generation !== this.generation || this.snapshot.model.view !== view;
     if (nodeTotal(this.snapshot.model) >= MAX_MODEL_NODES) {
       this.set({ failure: 'full' });
       return false;
     }
-    const request = this.request(anchors, read, cursor);
+    const request = this.request(anchors, read, cursor, tests);
     const startEpoch = this.epoch;
     const key = `${anchors.join(',')}|${read.side}|${read.family}|${cursor ?? ''}`;
     if (this.inFlight.has(key)) return true;
@@ -406,18 +409,18 @@ export class ExplorerController {
     this.begin();
     try {
       const response = await this.api.expand(request);
-      if (generation !== this.generation) return false;
+      if (stale()) return false;
       const base = this.snapshot.model;
       const merged = this.withoutRevoked(mergeExpand(base, request, response, read), startEpoch);
       this.set({ model: merged, failure: this.unresolved.size ? 'partial' : null, lastAdded: nodeTotal(merged) - nodeTotal(base), selectionGone: false });
       return true;
     } catch (error) {
-      if (generation !== this.generation) return false;
+      if (stale()) return false;
       const failure = classifyGraphFailure(error as ProcessedError, Boolean(cursor));
       if (failure === 'bad-cursor') {
         // The cursor is only a place in a walk: read the group again from the top, silently.
         this.end();
-        const ok = await this.readPage(anchors, read);
+        const ok = await this.readPage(anchors, read, undefined, tests);
         this.begin();
         return ok;
       }

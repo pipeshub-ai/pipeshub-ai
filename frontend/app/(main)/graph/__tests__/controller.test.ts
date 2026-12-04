@@ -188,6 +188,34 @@ describe('ExplorerController', () => {
     expect(useGraphStore.getState()).toMatchObject({ direction: 'inbound', edgeTypes: ['CALLS'] });
   });
 
+  it('continues a group with the query its cursor came from, though the filters changed meanwhile', async () => {
+    const { controller, api } = setup(fakeExpand(callers('block:hub', 15)));
+    await controller.open('block:hub');
+    useGraphStore.getState().setFilters({ includeTests: true, edgeTypes: ['IMPORTS'] });
+    api.expand.mockClear();
+    await controller.showMore(groupKey('block:hub', 'in', 'calls'));
+    const [more] = reads(api);
+    expect(more).toMatchObject({ cursor: `o:${GROUP_PAGE}`, includeTests: false });
+    expect(more.edgeTypes).toContain('CALLS');
+  });
+
+  it('drops a page of the old view that arrives after a new view opened', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const real = fakeExpand([...callers('block:hub', 15), { from: 'block:x', to: 'block:y' }]);
+    const { controller } = setup(async (req) => {
+      if (req.cursor) await held;
+      return real(req);
+    });
+    await controller.open('block:hub');
+    const page = controller.open('block:x').then(() => undefined);
+    const more = controller.showMore(groupKey('block:hub', 'in', 'calls'));
+    await page;
+    release();
+    await more;
+    expect(Object.keys(controller.getSnapshot().model.nodes).filter((id) => id.startsWith('block:c'))).toEqual([]);
+  });
+
   it('keeps a failed retry partial, so the next Retry reads the missing groups and not the last page', async () => {
     let down = true;
     const real = fakeExpand([...MIXED, ...callers('block:a', 15)]);

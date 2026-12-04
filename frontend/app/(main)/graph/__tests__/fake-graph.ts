@@ -12,14 +12,14 @@ export interface Link {
 export function fakeExpand(links: Link[]) {
   return async (req: ExpandRequest): Promise<ExpandResponse> => {
     const direction = req.direction ?? 'any';
-    const rows: Required<Pick<Link, 'from' | 'to' | 'type'>>[] = [];
+    const rows: (Required<Pick<Link, 'from' | 'to' | 'type'>> & { anchor: string })[] = [];
     for (const anchor of req.nodeIds) {
       for (const link of links) {
         const type = link.type ?? 'CALLS';
         if (req.edgeTypes?.length && !req.edgeTypes.includes(type)) continue;
         const inbound = link.to === anchor;
         const outbound = link.from === anchor;
-        if ((direction !== 'outbound' && inbound) || (direction !== 'inbound' && outbound)) rows.push({ from: link.from, to: link.to, type });
+        if ((direction !== 'outbound' && inbound) || (direction !== 'inbound' && outbound)) rows.push({ from: link.from, to: link.to, type, anchor });
       }
     }
     const offset = req.cursor ? Number(req.cursor.slice(2)) : 0;
@@ -30,7 +30,8 @@ export function fakeExpand(links: Link[]) {
     return {
       nodes: [...ids].map((id) => ({ id, label: id })),
       edges: page.map((l) => ({ id: `e:${l.from}>${l.to}:${l.type}`, from: l.from, to: l.to, type: l.type })),
-      anchors: req.nodeIds.map((id) => ({ id, total: Math.min(rows.filter((l) => l.from === id || l.to === id).length, offset + limit + 1) })),
+      // Each anchor's own links in the direction asked: in a batch, A → B is A's outbound link, not B's.
+      anchors: req.nodeIds.map((id) => ({ id, total: Math.min(rows.filter((l) => l.anchor === id).length, offset + limit + 1) })),
       page: { truncated: more, incomplete: false, ...(more ? { nextCursor: `o:${offset + limit}` } : {}) },
       graphStatus: 'ready',
     };

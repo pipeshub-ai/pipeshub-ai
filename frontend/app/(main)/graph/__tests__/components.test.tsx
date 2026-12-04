@@ -95,10 +95,12 @@ describe('TableTwin', () => {
     both.edges['e:back'] = { id: 'e:back', from: 'block:lib', to: 'block:main', type: 'CALLS', confidence: 'EXTRACTED' };
     ui(<TableTwin model={both} selection={null} focus="block:main" {...h} onSelectEdge={onSelectEdge} />);
     const mutual = within(screen.getByRole('rowheader', { name: /^lib/ }).closest('tr')!);
+    onSelectEdge.mockClear();
     fireEvent.click(mutual.getByRole('button', { name: 'calls main' }));
+    expect(onSelectEdge).toHaveBeenLastCalledWith('e:back');
     fireEvent.click(mutual.getByRole('button', { name: 'called by main' }));
-    expect(onSelectEdge).toHaveBeenCalledWith('e:back');
-    expect(onSelectEdge).toHaveBeenCalledWith('e:1');
+    expect(onSelectEdge).toHaveBeenLastCalledWith('e:1');
+    expect(onSelectEdge).toHaveBeenCalledTimes(2);
     // The centre has been read and is the centre: neither action is offered on it.
     const main = within(screen.getByRole('rowheader', { name: /^main/ }).closest('tr')!);
     expect(main.queryByRole('button')).toBeNull();

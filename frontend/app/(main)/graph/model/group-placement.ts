@@ -21,7 +21,7 @@ export interface Group {
   total: number;
   exact: boolean;
   /** Continues this group's read, with the anchors the read was made for. Absent when there is no more. */
-  more?: { cursor: string; anchors: NodeId[] };
+  more?: { cursor: string; anchors: NodeId[]; types?: string[]; includeTests?: boolean };
   /** The heading's cell and the "more" cell, once laid out. */
   head?: Cell;
   tail?: Cell;
