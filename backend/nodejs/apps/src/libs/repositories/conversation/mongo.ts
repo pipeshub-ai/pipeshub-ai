@@ -1105,13 +1105,13 @@ export class MongoConversationRepository implements ConversationRepository {
               ? lists.scopeFilter(orgId, userId, scope)
               : {
                   isDeleted: false,
+                  isTemporary: { $ne: true },
                   $or: [
                     { userId: oid(userId) },
                     { projectVisibility: 'project' },
                   ],
                 },
             { orgId: oid(orgId) },
-            { isTemporary: { $ne: true } },
             { projectId: { $in: oids(projectIds) } },
             // A Compare models branch is opened by its id, never listed.
             { compareOf: { $exists: false } },
@@ -1558,6 +1558,7 @@ export class MongoConversationRepository implements ConversationRepository {
         opts(tx),
       );
     }
+    // row-writer-exempt: a purged temporary chat's rows go with it; nobody reads them again
     await ChatSessionMessage.deleteMany(
       { sessionId: id, orgId: actor.orgId },
       opts(tx),
