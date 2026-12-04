@@ -214,6 +214,7 @@ def _endpoint_host(endpoint: object) -> str:
     """
     if not isinstance(endpoint, str):
         raise ValueError(f"Model endpoint must be a URL, got {type(endpoint).__name__}.")
+    host: str | None
     try:
         parsed = urlparse(endpoint if _URL_SCHEME.match(endpoint) else f"//{endpoint}")
         host = (parsed.hostname or "").lower()
@@ -223,8 +224,12 @@ def _endpoint_host(endpoint: object) -> str:
             # Clients convert the name with IDNA before connecting, which reads "。" and
             # "．" as dots: "169.254．169.254" is dialed as 169.254.169.254.
             host = host.encode("idna").decode("ascii")
-    except ValueError as e:
-        raise ValueError(f"Model endpoint {_shown(endpoint)} must be an http(s) URL.") from e
+    except ValueError:
+        # The parser's own error can quote the raw netloc, password included, so it is
+        # not kept as the cause or context: raise outside this handler.
+        host = None
+    if host is None:
+        raise ValueError(f"Model endpoint {_shown(endpoint)} must be an http(s) URL.")
     return host.removesuffix(".")
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import traceback
 from unittest.mock import patch
 
 import pytest
@@ -39,6 +40,7 @@ def _assert_clean(exc: BaseException) -> None:
         chain.append(repr(e) + str(e))
         e = e.__cause__ or e.__context__
     text = "\n".join(chain)
+    assert not exc.__traceback__ or "hunter2" not in "".join(traceback.format_exception(exc))
     for secret in SECRETS:
         assert secret not in text, f"{secret!r} in {text!r}"
 
@@ -58,7 +60,8 @@ def test_private_address_error_is_clean(endpoint: str, monkeypatch: pytest.Monke
     _assert_clean(ei.value)
 
 
-@pytest.mark.parametrize("endpoint", ["ftp://user:hunter2@host/x?api_key=sk-secret-token", "http://[::1:bad@host/?api_key=sk-secret-token"])
+@pytest.mark.parametrize("endpoint", ["ftp://user:hunter2@host/x?api_key=sk-secret-token", "http://[::1:bad@host/?api_key=sk-secret-token",
+     "https://user:hunter2@exa\uff0fmple.com/v1?api_key=sk-secret-token"])
 def test_non_http_error_is_clean(endpoint: str) -> None:
     with pytest.raises(ValueError, match="http\\(s\\)") as ei:
         require_allowed_endpoint(endpoint)
