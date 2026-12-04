@@ -9674,12 +9674,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # file collection) are excluded so they never surface in
             # unscoped search. An explicit kb_ids list — how a project chat
             # reaches its own hidden KB — is honoured as-is.
-            kb_filter_clause = ""
             if kb_ids:
-                kb_filter_clause = " WHERE kb.orgId = $orgId AND kb.id IN $kb_ids"
+                kb_filter_clause = " WHERE kb.orgId = $orgId AND kb.id IN $kb_ids AND NOT kb.id IN $exclude_app_ids"
             else:
-                kb_filter_clause = " WHERE kb.orgId = $orgId AND coalesce(kb.isHidden, false) = false"
-            kb_filter_clause += " AND NOT kb.id IN $exclude_app_ids"
+                kb_filter_clause = " WHERE kb.orgId = $orgId AND coalesce(kb.isHidden, false) = false AND NOT kb.id IN $exclude_app_ids"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
