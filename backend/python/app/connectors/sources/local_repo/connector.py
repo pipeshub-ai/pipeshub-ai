@@ -107,12 +107,13 @@ class LocalRepoConnector(FolderConnector):
         digest = code_rule.rules_digest(self._linguist)
         return f"{self._repo_dir}#linguist={digest}" if digest else self._repo_dir
 
+    # The walk names files in their stored form (``scan.safe_name``: a literal "%" is "%25"); the rules, like the commit, judge the real path.
     def _left_out_by_path(self, rel: str) -> str | None:
-        return super()._left_out_by_path(rel) or ("gitattributes" if self._linguist.excludes(rel) else None)
+        return super()._left_out_by_path(rel) or ("gitattributes" if self._linguist.excludes(scan.decode_name(rel)) else None)
 
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """The shared rule (``code_rule.decide``) on the file as the sync reads it; a refusal is remembered with its reason."""
-        ok, role, why = code_rule.decide(entry.rel, lambda: self._head(entry), self._linguist)
+        ok, role, why = code_rule.decide(scan.decode_name(entry.rel), lambda: self._head(entry), self._linguist)
         self._excluded.pop(entry.rel, None)
         if why:
             self._excluded[entry.rel] = why

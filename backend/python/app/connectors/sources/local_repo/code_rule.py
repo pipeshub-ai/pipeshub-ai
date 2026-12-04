@@ -92,7 +92,8 @@ def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusi
     The path rules, except that a name or folder that only *looks* generated (``gen/``, ``generated/``, ``*_pb2.py``) is decided by what the file
     says: a generator's header or a minified body excludes it, hand-written source is kept. ``.gitattributes`` marking the path
     ``linguist-generated`` or ``linguist-vendored`` excludes it; unsetting them (``-linguist-vendored``) overrides the path rules, not a
-    credential name and not a generator's header (the indexer refuses that content whatever the path); a path the store's push-time ignore
+    credential name and not generated content (a generator's header, or a minified body where the path rules left the file out: the indexer
+    refuses that content whatever the path); a path the store's push-time ignore
     list drops (``node_modules/``, a root ``vendor/``) never reaches this rule."""
     name = rel.rsplit("/", 1)[-1]
     ok, role = should_index_code_file(rel, name)
@@ -101,8 +102,9 @@ def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusi
     if linguist.excludes(rel):
         return False, role, "gitattributes"
     if ok or linguist.forces_in(rel):
-        # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
-        if _generated(head, header_only=True):
+        # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`. A path only
+        # the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
+        if _generated(head, header_only=ok):
             return False, role, "generated"
         return True, FileRole.SOURCE if role is FileRole.GENERATED else role, None
     if is_ignored_path(rel) or role is not FileRole.GENERATED:

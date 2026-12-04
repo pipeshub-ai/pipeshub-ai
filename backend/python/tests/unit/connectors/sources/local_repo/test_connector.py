@@ -261,6 +261,22 @@ async def test_a_committed_file_whose_name_holds_a_percent_sign_is_indexed(env):
     assert sorted(r for r in env.graph.records if r.endswith(".py")) == ["a%25b.py", "ok.py"]  # the stored form of a literal "%"
 
 
+async def test_a_gitattributes_rule_matches_a_name_with_a_literal_percent_sign_as_the_commit_does(env):
+    from app.connectors.sources.local_repo import code_rule
+
+    files = {".gitattributes": "src/100%.py linguist-generated\nlib/50%.py -linguist-vendored\n", "src/100%.py": "x = 1\n",
+             "third_party/a.py": "y = 1\n", "lib/50%.py": "z = 1\n", "ok.py": "w = 1\n"}
+    push(env.repo, **files)
+    await env.c.run_sync()
+    assert "src/100%25.py" not in env.graph.records  # stored form of the literal name
+    assert env.repo.meta()["excludedFiles"] == {"src/100%25.py": "gitattributes", "third_party/a.py": "ignored_path"}
+    rules = code_rule.read_linguist(env.repo.current_tree())
+    for rel in ("src/100%.py", "lib/50%.py"):  # the commit judges the manifest's literal path
+        stored = env.repo.current_tree() / rel
+        expected = code_rule.is_code_record(rel, lambda stored=stored: code_rule.read_head(stored), rules)
+        assert isinstance(env.graph.records.get(scan.safe_name(rel)), CodeFileRecord) == expected, rel
+
+
 async def test_classifying_a_file_reads_it_off_the_event_loop(env):
     import threading
 
