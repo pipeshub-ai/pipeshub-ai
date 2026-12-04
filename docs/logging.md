@@ -1225,6 +1225,12 @@ run. Each says why it failed on the request's lines:
   answer to the error middleware (`handleBackendError`), which logs it.
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
+- **The storage settings save** (`POST /api/v1/configurationManager/storageConfig`) answers a save the S3 settings check
+  refuses itself: 400 with the error middleware's `code` (`HTTP_BAD_REQUEST`), message and `requestId` but no `metadata` (in
+  development the middleware's answer also carried `metadata.s3HealthCheck`), because the message quotes the vendor's text
+  (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
+  line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
+  failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
@@ -1327,6 +1333,8 @@ failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response wa
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
   `provider` in its metadata; never the provider's text, which can quote part of the key. A bulk save whose check fails with
   a 5xx is a 500 whose cause is `{ status }`, never the check's body.
+- **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
+  check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING
   (`Lost connection to embedding server`); the stream tells the browser.
 - **Events.** The config event producers write DEBUG `broker.event.published` with `event_type` and `topic`, and ERROR
@@ -1383,12 +1391,15 @@ misconfigured bucket and a throttle read differently. A read the vendor fails st
 vendor's status and code in the error's `metadata`. The vendor's text is never logged: it can quote the bucket, the object
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
-disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its WARNING lines
-still carry it.
+disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
+carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
-  check's result; a failed check is WARNING (the admin's settings), a passed one DEBUG.
+  check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
+  `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
+  the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
+  so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
 

@@ -80870,8 +80870,8 @@ paths:
         '400':
           description: |
             Validation error or S3 health-check failure. When storageType is s3, a live
-            capability check runs before saving. If any check fails, the response includes
-            per-capability diagnostics.
+            capability check runs before saving. If any check fails, `message` names each
+            failed capability and its reason.
 
             Saving local storage on a deployment that may run more than one app replica
             (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
@@ -80933,19 +80933,6 @@ paths:
                             description: The half of the S3 credential pair that was left out
                             additionalProperties:
                               type: boolean
-                          s3HealthCheck:
-                            type: array
-                            items:
-                              type: object
-                              properties:
-                                capability:
-                                  type: string
-                                  enum: [bucketAccess, upload, read, getContent, signedUrlGet, signedUrlPut]
-                                passed:
-                                  type: boolean
-                                error:
-                                  type: string
-                                  description: Error message when passed is false
         '401':
           description: Unauthorized
           content:
