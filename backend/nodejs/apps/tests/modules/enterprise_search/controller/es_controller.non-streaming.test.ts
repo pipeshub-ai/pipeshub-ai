@@ -184,6 +184,15 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.res.headers[CONVERSATION_ID_HEADER.toLowerCase()]).to.equal(String(r.conversation()._id))
       })
 
+      it('keeps what the run read on the stored answer, never in the response', async () => {
+        const read = { recordIds: ['rec-read-only'], complete: true }
+        const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Read but not cited.', { sourcesRead: read })))
+
+        expect(r.next.called, String(r.error()?.message)).to.be.false
+        expect(r.messages().at(-1)?.sourcesRead).to.deep.equal(read)
+        expect(JSON.stringify(r.res.jsonBody)).to.not.include('sourcesRead')
+      })
+
       it('calls the non-streaming AI route once, with the conversation and its history', async () => {
         const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('ok')))
 
