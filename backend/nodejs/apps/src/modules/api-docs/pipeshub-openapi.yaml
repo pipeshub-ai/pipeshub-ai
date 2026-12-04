@@ -13406,7 +13406,8 @@ components:
             meaningful when creating a conversation.
             An OAuth token or PAT also needs `project:read`. An archived
             project answers `409`; a project the caller cannot see, `404`,
-            before any stream opens.
+            before any stream opens. Refused with `400` on the stream route
+            when `temporary` is `true`.
         projectVisibility:
           type: string
           enum: [private, project]
@@ -13514,6 +13515,20 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -13632,6 +13647,18 @@ components:
                 stream emits `CUSTOM` `{ name: "turn_started", value: { conversationId, userMessageId } }`
                 right after the question is saved and before the model starts. Ignored
                 otherwise; a request without it streams exactly as before.
+            temporary:
+              type: boolean
+              description: |
+                Honored only on `POST /conversations/stream` (not on
+                `POST /conversations/create`). When `true`, the conversation
+                is a temporary chat: it is hidden from history, search,
+                archive and project lists, cannot be shared, pinned,
+                archived, forked, renamed or linked to a project, and is
+                hard-deleted when the client calls
+                `DELETE /conversations/{conversationId}/temporary` or after
+                `expiresAt` when a sweeper pass succeeds. Cannot be combined
+                with `projectId`. Default `false`.
     CreateAgentConversationResponse:
       type: object
       description: |
@@ -13949,6 +13976,20 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14339,6 +14380,20 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14593,6 +14648,20 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
+            In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
+            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
+            not matched under `summary` until the record is indexed again.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15859,6 +15928,19 @@ components:
             conversations that are not pinned (never `false`). Set via
             `PATCH /conversations/{conversationId}/pin`. Only returned to the
             owner: lists with `source=shared` omit it.
+        isTemporary:
+          type: boolean
+          description: |
+            `true` on a temporary chat. Absent or `false` on a normal
+            conversation. Temporary chats do not appear in list, search,
+            archive or project endpoints.
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            Expiry threshold for a temporary chat. After this time a sweeper
+            attempts hard-deletion (and may retry on a later pass if cleanup
+            fails). Absent on a normal conversation.
         projectId:
           type: string
           format: objectId
@@ -16514,6 +16596,19 @@ components:
           description: |
             Also search rewritten and expanded versions of the query, made by the
             org's model (slower). The original text is still searched.
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
+            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
+            record is indexed again.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -16706,6 +16801,19 @@ components:
             model call: faster, and suited to callers that write their own queries, such
             as an agent. The results can differ from a search with the rewrite.
           example: false
+        codeVectorScope:
+          type: string
+          enum: [units, summary]
+          default: units
+          description: >-
+            Experiment, for measuring retrieval on source code. `units` (the default, also when left
+            out) searches every point an indexed code file has: one per function or class, plus the
+            file's summary. `summary` searches a code file by its summary alone; the symbols inside
+            it are not matched. Other records are searched the same either way, and what you may
+            read does not change: the option only narrows the search. It applies to the semantic
+            search, not to keyword (grep) or knowledge-graph results.
+            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
+            record is indexed again.
         timeline:
           type: string
           enum: [created, modified, 'off']
@@ -30890,7 +30998,7 @@ components:
                   type: integer
   responses:
     DataExplorerForbidden:
-      description: The caller is not an org admin, is a service, or its token lacks `data_explorer:read`.
+      description: The caller is not an org admin, is a service, its token lacks `data_explorer:read`, or the token is limited to some connections.
       content:
         application/json:
           schema:
@@ -55420,6 +55528,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /conversations/{conversationId}/temporary:
+    delete:
+      tags:
+        - Conversations
+      summary: Purge a temporary conversation
+      description: |
+        Hard-deletes a temporary chat the caller owns: the session, its
+        messages, its citations and its artifacts. A normal conversation
+        answers `400`. Used when the user leaves a temporary chat; a TTL
+        sweeper also attempts deletion after `expiresAt` (and may retry if
+        side-effect cleanup fails).
+      operationId: purgeTemporaryConversation
+      x-pipeshub-sdk: true
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:write]
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          description: Unique conversation identifier
+          schema:
+            type: string
+            format: objectId
+      responses:
+        '204':
+          description: Temporary conversation purged
+        '400':
+          description: The conversation is not a temporary chat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Conversation not found
   /conversations/{conversationId}/messages:
     post:
       tags:
@@ -76159,7 +76302,7 @@ paths:
       tags:
         - Local Repositories
       summary: List the caller's local repositories
-      description: Only repositories pushed by the caller are listed.
+      description: Only repositories pushed by the caller are listed. A token limited to some connections lists only those whose connector its limit names whole.
       operationId: listLocalRepos
       security:
         - bearerAuth: []
@@ -76257,7 +76400,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
     delete:
       tags:
         - Local Repositories

@@ -132,6 +132,7 @@ async def prefetch_retrieval(
     caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    code_vector_scope: str | None = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -172,6 +173,8 @@ async def prefetch_retrieval(
             limit=limit,
             filter_groups=filters,
             caller_user_id=caller_user_id,
+            # Only when set, so a turn without the option makes the call it always made.
+            **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
         )
     except (ConfigStoreUnavailable, SecretUnavailable):
         # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
