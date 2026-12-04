@@ -6,6 +6,8 @@
  * pinner), and the routing table's own answers as the expectation.
  */
 import 'reflect-metadata';
+// Its codegen job runs mocha without the config, so it loads the store defaults the config's helpers give every test.
+import '../../helpers/org-active-global';
 import { expect } from 'chai';
 import express from 'express';
 import { readFileSync } from 'node:fs';

@@ -102,6 +102,12 @@ export function sessionRow(d: NeutralDoc): Row | null {
     erasure_requested_at:
       typeof d.erasureRequestedAt === 'number' ? d.erasureRequestedAt : null,
     harness_seen: obj(d.harnessSeen),
+    // The session's change counter and who asked the run it failed on (conversation_0010).
+    rev: typeof d.rev === 'number' ? d.rev : 0,
+    failed_run_by: idText(d.failedRunBy),
+    deleted_at: typeof d.deletedAt === 'number' ? d.deletedAt : null,
+    access_revoked_at:
+      typeof d.accessRevokedAt === 'number' ? d.accessRevokedAt : null,
     version: typeof d.__v === 'number' ? d.__v : 0,
     nulls: nullsOf(d),
     created_at: d.createdAt,
@@ -175,6 +181,22 @@ export function messageRow(d: NeutralDoc): Row | null {
     harness: shapeHarnessFields(d),
     created_at: d.createdAt,
     updated_at: d.updatedAt ?? d.createdAt,
+    // Copied whole: a label is never rebuilt field by field.
+    label_ver: str(d.labelVer),
+    provenance: obj(d.provenance),
+    label_history: arr(d.labelHistory),
+    // How the answer is shared, copied whole like its label.
+    consent: obj(d.consent),
+    consent_to: arr(d.consentTo),
+    share_requests: arr(d.shareRequests),
+    unavailable_tools: arr(d.unavailableTools),
+    // Who asked a row, the question an answer replies to, its change stamp, and a removal (conversation_0010).
+    author_user_id: idText(d.authorUserId),
+    requested_by: idText(d.requestedBy),
+    in_reply_to: idText(d.inReplyTo),
+    change_rev: typeof d.changeRev === 'number' ? d.changeRev : null,
+    removed_at: d.removedAt ?? null,
+    removed_by: idText(d.removedBy),
   };
 }
 

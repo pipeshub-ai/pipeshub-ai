@@ -85,6 +85,22 @@ async def load_edges(tx: Tx, org: str, keys: set[Key]) -> tuple[list[GEdge], lis
     return to, frm
 
 
+# A record's isOfType edges to 'files' and what the knowledge-base listing reads of each file (kg.proj_doc; NULL when the file node is gone: kg.proj_doc is not strict, and
+# of a NULL document it gives an empty one, a file that says nothing), one seek of the edges' key per record.
+FILES = """/* pipeshub:kg.read_files */ SELECT e.from_id, e.to_id, CASE WHEN f.id IS NOT NULL THEN kg.proj_doc('files', f.doc) END AS doc FROM graph.edges e
+    LEFT JOIN graph.nodes f ON f.org_id = e.org_id AND f.coll = 'files' AND f.id = e.to_id
+    WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.to_coll = 'files' AND e.from_id = ANY($2::text[])"""
+
+
+async def load_files(tx: Tx, org: str, keys: set[Key]) -> dict[Key, list[dict | None]]:
+    """The isOfType targets in 'files' of the records among ``keys``, by the file's id."""
+    ids = sorted(k[1] for k in keys if k[0] == "records" and len(k[1]) <= MAX_ID)
+    out: dict[Key, list[tuple[str, dict | None]]] = {}
+    for r in (await tx.fetch(FILES, org, ids)) if ids else []:
+        out.setdefault(("records", r["from_id"]), []).append((r["to_id"], None if r["doc"] is None else _doc(r["doc"])))
+    return {k: [d for _, d in sorted(v, key=lambda x: x[0])] for k, v in out.items()}
+
+
 async def load_sks(tx: Tx, org: str, keys: set[Key]) -> dict[Key, int]:
     """The sk of keys that already have one."""
     keys = {k for k in keys if k[0] in COLL_CODE}
@@ -173,11 +189,13 @@ async def load_known_children(tx: Tx, org: str, keys: set[Key], focus: set[Key],
     return out & keys
 
 
-async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_children: bool = False) -> Snapshot:  # noqa: ANN001
+async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_children: bool = False, closure_only: bool = False) -> Snapshot:  # noqa: ANN001
     """The graph around ``focus``: their documents, their edges, the endpoint documents, and for a source account the edges of its own (the
     badge groups). ``allocate(keys)`` returns the sks of the keys that exist as nodes, creating them (the vetted node-key writer). ``known_children``: a parent's ``leaf`` counts the
     children kg knows of (:func:`load_known_children`) instead of those the graph holds; the projection of changes, which finds a parent from its child's rows, asks for it, a
-    backfill and a verify read the graph."""
+    backfill and a verify read the graph. ``closure_only``: the snapshot serves the users' closure alone (``Derived.closure``), which reads no record or record group, so the
+    ends in those collections are not read: a page of users of a large org has permissions on hundreds of thousands of records, and reading each one's document, key and
+    children made the principals' verify outlast its statement budget. Their edges stay, and the grants derived from them are not complete."""
     focus = {k for k in focus if k[0] in COLL_CODE}
     nodes = await load_nodes(tx, org, focus)
     to, frm = await load_edges(tx, org, focus)
@@ -186,6 +204,8 @@ async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_childre
     sources = {e.to for e in frm if e.coll == "authenticatedAs"}
     s_to, s_frm = await load_edges(tx, org, sources - focus) if sources - focus else ([], [])
     ends |= {e.to for e in s_frm} | {e.frm for e in s_frm} | {e.frm for e in s_to} | {e.to for e in s_to}
+    if closure_only:      # after the source accounts' ends too: their permissions reach records as well
+        ends = {k for k in ends if k[0] not in ("records", "recordGroups")}
     ends |= {("apps", c) for e in frm if e.coll == "authenticatedAs" and isinstance(c := e.doc.get("connectorId"), str)}      # the connector a source account is linked in
     nodes.update(await load_nodes(tx, org, ends - set(nodes)))
     apps = {("apps", c) for k, d in nodes.items() if k[0] in RECORD_COLLS and (c := app_id_of(k, d))}        # the app of every node: its sk is the node's app_sk
@@ -201,4 +221,4 @@ async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_childre
     sk = await allocate(existing)
     sk.update(await load_sks(tx, org, (focus | ends) - set(sk)))      # keys of nodes that are gone stay (never deleted)
     kids = await (load_known_children(tx, org, set(nodes), focus, nodes, edges_to, sk) if known_children else load_has_children(tx, org, set(nodes)))
-    return Snapshot(nodes, edges_to, edges_from, sk, kids, org)
+    return Snapshot(nodes, edges_to, edges_from, sk, kids, org, await load_files(tx, org, focus))

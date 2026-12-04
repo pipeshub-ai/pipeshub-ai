@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.domain.values import DateRangeValue, DurationValue
+from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -99,10 +100,7 @@ class NormalizationContext:
 
 
 def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name or "UTC")
-    except Exception:
-        return ZoneInfo("UTC")
+    return resolve_zone(name) or ZoneInfo("UTC")
 
 
 def _ms(moment: datetime) -> int:

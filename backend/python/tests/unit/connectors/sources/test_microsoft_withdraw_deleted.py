@@ -16,6 +16,9 @@ from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
+from app.connectors.sources.microsoft.sharepoint_online.created_by_scope import (
+    CreatedByScope,
+)
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
@@ -273,6 +276,19 @@ async def test_sharepoint_deleted_and_blocked_accounts_are_withdrawn_and_the_blo
     saved = {u.source_user_id for u in c.data_entities_processor.on_new_app_users.await_args.args[0]}
     assert saved == {"a"}
     c.msgraph_client.get_user_status.assert_awaited_once_with("gone")  # the listing already says "blocked" is disabled
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_created_by_still_names_a_blocked_account_it_does_not_save() -> None:
+    c, stored = _sharepoint(["a", "blocked"], [_app_user("a"), _app_user("blocked", active=False)])
+    await c._sync_users()
+    assert set(stored) == {"a"}
+    c.data_entities_processor.get_all_app_users = AsyncMock(return_value=list(stored.values()))
+    c.config_service = MagicMock(get_config=AsyncMock(return_value=None), set_config=AsyncMock(return_value=True))
+    c._tell_creators_not_found = AsyncMock()
+    c._created_by = CreatedByScope(frozenset({"email:blocked@x.com"}))
+    await c._prepare_created_by()
+    assert not c._created_by.held  # the files a blocked person created are still theirs
 
 
 @pytest.mark.asyncio
@@ -688,7 +704,8 @@ async def test_sharepoint_run_reads_no_group_while_the_disabled_set_is_unknown(s
 
     c, _ = _sharepoint(["a", "b"], [_app_user("a")], complete=False)
     _sharepoint_sync_point(c, sync_point)
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._reset_permission_caches = MagicMock()
     c._get_all_sites = AsyncMock(return_value=[])
@@ -753,7 +770,8 @@ async def test_sharepoint_a_run_that_reads_no_group_cannot_grant_from_an_earlier
     c._site_groups_read = {"s"}
     c._org_wide_site_groups = {"s": {"1": {"everyone"}}}
     c._unreadable_site_groups = {"s": {"2"}}
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._get_all_sites = AsyncMock(return_value=[])
     c._sync_user_groups = AsyncMock()
@@ -809,7 +827,8 @@ async def test_sharepoint_a_run_that_withheld_a_direct_grant_has_every_item_read
 
     c, _ = _sharepoint(["a", "b"], [_app_user("a")], complete=False)
     _sharepoint_sync_point(c, None)
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._reset_permission_caches = MagicMock()
     c._withheld_unknown_user = True
@@ -829,7 +848,8 @@ async def test_sharepoint_every_item_is_marked_for_reading_again_before_any_site
 
     c, _ = _sharepoint(["a", "b"], [_app_user("a")], complete=False)
     _sharepoint_sync_point(c, None)
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._reset_permission_caches = MagicMock()
     order: list[str] = []

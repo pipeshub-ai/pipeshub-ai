@@ -15,7 +15,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
   suite(`docstore-migrate: conversation collections (${bin})`, function () {
     this.timeout(180_000);
     let stack: PgStack;
-    const mappings = MAPPINGS.filter((m) => CONVERSATION_MAPPINGS.includes(m));
+    // by name: a mapping an edition joins held fields to is a copy of the one CONVERSATION_MAPPINGS lists
+    const mappings = MAPPINGS.filter((m) => CONVERSATION_MAPPINGS.some((c) => c.collection === m.collection));
     before(async () => {
       process.env.DOC_STORE = 'postgres';
       stack = await startPgStack(bin, 'migrate_conv', { importer: true });
@@ -34,7 +35,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(stray.length, `${name} missing: ${stray.join(',')}`).to.equal(expected);
         expect(d.filter((x) => x.kind !== 'missing_in_pg'), name).to.deep.equal([]);
       }
-      expect(await count(stack, 'conversation.chat_messages')).to.equal(5);
+      expect(await count(stack, 'conversation.chat_messages')).to.equal(6); // the removed row goes as its marker
       expect(await count(stack, 'conversation.chat_session_members')).to.equal(2); // S1: two users (U2 once)
       expect(await count(stack, 'conversation.citations')).to.equal(2);
       expect(await copyAgainInserts(docs, mappings)).to.equal(0);

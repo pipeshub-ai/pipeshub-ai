@@ -88,6 +88,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'notFound',
   'limits',
   'command',
+  'earlierResults',
 ];
 
 const jsonArray = (col: string, path: string): FieldMap => ({
@@ -163,6 +164,12 @@ export const chatSessions: CollectionMapping = {
     { col: 'harness_ledger', path: 'harnessLedger', type: 'json' },
     { col: 'erasure_requested_at', path: 'erasureRequestedAt', type: 'bigint' },
     { col: 'harness_seen', path: 'harnessSeen', type: 'json' },
+    // the chat's change counter and who asked the run it failed on (conversation_0010)
+    { col: 'rev', path: 'rev', type: 'int', readAbsentAs: 0 },
+    { col: 'failed_run_by', path: 'failedRunBy', type: 'oid' },
+    // the chat lifecycle's dates of a delete (conversation_0007)
+    { col: 'deleted_at', path: 'deletedAt', type: 'bigint' },
+    { col: 'access_revoked_at', path: 'accessRevokedAt', type: 'bigint' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
@@ -188,6 +195,11 @@ export const chatSessions: CollectionMapping = {
     },
   ],
   dropped: [
+    {
+      path: 'projectVisibleAt',
+      reason:
+        'when the chat last became visible to its project, which decides who reads it as a reader from before; the PostgreSQL store keeps no such field',
+    },
     {
       path: 'compareOf',
       reason:
@@ -246,6 +258,21 @@ export const chatSessionMessages: CollectionMapping = {
     { col: 'harness', path: '', type: 'json', spread: MESSAGE_HARNESS_FIELDS },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
+    { col: 'label_ver', path: 'labelVer', type: 'text' },
+    { col: 'provenance', path: 'provenance', type: 'json' },
+    jsonArray('label_history', 'labelHistory'),
+    { col: 'consent', path: 'consent', type: 'json' },
+    jsonArray('consent_to', 'consentTo'),
+    jsonArray('share_requests', 'shareRequests'),
+    jsonArray('unavailable_tools', 'unavailableTools'),
+    // who asked a row and the question an answer replies to, its change stamp, and a removal: a removed row is kept as an
+    // emptied marker, as on MongoDB, which every read skips (conversation_0010)
+    { col: 'author_user_id', path: 'authorUserId', type: 'oid' },
+    { col: 'requested_by', path: 'requestedBy', type: 'oid' },
+    { col: 'in_reply_to', path: 'inReplyTo', type: 'oid' },
+    { col: 'change_rev', path: 'changeRev', type: 'int' },
+    { col: 'removed_at', path: 'removedAt', type: 'date' },
+    { col: 'removed_by', path: 'removedBy', type: 'oid' },
   ],
   derived: [],
   // An answer with no confidence is saved with `confidence: null` (the legacy chat and the durable projection both; R48MIGFIX-1):
@@ -272,14 +299,14 @@ export const chatSessionMessages: CollectionMapping = {
   ],
   dropped: [
     {
-      path: 'authorUserId',
-      reason:
-        'messages keep no author column; a chat is shared with its readers whole',
-    },
-    {
       path: 'sourceRecordIds',
       reason:
         'messages keep no source-record list; the citations hold the records',
+    },
+    {
+      path: 'answerMatchType',
+      reason:
+        'marks a capability card answer for display; the PostgreSQL store keeps none, and the card reads as an answer',
     },
   ],
 };
@@ -366,6 +393,12 @@ export const CONVERSATION_IGNORED: IgnoredCollection[] = [
     reason:
       'boot migration chat_sessions must have run; preflight is red while they hold documents',
   },
+  {
+    collection: 'chatAnswerClosures',
+    reason:
+      "the reader check's closures of answer versions, a cache: PostgreSQL makes each again from the labels on its first read",
+    tables: ['conversation.answer_closures'],
+  },
 ];
 
 /**
@@ -389,6 +422,11 @@ export const CONVERSATION_INVARIANTS: Array<{ name: string; sql: string }> = [
     name: 'a citation row repeats its metadata (organisation, record id and name)',
     sql: `SELECT c.id FROM conversation.citations c
             WHERE c.org_id <> c.metadata->>'orgId' OR c.record_id <> c.metadata->>'recordId' OR c.record_name IS DISTINCT FROM c.metadata->>'recordName'`,
+  },
+  {
+    name: "no message's change stamp is past its session's counter (a new stamp would repeat it)",
+    sql: `SELECT m.id FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+            WHERE m.change_rev > s.rev`,
   },
   {
     name: 'no message is beyond the session allocator (next_seq is the last position handed out)',

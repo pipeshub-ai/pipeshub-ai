@@ -1,6 +1,6 @@
 """``_get_virtual_ids_for_connector`` against a real Neo4j and a real ArangoDB.
 
-Requires the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml.
+Requires the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml.
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD (the
 backend-matrix workflow sets these and finds this file by them).
 
@@ -29,11 +29,13 @@ NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "connector_search_access_it"
 
-# The collections the search map reads; the connector gate reads apps, teams and userAppRelation.
+# The collections the search map reads; the connector gate reads apps, teams, userAppRelation and orgAppRelation.
 _DOC_COLLECTIONS = (
     "users", "records", "recordGroups", "groups", "roles", "organizations", "anyone", "apps", "teams",
 )
-_EDGE_COLLECTIONS = ("permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation")
+_EDGE_COLLECTIONS = (
+    "permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation",
+)
 _NEO4J_LABELS = {"users": "User", "records": "Record", "groups": "Group", "roles": "Role"}
 
 

@@ -34,7 +34,7 @@ A missing `access_rule` reads as `OPEN`. An unrecognised value hides the node. A
 
 Two shortcuts skip the per-node rule:
 
-- An App declared `APP_LEVEL` (and every knowledge base) opens every record that belongs to it to anyone who passes the gate.
+- An App declared `APP_LEVEL` (and every knowledge base) opens every record that belongs to it to anyone who passes the gate. An App with an `accessLimit` (the licence gate, `02-low-level-design.md`) is written `APP_LEVEL` too, and its gate admits only whom the limit names: `CREATOR`, the user in its `createdBy`; `ORG`, every user of its org. Grants and links stored before the limit stay in the graph and count again once a licensed full sync lifts it.
 - A `RecordGroup` with `permission_model = RECORD_GROUP_LEVEL` opens every group nested under it, and every record that belongs to any of them, to anyone with a direct grant on the group or access to it from the App, whatever those nodes' own `access_rule` or inheritance. A direct grant on the group opens it even if its own rule would not.
 
 The check is `check_access` in `services/graph_db/interface/graph_db_provider.py`, implemented per backend in the Neo4j and Arango providers. It fails closed: on error it raises rather than returning an empty or a full answer. You never call it from a connector.

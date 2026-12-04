@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
-from app.services.graph_db.conditions import Cond
+from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.postgres.base import (
     TransactionClosed,
     TransactionOrgMismatch,
@@ -164,11 +164,17 @@ CALLS = [
     ("delete_edge", ("x", "things", "y", "things", "belongsTo"), {}),
     ("delete_edges_from", ("x", "things", "belongsTo"), {}),
     ("delete_edges_to", ("y", "things", "belongsTo"), {}),
+    ("lock_grant_apps", ([("records", "y")],), {}),
     ("delete_all_edges_for_node", ("things/x", "belongsTo"), {}),
     ("delete_inherit_permissions_relation_record_group", ("r", "g"), {}),
     ("check_collection_has_document", ("things", "k"), {}),
     ("check_edge_exists", ("x", "y", "belongsTo"), {}),
     ("update_edge", ("things/x", "things/y", {"v": 1}, "belongsTo"), {}),
+    ("update_nodes_if", ("things", {"k": {"v": 1}}, [Cond("v", "is_null")]), {}),
+    ("delete_nodes_if", ("things", ["k"]), {}),
+    ("keys_with_edges", ("things", ["k"]), {}),
+    ("edge_neighbors", ("things", ["k"]), {"match": EdgeSpec()}),
+    ("list_node_collections", (), {}),
 ]
 
 
@@ -492,3 +498,19 @@ async def test_the_pending_reason_writes_are_conditional_on_the_revision_and_the
         assert await p.update_node_fields_if_match("r2", "things", {"reason": None}, {"contentRev": "rev-1", "reason": pending}) is True
         assert (await p.get_document("r1", "things"))["reason"] == "had one"
         assert "reason" not in await p.get_document("r2", "things")
+
+
+async def test_by_default_a_call_for_another_org_or_with_no_org_is_refused(pg_provider, orgs, org_ctx, monkeypatch) -> None:
+    """ORG_CONTEXT_MODE unset is enforce: an org-scoped provider method refuses another org's id and a call with no org bound,
+    before any statement runs; the caller's own org reads as usual."""
+    from app.core.org_context import OrgMismatch
+
+    monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
+    a, b = orgs
+    p = pg_provider
+    with org_ctx(a):
+        assert await p.get_records_by_status(a, "c1", None) == []
+        with pytest.raises(OrgMismatch):
+            await p.get_records_by_status(b, "c1", None)
+    with pytest.raises(MissingOrgContext):
+        await p.get_records_by_status(a, "c1", None)

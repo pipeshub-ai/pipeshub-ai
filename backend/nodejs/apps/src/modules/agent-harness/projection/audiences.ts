@@ -29,6 +29,11 @@ export interface AudienceView {
    * D-MCP-ASK, D-SLACK-ASK): a reader that takes one stream to its end would otherwise wait for the person's decision.
    */
   handsOff: boolean;
+  /**
+   * It is someone else's view of the run: why the run failed is its asker's alone, so a failure reads to it as
+   * `FAILED_FOR_OTHERS`, live and in the final frames.
+   */
+  othersRun: boolean;
 }
 
 export type NonOwnerAudience = Exclude<Audience, 'owner'>;
@@ -54,6 +59,7 @@ export const AUDIENCE_VIEWS: Readonly<Record<NonOwnerAudience, AudienceView>> =
       retractions: false,
       // A viewer of someone else's run reads on in the web app, which shows the wait (UXINT-5).
       handsOff: false,
+      othersRun: true,
     },
     // Legacy MCP's tool result is the finished conversation or the error; it never carried the question card.
     external: {
@@ -64,6 +70,7 @@ export const AUDIENCE_VIEWS: Readonly<Record<NonOwnerAudience, AudienceView>> =
       artifacts: 'owner',
       retractions: false,
       handsOff: true,
+      othersRun: false,
     },
     // Exactly the fields the legacy bot reads (`integrations/slack-bot/src/utils/agui-stream.ts`):
     // its activity timeline (tool status, narration, reasoning) and the streamed answer.
@@ -99,6 +106,7 @@ export const AUDIENCE_VIEWS: Readonly<Record<NonOwnerAudience, AudienceView>> =
       artifacts: 'owner',
       retractions: true,
       handsOff: true,
+      othersRun: false,
     },
   };
 
@@ -123,12 +131,28 @@ const OWNER_ARTIFACTS: ArtifactView = {
   completion: (completion) => completion,
 };
 
+/**
+ * A shared viewer's access to a run's answer: shown only when every record behind it is readable to them; `failed`
+ * when the run failed, whose reason is its asker's alone.
+ */
+export type AnswerAccess = 'undecided' | 'shown' | 'withheld' | 'failed';
+
+/** What a viewer reads in place of an answer they may not see. */
+export const WITHHELD_ANSWER =
+  "This answer uses sources you don't have access to.";
+
+/** What anyone but its asker reads of a failed run: the reader check's words for it (`FAILED_FOR_OTHERS`). */
+export const FAILED_FOR_OTHERS =
+  "This question couldn't be answered. Only the person who asked can see why.";
+
 /** What the projector knows that a frame alone does not say. */
 export interface AudienceContext {
   /** A shared viewer's citation access (C-6). */
   checkedCitations(): CitationView;
   /** A shared viewer's artifact access (SS0). */
   checkedArtifacts(): ArtifactView;
+  /** Whether a shared viewer may read the run's answer; `undecided` until the run ends. */
+  answer(): AnswerAccess;
   /** The call asks the user: its arguments are the question legacy showed. */
   asksUser(toolCallId: unknown): boolean;
 }
@@ -232,6 +256,11 @@ function shape(
       return context.asksUser(frame['toolCallId']) ? frame : null;
     case AGUI.RUN_FINISHED:
       return sharedRunFinished(frame, citations(), artifacts());
+    case AGUI.RUN_ERROR:
+      // A sub-agent's failure is passed on as its lifecycle and decides nothing; the run's own says only that it failed.
+      return view.othersRun && frame['parentRunId'] === undefined
+        ? failedForOthers(frame)
+        : frame;
     case AGUI.STATE_DELTA: {
       const sent = Array.isArray(frame['delta'])
         ? (frame['delta'] as Array<{ path?: string; value?: unknown }>)
@@ -244,7 +273,10 @@ function shape(
       if (!all.every((op) => ANSWER_DELTA_PATHS.has(op.path ?? ''))) {
         return null;
       }
-      const ops = all.filter((op) => !provisionalCard(op));
+      const ops = answerOps(
+        all.filter((op) => !provisionalCard(op)),
+        view.citations === 'owner' ? 'shown' : context.answer(),
+      );
       if (ops.length < all.length && ops.length === 0) return null;
       if (!ops.some((op) => CHECKED_DELTA_PATHS.has(op.path ?? ''))) {
         return ops.length < sent.length ? { ...frame, delta: ops } : frame;
@@ -257,9 +289,18 @@ function shape(
     case AGUI.STATE_SNAPSHOT: {
       const snapshot = frame['snapshot'] as Record<string, unknown>;
       if (snapshot['final'] === true) {
+        if (view.othersRun && context.answer() === 'failed') {
+          return { ...frame, snapshot: failedCompletion(snapshot) };
+        }
         return {
           ...frame,
-          snapshot: sharedCompletion(snapshot, citations(), artifacts()),
+          snapshot: sharedCompletion(
+            view.citations === 'owner' || context.answer() === 'shown'
+              ? snapshot
+              : withheldCompletion(snapshot),
+            citations(),
+            artifacts(),
+          ),
         };
       }
       return view.stepSnapshot.length === 0
@@ -269,6 +310,66 @@ function shape(
     default:
       return frame;
   }
+}
+
+/** The answer's ops for a viewer: none before its access is decided, the notice in place of an answer withheld from them. */
+function answerOps(ops: DeltaOp[], answer: AnswerAccess): DeltaOp[] {
+  if (answer === 'shown') return ops;
+  const cards = ops.filter((op) => op.path === '/artifacts/-');
+  if (answer === 'undecided') return cards;
+  const notice = answer === 'failed' ? FAILED_FOR_OTHERS : WITHHELD_ANSWER;
+  return ops.flatMap((op): DeltaOp[] => {
+    switch (op.path) {
+      case '/normalizedAnswer':
+        return [{ ...op, value: op.value === '' ? '' : notice }];
+      case '/rawLength':
+        return [{ ...op, value: 0 }];
+      case '/citations':
+        return [{ ...op, value: [] }];
+      case '/artifacts/-':
+        return [op];
+      case undefined:
+      default:
+        return [];
+    }
+  });
+}
+
+/**
+ * Someone else's failed run as a viewer reads it, live (`RUN_ERROR`) and in its final snapshot: that it failed, never
+ * why (its message, code, servers, details or typed outcome).
+ */
+function failedForOthers(frame: AguiFrame): AguiFrame {
+  return {
+    type: frame.type,
+    ...pick(frame, ['runId']),
+    message: FAILED_FOR_OTHERS,
+    reasonWithheld: true,
+  };
+}
+
+function failedCompletion(
+  completion: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...pick(completion, ['final', 'status']),
+    answer: FAILED_FOR_OTHERS,
+    parts: [{ type: 'text', content: FAILED_FOR_OTHERS, isFinal: true }],
+    citations: [],
+    reasonWithheld: true,
+  };
+}
+
+/** A finished answer withheld from a viewer: how it ended, and the notice. */
+function withheldCompletion(
+  completion: Record<string, unknown>,
+): Record<string, unknown> {
+  const { answer } = completion;
+  return {
+    ...pick(completion, ['final', 'status', 'errorCode', 'truncatedBy']),
+    answer: answer === undefined || answer === '' ? answer : WITHHELD_ANSWER,
+    citations: [],
+  };
 }
 
 /** What a shared-conversation viewer may see of a finished answer (S-F17, C-6). */
@@ -306,14 +407,24 @@ export function sharedCompletion(
     kept['notFound'] = sharedNotFound(completion['notFound']);
   if ('citations' in kept)
     kept['citations'] = access.citations(kept['citations']);
-  return artifacts.completion({ ...kept, parts });
+  // Another person's answer says when its steps were left out, as a chat read's row does (`activityWithheld`).
+  const stepsLeftOut =
+    (Array.isArray(completion['parts']) &&
+      completion['parts'].length > parts.length) ||
+    (Array.isArray(completion['reasoning']) &&
+      completion['reasoning'].length > 0);
+  return artifacts.completion({
+    ...kept,
+    parts,
+    ...(stepsLeftOut && { activityWithheld: true }),
+  });
 }
 
 /**
  * The not-found fact without the closest records' names (FU-2): they come from the owner's own search, which another
  * viewer may not be able to read.
  */
-function sharedNotFound(value: unknown): unknown {
+export function sharedNotFound(value: unknown): unknown {
   if (value === null || typeof value !== 'object') return value;
   const { near: _owners, ...kept } = value as Record<string, unknown>;
   return kept;

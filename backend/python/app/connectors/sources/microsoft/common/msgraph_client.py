@@ -4,7 +4,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from logging import Logger
-from typing import Any, Callable, Dict, List, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from aiolimiter import AsyncLimiter
 from kiota_abstractions.base_request_configuration import RequestConfiguration
@@ -148,9 +150,11 @@ class GroupDeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
         writer.write_collection_of_object_values("value", self.value)
 
 class UserListing(list):
-    """The users of one listing, with whether it is known to be complete."""
+    """The users of one listing, with whether it is known to be complete, and each user's sign-in name
+    (userPrincipalName) by object ID: a user's ``email`` is the mail when there is one."""
 
     complete: bool = True
+    principal_names: Mapping[str, str] = MappingProxyType({})
 
 
 class EmptyGraphAnswer(Exception):
@@ -281,6 +285,51 @@ class MSGraphClient:
         async with self.rate_limiter:
             return await read_user_status(self.client, user_id)
 
+    async def search_users(
+        self, search: str, top: int, skip_token: str | None = None,
+    ) -> tuple[list[dict[str, str]], str | None]:
+        """One page of the directory's users whose name, mail or sign-in name starts with ``search`` (everyone when
+        it is empty), read from Graph now, and the skip token of the next page (None on the last). Only the token
+        travels to the caller and back, never a URL, so a page is always asked of Graph itself."""
+        words = search.replace('"', " ").strip()
+        params = {"$select": "id,displayName,mail,userPrincipalName", "$top": str(top), "$count": "true"}
+        if words:
+            params["$search"] = f'"displayName:{words}" OR "mail:{words}" OR "userPrincipalName:{words}"'
+        else:
+            params["$orderby"] = "displayName"
+        if skip_token:
+            params["$skiptoken"] = skip_token
+        url = f"https://graph.microsoft.com/v1.0/users?{urlencode(params, quote_via=quote)}"
+        config = RequestConfiguration()
+        # $search and $count on users are advanced queries, which Graph answers only with this header.
+        config.headers.add("ConsistencyLevel", "eventual")
+        async with self.rate_limiter:
+            result = await self.client.users.with_url(url).get(request_configuration=config)
+        users = [
+            {"id": u.id, "name": u.display_name or "", "login": u.mail or u.user_principal_name or ""}
+            for u in ((result.value or []) if result else []) if u.id
+        ]
+        next_link = getattr(result, "odata_next_link", None) if result else None
+        next_token = (parse_qs(urlparse(next_link).query).get("$skiptoken") or [None])[0] if next_link else None
+        return users, next_token
+
+    async def read_user(self, key: str) -> dict[str, str] | None:
+        """The user with this Entra object ID or sign-in name, read from Graph now; None when there is none."""
+        config = RequestConfiguration()
+        config.query_parameters = UsersRequestBuilder.UsersRequestBuilderGetQueryParameters(
+            select=["id", "displayName", "mail", "userPrincipalName"],
+        )
+        try:
+            async with self.rate_limiter:
+                user = await self.client.users.by_user_id(key).get(request_configuration=config)
+        except ODataError as e:
+            if getattr(e, "response_status_code", None) in (400, 404):
+                return None
+            raise
+        if user is None or not user.id:
+            return None
+        return {"id": user.id, "name": user.display_name or "", "login": user.mail or user.user_principal_name or ""}
+
     async def get_all_users(self) -> "UserListing":
         """
         Retrieves a list of all users in the organization.
@@ -345,6 +394,9 @@ class MSGraphClient:
 
             listing = UserListing(user_list)
             listing.complete = complete
+            listing.principal_names = {
+                user.id: user.user_principal_name for user in users if user.id and user.user_principal_name
+            }
             return listing
 
         except ODataError as e:

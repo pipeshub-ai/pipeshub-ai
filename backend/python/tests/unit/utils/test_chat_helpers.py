@@ -7708,7 +7708,7 @@ class TestAccessibleNodeIds:
         )
         from app.utils.chat_helpers import accessible_node_ids
 
-        async def lookup(_user_id, *, raise_on_error=False) -> None:
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> None:
             if raise_on_error:
                 raise RuntimeError("graph down")
 
@@ -7721,7 +7721,7 @@ class TestAccessibleNodeIds:
     async def test_a_user_who_does_not_exist_reaches_nothing(self) -> None:
         from app.utils.chat_helpers import accessible_node_ids
 
-        async def lookup(_user_id, *, raise_on_error=False) -> None:
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> None:
             return None
 
         graph = self._graph(lookup)
@@ -7732,7 +7732,7 @@ class TestAccessibleNodeIds:
     async def test_a_found_user_is_checked_by_their_graph_key(self) -> None:
         from app.utils.chat_helpers import accessible_node_ids
 
-        async def lookup(_user_id, *, raise_on_error=False):
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None):
             return {"_key": "uk1"}
 
         graph = self._graph(lookup)
@@ -7740,10 +7740,25 @@ class TestAccessibleNodeIds:
         assert graph.check_access.await_args.args[:2] == ("uk1", "o1")
 
     @pytest.mark.asyncio
+    async def test_names_come_from_the_one_check(self) -> None:
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+        from app.utils.chat_helpers import accessible_node_names
+
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> dict:
+            return {"_key": "uk1"}
+
+        graph = self._graph(lookup)
+        graph.check_access = AsyncMock(
+            return_value=AccessCheck(node_ids=frozenset({"f1", "a1"}), names={"f1": "Plans", "a1": "Drive"}),
+        )
+        assert await accessible_node_names(graph, {"f1", "a1", "hidden"}, "u1", "o1") == {"f1": "Plans", "a1": "Drive"}
+        graph.check_access.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_enrichment_names_no_neighbour_when_the_lookup_failed(self) -> None:
         from app.utils.chat_helpers import accessible_node_ids_for_enrichment
 
-        async def lookup(_user_id, *, raise_on_error=False) -> None:
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> None:
             if raise_on_error:
                 raise RuntimeError("graph down")
 
