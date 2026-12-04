@@ -6096,14 +6096,17 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
     async def _folder_option(
         self, drive_id: str, item_id: str | None, libraries: dict[str, str | None], *, item: DriveItem | None = None,
     ) -> FilterOption | None:
-        """The option for one folder read at the source, or None when it is not a folder of a library."""
+        """The option for one folder read at the source, or None when it is not a folder of a library, or the app may
+        not read it (a search can return items the app's permissions do not reach, and the sync could not read them
+        either)."""
         if not item_id:
             return None
         if item is None:
             try:
                 item = await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
             except Exception as e:
-                if getattr(e, 'response_status_code', None) in GRAPH_NO_SUCH_ITEM:
+                status = getattr(e, 'response_status_code', None)
+                if status in GRAPH_NO_SUCH_ITEM or status == HTTPStatus.FORBIDDEN:
                     return None
                 raise
         if getattr(item, 'folder', None) is None or getattr(item, 'root', None) is not None:

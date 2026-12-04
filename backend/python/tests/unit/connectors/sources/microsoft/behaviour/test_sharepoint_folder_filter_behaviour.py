@@ -1870,6 +1870,20 @@ class TestPicker:
         assert [(o.id, o.label) for o in response.options] == [(f"{DRIVE_ID}:y", "Excluded/Sub (Documents)")]
         assert library.reads("y") == 1
 
+    async def test_a_hit_the_app_may_not_read_is_left_out_not_a_failure(
+        self, connector: SharePointConnector, api: Any, library: Library,  # noqa: ANN401
+    ) -> None:
+        """A search can return items the app's permissions do not reach: reading one is refused (403). The picker
+        leaves it out and still offers the folders it can read."""
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}", {"id": DRIVE_ID, "name": "Documents"})
+        library.serve("x1", graph_error(403, "accessDenied"))
+        serve_search(api, drive_item_hit("x1", "Locked", file={"mimeType": "application/octet-stream"}),
+                     drive_item_hit("y", "Sub", file={"mimeType": "application/octet-stream"}))
+
+        response = await connector.get_filter_options("folder_ids", search="su")
+
+        assert [(o.id, o.label) for o in response.options] == [(f"{DRIVE_ID}:y", "Excluded/Sub (Documents)")]
+
     @pytest.mark.parametrize(("typed", "expected"), [
         (f"{DRIVE_ID}:x", [(f"{DRIVE_ID}:x", "Excluded (Documents)")]),
         (f"{DRIVE_ID}:t1", []),
