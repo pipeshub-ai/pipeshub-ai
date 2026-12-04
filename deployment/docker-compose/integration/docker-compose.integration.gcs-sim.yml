@@ -1,0 +1,59 @@
+# Google Cloud Storage emulator for the gcs suite (integration-tests/connectors/gcs). An override, used after the
+# stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.gcs-sim.yml up -d
+#
+# fake-gcs is fsouza/fake-gcs-server: the JSON API, uploads, copies and path-style downloads. It starts with the
+# bucket the suite syncs (GCS_BUCKET_NAME in integration-tests/helper/connector_lifecycle.py), as the real one is
+# provisioned out of band: the suite never creates or deletes buckets.
+#
+# fake-gcs checks no credentials, but the connector still signs in the way it does against Google. The suite hands it
+# a service-account key made for the run whose token_uri is gcs-sim's /token, and gcs-sim answers that exchange with a
+# fixed access token; every other request it passes on to fake-gcs. pipeshub-ai reaches gcs-sim through
+# STORAGE_EMULATOR_HOST, which google-cloud-storage uses in place of storage.googleapis.com while keeping the
+# credentials it is given. Signed URLs take the same host, so the connector downloads content from gcs-sim too. The
+# test process seeds and clears objects on the published port (integration-tests/connectors/gcs_sim.env).
+#
+# STORAGE_EMULATOR_HOST covers the whole container, so no suite that needs the real Cloud Storage can run on this
+# stack. Nothing else in pipeshub-ai uses google-cloud-storage: the Drive and Gmail connectors use googleapiclient.
+services:
+  fake-gcs:
+    image: fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef
+    restart: always
+    # A folder under -data becomes a bucket at start-up, an empty one an empty bucket. Objects are files in the
+    # container's own filesystem, so a restart keeps what the suite uploaded (the memory backend would lose it) and
+    # a new container starts empty. The public host is the name gcs-sim sends on every request, so path-style
+    # downloads (signed URLs) resolve to an object rather than a bucket named after the host. The external URL is
+    # where resumable uploads continue; gcs-sim rewrites it to the address each client used.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mkdir -p /data/pipeshub_integration_test &&
+        exec /bin/fake-gcs-server -backend filesystem -filesystem-root /storage -data /data -scheme http -port 4443
+        -public-host gcs-sim -external-url http://gcs-sim -log-level warn
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4443/_internal/healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+
+  gcs-sim:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      fake-gcs:
+        condition: service_healthy
+    volumes:
+      - ./gcs-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+    # Not 8101-8103, 8106, 8107, 8109, 8110, 8112 or 8118: the other simulators publish those in the same stack.
+    ports:
+      - "127.0.0.1:8113:80"
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - STORAGE_EMULATOR_HOST=http://gcs-sim
+    depends_on:
+      gcs-sim:
+        condition: service_started

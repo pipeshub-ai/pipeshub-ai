@@ -1,0 +1,112 @@
+# Cloudflare R2 simulator for the cloudflare_r2 suite (integration-tests/connectors/cloudflare_r2). An
+# override, used after the stack's own file:
+#
+#   deployment/docker-compose/integration/r2-sim/make-certs.sh "$R2_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.r2-sim.yml up -d
+#
+# The connector builds its address from the account ID and jurisdiction, always
+# https://<account>[.<jurisdiction>].r2.cloudflarestorage.com, so no setting can point it elsewhere. r2-tls
+# takes the suite's account's names as network aliases and answers them with a certificate from a CA made for
+# the run; pipeshub-ai trusts that CA through SSL_CERT_FILE (aiohttp, which fetches presigned URLs) and
+# AWS_CA_BUNDLE (botocore, which ignores SSL_CERT_FILE). The bundle keeps the public roots, so the live suites
+# on the same shard still reach their real hosts. Only these two names are captured: every other R2 account,
+# and every other Cloudflare host, still resolves to Cloudflare.
+#
+# Behind it are two MinIO servers, one per jurisdiction, because on R2 a jurisdiction is a bucket namespace of
+# its own: a bucket made in the EU jurisdiction is listed only by the EU host. Not the stack's `minio` service:
+# R2 signs every request for region "auto", which MinIO enforces only with MINIO_SITE_REGION=auto, while the
+# MinIO suite signs for us-east-1; and an R2 connector with no bucket filter lists every bucket, so the MinIO
+# suite's buckets would land in its sync. The test process seeds and clears objects on the published ports
+# (integration-tests/connectors/cloudflare_r2_sim.env), signed for "auto" too.
+#
+# To combine with another override that replaces pipeshub-ai's trust store (sharepoint-sim), make this one's
+# bundle on top of that one's (see make-certs.sh) and list this file last. Never stop or recreate r2-tls while
+# a connector syncs: without the aliases the names resolve to Cloudflare again.
+x-r2-minio: &r2-minio
+  # The stack's MinIO image (docker-compose.integration.neo4j.yml says why Chainguard's); the -dev variant has
+  # the shell and mc that the healthcheck, r2-init and the suite's token test use.
+  image: cgr.dev/chainguard/minio:latest-dev@sha256:4b862594d23cb20ae0fbeb93311ed312a5b566ecba2293220b204c89ef3c1fe2
+  restart: always
+  command: server /data
+  environment:
+    MINIO_ROOT_USER: ${R2_SIM_ACCESS_KEY_ID:-pipeshub-r2-sim}
+    MINIO_ROOT_PASSWORD: ${R2_SIM_SECRET_ACCESS_KEY:-pipeshub-r2-sim-secret}
+    # Refuses a SigV4 signature for any other region, as R2 does, so a client that stops signing for
+    # "auto" fails here too. (MINIO_REGION, the older name, does not make MinIO check it.)
+    MINIO_SITE_REGION: auto
+    # R2 has no web console on the S3 host.
+    MINIO_BROWSER: "off"
+  # Test objects only; nothing to keep between runs.
+  tmpfs:
+    - /data
+  healthcheck:
+    test: ["CMD", "mc", "ready", "local"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+  mem_limit: 512m
+
+services:
+  r2-minio:
+    <<: *r2-minio
+    # Not 9000-9001: the stack's own MinIO publishes those.
+    ports:
+      - "127.0.0.1:9002:9000"
+
+  r2-minio-eu:
+    <<: *r2-minio
+    ports:
+      - "127.0.0.1:9003:9000"
+
+  # The buckets, as an admin makes them on R2; the suite never creates or deletes buckets.
+  r2-init:
+    image: cgr.dev/chainguard/minio:latest-dev@sha256:4b862594d23cb20ae0fbeb93311ed312a5b566ecba2293220b204c89ef3c1fe2
+    depends_on:
+      r2-minio:
+        condition: service_healthy
+      r2-minio-eu:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set r2 http://r2-minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD} &&
+      mc alias set r2eu http://r2-minio-eu:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD} &&
+      mc mb --ignore-existing r2/${R2_TEST_BUCKET:-pipeshub-r2-test} &&
+      mc mb --ignore-existing r2/${R2_SECOND_TEST_BUCKET:-pipeshub-r2-test-2} &&
+      mc mb --ignore-existing r2eu/${R2_EU_TEST_BUCKET:-pipeshub-r2-test-eu} &&
+      echo 'r2 buckets ready'
+      "
+    environment:
+      MINIO_ROOT_USER: ${R2_SIM_ACCESS_KEY_ID:-pipeshub-r2-sim}
+      MINIO_ROOT_PASSWORD: ${R2_SIM_SECRET_ACCESS_KEY:-pipeshub-r2-sim-secret}
+
+  r2-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      r2-minio:
+        condition: service_healthy
+      r2-minio-eu:
+        condition: service_healthy
+    volumes:
+      - ./r2-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${R2_SIM_TLS_DIR:?run r2-sim/make-certs.sh and set R2_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${R2_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    networks:
+      default:
+        # The account in r2-sim/make-certs.sh and connectors/cloudflare_r2_sim.env (R2_ACCOUNT_ID).
+        aliases:
+          - 0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com
+          - 0123456789abcdef0123456789abcdef.eu.r2.cloudflarestorage.com
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/r2-ca-bundle.pem
+      - AWS_CA_BUNDLE=/etc/pipeshub-it/r2-ca-bundle.pem
+    volumes:
+      - ${R2_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/r2-ca-bundle.pem:ro
+    depends_on:
+      r2-init:
+        condition: service_completed_successfully
+      r2-tls:
+        condition: service_started

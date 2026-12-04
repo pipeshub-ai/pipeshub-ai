@@ -491,6 +491,12 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.sharepoint-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
+                     # The blob storage simulators: Azurite, fake-gcs-server, MinIO as R2, moto, connectors-simulator.
+                     "integration/docker-compose.integration.azure-blob-sim.yml",
+                     "integration/docker-compose.integration.azure-files-sim.yml",
+                     "integration/docker-compose.integration.gcs-sim.yml",
+                     "integration/docker-compose.integration.r2-sim.yml",
+                     "integration/docker-compose.integration.s3-sim.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
