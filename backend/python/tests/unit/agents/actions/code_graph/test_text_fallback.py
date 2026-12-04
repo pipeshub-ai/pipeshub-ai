@@ -5,6 +5,8 @@ to answer "No indexed code". They read its indexed text now: the file's own line
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from app.agents.actions.code_graph.ops import RecordAccess
@@ -13,6 +15,9 @@ from app.agents.actions.code_graph.search import _records_holding, search_code_i
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.asyncio
 
@@ -267,96 +272,119 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
     assert windows[0][0] == 1
 
 
-_BOUNDED = ("rfind", "find", "index", "rindex", "startswith", "endswith", "join")  # take bounds, or read no string of the line
-_WHOLE_SCANS = ("max", "min", "sum", "any", "all", "sorted", "set", "frozenset", "list", "tuple", "bytes", "bytearray", "reversed")
+_CHARGED = [0]  # characters the parser read, as counted by _Counted and the patched module functions
+_FREE = {
+    "__new__", "__class__", "__getattribute__", "__init_subclass__", "__subclasshook__", "__dir__", "__doc__", "__len__",
+    "__hash__", "__repr__", "__str__", "__format__", "__sizeof__", "__reduce__", "__reduce_ex__", "__getnewargs__",
+    "__setattr__", "__delattr__", "__init__", "__getstate__", "maketrans", "__mod__", "__rmod__",
+}
+_BOUNDED = {"find", "rfind", "index", "rindex", "count", "startswith", "endswith"}  # read start..end, not the whole string
 
 
-def _work(text: str) -> tuple[int, int, int, int]:
-    """``(windows, characters scanned, python lines run, unsized scans)`` for cutting *text* into windows.
+def _wrap(name: str) -> Callable[..., object]:
+    original = getattr(str, name)
 
-    Characters scanned: every str or bytes method that reads its whole string (strip, isspace, split, count, encode, ...).
-    Unsized scans: calls that read their argument whole without a size we can see (a regex, max, any, sorted, ...) and ``in``
-    tests (``CONTAINS_OP``), counted by how many run."""
-    import dis
+    def method(self: str, *args: object, **kwargs: object) -> object:
+        if name in _BOUNDED:
+            lo = args[1] if len(args) > 1 and isinstance(args[1], int) else 0
+            hi = args[2] if len(args) > 2 and isinstance(args[2], int) else len(self)
+            _CHARGED[0] += max(0, min(hi, len(self)) - max(lo, 0))
+        elif name == "__getitem__" and args and isinstance(args[0], slice):
+            _CHARGED[0] += len(range(*args[0].indices(len(self))))
+        elif name == "__getitem__":
+            _CHARGED[0] += 1
+        else:
+            _CHARGED[0] += len(self)
+        result = original(self, *args, **kwargs)
+        if isinstance(result, str) and type(result) is str:
+            return _Counted(result)
+        if isinstance(result, list):
+            return [_Counted(item) if type(item) is str else item for item in result]
+        return result
+
+    method.__name__ = name
+    return method
+
+
+class _Counted(str):
+    """A str that adds to ``_CHARGED`` the characters every operation on it reads (whatever the operation is)."""
+
+
+for _name in dir(str):
+    if _name not in _FREE and callable(getattr(str, _name)):
+        setattr(_Counted, _name, _wrap(_name))
+
+
+def _chars_read(text: str) -> tuple[int, int]:
+    """``(windows, characters read)`` for cutting *text* into windows, counting reads by string operations, ``re``,
+    ``unicodedata`` and ``operator.contains``; an instrument that watches data, not call sites or opcodes."""
+    import operator
     import re
     import sys
+    import unicodedata
+    from unittest.mock import patch
 
     from app.modules.parsers.text import plain_text_parser as parser
 
-    scanned = lines_run = unsized = 0
-    parser_file = parser.__file__
-    contains = dis.opmap["CONTAINS_OP"]
+    def counting(function: Callable[..., object]) -> Callable[..., object]:
+        def call(*args: object, **kwargs: object) -> object:
+            _CHARGED[0] += sum(len(a) for a in (*args, *kwargs.values()) if isinstance(a, _Counted))
+            return function(*args, **kwargs)
 
-    def profile(frame, event, arg) -> None:
-        nonlocal scanned, unsized
-        if event != "c_call":
-            return
-        owner = getattr(arg, "__self__", None)
-        if isinstance(owner, (str, bytes, bytearray)) and arg.__name__ not in _BOUNDED:
-            scanned += len(owner)
-        elif isinstance(owner, re.Pattern) or (owner is None or type(owner).__module__ == "builtins") and getattr(arg, "__name__", "") in _WHOLE_SCANS:
-            unsized += 1
+        return call
 
-    def trace(frame, event, arg):  # noqa: ANN202
-        nonlocal lines_run, unsized
-        if frame.f_code.co_filename != parser_file:
-            return None
-        frame.f_trace_opcodes = True
-        if event == "line":
-            lines_run += 1
-        elif event == "opcode" and frame.f_code.co_code[frame.f_lasti] == contains:
-            unsized += 1
-        return trace
-
-    outer_trace, outer_profile = sys.gettrace(), sys.getprofile()  # coverage or a debugger may be running: put it back
-    sys.setprofile(profile)
-    sys.settrace(trace)
+    targets = [(re, n) for n in ("search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split")]
+    targets += [(unicodedata, "normalize"), (unicodedata, "is_normalized"), (operator, "contains")]
+    outer_trace, outer_profile = sys.gettrace(), sys.getprofile()  # coverage or a debugger may be running: leave it alone
+    patches = [patch.object(module, name, counting(getattr(module, name))) for module, name in targets]
+    for p in patches:
+        p.start()
     try:
-        windows = parser._numbered_windows(text)
+        parser._numbered_windows(_Counted("a\nb\n"))  # warm-up: first calls specialise and cache
+        _CHARGED[0] = 0
+        windows = parser._numbered_windows(_Counted(text))
     finally:
-        sys.settrace(outer_trace)
-        sys.setprofile(outer_profile)
-    return len(windows), scanned, lines_run, unsized
+        for p in patches:
+            p.stop()
+        assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
+    return len(windows), _CHARGED[0]
 
 
-def test_cutting_a_long_line_does_work_linear_in_its_length() -> None:
-    """A scan of the whole line per window (strip, isspace, a regex, ``in``, max, a Python loop over its characters) is
-    quadratic: it fails here."""
+def test_cutting_a_long_line_reads_it_a_bounded_number_of_times() -> None:
+    """Reading the whole line once per window (strip, isspace, a regex, ``in``, ``max``, ``set``, a slice, ``normalize``, a
+    loop over its characters) is quadratic: the characters read per character of input grow with the line, and this fails.
+    A bounded extra read per window (``x in (x,)``, ``min(len(piece), n)``) does not."""
     from app.modules.parsers.text import plain_text_parser as parser
 
-    work = {}
+    per_char = {}
     for windows in (25, 50, 100):
         text = " " * (parser.WINDOW_CHARS * windows) + "x\nnext\n"
-        count, scanned, lines_run, unsized = _work(text)
+        count, read = _chars_read(text)
         assert count > windows
-        work[windows] = (scanned / len(text), lines_run / windows, unsized / windows)
-    # Per character scanned and per window cut, the work does not grow with the line: doubling the line doubles the work.
-    assert work[100][0] <= work[25][0] * 1.5 and work[100][0] <= 12, work
-    assert work[100][1] <= work[25][1] * 1.5 + 5, work
-    # Scans of unknown size are a handful per run, not one per window.
-    assert work[100][2] <= 0.1, work
+        per_char[windows] = read / len(text)
+    assert per_char[100] <= per_char[25] * 1.25 + 0.5, per_char
 
 
-def test_the_work_counter_restores_a_trace_and_profile_hook_installed_before_it_even_when_the_parser_raises() -> None:
+def test_a_trace_and_profile_hook_installed_before_the_counter_is_left_alone_even_when_the_parser_raises() -> None:
     import sys
     from unittest.mock import patch
 
     from app.modules.parsers.text import plain_text_parser as parser
 
-    def outer_trace(frame, event, arg):  # noqa: ANN202
+    def outer_trace(frame: object, event: str, arg: object) -> object:
         return outer_trace
 
-    def outer_profile(frame, event, arg) -> None:
+    def outer_profile(frame: object, event: str, arg: object) -> None:
         return None
 
     before = sys.gettrace(), sys.getprofile()
     sys.settrace(outer_trace)
     sys.setprofile(outer_profile)
     try:
-        _work("a\nb\n")
+        _chars_read("a\nb\n")
         assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
         with patch.object(parser, "_numbered_windows", side_effect=RuntimeError("boom")), pytest.raises(RuntimeError):
-            _work("a\n")
+            _chars_read("a\n")
         assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
     finally:
         sys.settrace(before[0])
