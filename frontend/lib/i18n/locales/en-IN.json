@@ -865,6 +865,7 @@
     "clearSearch": "Clear search",
     "rowActions": {
       "open": "Open",
+      "details": "Details",
       "preview": "Preview",
       "goToParent": "Go to parent",
       "goToNamed": "Go to {{name}}",
