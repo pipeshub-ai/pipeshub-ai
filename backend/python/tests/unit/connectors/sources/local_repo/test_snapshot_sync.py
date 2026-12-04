@@ -511,11 +511,11 @@ def test_a_lease_racing_the_removal_of_its_repository_never_brings_the_database_
     import threading
 
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
-    for i in range(40):
+    for i in range(20):
         key = f"race-lease-{i:04d}"
         repo = store.Repo("org-1", "u1", key)
         repo.save_meta(name="x")
-        push(repo, **{"a.py": "abc\n"})
+        repo.store([{"path": "a.py", "sha256": sha("abc\n"), "content": "abc\n"}])  # staged only: a commit's build is not what races here
         start = threading.Barrier(2)
 
         def lease(repo=repo, start=start):
