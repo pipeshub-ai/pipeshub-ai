@@ -124,6 +124,22 @@ def _not_a_host(hostinfo: str) -> bool:
     return "%" in host or bool(port) and not port.isdigit()
 
 
+# An `@` closing a segment that is not a `name=value` pair, then a name that reads as a host: a
+# dotted name, an IP literal or `localhost`. `/@alice/post`, `?email=a@b.com` and `/a@b` are not that.
+_LATER_USERINFO_AT = re.compile(
+    r"[/?#&;][^/?#&;=@]+@(\[[0-9a-f:.%]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+|localhost)(?::\d*)?(?=[/?#]|$)", re.IGNORECASE
+)
+
+
+def _host_follows_in_the_rest(url: str, netloc: str) -> bool:
+    """For ``user:1234?x@host.example`` the parser's host and numeric port are a user name and
+    password, and the real host comes after the ``@`` that the parser put in the path or query."""
+    if ":" not in netloc.lstrip("[") or netloc.startswith("["):
+        return False
+    rest = url.partition(netloc)[2]
+    return bool(_LATER_USERINFO_AT.search(rest))
+
+
 def redact_url(url: str) -> str:
     """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens."""
     try:
@@ -134,7 +150,7 @@ def redact_url(url: str) -> str:
         return "<redacted-url>"
     # Drop userinfo (`user:pass@`) while keeping host/port, including bracketed IPv6.
     netloc = parsed.netloc.rsplit("@", 1)[-1]
-    if _not_a_host(netloc):
+    if _not_a_host(netloc) or ("@" not in parsed.netloc and _host_follows_in_the_rest(url, netloc)):
         return "<redacted-url>"
     return urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
 

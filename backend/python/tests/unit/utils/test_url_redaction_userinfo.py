@@ -19,6 +19,11 @@ LEAKY = [
     "https://user:hunter2#x@10.0.0.5/v1",
     "https://user:hunter2/x@10.0.0.5/v1",
     "https://tok3n:hunter2:443@host.example/v1",
+    "https://tok3n:1234?x@host.example/v1",
+    "https://tok3n:1234/x@host.example/v1",
+    "https://tok3n:1234#x@10.0.0.5/v1",
+    "https://tok3n:1234?x@[fd00::5]/v1",
+    "https://tok3n:1234/x@localhost",
     "ftp://tok3n:hunter2:8080/v1?api_key=sk-secret-token",
 ]
 
@@ -26,7 +31,7 @@ LEAKY = [
 @pytest.mark.parametrize("url", LEAKY)
 def test_no_part_of_the_user_info_is_shown(url: str) -> None:
     shown = redact_url(url)
-    assert not any(secret in shown for secret in ("hunter2", "tok3n", "us%2F", "us/", "sk-secret-token", "user"))
+    assert not any(secret in shown for secret in ("hunter2", "tok3n", "us%2F", "us/", "sk-secret-token", "user", "1234"))
 
 
 @pytest.mark.parametrize(
@@ -39,6 +44,10 @@ def test_no_part_of_the_user_info_is_shown(url: str) -> None:
         ("https://[fe80::1%25eth0]:80/x", "https://[fe80::1%25eth0]:80/x"),
         ("http://[::1]/", "http://[::1]/"),
         ("https://host:/x", "https://host:/x"),
+        ("https://host.example:8080/a@b?x=1", "https://host.example:8080/a@b"),
+        ("https://host.example:8080/@alice.smith/feed", "https://host.example:8080/@alice.smith/feed"),
+        ("https://host.example:8080/p?email=a@b.com", "https://host.example:8080/p"),
+        ("https://[::1]:8080/a@b.example", "https://[::1]:8080/a@b.example"),
     ],
 )
 def test_ordinary_urls_are_unchanged(url: str, kept: str) -> None:
