@@ -69,6 +69,7 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
     null,
   );
   // Stays a moment after it clears, so the dialog closes with its animation.
+  const dialogOpeningRef = useRef(0);
   const { value: shownToolsetDialog, open: toolsetDialogOpen } = useLingeringValue(toolsetDialog);
   const [resent, setResent] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -151,6 +152,8 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
     }
     // The sign-in dialog runs every auth type, OAuth included, with the same popup handling as the agent builder.
     setBusyKey(null);
+    // A new key per opening, so reopening the same toolset during the close animation starts a fresh form.
+    dialogOpeningRef.current += 1;
     setToolsetDialog({ toolset, item });
   };
 
@@ -380,7 +383,7 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
 
       {shownToolsetDialog && (
         <UserToolsetConfigDialog
-          key={shownToolsetDialog.item.instanceId}
+          key={`${shownToolsetDialog.item.instanceId}-${dialogOpeningRef.current}`}
           open={toolsetDialogOpen}
           toolset={shownToolsetDialog.toolset}
           instanceId={shownToolsetDialog.item.instanceId}

@@ -125,7 +125,9 @@ export function EntityDataTable<T>({
   };
 
   // Every load, first or refetch, shows the shimmer skeleton in place of the rows; no separate spinner.
-  const rows = isLoading ? [] : data;
+  // A refetch keeps the rows on screen while something is selected: bulk actions must not act on rows nobody can see.
+  const showSkeleton = Boolean(isLoading) && selectedIds.size === 0;
+  const rows = showSkeleton ? [] : data;
 
   const bodyStyle: React.CSSProperties = {
     position: 'relative',
@@ -163,7 +165,7 @@ export function EntityDataTable<T>({
         )}
 
         <Box className="no-scrollbar" style={bodyStyle}>
-          {isLoading ? (
+          {showSkeleton ? (
             <TableSkeleton rows={6} columns={[{ barWidth: 0.6 }]} hasRowActions={Boolean(renderRowActions)} />
           ) : null}
           <Box role="list" aria-label={ariaLabel}>
@@ -314,7 +316,7 @@ export function EntityDataTable<T>({
         }}
       >
         {/* Loading skeleton (first load and refetch) */}
-        {isLoading ? (
+        {showSkeleton ? (
           <TableSkeleton
             rows={6}
             checkboxWidth={CHECKBOX_COL_WIDTH}

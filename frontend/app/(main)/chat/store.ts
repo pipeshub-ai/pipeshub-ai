@@ -1943,6 +1943,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       moreChats: patchMoreChatsRows(state.moreChats, (rows) =>
         rows.map((c) => (c.id === conversationId ? { ...c, title: newTitle } : c))
       ),
+      // The open chat's header reads this when no loaded list holds the chat.
+      slots: Object.fromEntries(
+        Object.entries(state.slots).map(([id, slot]) => [
+          id,
+          slot.convId === conversationId ? { ...slot, conversationTitle: newTitle } : slot,
+        ])
+      ),
     })),
 
   bumpConversationsVersion: () => {

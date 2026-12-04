@@ -312,6 +312,9 @@ export interface ChatResponseProps {
   layout?: ChatResponseLayout;
 }
 
+/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
+let latestPreviewRequest = 0;
+
 export const ChatResponse = React.memo(function ChatResponse({
   question,
   answer,
@@ -478,13 +481,12 @@ export const ChatResponse = React.memo(function ChatResponse({
    * Opens a file in the preview panel. Uploaded attachments show the preview only;
    * collection and connector records (`withDetails`) also get the Details tab.
    */
-  const previewSeqRef = useRef(0);
   const handleAttachmentPreview = useCallback(
     async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
-      const requestSeq = ++previewSeqRef.current;
+      const requestSeq = ++latestPreviewRequest;
       // Stale when another file was opened since, or the preview was closed.
       const isStale = () =>
-        requestSeq !== previewSeqRef.current || useChatStore.getState().previewFile?.id !== att.recordId;
+        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
       const hideFileDetails = !options?.withDetails;
       const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
       setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
