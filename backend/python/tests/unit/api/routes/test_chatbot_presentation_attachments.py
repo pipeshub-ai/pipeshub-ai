@@ -517,9 +517,9 @@ def _watch_settling() -> tuple[asyncio.Event, dict[str, Any]]:
     settling = asyncio.Event()
     settled = chatbot._settled
 
-    async def watched(task: asyncio.Task[Any]) -> None:
+    async def watched(task: asyncio.Task[Any], *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         settling.set()
-        await settled(task)
+        return await settled(task, *args, **kwargs)
 
     return settling, {"app.api.routes.chatbot._settled": watched}
 
@@ -615,6 +615,55 @@ async def test_a_second_cancel_does_not_lose_a_stored_file_from_the_purge() -> N
 
     upload.blob.purge_document.assert_awaited_once()
     assert "doc-1" in str(upload.blob.purge_document.await_args)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_never_answers_does_not_hold_a_cancelled_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A storage peer that stops reading holds the save with no total timeout: the cancelled upload ends within its
+    bound, even when cancelled again, and the file the save lands later is named in the marker and purged."""
+    from app.api.routes import chatbot
+
+    monkeypatch.setattr(chatbot, "_SAVE_CANCEL_WAIT_S", 0.2, raising=False)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def save(**_kwargs: Any) -> tuple[str, None]:  # noqa: ANN401
+        started.set()
+        await release.wait()
+        return "doc-late", None
+
+    upload = _Upload()
+    upload.blob.save_binary_to_storage = AsyncMock(side_effect=save)
+    named: list[tuple[str, str]] = []
+
+    async def stored(self: Any, record_id: str, document_id: str) -> None:  # noqa: ANN401
+        named.append((record_id, document_id))
+
+    monkeypatch.setattr(chatbot.UploadMarker, "stored", stored)
+    task = asyncio.create_task(upload(
+        _request(_item("deck.pptx", decks.text_deck(1))),
+        **{"app.services.chat_attachments.presentations.parse_pool.submit_dedicated": AsyncMock()},
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await _pump()
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=5)
+        assert task in done and task.cancelled()
+        assert not release.is_set()
+        upload.blob.purge_document.assert_not_awaited()
+
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*list(chatbot._late_undos)), 5)
+    finally:
+        release.set()
+        if not task.done():
+            await asyncio.wait({task}, timeout=5)
+
+    assert [document for _, document in named] == ["doc-late"]
+    upload.blob.purge_document.assert_awaited_once()
+    assert "doc-late" in str(upload.blob.purge_document.await_args)
 
 
 @pytest.mark.asyncio

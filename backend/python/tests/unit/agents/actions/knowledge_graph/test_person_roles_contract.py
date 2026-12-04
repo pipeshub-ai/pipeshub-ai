@@ -7,11 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.modules.retrieval.person_roles import ROLE_NAMES
+from tests.support.openapi_spec import openapi_spec
 
 _NODE_APPS = Path(__file__).resolve().parents[6] / "nodejs" / "apps" / "src"
 _NODE = _NODE_APPS / "modules"
@@ -38,8 +37,7 @@ def test_node_validator_and_mcp_import_one_list() -> None:
 
 
 def test_the_openapi_contract_takes_every_role_in_order() -> None:
-    # The C loader: the pure-Python one takes most of a minute on the full spec on a busy runner.
-    spec = yaml.load((_NODE / "api-docs" / "pipeshub-openapi.yaml").read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    spec = openapi_spec()
     roles = spec["components"]["schemas"]["RecordsByPersonRequest"]["properties"]["roles"]["items"]["enum"]
 
     assert roles == list(ROLE_NAMES)
