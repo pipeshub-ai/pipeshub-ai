@@ -144,3 +144,19 @@ async def test_a_redelivered_delete_keeps_the_first_requests_details(
     assert await _release(config, notices) is True
 
     assert [(n["type"], n["title"]) for n in sent] == [("CONNECTOR_SUCCESS", "Team Drive removed")]
+
+
+async def test_a_redelivery_does_not_restart_the_failure_count(
+    notices: DeleteNotices, sent: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = itertools.count()
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=f"r{next(ids)}"))
+    config = await _recorded(0, **intent_fields(APP, USER))
+    for _ in range(3):
+        await _release(config, notices, completed=False)
+    await record_pending_storage_release(config, org_id=ORG, connector_id=CID, now_ms=NOW, **intent_fields(None, USER))
+    for _ in range(3):
+        await _release(config, notices, completed=False)
+
+    assert [n["type"] for n in sent] == ["CONNECTOR_WARNING"]
+    assert (await list_pending_storage_releases(config))[0]["attempts"] == 6

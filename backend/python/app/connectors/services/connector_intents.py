@@ -54,9 +54,13 @@ _SETTLED = "settled-"
 
 
 def _merged(entries: list[dict[str, Any]], keep_first: tuple[str, ...] = ()) -> dict[str, Any]:
-    """The newest of one connector's entries, with the record groups all of them name, and the ``keep_first`` fields of
-    the oldest entry that has any: a later request (a redelivery after the app row went) can no longer read them."""
+    """The newest of one connector's entries, with the record groups all of them name, the most failed attempts any of
+    them counted, and the ``keep_first`` fields of the oldest entry that has any: a later request (a redelivery after
+    the app row went) can no longer read them."""
     merged = dict(max(entries, key=lambda e: int(e.get("requestedAt") or 0)))
+    # A later request starts with no count; the failed attempts of the earlier ones still count (backoff, notices).
+    if attempts := max(int(e.get("attempts") or 0) for e in entries):
+        merged["attempts"] = attempts
     first = min((e for e in entries if any(e.get(k) is not None for k in keep_first)),
                 key=lambda e: int(e.get("requestedAt") or 0), default=None)
     if first is not None:
