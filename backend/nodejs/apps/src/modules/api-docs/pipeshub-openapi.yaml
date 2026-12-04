@@ -30913,7 +30913,7 @@ components:
                   type: integer
   responses:
     DataExplorerForbidden:
-      description: The caller is not an org admin, is a service, or its token lacks `data_explorer:read`.
+      description: The caller is not an org admin, is a service, its token lacks `data_explorer:read`, or the token is limited to some connections.
       content:
         application/json:
           schema:
@@ -75994,7 +75994,7 @@ paths:
       tags:
         - Local Repositories
       summary: List the caller's local repositories
-      description: Only repositories pushed by the caller are listed.
+      description: Only repositories pushed by the caller are listed. A token limited to some connections lists only those whose connector its limit names whole.
       operationId: listLocalRepos
       security:
         - bearerAuth: []
@@ -76092,7 +76092,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
     delete:
       tags:
         - Local Repositories
