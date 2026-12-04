@@ -10,6 +10,7 @@ import {
 } from '../../../../src/libs/services/org-erase/org-eraser';
 import { defaultOrgEraseHooks, type OrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
 import type { OrgEraseProgress } from '../../../../src/libs/repositories/org-erase/types';
+import { SESSION_ENDED_PREFIX } from '../../../../src/libs/utils/session-ended-marker';
 
 const ORG = 'o1';
 const NOW = new Date('2026-11-26T12:00:00Z');
@@ -64,6 +65,7 @@ describe('OrgEraser', () => {
         delete: async (key: string) => {
           kv.delete(key);
         },
+        listKeysInDirectory: async (directory: string) => [...kv.keys()].filter((k) => k.startsWith(directory)),
       },
       redis: () => ({
         scan: async function* (pattern: string) {
@@ -167,6 +169,44 @@ describe('OrgEraser', () => {
     expect(repo.markChecked.lastCall.args.slice(0, 3)).to.deep.equal([ORG, 'deleted', { at: NOW, ok: true, residual: {} }]);
     expect(kv.has(orgPurgeResultKey(ORG))).to.equal(false);
     expect(kv.has(orgPurgeRequestedKey(ORG))).to.equal(false);
+  });
+
+  it('once erased, removes session-end records written for the org after the purge, and no other org\'s', async () => {
+    const mine = [`${SESSION_ENDED_PREFIX}${ORG}/u1`, `${SESSION_ENDED_PREFIX}${ORG}/_org`];
+    const other = `${SESSION_ENDED_PREFIX}o2/u1`;
+    for (const key of [...mine, other]) kv.set(key, '{"at":1,"type":"LOGOUT"}');
+    // a record written while the erase ran, after its purge: still there when the erase is stamped
+    repo.markChecked = sinon.stub().callsFake(async () => {
+      expect(kv.has(mine[0]!)).to.equal(true);
+    });
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(mine.filter((key) => kv.has(key))).to.deep.equal([]);
+    expect(kv.has(other)).to.equal(true);
+  });
+
+  it('an erase whose session-end sweep fails still completes, and says so', async () => {
+    deps.kv.listKeysInDirectory = async () => {
+      throw new Error('store down');
+    };
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect((deps.logger.warn as unknown as sinon.SinonStub).calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(true);
+  });
+
+  it('a sweep that fails once is tried again and removes the records', async () => {
+    const key = `${SESSION_ENDED_PREFIX}${ORG}/u1`;
+    kv.set(key, '{"at":1,"type":"LOGOUT"}');
+    const list = deps.kv.listKeysInDirectory;
+    let calls = 0;
+    deps.kv.listKeysInDirectory = async (dir: string) => {
+      if (++calls === 1) throw new Error('store down');
+      return list(dir);
+    };
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(kv.has(key)).to.equal(false);
+    expect((deps.logger.warn as unknown as sinon.SinonStub).calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(false);
   });
 
   it('the sign-in revocations, run spend and paid-cache refresh markers of the org go, so the zero check passes', async () => {

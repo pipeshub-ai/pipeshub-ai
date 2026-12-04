@@ -15,6 +15,7 @@ import {
   sessionEndedKey,
   setSessionEndedReader,
   setSessionEndedWriter,
+  setSessionEndedRemover,
   clearStrandedSessionEnds,
   setHeldRecordGuard,
   retryStrandedSessionEnds,
@@ -225,6 +226,76 @@ describe('the session end the Python services read', () => {
       }
     })
 
+    it('removes a held record it wrote when the organisation\'s erase finished during the write', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      setSessionEndedRemover(async (key) => {
+        stored.delete(key)
+      })
+      const erasing = new mongoose.Types.ObjectId()
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: erasing, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      up = true
+      // not erased when asked before the write; erased (and swept) by the time the write has landed
+      const asked = new Map<string, number>()
+      setHeldRecordGuard(async (orgId) => {
+        asked.set(orgId, (asked.get(orgId) ?? 0) + 1)
+        return orgId === String(erasing) && asked.get(orgId)! > 1
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+      } finally {
+        setHeldRecordGuard()
+        setSessionEndedRemover()
+      }
+    })
+
+    it('keeps a written record, and the pass going, when the check after the write fails', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      const removed: string[] = []
+      setSessionEndedRemover(async (key) => {
+        removed.push(key)
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      up = true
+      let calls = 0
+      setHeldRecordGuard(async () => {
+        calls++
+        if (calls > 1) throw new Error('erase record unreadable')
+        return false
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+        expect(removed).to.deep.equal([])
+      } finally {
+        setHeldRecordGuard()
+        setSessionEndedRemover()
+      }
+    })
+
     it('checks every record of a pass even when the guard is cleared during it', async () => {
       let up = false
       const stored = new Map<string, string>()
@@ -257,7 +328,7 @@ describe('the session end the Python services read', () => {
       }
     })
 
-    it('asks once per organisation in a pass, however many of its records are held', async () => {
+    it('asks once per organisation before a pass writes, and once after, however many of its records are held', async () => {
       let up = false
       setSessionEndedReader(async () => {
         if (!up) throw new Error('store down')
@@ -280,7 +351,7 @@ describe('the session end the Python services read', () => {
       })
       try {
         expect(await retryStrandedSessionEnds()).to.equal(0)
-        expect(asked).to.equal(1)
+        expect(asked).to.equal(2)
       } finally {
         setHeldRecordGuard()
       }

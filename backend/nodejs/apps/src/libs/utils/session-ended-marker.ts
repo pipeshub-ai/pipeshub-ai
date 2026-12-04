@@ -39,9 +39,11 @@ export type SessionEndedWriter = (
 ) => // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- a writer that answers nothing counts as having written
 Promise<boolean | void>;
 export type SessionEndedReader = (key: string) => Promise<unknown>;
+export type SessionEndedRemover = (key: string) => Promise<void>;
 
 let writer: SessionEndedWriter | undefined;
 let reader: SessionEndedReader | undefined;
+let remover: SessionEndedRemover | undefined;
 
 /** Replaces how the marker is written (tests); no argument restores the key-value store. */
 export const setSessionEndedWriter = (w?: SessionEndedWriter): void => {
@@ -51,6 +53,11 @@ export const setSessionEndedWriter = (w?: SessionEndedWriter): void => {
 /** Replaces how the stored marker is read before a write (tests); no argument restores the key-value store. */
 export const setSessionEndedReader = (r?: SessionEndedReader): void => {
   reader = r;
+};
+
+/** Replaces how a marker is removed (tests); no argument restores the key-value store. */
+export const setSessionEndedRemover = (r?: SessionEndedRemover): void => {
+  remover = r;
 };
 
 async function connectedStore(): Promise<KeyValueStoreService> {
@@ -76,6 +83,9 @@ const defaultWriter: SessionEndedWriter = async (key, value, expected) => {
 
 const defaultReader: SessionEndedReader = async (key) =>
   (await connectedStore()).get<unknown>(key);
+
+const defaultRemover: SessionEndedRemover = async (key) =>
+  (await connectedStore()).delete(key);
 
 /** The time in a stored marker (a record, a JSON text or a bare number), or 0 when there is none. */
 export function markerTime(stored: unknown): number {
@@ -197,6 +207,8 @@ export async function retryStrandedSessionEnds(): Promise<number> {
   const asked = new Map<string, Promise<boolean>>();
   // the guard of the whole pass, read once: a stop during the pass does not leave its later records unchecked
   const guard = heldGuard;
+  // the keys each organisation had written in this pass, asked about again once the pass has written them
+  const written = new Map<string, string[]>();
   for (const [key, { at, type }] of waiting) {
     const org = orgOfKey(key);
     if (guard !== undefined && org !== undefined) {
@@ -220,9 +232,37 @@ export async function retryStrandedSessionEnds(): Promise<number> {
     if ((await recordOnce(key, at, type)) !== undefined) continue;
     // a later time held meanwhile stays
     if (stranded.get(key)?.at === at) stranded.delete(key);
+    if (guard !== undefined && org !== undefined) {
+      const keys = written.get(org) ?? [];
+      keys.push(key);
+      written.set(org, keys);
+    }
   }
+  if (guard !== undefined)
+    for (const [org, keys] of written)
+      await removeIfErasedSince(guard, org, keys);
   if (stranded.size > 0) scheduleRetry();
   return stranded.size;
+}
+
+/**
+ * Asked again, not from the pass's answer: an erase that finished while these records were written has already swept its
+ * organisation's records (`OrgEraser`), so the records just written are removed here.
+ */
+async function removeIfErasedSince(
+  guard: (orgId: string) => Promise<boolean>,
+  org: string,
+  keys: string[],
+): Promise<void> {
+  try {
+    if (!(await guard(org))) return;
+    for (const key of keys) await (remover ?? defaultRemover)(key);
+  } catch (error) {
+    Logger.getInstance({ service: 'SessionEndedMarker' }).warn(
+      'session_ended_marker.erase_recheck_failed',
+      { error_type: error instanceof Error ? error.name : typeof error },
+    );
+  }
 }
 
 /** One try at the write; answers the failure instead of throwing it. */
