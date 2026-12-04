@@ -65,7 +65,7 @@ export { ChatMessageExtras } from '@/app/(main)/chat/components/message-area/mes
 export { FeedbackDislikeExtras } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
 export type { FeedbackDislikeExtrasProps } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
 // An extra chat filter panel tab and footer content, and the composer's pill row (OSS: none; the pills as they are)
-export { useFilterPanelExtraTab, FilterPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+export { useFilterPanelExtraTab, FilterPanelFooterExtras, AgentPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
 export type { FilterPanelExtraTab, FilterPanelExtrasProps } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
 export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filters-row';
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
