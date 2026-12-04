@@ -481,6 +481,26 @@ def _scope_generation_is_per_test() -> Iterator[None]:
         module._resolved["generation"] = before
 
 
+def _clear_gone_state() -> None:
+    stats = sys.modules.get("app.services.graph_db.postgres.connector_stats")
+    if stats is not None:
+        stats._tidied.clear()
+    gone = sys.modules.get("app.services.graph_db.postgres.kg.gone")
+    if gone is not None:
+        gone._cursor.clear()
+        gone._due.clear()
+        gone._fast.clear()
+
+
+@pytest.fixture(autouse=True)
+def _gone_cleanup_state_is_per_test() -> Iterator[None]:
+    """The connector stats keep the orgs they have tidied, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
+    whether a later one, reusing an org against fresh storage, tidies or sweeps."""
+    _clear_gone_state()
+    yield
+    _clear_gone_state()
+
+
 @pytest.fixture(autouse=True)
 def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     """sse_starlette ends every SSE stream in the process once a uvicorn server it watched saw an exit

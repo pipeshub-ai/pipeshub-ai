@@ -37,6 +37,8 @@ from tests.support.config_double import bridge_cas_class
 
 DAY_MS = 24 * 60 * 60 * 1000
 ORG = "org-1"
+# The shape of an external organization node's id (a uuid5), which no org id has.
+EXTERNAL_ORG = "0005eb0c-7a10-5a02-a43f-b6bce9eefcfe"
 DOC_A = "65f1c0ffee0123456789abcd"
 DOC_B = "65f1c0ffee0123456789abce"
 
@@ -66,6 +68,7 @@ class _Graph:
         self.groups_removed: list[str] = []
         self.calls: list[str] = []
         self.org_keys = [ORG]
+        self.external_org_keys: list[str] = []
 
     def trash(self, key: str, *, days_ago: float, connector: str = "kb-1", **extra: object) -> None:
         self.records[key] = {
@@ -191,7 +194,10 @@ class _Graph:
             if raise_on_error:
                 raise RuntimeError("graph down")
             return []
-        return [] if is_external else [{"_key": key} for key in self.org_keys]
+        if is_external:
+            # An external organization (a CRM account): a node inside ORG, not an org.
+            return [{"_key": key, "isExternal": True, "parentOrgId": ORG} for key in self.external_org_keys]
+        return [{"_key": key} for key in self.org_keys]
 
 
 class _KV:
@@ -425,6 +431,26 @@ class TestTick:
 
 
 class TestPerOrgSettings:
+    async def test_an_external_organization_is_not_purged_as_an_org(self, clean_env) -> None:
+        graph = _Graph()
+        graph.external_org_keys = [EXTERNAL_ORG]
+        graph.trash("a", days_ago=20)
+
+        class _SeenKV(_KV):
+            def __init__(self) -> None:
+                super().__init__()
+                self.bound: list[str] = []
+
+            async def get_config(self, key, default=None, use_cache=False, *, raise_on_error=False) -> object:
+                if key == PLATFORM_SETTINGS_KEY:
+                    self.bound.append(org_context.current_org_id())
+                return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error)
+
+        kv = _SeenKV()
+        assert await _purger(graph, kv).tick() == Outcome.FINISHED
+        assert "a" not in graph.records
+        assert EXTERNAL_ORG not in kv.bound and set(kv.bound) == {ORG}
+
     async def test_an_org_switched_off_is_passed_over_and_the_others_purge(self, clean_env) -> None:
         graph, kv = _Graph(), _OrgKV({ORG: {"enabled": False}})
         graph.org_keys = [ORG, "org-2"]

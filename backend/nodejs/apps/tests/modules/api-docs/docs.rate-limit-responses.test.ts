@@ -10,6 +10,7 @@ import {
   createGlobalRateLimiter,
   createKeyedRateLimiter,
 } from '../../../src/libs/middlewares/rate-limit.middleware'
+import { answerOAuthRateLimited } from '../../../src/modules/oauth_provider/utils/oauth-failure'
 import { Logger } from '../../../src/libs/services/logger.service'
 
 type Node = Record<string, any>
@@ -65,6 +66,9 @@ const accepts =(schema: Node | undefined, value: unknown): boolean => {
  */
 const NO_LIMITER_429 = ['POST /agent-harness/internal/runs/{runId}/memories']
 
+/** The OAuth endpoints whose limiter answers in the RFC 6749 shape (OAUTH_RFC_ENDPOINTS in oauth.provider.routes.ts). */
+const OAUTH_RFC_429 = ['/token', '/revoke', '/introspect', '/register', '/device_authorization'].map((p) => `POST /oauth2${p}`)
+
 const logger = { warn: sinon.stub(), debug: sinon.stub(), info: sinon.stub(), error: sinon.stub() } as unknown as Logger
 
 /** The second request through a limiter that admits one: the real 429, over a real socket. */
@@ -111,10 +115,17 @@ describe('The OpenAPI file documents the rate limiters\' 429 as they send it', (
     expect(errorSchema.required).to.have.members(['code', 'message'])
   })
 
-  it('every documented 429 a limiter can answer accepts the limiter body', async () => {
-    const sent = (await limited(createGlobalRateLimiter(logger, 1))).body
+  it('every documented 429 a limiter can answer accepts the body that route\'s limiter sends', async () => {
+    const rest = (await limited(createGlobalRateLimiter(logger, 1))).body
+    // The respond hook the OAuth router gives its limiter on the RFC endpoints; a fresh bucket keeps the count to this test.
+    const rfc = (await limited(createKeyedRateLimiter(logger, {
+      prefix: `docs-${Math.random()}`, maxRequestsPerMinute: 1, message: 'Slow down', respond: answerOAuthRateLimited,
+    }))).body
+    expect(rfc).to.deep.equal({ error: 'temporarily_unavailable', error_description: 'Slow down' })
+    expect(documented429s().map(([op]) => op)).to.include.members(OAUTH_RFC_429)
+
     const refused = documented429s()
-      .filter(([, r]) => !accepts(r.content?.['application/json']?.schema, sent))
+      .filter(([op, r]) => !accepts(r.content?.['application/json']?.schema, OAUTH_RFC_429.includes(op) ? rfc : rest))
       .map(([op]) => op)
     expect(refused, refused.join('\n')).to.deep.equal(NO_LIMITER_429)
   })
