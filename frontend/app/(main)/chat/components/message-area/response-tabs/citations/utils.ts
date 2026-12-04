@@ -136,6 +136,8 @@ export function buildCitationMapsFromApi(
       extension: metadata.extension || '',
       pageNum: filterValidNumbers(metadata.pageNum),
       blockNum: filterValidNumbers(metadata.blockNum),
+      sheetName: typeof metadata.sheetName === 'string' && metadata.sheetName.length > 0
+        ? metadata.sheetName : undefined,
       previewRenderable: metadata.previewRenderable ?? false,
       hideWeburl: (metadata as Record<string, unknown>).hideWeburl as boolean ?? false,
       citationType: data.citationType || '',
@@ -196,6 +198,8 @@ export function buildCitationMapsFromStreaming(
       extension: metadata.extension || '',
       pageNum: filterValidNumbers(metadata.pageNum),
       blockNum: filterValidNumbers(metadata.blockNum),
+      sheetName: typeof metadata.sheetName === 'string' && metadata.sheetName.length > 0
+        ? metadata.sheetName : undefined,
       previewRenderable: metadata.previewRenderable ?? false,
       hideWeburl: metadata.hideWeburl ?? false,
       citationType: raw.citationType || '',
