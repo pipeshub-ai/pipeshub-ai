@@ -1,0 +1,125 @@
+"""Earlier turns as a Private mode replays them: questions and answers only, exactly as Node sends them, compacted
+with a low-water mark so the sent prefix breaks rarely."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.agent_loop_lib.core.messages import AssistantMessage, UserMessage
+from app.agent_loop_lib.core.types import Goal
+from app.agents.chat_modes.private_history import (
+    kept_from,
+    private_history_messages,
+    turn_message,
+)
+from app.ai_mode.tokens import estimate_tokens
+from harness_core.kernel.core.tokens import extract_text
+
+_LINK = "https://app.example.com/record/rec-1/preview#blockIndex=3"
+
+
+def _texts(messages: list[Any]) -> list[tuple[str, str]]:
+    return [(type(m).__name__, extract_text(m)) for m in messages]
+
+
+def _turn(question: str, answer: str, **extra: Any) -> list[dict[str, Any]]:
+    return [{"role": "user_query", "content": question}, {"role": "bot_response", "content": answer, **extra}]
+
+
+class TestOnlyQuestionsAndAnswers:
+    def test_evidence_tool_calls_results_and_attachment_text_are_never_replayed(self) -> None:
+        rows = [
+            {"role": "user_query", "content": "Read the HR file",
+             "attachments": [{"recordId": "rec-hr", "recordName": "HR bands", "virtualRecordId": "vr-hr"}]},
+            {
+                "role": "bot_response", "content": f"Done [1]({_LINK}).",
+                "tool_results": [{"tool_name": "knowledgegraph__fetch_record", "tool_id": "t1",
+                                  "args": {"record_ids": ["rec-hr"]}, "result": "Salary bands for 2027 ..."}],
+                "referenceData": [{"id": "rec-hr", "name": "HR bands"}],
+            },
+            {"role": "room_note", "content": "Quoting the HR file: salary bands ..."},
+        ]
+        messages = private_history_messages(rows, history_tokens=None, history_low_tokens=None)
+        assert _texts(messages) == [("UserMessage", "Read the HR file"), ("AssistantMessage", f"Done [1]({_LINK}).")]
+        assert "Salary" not in str(_texts(messages)) and "HR bands" not in str(_texts(messages))
+
+    def test_an_answer_nodes_filter_emptied_stays_empty_of_content(self) -> None:
+        # Three people share a chat; C cannot read R. Node sends A's answer that used R emptied for C.
+        rows = [*_turn("What are the 2027 bands?", ""), *_turn("And the review date?", "March 3.")]
+        messages = private_history_messages(rows, history_tokens=None, history_low_tokens=None)
+        assert "bands are" not in str(_texts(messages))
+        assert _texts(messages)[2:] == [("UserMessage", "And the review date?"), ("AssistantMessage", "March 3.")]
+        assert extract_text(messages[1]) and extract_text(messages[1]) != ""
+
+    def test_a_failed_turn_and_an_unanswered_question_keep_their_markers(self) -> None:
+        rows = [*_turn("One?", "", status="failed"), {"role": "user_query", "content": "Two?"}]
+        messages = private_history_messages(rows, history_tokens=None, history_low_tokens=None)
+        assert [type(m) for m in messages] == [UserMessage, AssistantMessage, UserMessage, AssistantMessage]
+        assert all(extract_text(m) for m in messages)
+
+
+class TestLayout:
+    def test_the_next_turn_begins_with_this_turns_history_then_its_question_and_answer(self) -> None:
+        turns = [*_turn("How often?", "Every 14 days."), *_turn("Kept how long?", "90 days.")]
+        at_turn_2 = private_history_messages(turns[:2], history_tokens=1200, history_low_tokens=400)
+        at_turn_3 = private_history_messages(turns, history_tokens=1200, history_low_tokens=400)
+        assert _texts(at_turn_3[: len(at_turn_2)]) == _texts(at_turn_2)
+        assert _texts(at_turn_3[len(at_turn_2):]) == [("UserMessage", "Kept how long?"), ("AssistantMessage", "90 days.")]
+
+    def test_the_current_message_is_the_question_then_its_evidence(self) -> None:
+        evidence = '<doc id="ref1" title="Guide">\nSnapshots run every 14 days.\n</doc>'
+        goal = Goal(description="q", user_message="How often?", attachment_text=evidence)
+        assert goal.request_text() == turn_message("How often?", evidence) == f"How often?\n\n{evidence}"
+
+
+class TestCompactionWithLowWater:
+    def _rows(self, n: int, words: int = 60) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for i in range(n):
+            rows += _turn(f"Question {i}?", f"Answer {i}. " + "detail " * words)
+        return rows
+
+    def test_within_the_budget_nothing_is_dropped(self) -> None:
+        rows = self._rows(3)
+        assert len(private_history_messages(rows, history_tokens=10_000, history_low_tokens=400)) == 6
+
+    def test_over_the_budget_oldest_whole_turns_go_down_to_the_low_water_mark(self) -> None:
+        rows = self._rows(8)
+        messages = private_history_messages(rows, history_tokens=1200, history_low_tokens=400)
+        assert sum(estimate_tokens(extract_text(m)) for m in messages) <= 1200
+        assert extract_text(messages[-2]) == "Question 7?"
+        assert extract_text(messages[0]).startswith("Question ")
+
+    def test_between_cuts_the_history_only_grows(self) -> None:
+        rows = self._rows(12)
+        starts = []
+        for n in range(1, 13):
+            from app.agents.chat_modes.private_history import _turns
+            starts.append(kept_from(_turns(rows[: 2 * n]), 1200, 400))
+        cuts = [i for i in range(1, len(starts)) if starts[i] != starts[i - 1]]
+        # A cut drops to the low-water mark, so the next several turns append without one.
+        assert cuts and all(b - a >= 2 for a, b in zip(cuts, cuts[1:], strict=False))
+        for i in range(1, len(starts)):
+            if starts[i] == starts[i - 1]:
+                before = private_history_messages(rows[: 2 * i], history_tokens=1200, history_low_tokens=400)
+                after = private_history_messages(rows[: 2 * (i + 1)], history_tokens=1200, history_low_tokens=400)
+                assert _texts(after[: len(before)]) == _texts(before)
+
+    def test_the_same_conversation_gives_the_same_bytes(self) -> None:
+        rows = self._rows(9)
+        first = private_history_messages(rows, history_tokens=1200, history_low_tokens=400)
+        assert _texts(first) == _texts(private_history_messages(rows, history_tokens=1200, history_low_tokens=400))
+
+
+class TestCacheGateShape:
+    def test_at_most_one_turn_in_three_is_a_compaction_turn(self) -> None:
+        from app.agents.chat_modes.private_history import _turns
+
+        budget_high, budget_low = 1200, 400
+        for words in (20, 60, 120, 240):
+            rows: list[dict[str, Any]] = []
+            for i in range(30):
+                rows += _turn(f"Question {i}?", f"Answer {i}. " + "detail " * words)
+            starts = [kept_from(_turns(rows[: 2 * n]), budget_high, budget_low) for n in range(1, 31)]
+            cuts = sum(1 for a, b in zip(starts, starts[1:], strict=False) if a != b)
+            assert cuts <= 30 // 3, (words, cuts)

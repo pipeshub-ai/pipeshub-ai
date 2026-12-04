@@ -1,0 +1,81 @@
+"""The chat profile a turn gets from its AI mode, and what each mode changes about the turn."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.agents.chat_modes.policy import (
+    AGENT_POLICY,
+    INTERNAL_SEARCH_POLICY,
+    WEB_SEARCH_POLICY,
+    AgentCapabilities,
+    resolve_agent_policy,
+)
+from app.agents.chat_modes.private_mode import (
+    CLOUD_PROFILE,
+    FETCH_TOOL,
+    SEARCH_TOOL,
+    ChatProfile,
+    bound_profile,
+    private_mode_policy,
+    side_call_allowed,
+)
+from app.ai_mode.budget import STARTING_BUDGETS, UNCHANGED
+from app.ai_mode.contract import load_contract
+from app.ai_mode.resolver import ResolvedMode
+
+
+def _profile(mode: str) -> ChatProfile:
+    contract = load_contract()
+    resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
+    return ChatProfile(resolved, STARTING_BUDGETS[mode] if resolved.private else UNCHANGED)
+
+
+class TestCloudIsToday:
+    @pytest.mark.parametrize("profile", [CLOUD_PROFILE, _profile("cloud")])
+    def test_cloud_changes_nothing(self, profile: ChatProfile) -> None:
+        assert not profile.private and not profile.compact
+        assert profile.tools is None and profile.web_search and profile.built_agents
+        assert profile.reasoning_effort is None
+        assert profile.window(128_000) == 128_000
+        assert all(profile.side_call(name) for name in ("grep", "rewrite", "expansion", "compaction", "intent"))
+        for policy in (AGENT_POLICY, WEB_SEARCH_POLICY, INTERNAL_SEARCH_POLICY):
+            assert private_mode_policy(policy, profile) is policy
+
+    def test_with_nothing_bound_every_side_call_runs(self) -> None:
+        assert side_call_allowed("grep") and side_call_allowed("rewrite")
+
+
+class TestCpu:
+    def test_the_compact_profile_with_two_tools_and_no_side_calls(self) -> None:
+        cpu = _profile("cpu")
+        assert cpu.private and cpu.compact
+        assert cpu.tools == (SEARCH_TOOL, FETCH_TOOL)
+        assert not any(cpu.side_call(n) for n in ("grep", "rewrite", "expansion", "compaction", "intent", "planner"))
+        assert not cpu.web_search and not cpu.built_agents and cpu.agent_chat_as_quick
+        assert cpu.reasoning_effort == "low"
+
+    def test_the_window_is_never_more_than_the_call_budget(self) -> None:
+        cpu = _profile("cpu")
+        budget = STARTING_BUDGETS["cpu"]
+        assert cpu.window(32_768) == budget.max_prompt_tokens + budget.max_output_tokens
+        assert cpu.window(2_000) == 2_000
+
+    def test_agent_chat_is_a_quick_search_and_web_search_is_off(self) -> None:
+        cpu = _profile("cpu")
+        assert private_mode_policy(AGENT_POLICY, cpu) is INTERNAL_SEARCH_POLICY
+        assert private_mode_policy(WEB_SEARCH_POLICY, cpu) is INTERNAL_SEARCH_POLICY
+        assert private_mode_policy(INTERNAL_SEARCH_POLICY, cpu) is INTERNAL_SEARCH_POLICY
+
+    def test_a_bound_profile_reaches_side_call_sites(self) -> None:
+        with bound_profile(_profile("cpu")):
+            assert not side_call_allowed("grep")
+        assert side_call_allowed("grep")
+
+
+class TestGpuSmall:
+    def test_agents_stay_but_web_search_is_left_out(self) -> None:
+        small = _profile("gpu_small")
+        policy = private_mode_policy(resolve_agent_policy(AgentCapabilities(web_search=True, deep_search=True)), small)
+        assert policy.name == "agent" and not policy.include_web_search and not policy.deep_research
+        assert small.side_call("intent") and not small.side_call("grep")

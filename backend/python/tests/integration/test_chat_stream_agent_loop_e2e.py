@@ -29,6 +29,7 @@ from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.web.models import WebResult
 from tests.support.bound_org import bound_like_auth
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
+from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -68,7 +69,7 @@ def _mock_config_service() -> AsyncMock:
         return {"providers": []}
 
     config_service.get_config.side_effect = get_config
-    return config_service
+    return resolver_ready(config_service)
 
 
 def _live_graph() -> MagicMock:
@@ -226,7 +227,7 @@ class TestChatStreamAgentLoopEndToEnd:
 
     async def test_web_search_mode_resolves_web_provider_and_completes(self):
         request = _mock_request({"query": "Latest news on the Fed rate decision", "chatMode": "web_search"})
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.return_value = {
             "providers": [{"provider": "serper", "isDefault": True, "configuration": {"apiKey": "x"}}]
         }

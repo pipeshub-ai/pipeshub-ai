@@ -13,6 +13,8 @@ import pytest
 
 from app.agents.chat_modes.policy import AGENT_POLICY, WEB_SEARCH_POLICY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from collections.abc import Iterator
+from tests.support.ai_mode_config import cloud_mode
 
 
 class TestGenerateChatStreamViaAgentLoop:
@@ -316,3 +318,10 @@ class TestAskAIStreamDefaultDispatch:
 
         assert events == ["event: complete\ndata: {}\n\n"]
         mock_agent_loop.assert_called_once()
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

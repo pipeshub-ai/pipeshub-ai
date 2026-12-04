@@ -41,8 +41,14 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     entity_tools_granted,
 )
 from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
+from app.agents.agent_loop.private_turn import turn_profile
 from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
+from app.agents.chat_modes.evidence import (
+    ShownPassage,
+    evidence_text,
+    passages_from_units,
+)
 from app.agents.chat_modes.internal_search_prompt import internal_search_instructions
 from app.agents.chat_modes.prefetch import (
     PrefetchResult,
@@ -51,6 +57,7 @@ from app.agents.chat_modes.prefetch import (
     search_failure_constraint,
     search_incomplete_constraint,
 )
+from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
 from app.core.org_context import current_org_id, spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.context.named_sources import (
@@ -366,6 +373,7 @@ async def prepare_chat_state(
     client_name: str | None,
     entity_vector_store: Any = None,  # noqa: ANN401
     org_id: str | None = None,
+    profile: ChatProfile = CLOUD_PROFILE,
 ) -> ChatSetup:
     """The `ChatState` of one turn in `policy`'s mode: connector flags, the
     web-search provider, the attachments (which widen the KB filter), the
@@ -465,6 +473,10 @@ async def prepare_chat_state(
         chat_state["available_connectors"] = available_connectors
     exclude_from_state(chat_state, demo_excluded)
     await note_org_real_data(chat_state, graph_provider, org_id, log)
+    if profile.private:
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+
+        chat_state[PROFILE_STATE_KEY] = profile
     return ChatSetup(chat_state, query_info, resolved_attachments, ref_mapper, blob_store)
 
 
@@ -489,9 +501,16 @@ def start_prefetch(
     # turn regardless of whether an image came from prefetch or a
     # later search/fetch tool call -- see `ImageBudget`.
     image_budget = context.tool_state.setdefault("image_budget", ImageBudget())
+    private = turn_profile(context).private
     return spawn_in_request(
         prefetch_retrieval(
-            query=query_info.get("query", ""), org_id=context.org_id, user_id=context.user_id,
+            query=(
+                contextual_query(query_info.get("query", ""), query_info.get("previous_conversations"))
+                if private else query_info.get("query", "")
+            ),
+            # A follow-up searches too: a Private mode asks no model to rewrite it, so the last question carries it.
+            force=private,
+            org_id=context.org_id, user_id=context.user_id,
             retrieval_service=retrieval_service, graph_provider=graph_provider,
             blob_store=setup.blob_store, filters=query_info.get("filters"), limit=query_info.get("limit"),
             is_multimodal_llm=is_multimodal_llm,
@@ -499,7 +518,9 @@ def start_prefetch(
             # Same mapper `web_search`/`fetch_url` (via `tool_loader.py`)
             # already close over inside `factory.create()` -- see
             # `prefetch_retrieval`'s `ref_mapper` docstring.
-            ref_mapper=setup.ref_mapper,
+            # In a Private mode only the passages shown get ids on the turn's mapper (`_apply_private_prefetch`), so
+            # nothing the model was not shown is citable; the prefetch's own rendering is not sent.
+            ref_mapper=CitationRefMapper() if private else setup.ref_mapper,
             image_budget=image_budget,
             image_admission=admission_from_state(context.tool_state),
             caller_user_id=caller_user_id_of(context.user_info),
@@ -526,6 +547,9 @@ def apply_prefetch(
     that was filtered away, failed or came back incomplete says so in the goal."""
     from app.modules.agents.qna.chat_state import remember_shown_results
 
+    if turn_profile(context).private:
+        _apply_private_prefetch(context, goal, prefetch_result, log=log)
+        return
     if prefetch_result is not None and prefetch_result.filter_notice:
         goal.constraints.append(filter_notice_constraint(prefetch_result.filter_notice))
     elif prefetch_result is not None and prefetch_result.failure_notice:
@@ -650,6 +674,63 @@ def apply_prefetch(
     ensure_fetch_full_record_available(context, registry=registry)
 
 
+def contextual_query(query: str, previous_conversations: list[dict[str, Any]] | None) -> str:
+    """The retrieval query of a follow-up turn without a rewrite: the previous question, then this one."""
+    previous = next(
+        (
+            str(row.get("content") or "").strip()
+            for row in reversed(previous_conversations or [])
+            if row.get("role") == "user_query" and str(row.get("content") or "").strip()
+        ),
+        "",
+    )
+    return f"{previous}\n{query}" if previous else query
+
+
+def _apply_private_prefetch(
+    context: AgentContext, goal: Goal, prefetch_result: PrefetchResult | None, *, log: logging.Logger,
+) -> None:
+    """A Private-mode prefetch: the passages go into the person's message, within the evidence budget, each under
+    its citation id (`evidence.passages_from_units`), so the system prompt stays the same bytes every turn. Their
+    ids are the only ones the answer may cite. A search that failed or was cut says so in the same message."""
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
+    from app.modules.agents.qna.chat_state import remember_shown_results
+
+    notes: list[str] = []
+    if prefetch_result is not None and prefetch_result.filter_notice:
+        notes.append(filter_notice_constraint(prefetch_result.filter_notice))
+    elif prefetch_result is not None and prefetch_result.failure_notice:
+        notes.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
+    elif prefetch_result is not None and prefetch_result.incomplete_notice:
+        notes.append(search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True))
+    passages: list[ShownPassage] = []
+    if prefetch_result is not None and not prefetch_result.is_empty:
+        mapper = context.tool_state.get("citation_ref_mapper") or prefetch_result.citation_ref_mapper
+        passages = passages_from_units(
+            prefetch_result.ranked_results or prefetch_result.final_results,
+            prefetch_result.virtual_record_id_to_result, mapper,
+            max_tokens=turn_profile(context).budget.evidence_tokens,
+        )
+        context.tool_state["final_results"] = [
+            *context.tool_state.get("final_results", []), *prefetch_result.final_results,
+        ]
+        context.tool_state["virtual_record_id_to_result"] = {
+            **context.tool_state.get("virtual_record_id_to_result", {}),
+            **prefetch_result.virtual_record_id_to_result,
+        }
+        context.tool_state["tool_records"] = [
+            *context.tool_state.get("tool_records", []), *prefetch_result.tool_records,
+        ]
+        remember_shown_results(
+            context.tool_state, prefetch_result.ranked_results, prefetch_result.virtual_record_id_to_result,
+        )
+    context.tool_state[SHOWN_STATE_KEY] = passages
+    shown = "\n\n".join(part for part in ("\n".join(n.strip() for n in notes), evidence_text(passages)) if part)
+    if shown:
+        goal.attachment_text = f"{goal.attachment_text}\n\n{shown}" if goal.attachment_text else shown
+    log.debug("prefetch.private passages=%d", len(passages))
+
+
 __all__ = [
     "MODE_INSTRUCTIONS",
     "TurnScopeRefused",
@@ -657,6 +738,7 @@ __all__ = [
     "apply_mode_instructions",
     "apply_policy_to_chat_state",
     "apply_prefetch",
+    "contextual_query",
     "enrich_chat_identity",
     "fetch_available_connectors",
     "prepare_chat_state",

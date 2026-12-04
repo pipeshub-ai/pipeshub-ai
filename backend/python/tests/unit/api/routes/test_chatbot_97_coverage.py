@@ -32,6 +32,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.utils.llm import LLMNotConfiguredError
+from tests.support.ai_mode_config import resolver_ready
 
 
 class TestAskAIStreamInvalidJSON:
@@ -49,7 +50,7 @@ class TestAskAIStreamInvalidJSON:
                 request=mock_request,
                 retrieval_service=AsyncMock(),
                 graph_provider=AsyncMock(),
-                config_service=AsyncMock(),
+                config_service=resolver_ready(AsyncMock()),
             )
         assert exc.value.status_code == 400
         assert "Invalid JSON" in str(exc.value.detail)
@@ -76,7 +77,7 @@ class TestAskAIStreamInvalidParams:
                 request=mock_request,
                 retrieval_service=AsyncMock(),
                 graph_provider=AsyncMock(),
-                config_service=AsyncMock(),
+                config_service=resolver_ready(AsyncMock()),
             )
         assert exc.value.status_code == 400
         assert "Invalid request parameters" in str(exc.value.detail)
@@ -111,7 +112,7 @@ class TestAskAIStreamHTTPExceptionStringDetail:
             request=mock_request,
             retrieval_service=AsyncMock(),
             graph_provider=AsyncMock(),
-            config_service=AsyncMock(),
+            config_service=resolver_ready(AsyncMock()),
         )
 
         events = []
@@ -209,7 +210,7 @@ class TestAskAIStreamHTTPExceptionDictDetail:
             request=mock_request,
             retrieval_service=AsyncMock(),
             graph_provider=AsyncMock(),
-            config_service=AsyncMock(),
+            config_service=resolver_ready(AsyncMock()),
         )
 
         events = []
@@ -249,7 +250,7 @@ class TestAskAIStreamGenericError:
             request=mock_request,
             retrieval_service=AsyncMock(),
             graph_provider=AsyncMock(),
-            config_service=AsyncMock(),
+            config_service=resolver_ready(AsyncMock()),
         )
 
         events = []
@@ -283,7 +284,7 @@ class TestAskAIStreamGenericError:
         with caplog.at_level(logging.INFO):
             response = await askAIStream(
                 request=mock_request, retrieval_service=AsyncMock(),
-                graph_provider=AsyncMock(), config_service=AsyncMock(),
+                graph_provider=AsyncMock(), config_service=resolver_ready(AsyncMock()),
                 cancellation_registry=AsyncMock(is_active=AsyncMock(return_value=False)),
             )
             _ = [chunk async for chunk in response.body_iterator]
@@ -317,7 +318,7 @@ class TestAskAIStreamGenericError:
         with caplog.at_level(logging.INFO):
             response = await askAIStream(
                 request=mock_request, retrieval_service=AsyncMock(),
-                graph_provider=AsyncMock(), config_service=AsyncMock(),
+                graph_provider=AsyncMock(), config_service=resolver_ready(AsyncMock()),
                 cancellation_registry=AsyncMock(is_active=AsyncMock(return_value=False)),
             )
             with pytest.raises(ConnectionError):
@@ -354,7 +355,7 @@ class TestAskAIStreamHTTPExceptionNonDictDetail:
             request=mock_request,
             retrieval_service=AsyncMock(),
             graph_provider=AsyncMock(),
-            config_service=AsyncMock(),
+            config_service=resolver_ready(AsyncMock()),
         )
 
         events = []
@@ -386,7 +387,7 @@ class TestAskAIStreamHTTPExceptionNonDictDetail:
             request=mock_request,
             retrieval_service=AsyncMock(),
             graph_provider=AsyncMock(),
-            config_service=AsyncMock(),
+            config_service=resolver_ready(AsyncMock()),
         )
 
         events = []

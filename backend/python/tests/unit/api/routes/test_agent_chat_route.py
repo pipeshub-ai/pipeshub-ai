@@ -45,6 +45,7 @@ from tests.support.agent_routes import (
     user_key,
 )
 from tests.unit.harness.credentials.support import owned_toolsets
+from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -720,7 +721,7 @@ class TestChatStreamKnowledge:
         tool = StoragePatternMatch({
             "org_id": "org-1", "user_id": call["user_info"]["userId"], "graph_provider": provider,
             "filters": call["query_info"]["filters"], "agent_knowledge": call["query_info"]["knowledge"],
-            "config_service": AsyncMock(), "logger": MagicMock(),
+            "config_service": resolver_ready(AsyncMock()), "logger": MagicMock(),
         })
         # Stops each command where it would open the connector's records: only the scope refuses earlier.
         tool._resolve_connector_path = AsyncMock(return_value=(None, "stopped at the records"))

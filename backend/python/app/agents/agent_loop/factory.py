@@ -86,6 +86,10 @@ from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
+from app.agents.agent_loop.compact_prompt import (
+    CompactPromptBuilder,
+    grant_profile_tools,
+)
 from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
@@ -182,6 +186,11 @@ from app.agents.agent_loop.output_cap_transport import (
     with_output_cap,
 )
 from app.agents.agent_loop.period_summary import period_summary_hint
+from app.agents.agent_loop.private_turn import (
+    seed_private_history,
+    shown_record_ids,
+    turn_profile,
+)
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
@@ -218,6 +227,7 @@ from app.agents.agent_loop.skills_wiring import (
     skills_enabled,
 )
 from app.agents.agent_loop.sse_emitter import SSEEventEmitter
+from app.agents.agent_loop.text_tool_calls import with_text_tool_calls
 from app.agents.agent_loop.tool_approvals import (
     WAITING_PREFIX,
     approval_gate,
@@ -419,7 +429,7 @@ def _chat_context_profile(
         clearing_kept_tools=_CODE_TRAVERSAL_TOOLS,
         summarizer=(
             make_llm_summarizer(transport_registry, "langchain", model_name)
-            if transport_registry is not None else None
+            if transport_registry is not None and turn_profile(context).side_call("compaction") else None
         ),
         image_injectors=(shape_image_injection(context),),
         # Measures what L4-L9 take off the request and tells the person (QAFIX4).
@@ -556,6 +566,11 @@ class PipesHubAgentFactory:
         cache_settings = PromptCacheSettings.from_env()
         cache_scope = CacheScope(context.org_id, context.conversation_id)
 
+        chat_profile = turn_profile(context)
+
+        def _private(transport: "LLMTransport") -> "LLMTransport":
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if chat_profile.private else transport
+
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
                 llm, model_name=model_name, opik_project_name=opik_project_name, model_key=model_key,
@@ -581,7 +596,7 @@ class PipesHubAgentFactory:
         transport_registry.register(
             "langchain",
             with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
-                lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
+                lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
             ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
@@ -618,11 +633,11 @@ class PipesHubAgentFactory:
                 # them here instead. `with_cancellation` is a no-op when
                 # `context.cancellation_token` is `None` (no `runId`
                 # registered for this request).
-                return with_cancellation(
+                return _private(with_cancellation(
                     with_output_cap(with_image_cap(direct, image_cap), output_cap, context_window=configured_window),
                     context.cancellation_token,
-                )
-            return with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)
+                ))
+            return _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window))
 
         transport_registry.register(
             DIRECT_TRANSPORT,
@@ -1089,6 +1104,11 @@ class PipesHubAgentFactory:
         from app import edition_services
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
+        if chat_profile.tools is not None:
+            tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
+            tool_disclosure, pinned_toolsets = "eager", []
+        if chat_profile.compact:
+            prompt_builder = CompactPromptBuilder(context.custom_instructions)
 
         spec = AgentSpec(
             name="pipeshub-agent",
@@ -1132,7 +1152,11 @@ class PipesHubAgentFactory:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations:
+        if context.previous_conversations and chat_profile.private:
+            await seed_private_history(agent, context, chat_profile)
+            _mark("f:seed_history")
+            hold_history(context, agent)
+        elif context.previous_conversations:
             await self._seed_conversation_history(
                 agent, context.previous_conversations, context, message_budget_tokens=message_budget,
             )

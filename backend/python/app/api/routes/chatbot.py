@@ -38,6 +38,11 @@ from app.agents.agent_loop.stream_bridge import run_chat_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.chat_modes import resolve_chat_mode_policy
 from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.private_mode import (
+    ChatProfile,
+    chat_profile,
+    private_mode_policy,
+)
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
@@ -2669,12 +2674,15 @@ async def _stream_chat_via_agent_loop(
     # LLM init, system prompts, user/org enrichment, and the entity vector
     # store are independent of each other and all sit before the first
     # streamed byte, so they run as one wave instead of serial round trips.
-    llm_task = asyncio.ensure_future(
-        get_llm_for_chat(
+    async def _turn_model() -> tuple[ChatProfile, Any]:
+        # The AI mode first: it decides how the model is built, and a mode that cannot be decided sends nothing.
+        profile = await chat_profile(config_service, org_id, query_info.modelKey)
+        return profile, await get_llm_for_chat(
             config_service, query_info.modelKey, query_info.modelName, query_info.chatMode,
-            reasoning_effort=query_info.reasoningEffort,
+            reasoning_effort=profile.reasoning_effort or query_info.reasoningEffort,
         )
-    )
+
+    llm_task = asyncio.ensure_future(_turn_model())
     prompts_task = asyncio.ensure_future(load_system_prompts(config_service, logger_))
     user_doc_task = asyncio.ensure_future(_load_user_doc(graph_provider, user_id, org_id))
     org_doc_task = asyncio.ensure_future(_load_org_doc(graph_provider, org_id))
@@ -2691,7 +2699,7 @@ async def _stream_chat_via_agent_loop(
     ]
 
     try:
-        llm_bundle = await llm_task
+        turn_profile, llm_bundle = await llm_task
         if not llm_bundle or llm_bundle[0] is None:
             raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
         llm, model_config, ai_models_config = llm_bundle
@@ -2716,7 +2724,10 @@ async def _stream_chat_via_agent_loop(
 
     policy = resolve_chat_mode_policy(query_info.chatMode)
     is_multimodal_llm = bool(model_config.get("isMultimodal"))
-    context_length = model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+    context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
+    configured_window = model_config.get("contextLength")
+    if turn_profile.private and configured_window:
+        configured_window = turn_profile.window(configured_window)
 
     # When the request carries agentCapabilities and we're in agent mode,
     # build a capabilities-aware policy instead of the static AGENT_POLICY.
@@ -2730,6 +2741,7 @@ async def _stream_chat_via_agent_loop(
                 deep_search=bool(raw_caps.get("deepSearch", False)),
             )
             policy = resolve_agent_policy(caps)
+    policy = private_mode_policy(policy, turn_profile)
 
     # strictScope rides along inside `filters` (not a separate top-level key)
     # so every downstream consumer that already forwards `filters` straight
@@ -2809,12 +2821,13 @@ async def _stream_chat_via_agent_loop(
         org_info=org_info,
         model_name=query_info.modelName, model_key=query_info.modelKey,
         is_multimodal_llm=is_multimodal_llm, context_length=context_length,
-        configured_context_window=model_config.get("contextLength"),
+        configured_context_window=configured_window,
         llm_provider=model_config.get("provider") or "",
         system_prompts_config=system_prompts_config, protocol=protocol,
         client_name=client_name,
         cancellation_registry=cancellation_registry,
         entity_vector_store=entity_vector_store,
+        chat_profile=turn_profile,
     )) as events:
         async for event in events:
             yield event

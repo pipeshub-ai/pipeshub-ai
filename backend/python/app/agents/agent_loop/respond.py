@@ -427,6 +427,7 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
+            _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
             normalized, citations = self._normalize_all_parts_citations(
                 parts,
                 final_results,
@@ -444,7 +445,7 @@ class AnswerFinalizer:
                     break
         else:
             normalized, citations = normalize_citations_and_chunks(
-                clean_output, final_results, self._collector.tool_records,
+                _keep_turn_citations(clean_output, ref_mapper, self._context), final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
@@ -574,6 +575,7 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
+            _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
             normalized, citations = self._normalize_all_parts_citations(
                 parts, final_results, self._collector.tool_records,
                 ref_to_url, virtual_record_map, prior_web_records,
@@ -584,7 +586,7 @@ class AnswerFinalizer:
                     break
         else:
             normalized, citations = normalize_citations_and_chunks(
-                clean_output, final_results, self._collector.tool_records,
+                _keep_turn_citations(clean_output, ref_mapper, self._context), final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
@@ -742,3 +744,24 @@ def _record_answer_generated(
         )
     except Exception as exc:  # telemetry must never break an answer
         logging.getLogger(__name__).debug("telemetry: answer_generated not recorded: %s", exc)
+
+
+def _keep_turn_citations(text: str, ref_mapper: object, context: Any) -> str:  # noqa: ANN401 - AgentContext
+    """In a Private mode, only citations of this turn's evidence survive in ``text`` (`evidence.py`)."""
+    from app.agents.agent_loop.private_turn import turn_profile
+    from app.agents.chat_modes.evidence import accept_turn_citations
+    from app.utils.chat_helpers import CitationRefMapper
+
+    if not text or not turn_profile(context).private:
+        return text
+    mapper = ref_mapper if isinstance(ref_mapper, CitationRefMapper) else CitationRefMapper()
+    kept, accepted, removed = accept_turn_citations(text, mapper)
+    if removed:
+        logger.info("citations.private_removed", extra={"kept": accepted, "removed": removed})
+    return kept
+
+
+def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> None:  # noqa: ANN401
+    for part in parts:
+        if part.get("type") == "text" and part.get("content"):
+            part["content"] = _keep_turn_citations(part["content"], ref_mapper, context)

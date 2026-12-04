@@ -50,11 +50,17 @@ from app.agents.agent_loop.error_classification import (
 from app.agents.agent_loop.factory import PipesHubAgentFactory, card_already_answered
 from app.agents.agent_loop.hooks import CitationCollector
 from app.agents.agent_loop.model_call_interceptor import report_run_end
+from app.agents.agent_loop.private_turn import turn_profile
 from app.agents.agent_loop.protocol.run_usage import emit_run_usage
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
 from app.agents.agent_loop.turn_log import AgentRunTiming
 from app.agents.chat_modes.policy import ChatModePolicy, resolve_chat_mode_policy
+from app.agents.chat_modes.private_mode import (
+    CLOUD_PROFILE,
+    ChatProfile,
+    bind_for_this_task,
+)
 from app.agents.chat_modes.setup import (
     ChatSetup,
     TurnScopeRefused,
@@ -408,6 +414,8 @@ async def _stream_run(
         # weekday included. Set inside this task so it reaches every tool
         # call of the run and nothing outside it.
         set_llm_time_zone(context.timezone)
+        # The turn's AI mode reaches the side calls its tools make (grep, rewrite); the task dies with the turn.
+        bind_for_this_task(turn_profile(context))
         begin_run()
         # Background tasks the run's tools start reach only this run's answer.
         set_task_run(run_id)
@@ -848,6 +856,7 @@ async def run_chat_stream(
     cancellation_registry: "RunCancellationRegistry | None" = None,
     cancellation_owner: "RunOwner | None" = None,
     entity_vector_store: EntityVectorStore | None = None,
+    chat_profile: ChatProfile = CLOUD_PROFILE,
 ) -> "AsyncGenerator[str, None]":
     """`/chat/stream` (the built-in assistant, every mode): the turn
     `chat_modes.setup` describes, streamed like an agent turn.
@@ -879,7 +888,7 @@ async def run_chat_stream(
             reranker_service=reranker_service, config_service=config_service,
             org_info=org_info, model_name=model_name, model_key=model_key,
             is_multimodal_llm=is_multimodal_llm, system_prompts_config=system_prompts_config or {},
-            client_name=client_name, entity_vector_store=entity_vector_store,
+            client_name=client_name, entity_vector_store=entity_vector_store, profile=chat_profile,
         )
     except TurnScopeRefused as refused:
         run_timing.end(log, "error", error_class=refused.error_class, code=refused.code)

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules.agents.chat_extension import ChatExtension
+from tests.support.ai_mode_config import resolver_ready
 
 CARD = 'event: RUN_FINISHED\ndata: {"card": true}\n\n'
 
@@ -39,7 +40,7 @@ async def _stream(agent_id: str, extension: ChatExtension) -> tuple[str, MagicMo
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
     services = {
         "graph_provider": graph, "retrieval_service": MagicMock(), "reranker_service": MagicMock(),
-        "config_service": AsyncMock(), "logger": logging.getLogger("agent-preflight-test"),
+        "config_service": resolver_ready(AsyncMock()), "logger": logging.getLogger("agent-preflight-test"),
     }
     request = MagicMock()
     request.body = AsyncMock(return_value=json.dumps({"query": "@assistant help", "chatMode": "quick"}).encode())

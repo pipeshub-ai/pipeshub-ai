@@ -1,0 +1,347 @@
+"""A chat turn in Private CPU mode, through `POST /chat/stream`, with everything below the route real and the model
+scripted: what the model is sent (prompt, tools, layout, size), what earlier turns it is given, which citations the
+answer keeps, and that every model call carries its conversation.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+
+from app.agents.agent_loop.compact_prompt import COMPACT_SYSTEM_PROMPT
+from app.agents.chat_modes.private_mode import FETCH_TOOL, SEARCH_TOOL
+from app.ai_mode.budget import STARTING_BUDGETS
+from app.ai_mode.tokens import estimate_tokens
+from app.api.routes.chatbot import askAIStream
+from app.config.constants.service import config_node_constants
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from app.services.model_identity.call_context import (
+    current_llm_purpose,
+    peek_call_context,
+)
+from tests.integration.test_agent_turn_limit_e2e import (
+    _request,
+    _ScriptedChatModel,
+    _tool_name,
+)
+from tests.integration.test_chat_stream_agent_loop_e2e import (
+    _bound_as_auth,
+    _drain,
+    _events_by_name,
+    _mock_cancellation_registry,
+    _mock_retrieval_service,
+)
+from tests.integration.test_chat_turn_layout_golden import _ConfigWithoutMode
+from tests.support import chat_turn_fixtures as fx
+from tests.support.loop_caller import loop_caller_verified
+
+pytestmark = pytest.mark.usefixtures("loop_caller_verified")
+
+CPU = STARTING_BUDGETS["cpu"]
+_TIME = {"currentTime": "2026-12-04T10:00:00+00:00", "timezone": "UTC"}
+_CONVERSATION = "conv-5f2a"
+# A two-turn conversation from the product docs, with the longest question of the same set as turn 3.
+KIT_Q1 = "What does the indexing status 'Password protected' mean in PipesHub?"
+KIT_Q2 = "Which action does the file's menu offer for a file in that state?"
+KIT_Q3 = (
+    "For the Kelpie K5 with serial number K5A-204417, what was the pH 7.00 deviation at calibration and when is "
+    "the next calibration due?"
+)
+_DOC_REF = re.compile(r'<doc id="(ref\d+)"')
+
+
+class _CpuConfig(_ConfigWithoutMode):
+    async def _get(self, key: str, *args: object, **kwargs: object) -> dict[str, Any]:
+        if key == "/services/aiModels":
+            return {"aiMode": {"mode": "cpu"}}
+        return await super()._get(key, *args, **kwargs)
+
+
+class _Model(_ScriptedChatModel):
+    """Records the tools it is bound with and the conversation each call carries; answers by citing what it was
+    shown, plus whatever extra the test asks it to write."""
+
+    tool_dicts: list[list[dict[str, Any]]] = []
+    conversations: list[str | None] = []
+    bindings: list[tuple[str | None, bool, str]] = []
+    extra: str = ""
+
+    def bind_tools(self, tools: list[Any], **kwargs: object) -> _Model:
+        self.tool_dicts = [*self.tool_dicts, [{"name": _tool_name(t), "schema": t} for t in tools]]
+        return super().bind_tools(tools, **kwargs)
+
+    def _next(self, messages: list[BaseMessage]) -> AIMessage:
+        self.calls.append(list(messages))
+        context = peek_call_context()
+        self.conversations = [*self.conversations, context.conversation_id if context else None]
+        self.bindings = [*self.bindings, (
+            context.conversation_id if context else None,
+            bool(context and context.principal.is_user),
+            current_llm_purpose(),
+        )]
+        refs = _DOC_REF.findall(_text(messages[-1]))
+        cite = f" [source]({refs[0]})" if refs else ""
+        return AIMessage(content=f"Every 14 days{cite}.{self.extra}")
+
+
+def _graph() -> AsyncMock:
+    """A graph where the asker reads none of the earlier turns' attachments."""
+    graph = AsyncMock()
+    graph.get_nodes_by_filters.return_value = []
+    graph.get_nodes_by_field_in.return_value = []
+    graph.check_access.return_value = AccessCheck()
+    return graph
+
+
+def _text(message: BaseMessage) -> str:
+    content = message.content
+    return content if isinstance(content, str) else json.dumps(content)
+
+
+async def _turn(body: dict[str, Any], model: _Model, *, config: Any = None, prefetch: Any = fx.fake_prefetch,
+                ) -> dict[str, list[dict]]:
+    with (
+        patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
+        patch("app.utils.fetch_slack_thread.has_slack_connector_configured", new=AsyncMock(return_value=False)),
+        patch("app.api.routes.chatbot.get_llm_for_chat", new=AsyncMock(return_value=(
+            model, {"provider": "openAICompatible", "isMultimodal": False, "contextLength": 32768}, {},
+        ))),
+        patch("app.agents.chat_modes.setup.prefetch_retrieval", new=prefetch),
+    ):
+        response = await askAIStream(
+            request=_request({"conversationId": _CONVERSATION, **body, **_TIME}),
+            retrieval_service=_mock_retrieval_service(), graph_provider=_graph(),
+            config_service=config or _CpuConfig(), cancellation_registry=_mock_cancellation_registry(),
+        )
+        events = _events_by_name(await _drain(response))
+    assert "RUN_ERROR" not in events, events.get("RUN_ERROR")
+    return events
+
+
+def _humans(call: list[BaseMessage]) -> list[str]:
+    return [_text(m) for m in call if isinstance(m, HumanMessage)]
+
+
+def _prompt_tokens(call: list[BaseMessage], tools: list[dict[str, Any]]) -> int:
+    return sum(estimate_tokens(_text(m)) for m in call) + estimate_tokens(json.dumps(tools))
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    monkeypatch.delenv("SANDBOX_MODE", raising=False)
+
+
+class TestFirstTurn:
+    async def test_the_static_prompt_the_two_tools_and_one_merged_user_message(self) -> None:
+        model = _Model()
+        await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
+        call = model.calls[0]
+        assert isinstance(call[0], SystemMessage) and call[0].content == COMPACT_SYSTEM_PROMPT
+        assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
+        [human] = _humans(call)
+        assert human.startswith(f"{KIT_Q1}\n\n<doc id=\"ref")
+        assert human.count("<doc id=") >= 1
+        assert "Relevant internal knowledge" not in json.dumps([_text(m) for m in call])
+
+    async def test_evidence_stays_within_its_budget(self) -> None:
+        model = _Model()
+        big = [("vr-backup", i, "Snapshot detail sentence for the retention policy. " * 12) for i in range(40)]
+        with patch.object(fx, "PASSAGES", big):
+            await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
+        [human] = _humans(model.calls[0])
+        assert estimate_tokens(human.split("\n\n", 1)[1]) <= CPU.evidence_tokens
+
+    async def test_agent_mode_is_served_as_a_quick_search(self) -> None:
+        model = _Model()
+        await _turn({"query": KIT_Q1, "chatMode": "agent"}, model)
+        assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
+        assert "<doc id=" in _humans(model.calls[0])[-1]
+
+
+class TestTurnThree:
+    def _history(self, answer_tokens: int) -> list[dict[str, Any]]:
+        answer = ("The status means the file is encrypted, so its text cannot be read. " * 40)[: answer_tokens * 4]
+        return [
+            {"role": "user_query", "content": KIT_Q1},
+            {"role": "bot_response", "content": fx.answer_citing("vr-trash", 1, answer),
+             "tool_results": [{"tool_name": SEARCH_TOOL, "tool_id": "t1", "status": "success",
+                               "args": {"query": "password protected"}, "result": "SECRET-TOOL-OUTPUT " * 50}]},
+            {"role": "user_query", "content": KIT_Q2,
+             "attachments": [{"recordId": "rec-att", "recordName": "ATTACHED-NAME", "virtualRecordId": "vr-att"}]},
+            {"role": "bot_response", "content": fx.answer_citing("vr-sla", 2, answer)},
+        ]
+
+    async def test_the_longest_turn_three_fits_four_thousand_tokens(self, record_property: Any) -> None:
+        model = _Model()
+        big = [(vrid, i, "Calibration record line with values and units. " * 10)
+               for vrid in fx.RECORDS for i in range(10)]
+        with patch.object(fx, "PASSAGES", big):
+            await _turn({"query": KIT_Q3, "chatMode": "internal_search",
+                         "previousConversations": self._history(CPU.max_output_tokens)}, model)
+        call = model.calls[0]
+        size = _prompt_tokens(call, model.tool_dicts[0])
+        record_property("turn3_prompt_tokens", size)
+        assert size <= CPU.max_prompt_tokens
+
+    async def test_earlier_turns_give_only_their_question_and_answer(self) -> None:
+        model = _Model()
+        history = self._history(60)
+        await _turn({"query": KIT_Q3, "chatMode": "internal_search", "previousConversations": history}, model)
+        sent = json.dumps([_text(m) for m in model.calls[0]])
+        assert "SECRET-TOOL-OUTPUT" not in sent and "ATTACHED-NAME" not in sent
+        humans = _humans(model.calls[0])
+        assert humans[:2] == [KIT_Q1, KIT_Q2]
+        assert [_text(m) for m in model.calls[0] if m.type == "ai"] == [history[1]["content"], history[3]["content"]]
+        assert humans[-1].startswith(f"{KIT_Q3}\n\n<doc id=")
+
+    async def test_a_follow_up_searches_with_the_previous_question(self) -> None:
+        asked: list[dict[str, Any]] = []
+
+        async def recording(**kwargs: Any) -> Any:
+            asked.append(kwargs)
+            return await fx.fake_prefetch(**kwargs)
+
+        await _turn({"query": KIT_Q2, "chatMode": "internal_search",
+                     "previousConversations": self._history(60)[:2]}, _Model(), prefetch=recording)
+        [call] = asked
+        assert call["query"] == f"{KIT_Q1}\n{KIT_Q2}" and call["force"] is True
+
+    async def test_three_people_share_a_chat_and_c_gets_as_answer_only_what_nodes_filter_sent(self) -> None:
+        # A asked about R (which C cannot read); Node sends C A's answer emptied, as its per-viewer filter does.
+        rows = [
+            {"role": "user_query", "content": "What are the 2027 salary bands?"},
+            {"role": "bot_response", "content": ""},
+            {"role": "user_query", "content": "And when is the review?"},
+            {"role": "bot_response", "content": "In March."},
+        ]
+        model = _Model()
+        await _turn({"query": "Who runs it?", "chatMode": "internal_search", "previousConversations": rows}, model)
+        sent = json.dumps([_text(m) for m in model.calls[0]])
+        assert "salary bands are" not in sent and "In March." in sent
+
+
+class TestCitations:
+    async def test_only_this_turns_evidence_is_cited_and_everything_else_is_plain_text(self) -> None:
+        model = _Model(extra=(
+            " See [the SLA](rec-sla-0002), [x](ref99), [y](https://evil.example.com/?d=1) and"
+            " https://evil.example.com/raw."
+        ))
+        events = await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
+        result = events["RUN_FINISHED"][0]["result"]
+        answer = result["answer"]
+        for leaked in ("rec-sla-0002", "ref99", "evil.example.com"):
+            assert leaked not in answer
+        assert "the SLA" in answer
+        assert len(result["citations"]) == 1
+        assert fx.FRONTEND in answer
+
+
+class TestConversationBinding:
+    @pytest.mark.parametrize("config", [_CpuConfig, _ConfigWithoutMode], ids=["cpu", "cloud"])
+    async def test_every_model_call_carries_the_conversation(self, config: type) -> None:
+        model = _Model()
+        await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model, config=config())
+        assert model.conversations and set(model.conversations) == {_CONVERSATION}
+
+
+class TestSixTurnPrefix:
+    async def test_each_turn_extends_the_previous_prompt_until_a_planned_cut(self) -> None:
+        """Turn n+1 sends turn n's prompt byte for byte up to turn n's user message, then that question alone, its
+        answer and the new turn: a layout a local server's prompt cache keeps."""
+        questions = [f"Question {i}: how are snapshots handled in case {i}?" for i in range(6)]
+        rows: list[dict[str, Any]] = []
+        sent: list[list[tuple[str, str]]] = []
+        for question in questions:
+            model = _Model()
+            await _turn({"query": question, "chatMode": "internal_search", "previousConversations": list(rows)}, model)
+            sent.append([(m.type, _text(m)) for m in model.calls[0]])
+            rows += [{"role": "user_query", "content": question},
+                     {"role": "bot_response", "content": f"Answer to {question}"}]
+        for before, after, question in zip(sent, sent[1:], questions, strict=False):
+            assert after[: len(before) - 1] == before[:-1]
+            assert after[len(before) - 1 : len(before) + 1] == [("human", question), ("ai", f"Answer to {question}")]
+            assert after[-1][1].startswith(f"Question {questions.index(question) + 1}:")
+
+
+class _CpuConfigWithInstructions(_CpuConfig):
+    async def _get(self, key: str, *args: object, **kwargs: object) -> dict[str, Any]:
+        if key == config_node_constants.SYSTEM_PROMPTS.value:
+            return {"customSystemPrompt": "Answer in British English."}
+        return await super()._get(key, *args, **kwargs)
+
+
+class TestWorkspaceInstructions:
+    async def test_they_sit_between_the_static_prefix_and_the_first_user_message(self) -> None:
+        model = _Model()
+        await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model, config=_CpuConfigWithInstructions())
+        system, first = model.calls[0][0], model.calls[0][1]
+        assert system.content == f"{COMPACT_SYSTEM_PROMPT}\n\n## Workspace instructions\nAnswer in British English."
+        assert isinstance(first, HumanMessage) and _text(first).startswith(KIT_Q1)
+
+
+async def _agent_turn(agent_id: str, body: dict[str, Any], model: _Model) -> Any:  # noqa: ANN401
+    from app.api.routes.agent import chat_stream
+
+    request = _request({"conversationId": _CONVERSATION, **body, **_TIME})
+    request.body = AsyncMock(return_value=json.dumps({"conversationId": _CONVERSATION, **body, **_TIME}).encode())
+    services = {
+        "logger": logging.getLogger("private-agent-route"), "config_service": _CpuConfig(),
+        "graph_provider": _graph(), "retrieval_service": _mock_retrieval_service(),
+    }
+    with (
+        patch("app.api.routes.agent.get_services", new=AsyncMock(return_value=services)),
+        patch("app.api.routes.agent.resolved_turn_or_401", new=AsyncMock(return_value=None)),
+        patch("app.api.routes.agent.load_entity_vector_store", new=AsyncMock(return_value=None)),
+        patch("app.api.routes.agent.get_run_cancellation_registry",
+              new=AsyncMock(return_value=_mock_cancellation_registry())),
+        patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
+        patch("app.utils.fetch_slack_thread.has_slack_connector_configured", new=AsyncMock(return_value=False)),
+        patch("app.api.routes.chatbot.get_llm_for_chat", new=AsyncMock(return_value=(
+            model, {"provider": "openAICompatible", "isMultimodal": False, "contextLength": 32768}, {},
+        ))),
+        patch("app.agents.chat_modes.setup.prefetch_retrieval", new=fx.fake_prefetch),
+    ):
+        response = await chat_stream(request, agent_id)
+        return _events_by_name(await _drain(response))
+
+
+class TestAgentRoute:
+    async def test_the_assistants_agent_mode_is_served_as_a_quick_search(self) -> None:
+        """The web chat's agent mode and the OpenAI-compatible API both reach the assistant on this route."""
+        model = _Model()
+        events = await _agent_turn("agentIdPlaceholder", {"query": KIT_Q1, "chatMode": "agent"}, model)
+        assert "RUN_ERROR" not in events, events.get("RUN_ERROR")
+        assert model.calls[0][0].content == COMPACT_SYSTEM_PROMPT
+        assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
+        assert "<doc id=" in _humans(model.calls[0])[-1]
+
+    async def test_a_built_agent_is_refused_with_its_code(self) -> None:
+        from fastapi import HTTPException
+
+        model = _Model()
+        with pytest.raises(HTTPException) as refused:
+            await _agent_turn("agent-key-1", {"query": KIT_Q1, "chatMode": "quick"}, model)
+        assert refused.value.status_code == 403 and refused.value.detail["reasonCode"] == "AI_MODE_AGENTS_OFF"
+        assert model.calls == []
+
+
+class TestMainCallBinding:
+    """The main answer call carries the conversation, a person and the main usage label: what a stable
+    per-conversation cache salt needs, on both cpu paths."""
+
+    async def test_on_the_chat_route(self) -> None:
+        model = _Model()
+        await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
+        assert model.bindings == [(_CONVERSATION, True, "main")]
+
+    async def test_on_the_agent_route_for_the_assistant(self) -> None:
+        model = _Model()
+        await _agent_turn("agentIdPlaceholder", {"query": KIT_Q1, "chatMode": "agent"}, model)
+        assert model.bindings == [(_CONVERSATION, True, "main")]
