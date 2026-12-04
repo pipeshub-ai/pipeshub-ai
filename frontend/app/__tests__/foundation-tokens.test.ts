@@ -83,11 +83,11 @@ describe('foundation tokens', () => {
   it('paints the selected segment as the sliding indicator, without !important', () => {
     expect(css).not.toContain('--segment-on');
     expect(block('.radix-themes .rt-SegmentedControlRoot {')).toContain('background-color: var(--fill-ghost-hover);');
-    expect(block('.dark .rt-SegmentedControlRoot,')).toContain('linear-gradient(var(--black-a5), var(--black-a5))');
-    expect(block('.radix-themes .rt-SegmentedControlIndicator::before {')).toContain('border: 1px solid var(--gray-a4);');
-    const darkIndicator = block('.dark .rt-SegmentedControlIndicator::before,');
-    expect(darkIndicator).toContain('background-color: var(--fill-muted);');
-    expect(darkIndicator).toContain('border-color: var(--border-strong);');
+    const indicator = block('.radix-themes .rt-SegmentedControlIndicator::before {');
+    // The page's own colour with a hairline, in both modes.
+    expect(indicator).toContain('background-color: var(--color-background);');
+    expect(indicator).toContain('border: 1px solid var(--gray-a4);');
+    expect(css).not.toContain('.dark .rt-SegmentedControlIndicator::before');
   });
 
   it('draws icons with Material Symbols defaults and no !important', () => {
@@ -98,7 +98,7 @@ describe('foundation tokens', () => {
   });
 
   it('stops the shimmer loops under reduced motion', () => {
-    expect(block('.skeleton-shimmer {')).toContain('animation: shimmer-sweep 1.5s linear infinite;');
+    expect(block('.skeleton-shimmer {')).toContain('animation: shimmer-pulse 1.4s ease-in-out infinite;');
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.skeleton-shimmer,[^}]*animation: none !important;/);
   });
 

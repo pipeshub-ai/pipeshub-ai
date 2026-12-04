@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import ast
 from functools import lru_cache
-from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def segment(lines: list[bytes], node: ast.AST) -> str:

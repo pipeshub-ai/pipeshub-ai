@@ -71,13 +71,7 @@ export function schemaRequirements(): SchemaRequirements {
           },
         }
       : {}),
-    ...([
-      'oauth-app',
-      'oauth-token',
-      'identity-lookup',
-      'delegation',
-      'agent-call-event',
-    ].some(onPg)
+    ...(['oauth-app', 'oauth-token', 'identity-lookup', 'delegation'].some(onPg)
       ? { oauth: { requires: OAUTH_EPOCH, code: OAUTH_EPOCH } }
       : {}),
     ...(['slack-thread', 'slack-user-link'].some(onPg)

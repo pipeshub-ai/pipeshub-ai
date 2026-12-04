@@ -230,3 +230,26 @@ def test_every_extension_the_gate_now_accepts_that_the_first_gate_refused_and_th
                         changed.add(ext)
     assert {"markdown", "mojom", "pdl", "grdp"} <= changed
     assert changed <= scope, sorted(changed - scope)
+
+
+def test_every_cell_main_refused_at_registry_version_4_and_this_registry_accepts_is_in_the_requeue_scope() -> None:
+    """``gate_v4_604662d1c7.json`` holds the gate's decision on main 604662d1c7 (registry version 4) for every extension either
+    registry knows, with 10 mimes (none, text/plain, octet-stream, csv, json, markdown, html, png, pdf, zip) and both record
+    types: a record refused there and taken now has an extension the version-5 re-queue looks at."""
+    import json
+    from pathlib import Path
+
+    frozen = json.loads((Path(__file__).parent / "gate_v4_604662d1c7.json").read_text())
+    scope = file_types.requeue_extensions_since(4)
+    assert scope is not None
+    changed = set()
+    for cell, was_supported in frozen.items():
+        ext, mime, record_type = cell.split("|")
+        code = record_type == "CODE_FILE"
+        now = file_types.gate_decision(
+            mime=mime, extension=ext, record_name=f"f.{ext}", is_code_file=code, code_file_extension=ext if code else None,
+        ).supported
+        if now and not was_supported:
+            changed.add(ext)
+    assert {"markdown", "gn", "gni", "idl", "webidl", "m", "mm", "mojom", "test-mojom", "pdl", "grdp"} <= changed
+    assert changed <= scope, sorted(changed - scope)

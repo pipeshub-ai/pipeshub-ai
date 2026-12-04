@@ -7,7 +7,6 @@ real-store behaviour of each is in ``tests/integration/graph_db/test_waiting_rec
 """
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 

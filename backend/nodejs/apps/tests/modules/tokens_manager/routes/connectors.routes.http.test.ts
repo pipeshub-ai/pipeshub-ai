@@ -484,6 +484,55 @@ describe('Connector routes over HTTP', () => {
       expect(forwarded.query.get('limit')).to.equal('50')
     })
 
+    it('forwards saved values to look up as repeated ids, one or many', async () => {
+      h.backend.on('GET', `/api/v1/connectors/${CONNECTOR_ID}/filters/folders/options`, {
+        status: 200,
+        body: { options: [], missing: ['9'] },
+      })
+
+      const one = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?ids=101`, sessionToken(h, member))
+      const many = await call(
+        h,
+        'GET',
+        `/${CONNECTOR_ID}/filters/folders/options?ids=101&ids=a%40b.test&ids=`,
+        sessionToken(h, member),
+      )
+
+      expect([one.status, many.status]).to.deep.equal([200, 200])
+      const [first, second] = h.backend.calls
+      expect(first.query.getAll('ids')).to.deep.equal(['101'])
+      expect(second.query.getAll('ids')).to.deep.equal(['101', 'a@b.test'])
+    })
+
+    // Express's query parser gives an object keyed by index, not an array, for more than 20 values of one key.
+    for (const form of ['repeated', 'bracketed']) {
+      for (const n of [20, 21, 100]) {
+        it(`forwards ${n} ${form} ids in order (the documented limit is 100)`, async () => {
+          h.backend.on('GET', `/api/v1/connectors/${CONNECTOR_ID}/filters/folders/options`, {
+            status: 200,
+            body: { options: [], missing: [] },
+          })
+          const key = form === 'bracketed' ? 'ids%5B%5D' : 'ids'
+          const sent = Array.from({ length: n }, (_, i) => String(1000 + i))
+          const q = sent.map((id) => `${key}=${id}`).join('&')
+
+          const r = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?${q}`, sessionToken(h, member))
+
+          expect(r.status, JSON.stringify(r.body)).to.equal(200)
+          expect(single(h.backend.calls).query.getAll('ids')).to.deep.equal(sent)
+        })
+      }
+    }
+
+    it('refuses more than 100 ids, or ids keyed by anything but an index, and forwards nothing', async () => {
+      const tooMany = Array.from({ length: 101 }, (_, i) => `ids=${i + 1}`).join('&')
+      const over = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?${tooMany}`, sessionToken(h, member))
+      const named = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?ids%5Ba%5D=1`, sessionToken(h, member))
+
+      expect([over.status, named.status]).to.deep.equal([400, 400])
+      expect(h.backend.calls).to.have.length(0)
+    })
+
     it('refuses a page size above 100, which the connector service would not accept, with a clear message', async () => {
       const r = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?limit=150`, sessionToken(h, member))
 
