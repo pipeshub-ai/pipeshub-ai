@@ -7,7 +7,7 @@ records in the graph and sends connector-scoped events that name no record, and 
 
 The same listing removes each record's replay set from Redis (``replay_set.forget_records``), which the graph delete
 does not reach either. It runs before the graph delete, since nothing can list the records after it; a delete that
-crashes before the graph delete is redelivered and lists them again.
+stops before the graph delete lists them again when it is redelivered or finished by the storage-release reconciler.
 """
 
 from __future__ import annotations

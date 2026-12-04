@@ -33,6 +33,7 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
+from app.connectors.services.paid_results_cleanup import connector_record_ids, purge_paid_results
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
@@ -408,11 +409,17 @@ def _connector_finisher(
     graph_provider: IGraphDBProvider,
     kafka_service: KafkaService,
     on_deleted: Callable[[str, str], Awaitable[None]] | None = None,
+    config_service: ConfigurationService | None = None,
 ) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
     """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
     and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
     async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
         try:
+            # As the delete event does, before the graph rows go: nothing can list the records after.
+            record_ids = (
+                await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id)
+                if config_service is not None else []
+            )
             try:
                 result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
             finally:
@@ -425,6 +432,8 @@ def _connector_finisher(
                     connector_name=result.get("connector_name"), record_group_ids=result.get("record_group_ids"),
                     virtual_record_ids=result.get("virtual_record_ids", []),
                 )
+                if config_service is not None:
+                    await purge_paid_results(config_service, logger, org_id, record_ids)
             elif await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) is None:
                 # Gone already (its answer was lost, or a redelivery finished it). No app doc to name it by: the name only picks
                 # a collection, and the purge spans them all.
@@ -486,6 +495,7 @@ async def run_storage_release_loop(
                     ),
                     finish_connector_delete=_connector_finisher(
                         logger, graph_provider, app_container.kafka_service(), on_connector_deleted,
+                        app_container.config_service(),
                     ),
                     lease_held=lambda kb_id: lease_is_held(app_container.config_service(), kb_id),
                 )

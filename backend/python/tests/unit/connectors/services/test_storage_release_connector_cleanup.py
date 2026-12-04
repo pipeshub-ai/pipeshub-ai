@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -156,3 +156,27 @@ class TestReleaseRetiresThePermissionEpoch:
         assert await release_connector_storage(MagicMock(), _helper(), config, org_id=ORG, connector_id=KB, now_ms=lambda: NOW) is True
         assert await list_pending_storage_releases(config) == []
         assert [c.args for c in retire.await_args_list] == [(KB, ORG), (KB, ORG)]
+
+
+class TestConnectorFinisherForgetsTheReplaySets:
+    @pytest.mark.asyncio
+    async def test_the_records_are_listed_before_the_graph_delete_and_their_stored_results_purged_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        order: list[str] = []
+        _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
+        delete = graph.delete_connector_instance
+        graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
+        config = MagicMock()
+
+        async def listed(g: object, c: object, *_a: object) -> list[str]:
+            assert (g, c) == (graph, config)
+            order.append("listed")
+            return ["r1"]
+
+        monkeypatch.setattr(storage_release, "connector_record_ids", listed)
+        purge = AsyncMock()
+        monkeypatch.setattr(storage_release, "purge_paid_results", purge)
+
+        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": True}
+
+        assert order == ["listed", "graph"]
+        purge.assert_awaited_once_with(config, ANY, ORG, ["r1"])
