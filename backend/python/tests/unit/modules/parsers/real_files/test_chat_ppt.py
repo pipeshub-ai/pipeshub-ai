@@ -118,6 +118,18 @@ async def test_a_ppt_load_failure_runs_libreoffice_once(
     assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 1
 
 
+async def test_a_libreoffice_killed_mid_conversion_is_a_server_failure_not_a_damaged_file(
+    pool: None, fake_libreoffice: Callable[..., None],
+) -> None:
+    fake_libreoffice(body="kill -9 $$\n")
+
+    with pytest.raises(PresentationAttachmentError) as refused:
+        await read_presentation(decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id="r")
+
+    assert refused.value.status == 503
+    assert refused.value.message == presentations.unavailable("old.ppt")
+
+
 async def test_a_hung_conversion_is_killed_at_the_deadline_with_no_process_left(
     pool: None, fake_libreoffice: Callable[..., None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
