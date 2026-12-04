@@ -19,6 +19,7 @@ from app.config.constants.arangodb import OriginTypes
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
+from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
 from app.utils.error_class import mark_error
 from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY, IssuedFile, issued_file
@@ -332,7 +333,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
     fields = {
         "id": "rec-1", "org_id": "org-1", "origin": OriginTypes.UPLOAD,
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
-        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x",
+        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -505,6 +506,24 @@ class TestRecordDownloadLinksAreRemembered:
         await manager.get_record_download_url(record_id="rec-1")
 
         assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
+
+    async def test_connector_record_gives_its_source_link(self) -> None:
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph)
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert json.loads(payload)["source_url"] == "https://drive.example/x"
+
+    async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
+        """A link the record hides (an object-store console link) never reaches the model."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, hide_weburl=True)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert "drive.example" not in payload
+        assert json.loads(payload)["source_url"] is None
 
     async def test_refused_request_remembers_nothing(self) -> None:
         blob = MagicMock()
@@ -842,8 +861,8 @@ class TestRecordDownloadUrlChecksAccess:
             try:
                 raise ServiceUnavailable("Couldn't connect to 10.0.0.7:7687")
             except ServiceUnavailable as cause:
-                raise RuntimeError("Neo4j reconnection failed") from cause
-        except RuntimeError as err:
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
+        except Neo4jUnavailableError as err:
             down = err
         _, cls, _, hide = describe_neo4j_error(down)  # the stamp the db layer gives it: unavailable, text not hidden
         mark_error(down, cls, hide_text=hide)

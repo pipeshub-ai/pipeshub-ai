@@ -106,6 +106,7 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("POST", f"{_CM}/authConfig/google", admin="invalid"),
     AdminRoute("POST", f"{_CM}/platform/settings", admin="invalid"),
     AdminRoute("GET", f"{_CM}/platform/settings"),
+    AdminRoute("GET", f"{_CM}/platform/janitor"),
     AdminRoute("GET", f"{_CM}/platform/feature-flags/available"),
     AdminRoute("GET", f"{_CM}/secretReveal"),
     AdminRoute("GET", f"{_CM}/slack-bot"),
@@ -159,8 +160,6 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", f"{_CM}/metricsCollection"),
     AdminRoute("PATCH", f"{_CM}/metricsCollection/pushInterval", admin="invalid"),
     AdminRoute("PATCH", f"{_CM}/metricsCollection/serverUrl", admin="invalid"),
-    # agent_activity/agent-activity.routes.ts
-    AdminRoute("GET", "/api/v1/agent-activity"),
     # crawling_manager/routes/cm_routes.ts
     AdminRoute("GET", "/api/v1/crawlingManager/schedule/all"),
     _no_admin("DELETE", "/api/v1/crawlingManager/schedule/all",
@@ -172,6 +171,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("PUT", "/api/v1/oauth-clients/:appId/token-identity", admin="invalid"),
     AdminRoute("GET", "/api/v1/personal-access-tokens/admin"),
     AdminRoute("DELETE", "/api/v1/personal-access-tokens/admin/:tokenId", admin="invalid"),
+    # Publishing is an admin's; a member is refused before the prompt is looked up.
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -497,6 +499,9 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
                 "the agent harness is off on this stack"),
     SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
                 "the agent harness is off for the test org"),
+    # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
+    SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
+                "the prompt library is off for the test org"),
 )
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the

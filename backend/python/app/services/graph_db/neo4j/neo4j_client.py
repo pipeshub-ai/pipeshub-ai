@@ -33,7 +33,11 @@ from neo4j.exceptions import (
     TransientError,
 )
 
-from app.exceptions.graph_db_exceptions import MEMORY_LIMIT_CODES, GraphMemoryLimitError
+from app.exceptions.graph_db_exceptions import (
+    MEMORY_LIMIT_CODES,
+    GraphMemoryLimitError,
+    Neo4jUnavailableError,
+)
 from app.services.graph_db.common.transaction_timeout import limited_transaction_timeout
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
@@ -130,7 +134,7 @@ def _memory_limit_error(operation: str, size: int) -> GraphMemoryLimitError:
     so a caller that logs and goes on cannot hide it."""
     message = (
         f"{operation} of {size:,} rows exceeded the graph server's transaction memory pool; "
-        "it was rolled back and is not retried. Raise NEO4J_HEAP_MAX (with NEO4J_MEMORY_LIMIT) "
+        "it was rolled back and is not retried. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) or, if you pinned them, NEO4J_HEAP_MAX, NEO4J_dbms_memory_transaction_total_max or NEO4J_db_memory_transaction_max "
         "or write fewer rows at once"
     )
     return GraphMemoryLimitError(message, operation=operation, size=size)
@@ -152,8 +156,8 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
     values (a constraint names the clashing property's value), so they are hidden; our own texts are not."""
     if isinstance(error, GraphMemoryLimitError):
         return None, "misconfigured", {"bulk": error.operation, "size": error.size}, False
-    if type(error) is RuntimeError and str(error).startswith("Neo4j "):
-        return None, "unavailable", {}, False  # our own "driver not connected" / "reconnection failed"
+    if isinstance(error, Neo4jUnavailableError):
+        return None, "unavailable", {}, False  # our own text: "driver not connected" / "reconnection failed"
     code = error.code if isinstance(error, Neo4jError) else None
     gql_status = getattr(error, "gql_status", None) if isinstance(error, Neo4jError) else None
     if isinstance(error, (ServiceUnavailable, SessionExpired)):
@@ -625,7 +629,7 @@ class Neo4jClient:
         if not self.driver:
             await self.connect()
             if not self.driver:
-                raise RuntimeError("Neo4j driver not connected")
+                raise Neo4jUnavailableError("Neo4j driver not connected")
 
         # Cheap enough to run inline: it only walks the map once it is
         # holding more than half the pool, which is already a sign that
@@ -856,7 +860,7 @@ class Neo4jClient:
         if not self.driver:
             await self.connect()
             if not self.driver:
-                raise RuntimeError("Neo4j driver not connected")
+                raise Neo4jUnavailableError("Neo4j driver not connected")
 
         parameters = parameters or {}
         marked = (bulk, size) if bulk else None
@@ -979,7 +983,7 @@ class Neo4jClient:
         stale_driver = self.driver
         if stale_driver is None:
             if not await self.connect():
-                raise RuntimeError("Neo4j reconnection failed") from cause
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
             return
         try:
             await stale_driver.verify_connectivity()
@@ -998,7 +1002,7 @@ class Neo4jClient:
                 last_rebuild = self._rebuilt_at.get(loop, 0.0)
             since = now - last_rebuild
             if since < self._rebuild_cooldown:
-                raise RuntimeError(
+                raise Neo4jUnavailableError(
                     f"Neo4j driver was rebuilt {since:.0f}s ago and is unreachable again; "
                     f"not rebuilding within {self._rebuild_cooldown:.0f}s"
                 ) from cause
@@ -1009,7 +1013,7 @@ class Neo4jClient:
                 self._rebuilt_at[loop] = now
             await self._close_driver_safely(stale_driver)
             if not await self._connect_inner():
-                raise RuntimeError("Neo4j reconnection failed") from cause
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
 
     def get_session(self, txn_id: str) -> "AsyncSession":
         """

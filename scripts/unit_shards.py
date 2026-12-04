@@ -57,11 +57,12 @@ DURATIONS = Path(__file__).resolve().parent / "unit_shard_durations.json"
 MAX_OVER_MEAN = 1.35
 
 SHARDS: dict[str, tuple[str, ...]] = {
-    # The connector test files directly under sources/ and microsoft, whose full-sync behaviour suites grew it past
-    # the bound.
+    # The connector test files directly under sources/, microsoft, whose full-sync behaviour suites grew it past
+    # the bound, and box, whose behaviour suites held connectors-b over it.
     "connectors-a": (
         "tests/unit/connectors/sources/test_*.py",
         "tests/unit/connectors/sources/microsoft",
+        "tests/unit/connectors/sources/box",
     ),
     # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
     # suites, which held services and then connectors-a over the bound), and the graph modules' suites.
@@ -103,8 +104,13 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines.
-    "harness": ("tests/unit/harness", "tests/unit/harness_engines"),
+    # The agent harness: its service tests and its engines; and the SharePoint folder-filter behaviour suites, which held
+    # connectors-a over the bound.
+    "harness": (
+        "tests/unit/harness",
+        "tests/unit/harness_engines",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
+    ),
     # The harness kernel, its generated contracts and the control plane.
     "harness-contracts": (
         "tests/unit/harness_core",

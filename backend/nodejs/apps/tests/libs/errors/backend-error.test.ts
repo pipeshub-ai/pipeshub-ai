@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { DatabaseError } from 'pg'
 import {
   handleBackendError,
   KB_BEING_DELETED_MESSAGE,
@@ -376,10 +377,35 @@ describe('handleBackendError', () => {
     expect(handleBackendError(already, 'get collection')).to.equal(already)
   })
 
-  it('reads a bare validation detail with no status', () => {
-    const result = handleBackendError({ detail: 'Name is required' }, 'create agent')
-    expect(result).to.be.instanceOf(BadRequestError)
-    expect(result.message).to.equal('Name is required')
+  // A-13: a `detail` without a status is not a service's refusal. A Postgres error carries one, which can quote a row.
+  describe('an error with a detail but no status', () => {
+    const OUR_500 =
+      'Something went wrong while PipesHub tried to create the user. Please try again in a moment; if it keeps happening, ask your admin to check the services page.'
+
+    // 23P01 (exclusion violation) is one `mapPgError` leaves as the raw driver error.
+    it('is our 500 in our words for a raw Postgres error, never its detail', () => {
+      const pgError = Object.assign(
+        new DatabaseError('conflicting key value violates exclusion constraint "seats_email_excl"', 0, 'error'),
+        { code: '23P01', detail: 'Key (email)=(alice@example.com) conflicts with existing key (email)=(alice@example.com).' },
+      )
+      const result = handleBackendError(pgError, 'create the user')
+      expect(result).to.be.instanceOf(InternalServerError)
+      expect((result as InternalServerError).statusCode).to.equal(500)
+      expect(result.message).to.equal(OUR_500)
+      expect(result.message).to.not.include('alice@example.com')
+    })
+
+    it('is our 500 for a bare `{ detail }` too', () => {
+      const result = handleBackendError({ detail: 'Name is required' }, 'create the user')
+      expect(result).to.be.instanceOf(InternalServerError)
+      expect(result.message).to.equal(OUR_500)
+    })
+
+    it('still relays a detail that comes with a 4xx status', () => {
+      const result = handleBackendError({ statusCode: 400, data: { detail: 'Name is required' } }, 'create the user')
+      expect(result).to.be.instanceOf(BadRequestError)
+      expect(result.message).to.equal('Name is required')
+    })
   })
 
   // API1-P3: every status a service can send, against the rules (not the code): a 4xx keeps its status and words
@@ -832,5 +858,142 @@ describe('unansweredCallError', () => {
     expect(handleBackendError(withCode('ECONNREFUSED'), 'Search')).to.be.instanceOf(ServiceUnavailableError)
     expect(handleBackendError({ code: 'ECONNREFUSED', request: {} }, 'Search')).to.be.instanceOf(ServiceUnavailableError)
     expect(handleBackendError(new DOMException('timed out', 'TimeoutError'), 'Search')).to.be.instanceOf(GatewayTimeoutError)
+  })
+})
+
+// E5: what Node sends the browser for a Python refusal is the refusal's words, never JSON text, and a
+// validation failure names its fields.
+describe('handleBackendError: a Python refusal reaches the reader as words', () => {
+  const metadataOf = (error: Error): Record<string, unknown> => (error as BaseError).metadata ?? {}
+
+  describe('an object detail without a code', () => {
+    it('a skill edit conflict reads its message and keeps its other fields as details', () => {
+      const detail = {
+        message: 'This skill was changed by someone else. Reload it and try again.',
+        currentUpdatedAt: 1764000000000,
+        currentVersion: '1.0.3',
+      }
+      for (const failure of [
+        { statusCode: 409, data: { detail } },
+        { response: { status: 409, data: { detail } } },
+      ]) {
+        const result = handleBackendError(failure, 'update skill')
+        expect(result).to.be.instanceOf(ConflictError)
+        expect(result.message).to.equal(detail.message)
+        expect(result.message).to.not.include('{')
+        expect(metadataOf(result).relayedDetails).to.deep.equal({
+          currentUpdatedAt: 1764000000000,
+          currentVersion: '1.0.3',
+        })
+        expect(metadataOf(result)).to.not.have.property('reasonCode')
+      }
+    })
+
+    it('a refusal with only `error` reads that string, and keeps the blockers', () => {
+      const result = handleBackendError(
+        { statusCode: 409, data: { detail: { error: 'not_switchable', blockers: ['serving_off', 'store_unsupported'] } } },
+        'set permission filter',
+      )
+      expect(result).to.be.instanceOf(ConflictError)
+      expect(result.message).to.equal('not_switchable')
+      expect(metadataOf(result).relayedDetails).to.deep.equal({
+        error: 'not_switchable',
+        blockers: ['serving_off', 'store_unsupported'],
+      })
+    })
+
+    it('`message` wins over `error`', () => {
+      const result = handleBackendError(
+        { statusCode: 400, data: { detail: { error: 'bad_mode', message: 'Pick a mode first.' } } },
+        'save',
+      )
+      expect(result.message).to.equal('Pick a mode first.')
+    })
+
+    it('an object with no words falls back to the status text, never JSON', () => {
+      const result = handleBackendError(
+        { statusCode: 409, data: { detail: { currentUpdatedAt: 1, usedBy: ['a'] } } },
+        'update skill',
+      )
+      expect(result).to.be.instanceOf(ConflictError)
+      expect(result.message).to.equal('Conflict')
+      expect(metadataOf(result).relayedDetails).to.deep.equal({ currentUpdatedAt: 1, usedBy: ['a'] })
+    })
+
+    it('a 429 with an object detail keeps its message, not JSON', () => {
+      const result = handleBackendError(
+        { statusCode: 429, data: { detail: { message: 'You have sent too many requests.', limit: 5 } } },
+        'search',
+      )
+      expect(result).to.be.instanceOf(TooManyRequestsError)
+      expect(result.message).to.equal('You have sent too many requests.')
+    })
+
+    it('a 5xx keeps our sentence and carries none of the service\'s fields', () => {
+      const result = handleBackendError(
+        { statusCode: 500, data: { detail: { message: 'db down at 10.0.0.4', host: '10.0.0.4' } } },
+        'update skill',
+      )
+      expect(result).to.be.instanceOf(BadGatewayError)
+      expect(result.message).to.equal(serverFailureMessage('update skill'))
+      expect(metadataOf(result)).to.not.have.property('relayedDetails')
+      expect(metadataOf(result)).to.not.have.property('fieldErrors')
+    })
+  })
+
+  describe('a FastAPI validation array (422)', () => {
+    const stock = [
+      { type: 'missing', loc: ['body', 'email'], msg: 'Field required', input: {} },
+      { type: 'missing', loc: ['body', 'connector_id'], msg: 'Field required', input: {} },
+    ]
+
+    it('names the field of each entry whose sentence does not, and fills fieldErrors', () => {
+      const result = handleBackendError({ statusCode: 422, data: { detail: stock } }, 'create connector')
+      expect(result).to.be.instanceOf(UnprocessableEntityError)
+      expect(result.message).to.equal('Email: Field required; Connector id: Field required')
+      expect(metadataOf(result).fieldErrors).to.deep.equal([
+        { field: 'email', message: 'Field required' },
+        { field: 'connector_id', message: 'Field required' },
+      ])
+    })
+
+    it('prefers the summary a service sends with the list, and still names the fields', () => {
+      const detail = [
+        { type: 'missing', loc: ['body', 'query'], msg: 'Query is required.' },
+        { type: 'string_too_long', loc: ['body', 'filters', 'apps', 0], msg: 'Apps must be at most 64 characters.' },
+      ]
+      const result = handleBackendError(
+        { response: { status: 422, data: { message: 'Query is required. Apps must be at most 64 characters.', detail } } },
+        'search',
+      )
+      expect(result.message).to.equal('Query is required. Apps must be at most 64 characters.')
+      expect(metadataOf(result).fieldErrors).to.deep.equal([
+        { field: 'query', message: 'Query is required.' },
+        { field: 'filters.apps.0', message: 'Apps must be at most 64 characters.' },
+      ])
+    })
+
+    it('labels a camelCase or nested field from its last name', () => {
+      const result = handleBackendError(
+        {
+          statusCode: 422,
+          data: { detail: [{ loc: ['body', 'settings', 'baseUrl'], msg: 'Input should be a valid URL' }] },
+        },
+        'save',
+      )
+      expect(result.message).to.equal('Base url: Input should be a valid URL')
+      expect(metadataOf(result).fieldErrors).to.deep.equal([
+        { field: 'settings.baseUrl', message: 'Input should be a valid URL' },
+      ])
+    })
+
+    it('an entry with no field keeps its sentence and adds no field error', () => {
+      const result = handleBackendError(
+        { statusCode: 422, data: { detail: [{ loc: ['body'], msg: 'The request couldn\'t be read.' }] } },
+        'save',
+      )
+      expect(result.message).to.equal("The request couldn't be read.")
+      expect(metadataOf(result)).to.not.have.property('fieldErrors')
+    })
   })
 })

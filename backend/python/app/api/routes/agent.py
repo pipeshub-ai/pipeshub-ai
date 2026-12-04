@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
     GATED_AGENT_NEEDS_HARNESS,
@@ -26,7 +27,10 @@ from app.agents.agent_gates import (
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
-from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
+from app.agents.agent_loop.protocol.stream_collector import (
+    collect_stream_outcome,
+    error_status,
+)
 from app.agents.agent_loop.skills.graph_store import SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
@@ -176,12 +180,20 @@ from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
-from app.utils.llm import LLM_MISSING_FOR_CHAT
+from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
-from app.utils.user_lookup import get_caller_user, get_org_or_503, get_user_or_503
-from app.utils.user_messages import action_failed
+from app.utils.user_lookup import (
+    await_or_503,
+    check_agent_permission_or_503,
+    get_agent_or_503,
+    get_caller_user,
+    get_org_or_503,
+    get_template_or_503,
+    get_user_or_503,
+)
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 from app.web.config import resolve_web_search
 
 if TYPE_CHECKING:
@@ -360,6 +372,9 @@ class ChatQuery(BaseModel):
     # as agents calling chat over MCP. Ignored under HIGH_ACCURACY_MODE.
     # Absent or "full": waits for all of it, as before.
     keywordSearchBudget: Literal["short", "full"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` (`chatbot.py` — one endpoint for
     # both assistant and agent runs) can target it.
@@ -401,15 +416,6 @@ class AgentTemplateNotFoundError(AgentError):
         )
 
 
-class LLMInitializationError(AgentError):
-    """LLM initialization failed"""
-    def __init__(self) -> None:
-        super().__init__(
-            detail=LLM_MISSING_FOR_CHAT,
-            status_code=500
-        )
-
-
 # The documents a request's own values are written into: a schema rejection there is the caller's mistake. Anywhere
 # else (permission edges, toolset and tool nodes) it is a document we built, so our own drift.
 _CALLER_DOCUMENTS = frozenset({CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_TEMPLATES.value})
@@ -443,7 +449,7 @@ async def get_services(request: Request) -> dict[str, Any]:
     Deliberately resolves no LLM: listing, reading and templating agents never
     use one, and requiring it here made every agent route a 500 until a model
     was configured. Routes that need a model resolve it themselves
-    (get_llm_for_chat) and raise LLMInitializationError there.
+    (get_llm_for_chat) and raise LLMNotConfiguredError there.
     """
     container = request.app.container
 
@@ -559,11 +565,12 @@ async def _enrich_user_info(user_info: dict[str, Any], user_doc: dict[str, Any])
 
 
 async def _owner_user_id(agent: dict[str, Any], graph_provider: IGraphDBProvider) -> str | None:
-    """The agent creator's user id (``createdBy`` is a graph key); None when it cannot be read."""
+    """The agent creator's user id (``createdBy`` is a graph key); None when the agent names no creator or the creator is gone.
+    A read the store could not answer is a 503, as for the agent read on the same route."""
     creator_key = agent.get("createdBy")
     if not creator_key:
         return None
-    creator = await graph_provider.get_document(str(creator_key), CollectionNames.USERS.value)
+    creator = await await_or_503(graph_provider.get_document(str(creator_key), CollectionNames.USERS.value, raise_on_error=True))
     user_id = (creator or {}).get("userId")
     return user_id if isinstance(user_id, str) and user_id else None
 
@@ -645,11 +652,18 @@ async def _service_agent_knowledge_user_id(
     binding_user_id = agent.get("serviceAccountUserId")
     bound = bool(binding_user_id)
     identity_key = binding_user_id or agent.get("createdBy")
-    if not identity_key:
+
+    # Switched off when it passed to an heir with its deleted creator's work: it would otherwise run with the
+    # heir's reach without the heir having chosen that.
+    if not bound and agent.get("isActive") is False:
         raise HTTPException(
-            status_code=500,
-            detail="Service account agent is missing createdBy; cannot resolve knowledge permissions.",
+            status_code=409,
+            detail="This agent is switched off. Its owner can turn it back on.",
         )
+
+    if not identity_key:
+        logger.error("Agent %s has no createdBy, so its knowledge permissions cannot be resolved", agent.get("_key"))
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
     identity_doc = (
         # Scoped to the caller's org: a `userId` can have a row in more than one org.
@@ -681,10 +695,8 @@ async def _service_agent_knowledge_user_id(
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE[key])
     identity_user_id = identity_doc.get("userId")
     if not identity_user_id:
-        raise HTTPException(
-            status_code=500,
-            detail="This agent's identity is missing its user id; cannot resolve knowledge permissions.",
-        )
+        logger.error("Agent %s: its identity %s has no userId", agent.get("_key"), identity_key)
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     return str(identity_user_id)
 
 
@@ -710,9 +722,7 @@ async def _assert_agent_belongs_to_caller_org(
         creator_key = agent.get("createdBy")
         if not creator_key or not caller_org:
             raise AgentNotFoundError(agent_id)
-        creator_doc = await graph_provider.get_document(
-            str(creator_key), CollectionNames.USERS.value
-        )
+        creator_doc = await await_or_503(graph_provider.get_document(str(creator_key), CollectionNames.USERS.value, raise_on_error=True))
         agent_org = str((creator_doc or {}).get("orgId") or "").strip()
     if not agent_org or not caller_org or agent_org != caller_org:
         raise AgentNotFoundError(agent_id)
@@ -1307,7 +1317,7 @@ async def get_agent_templates(request: Request) -> JSONResponse:
         user_context = _get_user_context(request)
 
         user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
-        templates = await services["graph_provider"].get_all_agent_templates(user_doc["_key"])
+        templates = await await_or_503(services["graph_provider"].get_all_agent_templates(user_doc["_key"], raise_on_error=True))
 
         return JSONResponse(
             status_code=200,
@@ -1331,7 +1341,7 @@ async def get_agent_template(request: Request, template_id: str) -> JSONResponse
         user_context = _get_user_context(request)
 
         user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
-        template = await services["graph_provider"].get_template(template_id, user_doc["_key"])
+        template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
 
         if not template:
             raise AgentTemplateNotFoundError(template_id)
@@ -1360,7 +1370,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
 
         # The provider copies any template by key, so the caller's access is checked here.
-        if not await graph_provider.get_template(template_id, user_doc["_key"]):
+        if not await get_template_or_503(graph_provider, template_id, user_doc["_key"]):
             raise AgentTemplateNotFoundError(template_id)
 
         # A copy whose owner edge fails must not be left behind, unreachable by anyone.
@@ -1424,7 +1434,7 @@ async def delete_agent_template(request: Request, template_id: str) -> JSONRespo
         user_context = _get_user_context(request)
 
         user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
-        template = await services["graph_provider"].get_template(template_id, user_doc["_key"])
+        template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
         if not template:
             raise AgentTemplateNotFoundError(template_id)
         if not template.get("can_delete", False):
@@ -1457,7 +1467,7 @@ async def update_agent_template(request: Request, template_id: str) -> JSONRespo
         if "memory" in body and body["memory"] is None:
             body["memory"] = {"type": []}
 
-        template = await services["graph_provider"].get_template(template_id, user_doc["_key"])
+        template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
         if not template:
             raise AgentTemplateNotFoundError(template_id)
         if not template.get("can_edit", False):
@@ -1725,11 +1735,11 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
 
         user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
 
-        perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
+        perm = await check_agent_permission_or_503(services["graph_provider"], agent_id, user_doc["_key"], org_key)
         if not perm:
             raise AgentNotFoundError(agent_id)
 
-        agent = await services["graph_provider"].get_agent(agent_id, org_key)
+        agent = await get_agent_or_503(services["graph_provider"], agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
         try:
@@ -1795,7 +1805,7 @@ async def _publish_draft(
 ) -> tuple[AgentVersion, bool]:
     """Freezes the agent as it is saved now as its next version; a draft equal to the latest publishes nothing."""
     graph = services["graph_provider"]
-    draft = await graph.get_agent(agent_id, org_key)
+    draft = await get_agent_or_503(graph, agent_id, org_key)
     if not draft:
         raise AgentNotFoundError(agent_id)
     version, created = await AgentVersionStore(graph).publish(org_key, agent_id, draft, published_by=publisher, note=note)
@@ -1809,7 +1819,7 @@ async def _agent_access(request: Request, agent_id: str, *, edit: bool) -> tuple
     services = await get_services(request)
     user_context = _get_user_context(request)
     user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
-    perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], current_org_id())
+    perm = await check_agent_permission_or_503(services["graph_provider"], agent_id, user_doc["_key"], current_org_id())
     if not perm:
         raise AgentNotFoundError(agent_id)
     if edit and not perm.get("can_edit", False):
@@ -1832,7 +1842,7 @@ async def list_agent_versions(request: Request, agent_id: str) -> JSONResponse:
         services, user_context = await _agent_access(request, agent_id, edit=False)
         org_key = current_org_id()
         graph = services["graph_provider"]
-        draft = await graph.get_agent(agent_id, org_key)
+        draft = await get_agent_or_503(graph, agent_id, org_key)
         if not draft:
             raise AgentNotFoundError(agent_id)
         store = AgentVersionStore(graph)
@@ -1950,7 +1960,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         target = await store.get(org_key, agent_id, version)
         if target is None:
             raise HTTPException(status_code=404, detail="This agent has no such version")
-        draft = await graph.get_agent(agent_id, org_key)
+        draft = await get_agent_or_503(graph, agent_id, org_key)
         if not draft:
             raise AgentNotFoundError(agent_id)
         latest = await store.current(org_key, agent_id, draft)
@@ -1966,7 +1976,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
                 status_code=500,
                 detail="The rollback did not finish and the live version is unchanged. Try again.",
             ) from e
-        rewritten = await graph.get_agent(agent_id, org_key)
+        rewritten = await get_agent_or_503(graph, agent_id, org_key)
         if not rewritten:
             raise AgentNotFoundError(agent_id)
         published, created = await store.publish(
@@ -2025,7 +2035,7 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         services, user_context = await _agent_access(request, agent_id, edit=False)
         org_key = current_org_id()
         graph = services["graph_provider"]
-        draft = await graph.get_agent(agent_id, org_key)
+        draft = await get_agent_or_503(graph, agent_id, org_key)
         if not draft:
             raise AgentNotFoundError(agent_id)
         definition, number, digest = await _exported_definition(
@@ -2259,14 +2269,19 @@ async def get_agent_run_definition(
                 content={"definition": definition.model_dump(by_alias=True, mode="json"), AGENT_OWNER_TEAM_FIELD: None},
             )
 
-        agent = await graph_provider.get_agent(agent_id, org_key)
+        agent = await get_agent_or_503(graph_provider, agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
         await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
         user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
         _require_live_person(user_doc)
-        if not await graph_provider.check_agent_permission(agent_id, user_doc["_key"], org_key):
+        if not await check_agent_permission_or_503(graph_provider, agent_id, user_doc["_key"], org_key):
             raise AgentNotFoundError(agent_id)
+        if agent.get("mcpServersUnavailable"):
+            # The empty list is a failed read, not the agent's: the run (and a first version made from it) would lack its servers.
+            raise HTTPException(
+                status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE, headers={"Retry-After": "5"},
+            )
         # Whose own skills the run is offered when the agent assigns none (FIX-SKILLS).
         viewers = (user_context["userId"], user_doc.get("_key"))
 
@@ -2493,7 +2508,7 @@ async def get_agents(
         user_key = user_doc["_key"]
 
         # Delegate pagination/search/sort to graph provider
-        result = await services["graph_provider"].get_all_agents(
+        result = await await_or_503(services["graph_provider"].get_all_agents(
             user_key,
             org_key,
             page=page,
@@ -2502,7 +2517,8 @@ async def get_agents(
             sort_by=sort_by,
             sort_order=sort_order,
             is_deleted=is_deleted,
-        )
+            raise_on_error=True,
+        ))
 
         # Providers return either a simple list (backward-compat) or a dict with agents and totalItems
         if isinstance(result, list):
@@ -2712,14 +2728,14 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
 
         user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
 
-        perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
+        perm = await check_agent_permission_or_503(services["graph_provider"], agent_id, user_doc["_key"], org_key)
         if not perm:
             raise AgentNotFoundError(agent_id)
 
         if not perm.get("can_delete", False):
             raise PermissionDeniedError("delete this agent (only owner can delete)")
 
-        agent = await services["graph_provider"].get_agent(agent_id, org_key)
+        agent = await get_agent_or_503(services["graph_provider"], agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
 
@@ -2758,44 +2774,12 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
         await _sync_agent(services, org_key, agent_id)
         await directory_events(request).agent_changed(org_key, agent_id, None)
 
-        # A service-account agent's own MCP credentials go with it (agents can't be restored),
-        # so nothing keeps refreshing their tokens.
+        # A service-account agent's own sign-ins go at once; the graph is purged after the grace window.
+        revoked = {"toolsetCredentials": 0, "mcpCredentials": 0, "apiToolsetCredentials": 0}
         if agent.get("isServiceAccount"):
-            try:
-                from app.agents.mcp import lifecycle as mcp_lifecycle
-
-                await mcp_lifecycle.remove_owner_credentials(services["config_service"], org_key, agent_id)
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="remove_mcp_credentials", include_error_text=False,
-                )
-
-        # For service account agents, stop in-process toolset token refresh tasks only.
-        # Credential paths under /services/toolsets/{instanceId}/{agentKey} stay in ETCD.
-        if agent.get("isServiceAccount"):
-            try:
-                refresh_service = None
-                try:
-                    from app.connectors.core.base.token_service.startup_service import (
-                        startup_service,
-                    )
-                    refresh_service = startup_service.get_toolset_token_refresh_service()
-                except Exception:
-                    pass
-                if refresh_service:
-                    config_service = services["config_service"]
-                    all_keys = await config_service.list_keys_in_directory("/services/toolsets/")
-                    for key in all_keys:
-                        # Path format: /services/toolsets/{instanceId}/{ownerId}
-                        parts = key.strip("/").split("/")
-                        if len(parts) >= 4 and parts[3] == agent_id:
-                            refresh_service.cancel_refresh_task(key)
-                            log_event(services["logger"], "agent.refresh_cancelled", level=logging.DEBUG,
-                                      toolset_id=parts[2])
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="cancel_refresh", include_error_text=False,
-                )
+            revoked = await revoke_agent_credentials(
+                services["config_service"], org_key, agent_id, services["logger"], event="agent.route.failed",
+            )
 
         return JSONResponse(
             status_code=200,
@@ -2808,6 +2792,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                     "tools": 0,
                     "knowledge": 0,
                     "edges": 0,
+                    **{k: v for k, v in revoked.items() if v is not None},
                 },
             },
         )
@@ -2850,14 +2835,14 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
         org_key = current_org_id()
         graph_provider = services["graph_provider"]
 
-        agent = await graph_provider.get_agent(agent_id, org_key)
+        agent = await get_agent_or_503(graph_provider, agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
         # As in the run: every agent, a service-account agent included, answers to the caller's own
         # permission on it; a service-account agent that keeps its own access uses the credentials kept for it.
         await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_key, agent_id)
         user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
-        if not await graph_provider.check_agent_permission(agent_id, user_doc["_key"], org_key):
+        if not await check_agent_permission_or_503(graph_provider, agent_id, user_doc["_key"], org_key):
             raise AgentNotFoundError(agent_id)
         own_access = (
             bool(agent.get("isServiceAccount", False))
@@ -3266,7 +3251,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             prefetched_mcp: dict[str, dict[str, Any]] = {}
             org_info, agent = await asyncio.gather(
                 _get_org_info(user_context, graph_provider, logger),
-                services["graph_provider"].get_agent(agent_id, org_key),
+                get_agent_or_503(services["graph_provider"], agent_id, org_key),
             )
             if not agent:
                 raise AgentNotFoundError(agent_id)
@@ -3283,7 +3268,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # Node's agent directory holds a current "may run" for this caller (CPD-10).
                 perm = {"can_edit": False, "can_share": False, "role": "viewer"}
             else:
-                perm = await services["graph_provider"].check_agent_permission(agent_id, user_doc["_key"], org_key)
+                perm = await check_agent_permission_or_503(services["graph_provider"], agent_id, user_doc["_key"], org_key)
                 if not perm:
                     raise AgentNotFoundError(agent_id)
             agent = await agent_for_chat(
@@ -3393,7 +3378,9 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("llm_init")
 
                 if not llm_result:
-                    raise LLMInitializationError()
+                    # Its own error code (`llm_not_configured`), as `/chat/stream` says it: no chat model is a
+                    # setup the admin must make, not a failed request.
+                    raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
 
                 llm = llm_result[0]
                 llm_config = llm_result[1]
@@ -3756,6 +3743,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
                     "includeRetrievalContext": chat_query.includeRetrievalContext,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
+                    "codeVectorScope": chat_query.codeVectorScope,
                     "runId": chat_query.runId,
                     "resolvedFlowRules": resolved.flow if resolved is not None else None,
                     # Per-tool approvals (`tool_approvals`) and agent sign-ins: the agent, and whether
@@ -3835,8 +3823,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         raise
     except Exception as e:
         _log.error(f"Error in chat_stream: {e}", exc_info=True)
-        _, user_message = classify_exception(e)
-        raise HTTPException(status_code=400, detail=user_message) from e
+        # The status the non-streaming route gives the same code: an unexpected failure is ours (500), not the
+        # caller's request (400). Every refusal of the request above is an HTTPException and passes through.
+        error_code, user_message = classify_exception(e)
+        raise HTTPException(status_code=error_status(error_code), detail=user_message) from e
     finally:
         # The stream binds its own task; this one may be reused after the handler returns.
         release_resolved_stages(resolved)

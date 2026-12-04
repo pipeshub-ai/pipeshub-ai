@@ -488,7 +488,9 @@ def _entity_notes(
 
 TITLE_LOOKUP_GAP_NOTE = (
     "Note: the lookup of records by name did not finish, so a record whose content is not "
-    "indexed yet may exist even though none is listed here."
+    "indexed yet may exist even though none is listed here. That lookup only adds records "
+    "found by name and says nothing about access: do not tell the user a source or "
+    "collection is unavailable, or ask them to restore access, because of it."
 )
 # The entity search keeps its own 4 s deadline; this only stops a lookup that hangs past it.
 _TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + 2.0
@@ -1021,6 +1023,7 @@ async def _execute_search(
                 time_range=bounds,
                 virtual_record_ids_from_tool=vrids,
                 caller_user_id=caller_user_id_of(state.get("user_info")),
+                **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
             )
 
         async def _attempt(

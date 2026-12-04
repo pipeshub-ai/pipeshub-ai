@@ -29,6 +29,10 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
+      - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
@@ -153,8 +157,6 @@ jobs:
         env:
           MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
           REDIS_IT_URL: redis://127.0.0.1:6379
-          # Known exceptions until the repository port: the chat files that still call Mongoose (the seam ratchet adds them).
-          SEAM_BASELINE_DIRS: tests/libs/repositories/known-exceptions
         run: npm run test:coverage-gate
 
       - name: Generate Node.js coverage reports
@@ -820,8 +822,6 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
-          # As in nodejs-unit-tests: the known exceptions until the repository port.
-          SEAM_BASELINE_DIRS: tests/libs/repositories/known-exceptions
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs

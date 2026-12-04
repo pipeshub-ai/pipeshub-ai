@@ -4,6 +4,7 @@ import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
+import { useRotatingHint } from '../hooks/use-rotating-hint';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
@@ -57,10 +58,13 @@ import {
 } from '@/chat/store';
 import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
+import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
 import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
@@ -100,6 +104,7 @@ import {
   selectAgentHarnessOn,
   selectAgentHarnessResumeEnabled,
   selectMcpEnabled,
+  selectPromptLibraryEnabled,
   selectSkillsEnabled,
   useFeatureFlagsStore,
 } from '@/lib/store/feature-flags-store';
@@ -401,6 +406,10 @@ export function ChatInput({
   /** "+" menu — Attach files & Internal Search / Web Search capability toggles. */
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
+  const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  // Stays mounted a moment after it closes, so the library closes with its animation.
+  const promptLibraryShown = useLingeringValue(isPromptLibraryOpen || null);
+  const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
@@ -507,6 +516,10 @@ export function ChatInput({
     if (!slot || slotWaitingCount(slot) === 0) return null;
     return slot.isStreaming ? 'interaction.composerWaiting' : 'interaction.composerQuestion';
   });
+  // A temporary chat's box wears a dashed orange edge, so the mode shows where the person types.
+  const temporaryChat = useChatStore((s) =>
+    variant !== 'widget' && s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
   // The workspace's name, from the org request the sidebar already made (memoised: no second request).
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const wantsWorkspaceName = useWorkspacePlaceholder && placeholder === undefined && !isAgentChat;
@@ -540,11 +553,20 @@ export function ChatInput({
     unavailableReason: speechUnavailableReason,
   } = useChatSpeechRecognition({
     lang: i18n.language,
-    onError: (error, refusal) => {
+    onError: (error, refusal, cause) => {
       if (refusal) {
         toast.error(refusal);
-      } else if (error === 'not-allowed') {
+      } else if (error === 'not-allowed' || error === 'audio-capture') {
         toast.error(t('chat.voiceError'));
+      } else if (error === 'not-supported') {
+        toast.error(t('chat.voiceInputNotSupported'));
+      } else if (error === 'audio-too-large') {
+        toast.error(t('chat.voiceTooLong'));
+      } else if (error === 'transcription-failed') {
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        toast.error(getUserFacingErrorMessage(cause, t('chat.voiceTranscriptionFailed')));
+      } else {
+        toast.error(t('chat.voiceFailed'));
       }
     },
   });
@@ -2096,9 +2118,7 @@ export function ChatInput({
     // produce duplicate chips and duplicate upload calls.
     const currentCount = uploadedFiles.length;
     const remaining = CHAT_ATTACHMENT_MAX_FILES - currentCount;
-    if (remaining <= 0) return;
-
-    const toAdd = sizeValid.slice(0, remaining);
+    const toAdd = sizeValid.slice(0, Math.max(0, remaining));
     if (toAdd.length < sizeValid.length) {
       toast.error(
         t('chat.attachments.tooManyFiles', {
@@ -2106,6 +2126,7 @@ export function ChatInput({
         })
       );
     }
+    if (toAdd.length === 0) return;
 
     const newFiles: UploadedFile[] = toAdd.map((file) => ({
       id: `${file.name}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
@@ -2347,6 +2368,12 @@ export function ChatInput({
     });
   }, [removeFile]);
 
+  // Added after what is already typed, never over it; nothing is sent.
+  const handleInsertPrompt = useCallback((content: string) => {
+    setMessage((prev) => (prev.trim() ? `${prev}\n\n${content}` : content));
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, []);
+
   // Track Shift key state for the paste-as-plain-text bypass (see handlePaste).
   // ClipboardEvent carries no modifier state, so it has to be tracked globally.
   useEffect(() => {
@@ -2424,6 +2451,31 @@ export function ChatInput({
     uploadedFiles.some((f) => f.source === 'paste-text')
       ? t('chat.askAboutPaste')
       : resolvedPlaceholder;
+  // The empty chat box teaches what it takes, one hint at a time after its placeholder: `@` for sources while the
+  // field mentions them, an edition's own (people, agents, a shared chat's), and `/` while commands are on.
+  const editionHints = composerInput.hints;
+  const composerHints = useMemo(() => {
+    if (!useWorkspacePlaceholder) return [];
+    // Where `@` is off (an agent's or a project's own chat) only a list that replaces the plain chat's is taught.
+    const mentionHints = editionHints?.only
+      ? editionHints.list
+      : mentionsOff
+        ? []
+        : [t('chat.hints.sources'), ...(editionHints?.list ?? [])];
+    const commands = !editionHints?.only && harnessOn ? [t('chat.hints.commands')] : [];
+    return [...mentionHints, ...commands];
+  }, [useWorkspacePlaceholder, editionHints, mentionsOff, harnessOn, t]);
+  const hintList = useMemo(() => [fieldPlaceholder, ...composerHints], [fieldPlaceholder, composerHints]);
+  const rotatingPlaceholder = useRotatingHint(
+    hintList,
+    fieldPlaceholder === resolvedPlaceholder &&
+      !waitingForYou &&
+      !message &&
+      !interimTranscript &&
+      !isListening &&
+      !isActionMode &&
+      !quotedExcerpt,
+  );
   const hasContent = Boolean(message.trim()) || hasSendableAttachment || isListening || Boolean(quotedExcerpt);
   const hasUploadingAttachments = uploadedFiles.some((f) => f.status === 'uploading');
   const canSubmit =
@@ -2768,7 +2820,11 @@ export function ChatInput({
             : 'none',
         transition:
           'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease)',
-        border: composerActive ? '1px solid var(--accent-11)' : '1px solid var(--border-subtle)',
+        border: composerActive
+          ? '1px solid var(--accent-11)'
+          : temporaryChat
+            ? '1px dashed var(--orange-8)'
+            : '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
       }}
     >
@@ -3260,8 +3316,9 @@ export function ChatInput({
             onKeyDown={handleKeyDown}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
-            placeholder={isListening ? t('chat.listening') : fieldPlaceholder}
+            placeholder={isListening ? t('chat.listening') : rotatingPlaceholder}
             ariaLabel={isListening ? t('chat.listening') : fieldPlaceholder}
+            ariaDescription={!isActionMode && composerHints.length > 0 ? composerHints.join('. ') : undefined}
             readOnly={isRegenerateMode}
             mentionParent={mentionParent}
             mentionSelection={mentionSelection}
@@ -3382,6 +3439,36 @@ export function ChatInput({
                 gates={gatesMenuEntry}
               />
             )
+          )}
+
+          {isPromptLibraryEnabled && !isSearchMode && (
+            <Tooltip content={t('chat.promptLibrary.title')} side="top">
+              <IconButton
+                type="button"
+                className="touch-size"
+                variant="ghost"
+                color="gray"
+                size="2"
+                disabled={isRegenerateMode}
+                aria-label={t('chat.promptLibrary.title')}
+                onClick={() => {
+                  // an open panel or upload area hides the text field the prompt goes into
+                  dismissExpansionPanels();
+                  setIsPromptLibraryOpen(true);
+                }}
+                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
+              >
+                <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isPromptLibraryEnabled && promptLibraryShown.value && (
+            <PromptLibraryDialog
+              open={promptLibraryShown.open}
+              onOpenChange={setIsPromptLibraryOpen}
+              draft={message}
+              onInsert={handleInsertPrompt}
+            />
           )}
         </Flex>
 

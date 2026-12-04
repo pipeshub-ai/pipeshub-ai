@@ -14,6 +14,7 @@ import type { ShareAdapter, SharedMember } from '@/app/components/share/types';
 import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
 import { selectAgentHarnessEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { useAuthStore } from '@/config';
 import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,
@@ -237,7 +238,11 @@ export interface ChatExtension {
     resumeFailedMessage(error: unknown): string | null;
     /** Whether a refused card answer closes the card instead of leaving it to send again. */
     resumeClosesCard(error: unknown): boolean;
-    /** A refusal code whose text may stay on a failed row. */
+    /**
+     * A guard for a refusal code whose server text stays on a failed row even when it does not read as a sentence.
+     * The shared refusal path (`streamHttpError`) marks only readable text as the server's, so this decides nothing
+     * there; it matters for a `StreamError` built elsewhere (an extension) with technical `serverText`.
+     */
     knowsErrorCode(code: string | undefined): boolean;
     /**
      * The words for a refusal the extension knows better than the shared text, on a failed row and in the toast of a
@@ -451,6 +456,11 @@ export interface ComposerInputExtension {
   resolveSend(message: string, resubmit: () => void): { text: string; extra?: ComposerSendExtra } | null;
   /** Rendered under the composer field. */
   overlay: ReactNode;
+  /**
+   * What the empty field teaches after its placeholder, one hint at a time (`useRotatingHint`): `list` follows the
+   * plain chat's own hints, or replaces them with `only`. Unset: the plain chat's hints alone.
+   */
+  hints?: { list: readonly string[]; only?: boolean };
 }
 
 export interface ComposerFieldProps extends ComposerInputProps {
@@ -563,6 +573,11 @@ export interface ChatResponseExtension {
    * for that turn. Unset, the viewer asked it.
    */
   toolsConnectReadOnlyFor?: { agentName: string | null };
+  /**
+   * The viewer asked this question, so its run acts for them: its connect cards are theirs to connect (`false`:
+   * someone else's, read-only). Unset: the conversation's owner's, as when only the owner asks.
+   */
+  askedByViewer?: boolean;
   /** Who answers the approval card instead of the conversation's owner: this person, or the viewer when `null`. */
   approvalCardReadOnlyFor?: { name: string | null } | null;
   /** The approval card in this reply still waits, or was passed over. Unset: it waits on the latest reply alone. */
@@ -741,37 +756,85 @@ const NO_MENTION_GROUPS: MentionGroupsResult = { groups: [] };
 
 const DEFAULT_RESPONSE: ChatResponseExtension = { hideTabs: false, hideConfidence: false, allowRegenerate: true };
 
+/** The viewer's own answer in a chat someone else owns: they answer its cards (`null`) and connect what it needs. */
+const ASKED_BY_VIEWER: ChatResponseExtension = { ...DEFAULT_RESPONSE, askedByViewer: true, approvalCardReadOnlyFor: null };
+
+/** Who asked the question an answer replies to, as its viewer sees it. */
+type AnswerAsker = 'viewer' | 'owner' | 'other';
+
+/** Each stored row's turn by row id: the sender its rows name, or `null` for the chat's owner. */
+const askersOfRows = new WeakMap<readonly ConversationMessage[], ReadonlyMap<string, string | null>>();
+
+function turnAskers(rows: readonly ConversationMessage[]): ReadonlyMap<string, string | null> {
+  const known = askersOfRows.get(rows);
+  if (known) return known;
+  const askers = new Map<string, string | null>();
+  let asker: string | null = null;
+  for (const row of rows) {
+    const sender = row.senderId ? String(row.senderId) : null;
+    // A question starts its turn: the rows after it answer that question, unless one names a sender of its own.
+    if (row.messageType === 'user_query') asker = sender;
+    askers.set(row._id, sender ?? asker);
+  }
+  askersOfRows.set(rows, askers);
+  return askers;
+}
+
 /**
- * An answer as the default build draws it. Only a chat's owner asks in it, so in a chat someone else owns (shared with
- * the viewer) every answer is another person's: its stop card does not say the viewer stopped it, the tools its run
- * could not use are listed without the offer to connect them, which is the asker's, and the line for an approval card
- * names the owner, who answers it, when the chat's row in the shared lists says who that is.
+ * Who asked the question `pair` answers. The agent harness stores the turns of someone the chat was shared with for
+ * editing under their id (`senderId`); a turn that names nobody is the owner's. An answer with no stored row is one
+ * this tab sent. Without the pair or the stored rows, the chat's owner asked it, as when only the owner could ask.
  */
-function useDefaultResponseExtension(): ChatResponseExtension {
+function answerAsker(slot: ChatSlot | undefined, pair: MessagePair | undefined, viewerId: string | null): AnswerAsker {
+  const ownChat = slot?.isOwner !== false;
+  if (!slot || !pair || !slot.rawMessages) return ownChat ? 'viewer' : 'owner';
+  const askers = turnAskers(slot.rawMessages);
+  let id = [pair.key, pair.messageId].find((key) => key !== undefined && askers.has(key));
+  if (id === undefined) {
+    // A live answer with no stored row: the stored question it answers says who asked, when the run was joined after
+    // the question was saved (a reload, or someone else's run followed). Else this tab sent it.
+    const last = slot.rawMessages[slot.rawMessages.length - 1];
+    if (!pair.isStreaming || last?.messageType !== 'user_query') return 'viewer';
+    id = last._id;
+  }
+  const asker = askers.get(id) ?? null;
+  if (asker === null) return ownChat ? 'viewer' : 'owner';
+  return asker === viewerId ? 'viewer' : 'other';
+}
+
+/**
+ * An answer as the default build draws it, by who asked its question. Someone else's answer (the owner's, in a chat
+ * shared with the viewer, or a turn another person sent): its stop card does not say the viewer stopped it, the tools
+ * its run could not use are listed without the offer to connect them, which is the asker's, and the line for an
+ * approval card names who answers it, the owner when the chat's row in the shared lists says who that is. The viewer's
+ * own answer in a chat someone else owns is theirs as in their own chat: they answer its cards and connect its tools.
+ */
+function useDefaultResponseExtension({ pair }: ChatResponseInput): ChatResponseExtension {
   const { t } = useTranslation();
   const slotId = useAnswerSlotId();
-  const othersChat = useChatStore((s) => (slotId ? s.slots[slotId]?.isOwner === false : false));
+  const viewerId = useAuthStore((s) => s.user?.id ?? null);
+  const ownChat = useChatStore((s) => (slotId ? s.slots[slotId]?.isOwner !== false : true));
+  const asker = useChatStore((s) => answerAsker(slotId ? s.slots[slotId] : undefined, pair, viewerId));
   const ownerName = useChatStore((s) => {
     const convId = slotId ? s.slots[slotId]?.convId : null;
-    if (!othersChat || !convId) return null;
+    if (asker !== 'owner' || !convId) return null;
     const row = [...s.sharedConversations, ...s.agentSharedConversations].find((c) => c.id === convId);
     return row?.sharedBy?.name?.trim() || null;
   });
-  return React.useMemo(
-    () =>
-      othersChat
-        ? {
-            ...DEFAULT_RESPONSE,
-            stoppedByOther: {
-              title: t('chat.runError.stoppedByOtherTitle'),
-              partialBody: t('chat.runError.stoppedByOtherBodyPartial'),
-            },
-            toolsConnectReadOnlyFor: { agentName: null },
-            ...(ownerName !== null && { approvalCardReadOnlyFor: { name: ownerName } }),
-          }
-        : DEFAULT_RESPONSE,
-    [othersChat, ownerName, t],
-  );
+  return React.useMemo(() => {
+    if (asker === 'viewer') return ownChat ? DEFAULT_RESPONSE : ASKED_BY_VIEWER;
+    const answeredBy = asker === 'other' ? { name: null } : ownerName !== null ? { name: ownerName } : undefined;
+    return {
+      ...DEFAULT_RESPONSE,
+      askedByViewer: false,
+      stoppedByOther: {
+        title: t('chat.runError.stoppedByOtherTitle'),
+        partialBody: t('chat.runError.stoppedByOtherBodyPartial'),
+      },
+      toolsConnectReadOnlyFor: { agentName: null },
+      ...(answeredBy !== undefined && { approvalCardReadOnlyFor: answeredBy }),
+    };
+  }, [asker, ownChat, ownerName, t]);
 }
 
 const PlainComposerField = forwardRef<ComposerInputHandle, ComposerFieldProps>(function PlainComposerField(props, ref) {
