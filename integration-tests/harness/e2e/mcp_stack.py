@@ -154,7 +154,16 @@ class McpAdmin:
         """Whether this build has an admin approve a server's MCP tools (an edition's ``mcp_tool_admission``). A build
         without one has no manifest route: the path falls through to the web app, which answers a page, not JSON
         (app/harness/mcp_hub/tool_admission.py: a connected server's discovered tools are usable at once)."""
-        return isinstance(self.manifest(server).body, dict)
+        answer = self.manifest(server)
+        for _ in range(3):
+            # A cold STDIO runner can outlast one listing (502/504), on a build that approves as on one that does not.
+            if answer.status not in (502, 504):
+                break
+            time.sleep(5)
+            answer = self.manifest(server)
+        if answer.status != 200:
+            raise StackError(f"the manifest of {server.name} -> {answer.status}: {str(answer.body)[:400]}")
+        return isinstance(answer.body, dict)
 
     def usable(self, server: Server, names: list[str]) -> Json | None:
         """Makes ``names`` usable by a run as this build does it, and records each one's exported name: an admin's
