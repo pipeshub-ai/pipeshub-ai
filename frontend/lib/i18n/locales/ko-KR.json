@@ -2166,6 +2166,12 @@
         "error": "실패"
       }
     },
+    "webSearchOff": {
+      "title": "웹 검색이 꺼져 있습니다",
+      "adminBody": "관리자가 조직의 웹 검색을 껐습니다. 다시 사용하려면 Workspace → 웹 검색에서 켜세요.",
+      "memberBody": "조직의 웹 검색이 꺼져 있어 답변에서 웹을 사용할 수 없습니다.",
+      "openSettings": "웹 검색 설정 열기"
+    },
     "webSearchSetup": {
       "title": "웹 검색이 아직 설정되지 않았습니다",
       "adminBody": "조직에 구성된 검색 공급자가 없습니다. Workspace → 웹 검색에서 하나를 선택하면 모두가 웹 검색을 사용할 수 있습니다.",

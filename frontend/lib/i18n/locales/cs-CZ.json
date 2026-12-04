@@ -2268,6 +2268,12 @@
         "error": "Selhalo"
       }
     },
+    "webSearchOff": {
+      "title": "Vyhledávání na webu je vypnuto",
+      "adminBody": "Správce vypnul vyhledávání na webu pro vaši organizaci. Znovu jej zapněte v Workspace → Vyhledávání na webu.",
+      "memberBody": "Vyhledávání na webu je pro vaši organizaci vypnuto, takže odpovědi nemohou používat web.",
+      "openSettings": "Otevřít nastavení vyhledávání na webu"
+    },
     "webSearchSetup": {
       "title": "Vyhledávání na webu zatím není nastaveno",
       "adminBody": "Vaše organizace nemá nastaveného žádného poskytovatele vyhledávání. Vyberte jej v Workspace → Vyhledávání na webu a zapněte tak vyhledávání pro všechny.",

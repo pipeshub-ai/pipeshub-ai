@@ -42,7 +42,7 @@ import { MobileQueryOptionsSheet } from '@/chat/components/chat-panel/expansion-
 import {
   WebSearchSetupDialog,
 } from '@/chat/components/chat-panel/web-search-setup-dialog';
-import { useWebSearchConfigured } from '@/chat/hooks/use-web-search-configured';
+import { useWebSearchConfigured, useWebSearchSwitchedOff } from '@/chat/hooks/use-web-search-configured';
 import {
   getQueryModeConfig,
   PROVIDER_FRIENDLY_NAMES,
@@ -411,6 +411,7 @@ export function ChatInput({
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
   const webSearchNotSetUp = useWebSearchConfigured() === false && !isAgentChat;
+  const webSearchSwitchedOff = useWebSearchSwitchedOff() && !isAgentChat;
   const [isCompactToolbar, setIsCompactToolbar] = useState(false);
   const [isCompactMenuOpen, setIsCompactMenuOpen] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -3982,7 +3983,11 @@ export function ChatInput({
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
     />
 
-    <WebSearchSetupDialog open={isWebSearchSetupOpen} onOpenChange={setIsWebSearchSetupOpen} />
+    <WebSearchSetupDialog
+      open={isWebSearchSetupOpen}
+      onOpenChange={setIsWebSearchSetupOpen}
+      switchedOff={webSearchSwitchedOff}
+    />
 
     {/* Mobile "+" menu sheet — attach files & Internal Search / Web Search toggles */}
     <PlusMenuSheet

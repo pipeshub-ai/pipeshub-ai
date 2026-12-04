@@ -2166,6 +2166,12 @@
         "error": "失败"
       }
     },
+    "webSearchOff": {
+      "title": "网页搜索已关闭",
+      "adminBody": "管理员已为您的组织关闭网页搜索。请在 Workspace → 网页搜索中重新开启。",
+      "memberBody": "您的组织已关闭网页搜索，因此回答无法使用网络。",
+      "openSettings": "打开网页搜索设置"
+    },
     "webSearchSetup": {
       "title": "网页搜索尚未设置",
       "adminBody": "您的组织尚未配置搜索提供商。请在 Workspace → 网页搜索 中选择一个，为所有人开启网页搜索。",

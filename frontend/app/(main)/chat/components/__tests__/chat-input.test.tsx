@@ -26,7 +26,7 @@ const speech = vi.hoisted(() => ({
 }));
 const device = vi.hoisted(() => ({ isMobile: false }));
 const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
-const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null }));
+const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null, switchedOff: false }));
 const mentionField = vi.hoisted(() => ({
   latest: null as null | { onChange: (value: string) => void; onMentionsChange: (nodes: { id: string; name: string; nodeType: string; connector: string }[]) => void },
   rendered: vi.fn<(mentionsOff: boolean | undefined, context?: { preferredSources?: readonly { id: string; name: string }[] | null }) => void>(),
@@ -79,7 +79,10 @@ vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => device.isMobile }));
-vi.mock('@/chat/hooks/use-web-search-configured', () => ({ useWebSearchConfigured: () => webSearchSetup.configured }));
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => webSearchSetup.configured,
+  useWebSearchSwitchedOff: () => webSearchSetup.switchedOff,
+}));
 
 vi.mock('@/chat/steering', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/chat/steering')>()),
@@ -247,6 +250,7 @@ beforeEach(() => {
   speech.resetTranscript.mockReset();
   device.isMobile = false;
   webSearchSetup.configured = null;
+  webSearchSetup.switchedOff = false;
   org.value = { org: null, logoUrl: null };
   org.calls = 0;
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
@@ -4006,6 +4010,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
 
     expect(screen.getByTestId('web-search-setup-dialog')).toBeTruthy();
     expect(useChatStore.getState().settings.agentCapabilities.webSearch).toBe(true);
+  });
+
+  it('says it was turned off, not that it is not set up, when an admin switched web search off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.switchedOff = true;
+    renderInput();
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByTestId('web-search-setup-dialog')).toBeTruthy();
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
   });
 
   it('does not mark the + button as filtered when the only difference is the missing setup', () => {

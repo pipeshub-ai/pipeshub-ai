@@ -2122,6 +2122,12 @@
         "error": "Error"
       }
     },
+    "webSearchOff": {
+      "title": "La búsqueda web está desactivada",
+      "adminBody": "Un administrador desactivó la búsqueda web para su organización. Actívela en Workspace → Búsqueda web para volver a usarla.",
+      "memberBody": "La búsqueda web está desactivada para su organización, por lo que las respuestas no pueden usar la web.",
+      "openSettings": "Abrir ajustes de búsqueda web"
+    },
     "webSearchSetup": {
       "title": "La búsqueda web aún no está configurada",
       "adminBody": "Tu organización no tiene ningún proveedor de búsqueda configurado. Elige uno en Workspace → Búsqueda web para activar la búsqueda web para todos.",
