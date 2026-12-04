@@ -81,10 +81,10 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-IDX-001..003 | Index Messages / Threads / Files off: synced, not indexed | same |
 | TC-SLSIM-IDX-004 | Index Bot Messages off: bot posts still synced | same |
 | TC-SLSIM-IDX-005 | Manual indexing: nothing indexed until one record is indexed on demand | same |
-| TC-SLSIM-FAIL-001 | 429 with Retry-After on history during the first sync | `slack_sim_failure_test.py` |
+| TC-SLSIM-FAIL-001 | 429 with Retry-After on history during the first sync: no success with messages lost; the next sync complete | `slack_sim_failure_test.py` |
 | TC-SLSIM-FAIL-002 | Transient 503 on replies: nothing lost | same |
 | TC-SLSIM-FAIL-003 | One channel's history refused in a full sync: its records stay | same |
-| TC-SLSIM-FAIL-004 | users.list failing in a full sync: nobody loses access | same |
+| TC-SLSIM-FAIL-004 | users.list failing in a full sync: nobody loses access [F-GUEST-UNREAD-USERS, strict xfail] | same |
 | TC-SLSIM-FAIL-005 | Revoked token: not a success, nothing removed | same |
 | TC-SLSIM-FAIL-006 | An archived private channel's member list unreadable: its members keep access | same |
 | TC-SLSIM-FAIL-007 | A history read failing part way: nothing lost, the next sync complete | same |
@@ -109,6 +109,10 @@ Members of the Slack Connect channel's other workspace are no users of this one 
   `user_id_to_email_cache`, but `_build_user_id_caches` adds them back from the stored users, whose `isActive` is
   the PipesHub account's, and `_channel_permissions` grants every cached member of a private channel. The other
   tests log this leak and let it through.
+* F-GUEST-UNREAD-USERS (TC-SLSIM-FAIL-004): a full sync whose `users.list` fails rewrites every public channel's
+  grants without its guests: `_sync_channels` leaves only private, IM and group-DM channels as they are when the user
+  read failed, and `_channel_permissions` adds a guest to a public channel only from `_guest_user_ids`, which the
+  failed read left empty. A single-channel guest lost all 14 records of their channel until the next good sync.
 
 ## Not covered here
 
