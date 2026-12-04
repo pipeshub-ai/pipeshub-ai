@@ -17,9 +17,9 @@ import app.modules.transformers.vectorstore as vectorstore
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
 
-# 12 records of 12 blocks of _TEXT chunked at once kept the loop waiting 0.11-0.63 s on a thread each, 0.02-0.05 s on two.
-_RECORDS = 12
-_BLOCKS = 12
+# 8 records of 8 blocks of _TEXT chunked at once kept the loop waiting 0.22-0.34 s on a thread each, 0.01-0.04 s on two.
+_RECORDS = 8
+_BLOCKS = 8
 # Short sentences, like a locale file's values: many points per block, and the most splitting work.
 _TEXT = " ".join(f"Bitte bitten Sie Ihren Administrator um eine neue Einladung {i}." for i in range(60))
 
@@ -96,9 +96,14 @@ async def test_a_burst_of_large_records_is_chunked_two_at_a_time_off_the_loop(mo
 @pytest.mark.usefixtures("frozen_heap")
 async def test_the_loop_waits_less_than_with_a_thread_per_record(monkeypatch) -> None:
     # The suite's heap is frozen as the service freezes its start-up heap: a gen-2 walk of it is not chunking.
-    worst = await _index_burst(_store())
-    # The control: the same burst with a thread per record, as the loop's default executor ran it.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=_RECORDS) as spread:
-        monkeypatch.setattr(vectorstore, "_RECORD_CPU", spread)
-        control = await _index_burst(_store())
-    assert worst < control, f"the loop stalled {worst:.3f}s, {control:.3f}s with a thread per record"
+    two_threads = vectorstore._RECORD_CPU
+    two, spread = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=_RECORDS) as per_record:
+        # Alternated, and the best of each kept: one pause of a shared runner decides neither side.
+        for _ in range(2):
+            monkeypatch.setattr(vectorstore, "_RECORD_CPU", two_threads)
+            two.append(await _index_burst(_store()))
+            # The control: the same burst with a thread per record, as the loop's default executor ran it.
+            monkeypatch.setattr(vectorstore, "_RECORD_CPU", per_record)
+            spread.append(await _index_burst(_store()))
+    assert min(two) < min(spread), f"the loop stalled {two}s, {spread}s with a thread per record"
