@@ -1417,6 +1417,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       repo.listConversations({ ...part, orgId: org, userId: user, sort: { lastActivityAt: -1, _id: -1 }, skip: 0, limit: 50, countCap: 0, ...over });
     const titles = (rows: Array<{ title?: string }>) => rows.map((r) => r.title).sort();
 
+    it('listConversations: a temporary chat is in no list, though its owner and its project would otherwise see it', async () => {
+      const org = fx.newId(), user = fx.newId(), project = fx.newId();
+      await open(org, user, { title: 'kept' });
+      await open(org, user, { title: 'hidden', isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+      await open(org, user, { title: 'hidden in project', isTemporary: true, expiresAt: new Date(Date.now() + 60_000), projectId: project, projectVisibility: 'project' });
+      const scope = { access: access({ kind: 'any', projectIds: [project] }) };
+      const page = await list(org, user, { scope, archived: 'no' });
+      expect(titles(page.rows)).to.deep.equal(['kept']);
+    });
+
     it('listConversations: the default rule (own, share rows, project), the archive states and the request constraints', async () => {
       const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
       const t = Date.now();
