@@ -16,6 +16,8 @@ from app.agents.mcp.errors import (
 from app.api.routes import mcp_servers
 from app.api.routes.mcp_servers import get_instance_tools, get_my_mcp_servers
 from app.utils.user_messages import action_failed
+from harness_core.mcp_hub.errors import MCPHubRefused
+from harness_core.sandbox.mcp_runner.errors import MCPRunnerRefused
 from tests.support.bound_org import bind_test_org
 from tests.unit.agents.mcp.refresh_failures import (
     BODY_SECRET,
@@ -66,7 +68,7 @@ async def test_instance_tools_502_shows_nobody_the_stderr() -> None:
             await get_instance_tools(route_request(_store()), "inst-1")
 
     assert exc.value.status_code == 502
-    assert _STDERR not in exc.value.detail
+    assert _STDERR not in str(exc.value.detail)
 
 
 async def test_listing_without_tools_checks_the_admin_once() -> None:
@@ -270,7 +272,7 @@ async def test_instance_tools_answers_a_refresh_that_couldnt_run_as_a_server_err
         await get_instance_tools(route_request(_oauth_store()), "inst-1")
 
     assert exc.value.status_code == 502
-    assert exc.value.detail == action_failed("load this MCP server's tools")
+    assert exc.value.detail == {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
 
 
 async def test_instance_tools_still_asks_for_a_reconnect_when_the_refresh_is_refused() -> None:
@@ -280,3 +282,22 @@ async def test_instance_tools_still_asks_for_a_reconnect_when_the_refresh_is_ref
 
     assert exc.value.status_code == 409
     assert exc.value.detail == "Authentication with this MCP server has expired. Reconnect it to continue."
+
+
+# A 502 of the tools listing names its reason (`reasonCode`): the browser tells the server's failure from ours.
+@pytest.mark.parametrize(("failure", "reason", "message"), [
+    pytest.param(MCPConnectionError("Connection closed", stderr_tail=_STDERR), "unreachable",
+                 action_failed("load this MCP server's tools"), id="server-down"),
+    pytest.param(MCPUrlBlockedError("This MCP server's address is not allowed."), "blocked",
+                 action_failed("load this MCP server's tools"), id="url-blocked"),
+    pytest.param(MCPRunnerRefused("no", reason="runner_unpinned"), "refused", "MCP runner refused: runner_unpinned",
+                 id="runner-refused"),
+    pytest.param(MCPHubRefused("no"), "refused", "MCP hub refused: mcp_hub_refused", id="hub-refused"),
+])
+async def test_instance_tools_502_names_its_reason(failure: Exception, reason: str, message: str) -> None:
+    with _refresh_fails(failure), pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_store()), "inst-1")
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"reasonCode": reason, "message": message}
+

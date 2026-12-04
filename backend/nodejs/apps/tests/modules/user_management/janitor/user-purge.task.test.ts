@@ -1,0 +1,450 @@
+import { expect } from 'chai';
+import { resolveDataRetention } from '../../../../src/libs/janitor/data-retention';
+import { AttemptLedger } from '../../../../src/libs/services/janitor';
+import type { JanitorContext } from '../../../../src/libs/services/janitor/types';
+import type { UserDto, UserPurgeState } from '../../../../src/libs/repositories/user';
+import {
+  createUserPurgeTask,
+  eraseUserDocs,
+  installUserPurgeHooks,
+  purgeResultKey,
+  userPurgeGraceMs,
+} from '../../../../src/modules/user_management/janitor/user-purge.task';
+import type { Event } from '../../../../src/modules/user_management/services/entity_events.service';
+import { createGroupPurgeTask } from '../../../../src/modules/user_management/janitor/group-purge.task';
+import type { GroupDto } from '../../../../src/libs/repositories/group';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search';
+import { setActivityRepository } from '../../../../src/libs/repositories/activity';
+import { setAgentCallEraser } from '../../../../src/libs/middlewares/agent-call-hooks';
+import { setResetLinkRepository } from '../../../../src/libs/repositories/reset-link';
+import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
+import { setPictureRepository } from '../../../../src/libs/repositories/picture';
+import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/slack-user-link';
+
+const ORG = '65a000000000000000000001';
+const U1 = '65a0000000000000000000a1';
+const HEIR = '65a0000000000000000000b1';
+const NOW = new Date('2026-11-26T12:00:00Z');
+const DAY = 24 * 3600_000;
+const DELETED = new Date(NOW.getTime() - 40 * DAY);
+
+const silent = { info() {}, warn() {}, error() {}, debug() {} } as never;
+
+const ctx = (dryRun = false, over: Partial<JanitorContext> = {}): JanitorContext => ({
+  settings: resolveDataRetention({}, {}),
+  task: { enabled: true, dryRun },
+  cursor: {},
+  attempts: new AttemptLedger({}, NOW.getTime()),
+  now: NOW,
+  logger: silent,
+  ...over,
+});
+
+function world(user: Partial<UserDto> = {}) {
+  const kv = new Map<string, string>();
+  const calls: string[] = [];
+  const published: Event[] = [];
+  let row: UserDto | null = {
+    _id: U1,
+    orgId: ORG,
+    email: 'u1@test.local',
+    isDeleted: true,
+    deletedAt: DELETED,
+    purge: { heirUserId: HEIR },
+    ...user,
+  };
+  const users = {
+    async stampDeletedAt() {
+      calls.push('stamp');
+      return 0;
+    },
+    async listPurgeDue(_org: string, cutoff: Date) {
+      return row && row.deletedAt && row.deletedAt <= cutoff ? [row] : [];
+    },
+    async setPurgeState(_o: string, _id: string, at: Date, purge: UserPurgeState | null) {
+      if (!row || row.deletedAt?.getTime() !== at.getTime()) return false;
+      row = { ...row, purge: purge ?? undefined };
+      calls.push(purge ? 'request' : 'clear');
+      return true;
+    },
+    async hardDeleteIfStillDeleted() {
+      calls.push('hardDelete');
+      row = null;
+      return true;
+    },
+  };
+  const heirs: { heir: string | null; stored?: string | null } = { heir: HEIR };
+  const task = createUserPurgeTask(
+    {
+      get: async <T>(key: string) => (kv.get(key) ?? null) as T | null,
+      delete: async (key: string) => {
+        kv.delete(key);
+      },
+    },
+    {
+      orgs: async () => [ORG],
+      publish: async (e) => {
+        published.push(e);
+      },
+      heirOf: async (_o, _u, stored) => {
+        heirs.stored = stored;
+        return heirs.heir;
+      },
+      users: () => users,
+      eraseDocs: async () => {
+        calls.push('docs');
+      },
+      hooks: {
+        eligible: () => true,
+        deleteCredential: async () => {
+          calls.push('credential');
+        },
+        afterPurge: async () => {
+          calls.push('after');
+        },
+      },
+    },
+  );
+  return {
+    task,
+    kv,
+    calls,
+    published,
+    heirs,
+    get row() {
+      return row;
+    },
+  };
+}
+
+const key = purgeResultKey(ORG, U1);
+
+describe('userPurge janitor task', () => {
+  afterEach(() => {
+    delete process.env.USER_PURGE_GRACE_SECONDS;
+  });
+
+  it('stamps deletedAt on legacy soft-deleted users and does not purge them', async () => {
+    const w = world({ deletedAt: NOW, purge: undefined });
+    const r = await w.task.runBatch(ctx());
+    expect(w.calls).to.deep.equal(['stamp']);
+    expect(w.published).to.have.length(0);
+    expect(r.processed).to.equal(0);
+  });
+
+  it('dry run publishes a dryRun event and writes nothing', async () => {
+    const w = world({ purge: undefined });
+    await w.task.runBatch(ctx(true));
+    expect(w.calls).to.deep.equal([]);
+    expect(w.published).to.have.length(1);
+    expect(w.published[0]!.eventType).to.equal('userPurged');
+    expect(w.published[0]!.payload).to.include({ dryRun: true, heirUserId: HEIR, userId: U1 });
+    expect(w.row?.purge?.requestedAt).to.equal(undefined);
+  });
+
+  it('a dry-run result is logged, its key removed, and nothing is purged', async () => {
+    const w = world();
+    w.kv.set(key, JSON.stringify({ state: 'dryRun', counts: { connectors: 2 } }));
+    const r = await w.task.runBatch(ctx(true));
+    expect(r.deleted).to.equal(1);
+    expect(w.kv.has(key)).to.equal(false);
+    expect(w.calls).to.not.include('hardDelete');
+  });
+
+  it('first run requests the purge, then a done result runs finish in order and deletes the result key', async () => {
+    const w = world();
+    await w.task.runBatch(ctx());
+    expect(w.calls).to.deep.equal(['stamp', 'request']);
+    expect(w.published[0]!.payload).to.include({ dryRun: false, deletedAt: DELETED.getTime() });
+    expect(w.row?.purge?.requestedAt).to.equal(NOW.getTime());
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    const r = await w.task.runBatch(ctx());
+    expect(w.calls.slice(2)).to.deep.equal(['stamp', 'docs', 'credential', 'hardDelete', 'after']);
+    expect(r.deleted).to.equal(1);
+    expect(w.kv.has(key)).to.equal(false);
+  });
+
+  it("the admin's choice to delete the data rides on every request, and keeps through a retry", async () => {
+    const w = world({ purge: { heirUserId: HEIR, deleteData: true } });
+    await w.task.runBatch(ctx());
+    expect(w.published[0]!.payload).to.include({ deleteData: true });
+    expect(w.row?.purge?.deleteData).to.equal(true);
+    const plain = world();
+    await plain.task.runBatch(ctx());
+    expect(plain.published[0]!.payload).to.not.have.property('deleteData');
+  });
+
+  it('missing result after the wait re-requests and counts attempts', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
+    await w.task.runBatch(ctx());
+    expect(w.row?.purge?.attempts).to.equal(2);
+    expect(w.published).to.have.length(1);
+  });
+
+  it('busy result within the wait does nothing', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000, attempts: 1 } });
+    w.kv.set(key, JSON.stringify({ state: 'busy' }));
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(0);
+    expect(w.row?.purge?.attempts).to.equal(1);
+  });
+
+  it('a busy answer hands its deleting connectors back, and a failed connector delete is recorded and asked again at once', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
+    w.kv.set(key, JSON.stringify({ state: 'busy', counts: { personalConnectors: 1 }, deleting: ['c-1'] }));
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+    expect(w.published[0]!.payload).to.deep.include({ connectorDeletes: ['c-1'] });
+    expect(w.row?.purge?.attempts).to.equal(2);
+
+    w.kv.set(key, JSON.stringify({ state: 'failed', error: 'personalConnectors', deleting: ['c-1'] }));
+    await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60_000) }));
+    expect(w.row?.purge?.lastError).to.equal('personalConnectors');
+    expect(w.row?.purge?.attempts).to.equal(3);
+    expect(w.published).to.have.length(2);
+    expect(w.published[1]!.payload).to.deep.include({ connectorDeletes: ['c-1'] });
+  });
+
+  it('refused result clears purge', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000, attempts: 1 } });
+    w.kv.set(key, JSON.stringify({ state: 'refused' }));
+    await w.task.runBatch(ctx());
+    expect(w.calls).to.include('clear');
+    expect(w.row?.purge).to.equal(undefined);
+    expect(w.kv.has(key)).to.equal(false);
+  });
+
+  it('no heir skips the user', async () => {
+    const w = world({ purge: {} });
+    w.heirs.heir = null;
+    const r = await w.task.runBatch(ctx());
+    expect(r.skipped).to.equal(1);
+    expect(w.published).to.have.length(0);
+  });
+
+  it('the heir stored at delete is checked again, and replaced when it is no longer a live admin', async () => {
+    const NEW_HEIR = '65a0000000000000000000b2';
+    const w = world();
+    w.heirs.heir = NEW_HEIR;
+    await w.task.runBatch(ctx());
+    expect(w.heirs.stored).to.equal(HEIR);
+    expect(w.row?.purge?.heirUserId).to.equal(NEW_HEIR);
+    expect(w.published[0]!.payload).to.include({ heirUserId: NEW_HEIR });
+  });
+
+  it('a retry checks the heir again too', async () => {
+    const NEW_HEIR = '65a0000000000000000000b2';
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
+    w.heirs.heir = NEW_HEIR;
+    await w.task.runBatch(ctx());
+    expect(w.row?.purge?.heirUserId).to.equal(NEW_HEIR);
+    expect(w.published[0]!.payload).to.include({ heirUserId: NEW_HEIR });
+  });
+
+  it('installed edition hooks are read on every run when the task has none of its own', async () => {
+    const published: Event[] = [];
+    const task = createUserPurgeTask(
+      { get: async () => null, delete: async () => undefined },
+      {
+        orgs: async () => [ORG],
+        publish: async (e) => {
+          published.push(e);
+        },
+        heirOf: async () => HEIR,
+        users: () => ({
+          stampDeletedAt: async () => 0,
+          listPurgeDue: async () => [
+            { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
+          ],
+          setPurgeState: async () => true,
+          hardDeleteIfStillDeleted: async () => true,
+        }),
+      },
+    );
+    installUserPurgeHooks({ eligible: () => false, deleteCredential: async () => undefined, afterPurge: async () => undefined });
+    try {
+      const r = await task.runBatch(ctx());
+      expect(r.skipped).to.equal(1);
+      expect(published).to.have.length(0);
+    } finally {
+      installUserPurgeHooks(null);
+    }
+    await task.runBatch(ctx());
+    expect(published).to.have.length(1);
+  });
+
+  it('USER_PURGE_GRACE_SECONDS overrides the days setting', () => {
+    process.env.USER_PURGE_GRACE_SECONDS = '120';
+    expect(userPurgeGraceMs(ctx())).to.equal(120_000);
+    delete process.env.USER_PURGE_GRACE_SECONDS;
+    expect(userPurgeGraceMs(ctx())).to.equal(30 * DAY);
+  });
+
+  it('a pass over every org ends with an empty cursor', async () => {
+    const w = world();
+    const first = await w.task.runBatch(ctx(true));
+    expect(first.cursor).to.deep.equal({ org: ORG });
+    const second = await w.task.runBatch(ctx(true, { cursor: first.cursor! }));
+    expect(second.cursor).to.deep.equal({});
+    expect(second.more).to.equal(false);
+  });
+});
+
+describe('groupPurge janitor task', () => {
+  const group = (id: string): GroupDto => ({ _id: id }) as unknown as GroupDto;
+
+  it('purges only listed groups, and nothing in dry run', async () => {
+    const purged: string[] = [];
+    const after: string[] = [];
+    const task = createGroupPurgeTask({
+      orgs: async () => [ORG],
+      groups: () => ({
+        listPurgeDue: async () => [group('g1'), group('g2')],
+        purgeDeleted: async (_o, id) => {
+          purged.push(id);
+          return id === 'g1';
+        },
+      }),
+      afterPurge: async (g) => {
+        after.push(g._id);
+      },
+    });
+    const dry = await task.runBatch(ctx(true));
+    expect(dry.deleted).to.equal(2);
+    expect(purged).to.deep.equal([]);
+    const live = await task.runBatch(ctx(false));
+    expect(purged).to.deep.equal(['g1', 'g2']);
+    expect(live.deleted).to.equal(1);
+    expect(after).to.deep.equal(['g1']);
+  });
+
+  it('pages an organisation with more due groups than one batch before it moves to the next', async () => {
+    const ids = Array.from({ length: 201 }, (_, i) => `g${String(i).padStart(3, '0')}`);
+    const asked: Array<[string, string | undefined]> = [];
+    const task = createGroupPurgeTask({
+      orgs: async () => [ORG, `${ORG}z`],
+      groups: () => ({
+        listPurgeDue: async (orgId, _cutoff, limit, after) => {
+          asked.push([orgId, after]);
+          return orgId === ORG ? ids.filter((id) => after === undefined || id > after).slice(0, limit).map(group) : [];
+        },
+        purgeDeleted: async () => true,
+      }),
+    });
+    const first = await task.runBatch(ctx(true));
+    expect(first).to.include({ deleted: 200, more: true });
+    expect(first.cursor).to.deep.equal({ org: ORG, after: 'g199' });
+    const second = await task.runBatch(ctx(true, { cursor: first.cursor! }));
+    expect(second).to.include({ deleted: 1, more: true });
+    expect(second.cursor).to.deep.equal({ org: ORG });
+    await task.runBatch(ctx(true, { cursor: second.cursor! }));
+    expect(asked).to.deep.equal([[ORG, undefined], [ORG, 'g199'], [`${ORG}z`, undefined]]);
+  });
+
+  it('logs a failed purge, and skips a group that keeps failing once its attempts are spent', async () => {
+    const warned: unknown[] = [];
+    const logger = { ...(silent as object), warn: (...a: unknown[]) => warned.push(a) } as never;
+    const attempts = new AttemptLedger({}, NOW.getTime(), { maxAttempts: 2 });
+    let tries = 0;
+    const task = createGroupPurgeTask({
+      orgs: async () => [ORG],
+      groups: () => ({
+        listPurgeDue: async () => [group('bad')],
+        purgeDeleted: async () => {
+          tries += 1;
+          throw new Error('store down');
+        },
+      }),
+    });
+    for (let i = 0; i < 3; i++) await task.runBatch(ctx(false, { attempts, logger }));
+    expect(tries).to.equal(2);
+    expect(warned).to.have.length(2);
+    expect((await task.runBatch(ctx(false, { attempts, logger })))).to.include({ skipped: 1, failed: 0 });
+  });
+});
+
+describe('userPurge: a stuck page does not starve the rest of the organisation', () => {
+  it('a full page of 50 moves on to the 51st on the next batch, then on to the next organisation', async () => {
+    const people: UserDto[] = Array.from({ length: 51 }, (_, i) => ({
+      _id: `65a0000000000000000${String(i).padStart(5, '0')}`,
+      orgId: ORG,
+      email: `p${i}@test.local`,
+      isDeleted: true,
+      deletedAt: new Date(DELETED.getTime() + i * 1000),
+      // The first 50 were asked for already and their answer keeps not coming.
+      purge: i < 50 ? { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000, attempts: 1 } : { heirUserId: HEIR },
+    }));
+    const published: Event[] = [];
+    const pages: Array<string | undefined> = [];
+    const task = createUserPurgeTask(
+      { get: async () => null, delete: async () => undefined },
+      {
+        orgs: async () => [ORG],
+        publish: async (e) => void published.push(e),
+        heirOf: async () => HEIR,
+        users: () => ({
+          stampDeletedAt: async () => 0,
+          async listPurgeDue(_o: string, _c: Date, limit: number, after?: { deletedAt: Date; id: string }) {
+            pages.push(after?.id);
+            return people
+              .filter((p) => !after || p.deletedAt! > after.deletedAt || (p.deletedAt!.getTime() === after.deletedAt.getTime() && p._id > after.id))
+              .slice(0, limit);
+          },
+          setPurgeState: async () => true,
+          hardDeleteIfStillDeleted: async () => true,
+        }),
+        eraseDocs: async () => undefined,
+        hooks: { eligible: () => true, deleteCredential: async () => undefined, afterPurge: async () => undefined },
+      },
+    );
+
+    const first = await task.runBatch(ctx());
+    expect(first.processed).to.equal(50);
+    expect(published).to.have.length(0);
+    expect(first.cursor).to.deep.equal({ org: ORG, after: { deletedAt: people[49]!.deletedAt!.getTime(), id: people[49]!._id } });
+
+    const second = await task.runBatch(ctx(false, { cursor: first.cursor! }));
+    expect(second.processed).to.equal(1);
+    expect(published.map((e) => (e.payload as { userId: string }).userId)).to.deep.equal([people[50]!._id]);
+    expect(second.cursor).to.deep.equal({ org: ORG });
+    expect(pages).to.deep.equal([undefined, people[49]!._id]);
+
+    expect(await task.runBatch(ctx(false, { cursor: second.cursor! }))).to.deep.include({ processed: 0, cursor: {} });
+  });
+});
+
+describe("userPurge: the person's own documents", () => {
+  afterEach(() => {
+    setConversationRepository();
+    setSemanticSearchRepository();
+    setActivityRepository();
+    setAgentCallEraser();
+    setResetLinkRepository();
+    setSessionFamilyRepository();
+    setPictureRepository();
+    setSlackUserLinkRepository();
+  });
+
+  it('erases chats, searches, activities, token calls, used reset links, sign-ins, picture and Slack links of the person, in their org', async () => {
+    const calls: string[] = [];
+    const note = (name: string) => async (...args: unknown[]) => {
+      calls.push(`${name}:${String(args[0])}:${String(args[1])}`);
+      return 0;
+    };
+    setConversationRepository({ softDeleteByOwner: note('chats') } as never);
+    setSemanticSearchRepository({ deleteVisible: note('searches') } as never);
+    setActivityRepository({ deleteForUser: note('activities') } as never);
+    setAgentCallEraser(note('agentCalls'));
+    setResetLinkRepository({ deleteForUser: note('resetLinks') } as never);
+    setSessionFamilyRepository({ deleteForUser: note('sessions') } as never);
+    setPictureRepository({ remove: note('picture') } as never);
+    setSlackUserLinkRepository({ removeForUser: note('slack') } as never);
+
+    await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto, DELETED);
+
+    expect(calls).to.deep.equal(
+      ['chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
+    );
+  });
+});

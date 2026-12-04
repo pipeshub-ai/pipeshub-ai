@@ -190,3 +190,34 @@ def test_generated_content(content: bytes) -> None:
 )
 def test_content_that_is_not_generated(content: bytes) -> None:
     assert is_generated_content(content) is False
+
+
+def _ddljson_like(png_bytes: int = 30_000) -> bytes:
+    """A doodle reply: one line of JSON, a base64 logo among fields that are long on their own."""
+    import base64
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes((i * 7 + 3) % 256 for i in range(png_bytes))).decode()
+    fields = ",".join(f'"field_{i}":"{"value " * 40}"' for i in range(8))
+    return ('{"ddljson":{"alt_text":"Doodle for the day","data_uri":"data:image/png;base64,' + png + '",' + fields + "}}").encode()
+
+
+def test_a_data_file_of_long_lines_is_skipped_as_generated_with_a_reason() -> None:
+    """A reply with a logo and long fields is one long line: the repository rule for minified files skips it, and says
+    why (the line length is judged on the bytes, with the payload; stripping the payload first did not change the
+    verdict for these files and cost event-loop time)."""
+    from app.modules.parsers.code_parser.routing import (
+        CodeFileRoute,
+        SkipCause,
+        plan_code_file,
+    )
+
+    content = _ddljson_like()
+    plan = plan_code_file("ddljson_android1.json", "components/test/data/ddljson_android1.json", None, content, repository_file=True)
+    assert plan.route is CodeFileRoute.SKIP
+    assert plan.skip_cause is SkipCause.GENERATED
+    assert plan.skip_reason and "generated" in plan.skip_reason.lower()
+
+
+def test_a_minified_bundle_is_generated() -> None:
+    bundle = b"(function(){" + b"var a=1;if(a){console.log(a)}" * 4000 + b"})();"
+    assert is_generated_content(bundle) is True

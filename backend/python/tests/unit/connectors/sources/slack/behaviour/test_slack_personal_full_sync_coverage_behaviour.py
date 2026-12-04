@@ -116,12 +116,13 @@ async def full_sync(
     kept: set[str] = set()
     write_records, write_groups = store.on_new_records, store.on_new_record_groups
 
-    async def on_new_records(records_with_permissions) -> None:
-        await write_records(records_with_permissions)
-        for record, _ in records_with_permissions:
+    async def on_new_records(records_with_permissions) -> list:
+        saved = await write_records(records_with_permissions)
+        for record in saved:  # the processor notes a record seen when it saves it
             seen[RECORDS].add(record.id)
             if record.record_group_id:
                 seen[GROUPS].add(record.record_group_id)
+        return saved
 
     async def on_new_record_groups(groups) -> None:
         await write_groups(groups)
@@ -598,7 +599,7 @@ class TestRefusedThreadsAreRetried:
     async def test_threads_slack_keeps_refusing_do_not_grow_the_pending_set_past_its_cap(
         self, workspace, store, checkpoints, monkeypatch,
     ) -> None:
-        monkeypatch.setattr("app.connectors.sources.slack.individual.connector.MAX_PENDING_THREADS_PER_CHANNEL", 2)
+        monkeypatch.setattr("app.connectors.sources.slack.common.full_sync_keep.MAX_PENDING_THREADS_PER_CHANNEL", 2)
         parents = [ts_minutes_ago(3 * DAY_MINUTES - 10 * i) for i in range(3)]
         for parent in parents:
             workspace.post(GENERAL, parent, BOB, "question?")

@@ -1,6 +1,6 @@
 """A blank record or block id in a filter is refused, not dropped, on real Redis and Qdrant (and nothing is deleted).
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml up -d
 Run: pytest tests/integration/vector_db/test_blank_filter_real_stores.py -m integration --timeout=120
 
 ``build_generic_conditions`` skipped a blank value, so ``delete_embeddings("")`` became "delete every point of the org".

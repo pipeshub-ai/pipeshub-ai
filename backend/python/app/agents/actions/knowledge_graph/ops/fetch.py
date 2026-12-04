@@ -48,19 +48,15 @@ _MAX_ENTITIES_PER_RECORD = 20
 
 
 async def _named_entity_note(context: "AgentContext", records: list[dict[str, Any]]) -> str:
-    """Entities on the records this fetch reads. Omitted when the flag is off."""
+    """Entities on the records this fetch reads. Omitted unless the request's
+    policy has named entities."""
+    # Imported here: the durable worker imports this module for its tool name
+    # and must not load the retrieval stack the policy module pulls in.
+    from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+
     tool_state = getattr(context, "tool_state", None) or {}
     graph = tool_state.get("graph_provider")
-    if graph is None or not records:
-        return ""
-    try:
-        from app.services.featureflag.platform_settings import (
-            is_named_entity_extraction_enabled,
-        )
-
-        if not await is_named_entity_extraction_enabled(tool_state.get("config_service")):
-            return ""
-    except Exception:
+    if graph is None or not records or not knowledge_graph_policy_in(tool_state).named_entities:
         return ""
     record_ids = [str(record["id"]) for record in records if record.get("id")]
 
@@ -232,7 +228,7 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
     from app.harness.knowledge.scope_overlay import published_within_scope
     from app.utils.fetch_slack_thread import resolve_user_key
 
-    user_key = await resolve_user_key(context.graph_provider, context.user_id)
+    user_key = await resolve_user_key(context.graph_provider, context.user_id, context.org_id)
     if not user_key:
         return outside
     published = await published_within_scope(state, context.graph_provider, user_key, context.org_id, outside)

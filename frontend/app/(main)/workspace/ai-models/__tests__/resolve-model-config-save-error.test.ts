@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { TFunction } from 'i18next';
-import { AxiosError, AxiosHeaders } from 'axios';
+import { AxiosError, AxiosHeaders, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { ErrorType, processError, type ProcessedError } from '@/lib/api/api-error';
 import {
   extractErrorCode,
+  resolveConnectionSecretError,
   resolveModelConfigSaveError,
 } from '../resolve-model-config-save-error';
 
@@ -122,5 +123,89 @@ describe('resolveModelConfigSaveError', () => {
     expect(resolveModelConfigSaveError(new Error('boom'), t)).toBe(
       'workspace.aiModels.configSaveErrorFallback'
     );
+  });
+
+  it('maps credential_reentry_required to the re-entry i18n key', () => {
+    const err = processed({
+      type: ErrorType.VALIDATION_ERROR,
+      message: 'Enter the credentials again to use this new endpoint.',
+      details: { error_code: 'credential_reentry_required' },
+    });
+    expect(resolveModelConfigSaveError(err, t)).toBe(
+      'workspace.aiModels.configSaveCredentialReentry'
+    );
+  });
+
+  it('maps credential_reentry_required from a real HTTP 400 body after processError', () => {
+    const body = {
+      status: 'error',
+      error_code: 'credential_reentry_required',
+      message: 'Enter the credentials again to use this new endpoint.',
+    };
+    const axiosErr = new AxiosError(
+      'Request failed with status code 400',
+      'ERR_BAD_REQUEST',
+      { headers: {} } as InternalAxiosRequestConfig,
+      {},
+      { status: 400, data: body, statusText: 'Bad Request', headers: {}, config: {} } as AxiosResponse
+    );
+    expect(resolveModelConfigSaveError(processError(axiosErr), t)).toBe(
+      'workspace.aiModels.configSaveCredentialReentry'
+    );
+  });
+});
+
+describe('resolveModelConfigSaveError: the reason the model check gave, for every status the API answers', () => {
+  function failed(status: number, message: string) {
+    const error = new AxiosError(`Request failed with status code ${status}`);
+    error.response = {
+      status,
+      statusText: '',
+      data: { error: { code: `HTTP_${status}`, message } },
+      headers: new AxiosHeaders(),
+      config: { headers: new AxiosHeaders() },
+    } as never;
+    return processError(error as never);
+  }
+
+  const reasons: [string, number, string][] = [
+    [
+      'a spent gateway budget',
+      400,
+      'The gateway refused the test call because its usage limit has been reached. The key, model and endpoint are fine: raise the limit or try again later. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"',
+    ],
+    ['an invalid key', 400, 'The API key was rejected. OpenAI said: "Incorrect API key provided."'],
+    ['an unknown model', 400, 'The model was not found. OpenAI said: "The model `gpt-6-luna` does not exist."'],
+    ['a provider fault', 502, 'OpenAI had a problem answering the test call. This is usually temporary.'],
+    ['a timeout', 504, 'OpenAI did not answer the test call in time. Try again.'],
+  ];
+
+  it.each(reasons)('shows the server reason for %s (HTTP %#) as written', (_name, status, message) => {
+    expect(resolveModelConfigSaveError(failed(status, message), t)).toBe(message);
+  });
+
+  it('shows the reason for an invalid key without the key fragment the provider echoed', () => {
+    const message = 'The API key was rejected. OpenAI said: "Incorrect API key provided: sk-****6789."';
+    expect(resolveModelConfigSaveError(failed(400, message), t)).toBe(
+      'The API key was rejected. OpenAI said: "Incorrect API key provided."',
+    );
+  });
+
+  it('keeps the fixed text only when the server sent no reason at all', () => {
+    const error = new AxiosError('Request failed with status code 500');
+    error.response = { status: 500, statusText: '', data: {}, headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } } as never;
+    expect(resolveModelConfigSaveError(processError(error as never), t)).toBe('Server error. Please try again later.');
+  });
+});
+
+describe('the model dialog never shows technical text as the reason', () => {
+  const technical = processed({ type: ErrorType.VALIDATION_ERROR, message: 'Traceback (most recent call last): KeyError' });
+
+  it('resolveModelConfigSaveError falls back to its sentence', () => {
+    expect(resolveModelConfigSaveError(technical, t)).toBe('workspace.aiModels.configSaveErrorFallback');
+  });
+
+  it('resolveConnectionSecretError falls back to its sentence', () => {
+    expect(resolveConnectionSecretError(technical, t, 'workspace.aiModels.someFallback')).toBe('workspace.aiModels.someFallback');
   });
 });
