@@ -275,7 +275,7 @@ def test_a_line_indented_past_a_window_keeps_its_indentation() -> None:
 _CHARGED = [0]  # characters the parser read, as counted by _Counted and the patched module functions
 _FREE = {
     "__new__", "__class__", "__getattribute__", "__init_subclass__", "__subclasshook__", "__dir__", "__doc__", "__len__",
-    "__hash__", "__repr__", "__str__", "__format__", "__sizeof__", "__reduce__", "__reduce_ex__", "__getnewargs__",
+    "__hash__", "__sizeof__", "__reduce__", "__reduce_ex__", "__getnewargs__",
     "__setattr__", "__delattr__", "__init__", "__getstate__", "maketrans", "__mod__", "__rmod__",
 }
 _BOUNDED = {"find", "rfind", "index", "rindex", "count"}  # read start..end, not the whole string
@@ -323,24 +323,50 @@ for _name in dir(str):
 
 
 _PATTERN_CALLS = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split"}
+_SUBJECT_AT = {"sub": 1, "subn": 1}  # the string is the second argument of sub and subn, the first of the others
+
+
+class _PatternProxy:
+    """A compiled pattern whose calls charge the characters they read: the subject cut to ``pos:endpos``."""
+
+    def __init__(self, pattern: object) -> None:
+        self._pattern = pattern
+
+    def __getattr__(self, name: str) -> object:
+        attribute = getattr(self._pattern, name)
+        if name not in _PATTERN_CALLS:
+            return attribute
+
+        def call(*args: object, **kwargs: object) -> object:
+            at = _SUBJECT_AT.get(name, 0)
+            subject = args[at] if len(args) > at else kwargs.get("string")
+            if isinstance(subject, str):
+                bounds = [a for a in args[at + 1:] if isinstance(a, int)] if name in {"search", "match", "fullmatch", "findall", "finditer"} else []
+                lo = bounds[0] if bounds else kwargs.get("pos", 0)
+                hi = bounds[1] if len(bounds) > 1 else kwargs.get("endpos", len(subject))
+                _CHARGED[0] += max(0, min(hi, len(subject)) - max(lo, 0))
+            return attribute(*args, **kwargs)
+
+        return call
 
 
 def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[int, int]:
     """``(windows, characters read)`` for cutting *text* into windows with *cut* (the parser's by default), counting reads
-    by string operations, ``re`` functions, a compiled ``re.Pattern`` (made at import or inside the call), ``unicodedata``
-    and ``operator.contains``; an instrument that watches data, not call sites or opcodes.
+    by string operations (including ``format``, ``str`` and ``repr``), ``re`` functions, compiled patterns (the parser
+    module's own and any ``re.compile`` made during the call, through a proxy that charges the subject's ``pos:endpos``),
+    ``unicodedata`` and ``operator.contains``; an instrument that watches data, not call sites or opcodes.
 
-    A ``Pattern`` method takes its subject in C where nothing can be wrapped, so each call is charged the longest counted
-    string among the caller's locals: the subject is one of them."""
+    Known blind spots, which read a string in C without going through it: an unbound ``str.method(line)`` call,
+    ``bytes(line, encoding)`` and ``memoryview``."""
     import operator
     import re
-    import sys
     import unicodedata
     from unittest.mock import patch
 
     from app.modules.parsers.text import plain_text_parser as parser
 
     cut = cut or parser._numbered_windows
+    compile_pattern = re.compile
 
     def counting(function: Callable[..., object]) -> Callable[..., object]:
         def call(*args: object, **kwargs: object) -> object:
@@ -349,27 +375,20 @@ def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[
 
         return call
 
-    def profile(frame: object, event: str, arg: object) -> None:
-        if event == "c_call" and isinstance(getattr(arg, "__self__", None), re.Pattern) and arg.__name__ in _PATTERN_CALLS:
-            held = [len(v) for v in frame.f_locals.values() if isinstance(v, _Counted)]
-            _CHARGED[0] += max(held, default=0)
-
     targets = [(re, n) for n in _PATTERN_CALLS]
     targets += [(unicodedata, "normalize"), (unicodedata, "is_normalized"), (operator, "contains")]
-    outer_trace, outer_profile = sys.gettrace(), sys.getprofile()  # coverage or a debugger may be running: put it back
     patches = [patch.object(module, name, counting(getattr(module, name))) for module, name in targets]
+    patches.append(patch.object(re, "compile", lambda *a, **k: _PatternProxy(compile_pattern(*a, **k))))
+    patches += [patch.object(parser, n, _PatternProxy(v)) for n, v in vars(parser).items() if isinstance(v, re.Pattern)]
     for p in patches:
         p.start()
     try:
         cut(_Counted("a\nb\n"))  # warm-up: first calls specialise and cache
         _CHARGED[0] = 0
-        sys.setprofile(profile)
         windows = cut(_Counted(text))
     finally:
-        sys.setprofile(outer_profile)
-        for p in patches:
+        for p in reversed(patches):
             p.stop()
-        assert (sys.gettrace(), sys.getprofile()) == (outer_trace, outer_profile)
     return len(windows), _CHARGED[0]
 
 
@@ -394,33 +413,55 @@ def test_cutting_a_long_line_reads_it_a_bounded_number_of_times() -> None:
     assert per_char[100] <= per_char[25] * 1.25 + 0.5, per_char
 
 
-def test_the_counter_sees_a_compiled_pattern_searched_once_per_window_and_not_a_prefix_check() -> None:
-    """Stand-ins for a parser: a pattern compiled at import that scans the whole line per window is caught; a prefix check
-    per window is not (it reads only the prefix)."""
+def _each_window(text: str, work: Callable[[str, int], object]) -> list[int]:
+    out = []
+    for line in _Counted(text).split("\n"):
+        for start in range(0, len(line), 4000):
+            work(line, start)
+            out.append(start)
+    return out
+
+
+def test_the_counter_sees_a_compiled_pattern_that_scans_the_whole_line_per_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pattern compiled at import (a module attribute) or inside the call, and searched over the whole line once per window,
+    is quadratic and is caught."""
     import re
 
-    blank = re.compile(r"\S")  # compiled before the call, as a module-level pattern is
+    from app.modules.parsers.text import plain_text_parser as parser
 
-    def scans_with_a_compiled_pattern(text: str) -> list[int]:
-        out = []
-        for line in text.split("\n"):
-            for start in range(0, len(line), 4000):
-                blank.search(line)  # the whole line, once per window
-                out.append(start)
-        return out
+    monkeypatch.setattr(parser, "_BLANK", re.compile(r"\S"), raising=False)
+    for scan in (
+        lambda line, start: parser._BLANK.search(line),
+        lambda line, start: re.compile(r"\S").search(line),
+        lambda line, start: re.compile(r"\S").match(line, 0, len(line)),
+    ):
+        grown = _growth(lambda text, scan=scan: _each_window(text, scan))
+        assert grown[100] > grown[25] * 1.5, grown
 
-    def checks_a_prefix(text: str) -> list[int]:
-        out = []
-        for line in text.split("\n"):
-            for start in range(0, len(line), 4000):
-                line.startswith(" ")
-                out.append(start)
-        return out
 
-    grown = _growth(scans_with_a_compiled_pattern)
+def test_bounded_regex_use_and_prefix_checks_are_not_charged_as_whole_line_scans(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pattern bounded to the window (``pos``/``endpos``, or a window passed alone) and a prefix check read a window each:
+    the work stays linear and passes."""
+    import re
+
+    from app.modules.parsers.text import plain_text_parser as parser
+
+    monkeypatch.setattr(parser, "_BLANK", re.compile(r"\S"), raising=False)
+    for ok in (
+        lambda line, start: parser._BLANK.search(line, start, start + 4000),
+        lambda line, start: re.compile(r"\S").match(line[start:start + 4000]),
+        lambda line, start: parser._BLANK.match(line, start, start + 4000),
+        lambda line, start: line.startswith(" "),
+        lambda line, start: line.endswith((" ", "x")),
+        lambda line, start: f"{line[start:start + 4000]}",
+    ):
+        flat = _growth(lambda text, ok=ok: _each_window(text, ok))
+        assert flat[100] <= flat[25] * 1.25 + 0.5, flat
+
+
+def test_an_f_string_copy_of_the_line_per_window_is_caught() -> None:
+    grown = _growth(lambda text: _each_window(text, lambda line, start: f"{line}"))
     assert grown[100] > grown[25] * 1.5, grown
-    flat = _growth(checks_a_prefix)
-    assert flat[100] <= flat[25] * 1.25 + 0.5, flat
 
 
 def test_a_trace_and_profile_hook_installed_before_the_counter_is_left_alone_even_when_the_parser_raises() -> None:
