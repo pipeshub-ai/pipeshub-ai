@@ -6746,7 +6746,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 found.setdefault(doc["externalRecordId"], Record.from_arango_base_record(self._translate_node_from_arango(doc)))
             return found
         except Exception as e:
-            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}: {e}") from e
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
 
     async def get_records_by_external_ids(
         self,

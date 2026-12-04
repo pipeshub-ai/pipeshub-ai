@@ -5298,7 +5298,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 for row in results or []
             }
         except Exception as e:
-            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}: {e}") from e
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
 
     async def find_slack_burst_record_by_ts(
         self,
