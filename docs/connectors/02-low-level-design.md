@@ -231,6 +231,16 @@ How `on_new_records` decides between insert and update:
 - Records that are `AUTO_INDEX_OFF`, internal or placeholders are stored but not sent for indexing.
 - A file not yet stored (`FileRecord` with `is_file`) named as an Office lock file (`~$...`) or an operating system file (`Thumbs.db`, `desktop.ini`, `.DS_Store`, any case) is neither stored nor sent for indexing (`connectors/core/base/data_processor/system_files.py`). This holds for every write method, not only `on_new_records`. A record already stored under that external id is still updated, and a Knowledge Base upload is always stored.
 
+### The licence gate
+
+`connectors/core/base/data_processor/permission_sync_gate.py`. Copying access from a source needs a licence: the Node backend checks the licence key and writes `{"allowed": bool}` to `PERMISSION_SYNC_LICENCE_KEY`; no value at all (no key configured yet) counts as licensed. A connector is gated when it is company-wide and its type is not in `OPEN_CONNECTOR_TYPES` (storage, database, web and collections, which read no access from their source). Personal connectors are never gated. A connector does nothing to take part; the processor and the sync runner apply it.
+
+- **Unlicensed, at sync start.** `apply_licence_gate` limits the connector to its creator (`limit_unlicensed`): the App gets `accessLimit: CREATOR` and `permissionModel: APP_LEVEL`, so only the user in `createdBy` reads its records (`06-permissions.md`). The registry's startup sweep (`_limit_unlicensed_connectors`) and the licence watch (`licence_lift.watch_licence`, which limits every gated connector as soon as the licence lapses) do the same.
+- **Unlicensed, during the sync.** `skips_permission_writes` is true, and every write of access is skipped: grants, source groups and roles, memberships, user-app links, and their withdrawals. Content and placement are still written. A record that moves stops inheriting from the parent or group it left, but gains no edge to its new one. A full sync that skipped a write keeps the stored groups and roles as seen (`keep_skipped_groups`) and replaces no group's members.
+- **Licensed again.** Writes resume, but the limit stays: the connector owes one full sync (`PENDING_FULL_SYNC`). Only a full sync that ran to the end, skipped no write, and read all the access it keeps lifts it (`lift_access_limit`). A connector that kept access it could not read sets `kept_unread_access` to keep the limit.
+
+The licence is read only for a gated connector, so a licence store outage never stops an exempt one; for a gated one a failed read raises and the sync does not start.
+
 ## Sync points
 
 `connectors/core/base/sync_point/sync_point.py`. One `SyncPoint(connector_id, org_id, SyncDataPointType.X, data_store_provider)` per kind of checkpoint (`USERS`, `GROUPS`, `RECORDS`, `RECORD_GROUPS`), created in `init()`. Take `org_id` from `self.data_entities_processor.org_id`, as Linear does.
@@ -275,6 +285,8 @@ A `run_sync()` that fits the platform:
 6. Return normally only if the run did what it says. If part of the source was skipped after an error, `full_sync_coverage()` returns `complete=False`; if the run reads a date window, it returns `window_start_ms`; if the source never lists all of itself (a feed), it returns `lists_everything=False`; if nothing could run, raise.
 
 Keep memory bounded: process page by page, write batch by batch, and do not hold the whole source in a list.
+
+`run_sync_task` runs `run_sync()` and takes an optional `on_finished` hook. The hook is for the code that starts the run, not for connectors. It is awaited once, after the run ends and before `_finalize` writes IDLE, releases the lease and reissues a pending resync, so all three see what the hook records. It receives `None` after a run that succeeded. Otherwise it receives the skip code, `"sync failed"`, or why a stopped run stopped: `"lease_lost"`, `"requested"`, `"shutdown"` or `"cancelled"`. An exception the hook raises is logged (`sync_step.failed`, step `completion_hook`) and the run still ends. A hook that is cancelled is not logged: `_finalize` still runs, then the cancellation reaches the caller.
 
 ### Placeholders and filters
 
