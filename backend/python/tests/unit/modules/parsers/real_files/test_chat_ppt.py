@@ -90,9 +90,12 @@ async def test_a_second_ppt_reuses_the_kept_profile(pool: None) -> None:
 
 
 @needs_libreoffice
-async def test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe(pool: None) -> None:
+async def test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe(
+    pool: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     damaged = decks.ole2("PowerPoint Document", "Current User")
-    libreoffice_convert._format_probe_results.clear()
+    monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+    monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
 
     with pytest.raises(PresentationAttachmentError) as refused:
         await read_presentation(damaged, "old.ppt", deadline=_deadline(), record_id="r-1")
@@ -113,6 +116,18 @@ async def test_a_ppt_load_failure_runs_libreoffice_once(
 
     assert "It may be damaged or password-protected" in refused.value.message
     assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 1
+
+
+async def test_a_libreoffice_killed_mid_conversion_is_a_server_failure_not_a_damaged_file(
+    pool: None, fake_libreoffice: Callable[..., None],
+) -> None:
+    fake_libreoffice(body="kill -9 $$\n")
+
+    with pytest.raises(PresentationAttachmentError) as refused:
+        await read_presentation(decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id="r")
+
+    assert refused.value.status == 503
+    assert refused.value.message == presentations.unavailable("old.ppt")
 
 
 async def test_a_hung_conversion_is_killed_at_the_deadline_with_no_process_left(

@@ -166,6 +166,13 @@ def busy(file_name: str) -> str:
     return f"{file_name} wasn't attached because other presentations are being read right now. Try again in a minute."
 
 
+def unavailable(file_name: str) -> str:
+    return (
+        f"{file_name} wasn't attached because presentations can't be read on this server right now. "
+        "Try again later, or attach it as a PDF."
+    )
+
+
 def legacy_unsupported(file_name: str) -> str:
     return (
         f"{file_name} is an older PowerPoint (.ppt) file, which this server can't read. "
@@ -337,8 +344,9 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         _log_phase("convert", record_id, started, len(content), outcome="cancelled")
         raise
     except Exception as exc:
+        # LibreOffice killed or crashed, or its profile not made: the server failed, not the file.
         _log_phase("convert", record_id, started, len(content), outcome="failed", error=type(exc).__name__)
-        raise PresentationAttachmentError(400, legacy_unreadable(file_name)) from exc
+        raise PresentationAttachmentError(503, unavailable(file_name)) from exc
     finally:
         if not clean:
             _Profile.drop()
@@ -395,10 +403,7 @@ async def read_presentation(
         if exc.cause == "timed_out":
             raise PresentationAttachmentError(422, too_slow(file_name)) from exc
         if exc.cause in ("no_worker", "pool_closed", "unavailable"):
-            raise PresentationAttachmentError(
-                503, f"{file_name} wasn't attached because presentations can't be read on this server right now. "
-                "Try again later, or attach it as a PDF.",
-            ) from exc
+            raise PresentationAttachmentError(503, unavailable(file_name)) from exc
         raise PresentationAttachmentError(422, too_heavy(file_name)) from exc
     except ParseAdmissionTimeout as exc:
         _log_phase("parse", record_id, started, len(content), outcome="no_capacity")

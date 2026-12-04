@@ -80,7 +80,8 @@ def fake_libreoffice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
     from app.utils import libreoffice_convert
 
     def _clear_probe_cache() -> None:
-        getattr(libreoffice_convert, "_format_probe_results", {}).clear()
+        monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+        monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
 
     def install(
         stderr: str = "Error: source file could not be loaded",
@@ -117,4 +118,3 @@ def fake_libreoffice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
     yield install
-    _clear_probe_cache()
