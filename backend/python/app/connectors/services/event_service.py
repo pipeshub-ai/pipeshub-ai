@@ -56,6 +56,7 @@ from app.connectors.services.connector_intents import (
 )
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
+from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.paid_results_cleanup import (
     connector_record_ids,
     purge_paid_results,
@@ -1864,6 +1865,9 @@ class EventService:
                     break
         self.logger.info(f"Re-ran {stages} for {total} records of connector {connector_id}")
 
+    def _delete_notices(self) -> DeleteNotices:
+        return DeleteNotices(self.app_container.kafka_service(), self.logger)
+
     async def _release_storage(
         self,
         cleanup_helper: StorageCleanupHelper,
@@ -1876,6 +1880,7 @@ class EventService:
                 self.logger, cleanup_helper, config_service,
                 org_id=org_id, connector_id=connector_id,
                 org_config_service=self._config_service_for(org_id),
+                notices=self._delete_notices(),
             )
         finally:
             await cleanup_helper.close()
@@ -2028,6 +2033,7 @@ class EventService:
             )
             await record_pending_storage_release(
                 config_service, org_id=org_id, connector_id=connector_id,
+                **intent_fields(current, payload.get("initiatedBy")),
             )
             await record_pending_late_write_sweep(
                 config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
@@ -2159,6 +2165,7 @@ class EventService:
                 )
                 self.logger.info(f"Reverted status for connector {connector_id}")
                 await self._clear_cache_marks(org_id, connector_id)
+                await self._delete_notices().reverted(org_id, app, payload.get("initiatedBy"))
             except Exception as revert_err:
                 self.logger.error(
                     f"Failed to revert status for connector {connector_id}: {revert_err}. "
