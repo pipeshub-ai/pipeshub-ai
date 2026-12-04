@@ -4443,7 +4443,7 @@
         "title": "인덱싱 및 동기화 필터",
         "description": "인덱싱 필터는 항상 적용됩니다. 필요에 따라 불리언을 전환하거나 값을 조정하세요. 동기화 필터는 필요한 것만 추가하세요. 목록 및 날짜 필터는 연산자와 값을 사용하며, 해당 제약이 필요 없으면 동기화 필터를 지울 수 있습니다.",
         "syncTitle": "동기화 필터",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "인덱싱 필터",
         "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "필터 추가",
@@ -7294,7 +7294,9 @@
       "showPassword": "비밀번호 표시",
       "hidePassword": "비밀번호 숨기기",
       "accountDisabled": "계정이 비활성화되었습니다.",
-      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다"
+      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "로그인이 PipesHub로 전송되었습니다",

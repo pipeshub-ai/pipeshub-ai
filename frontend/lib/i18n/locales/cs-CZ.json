@@ -4618,7 +4618,7 @@
         "title": "Filtry indexování a synchronizace",
         "description": "Filtry indexování platí vždy – podle potřeby přepněte logické hodnoty nebo upravte hodnoty. U filtrů synchronizace přidávejte jen to, co potřebujete; filtry seznamů a dat používají operátor a hodnotu a filtr synchronizace můžete vymazat, pokud dané omezení nechcete.",
         "syncTitle": "Filtry synchronizace",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtry indexování",
         "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Přidat filtr",
@@ -7588,7 +7588,9 @@
       "showPassword": "Zobrazit heslo",
       "hidePassword": "Skrýt heslo",
       "accountDisabled": "Váš účet byl deaktivován.",
-      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát"
+      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Přihlášení odesláno do PipesHub",

@@ -380,6 +380,7 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
 
       {shownToolsetDialog && (
         <UserToolsetConfigDialog
+          key={shownToolsetDialog.item.instanceId}
           open={toolsetDialogOpen}
           toolset={shownToolsetDialog.toolset}
           instanceId={shownToolsetDialog.item.instanceId}

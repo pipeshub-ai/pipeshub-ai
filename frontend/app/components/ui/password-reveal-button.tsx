@@ -31,7 +31,6 @@ export function PasswordRevealButton({ shown, onToggle, disabled, showLabel, hid
       size="1"
       disabled={disabled}
       aria-label={label}
-      aria-pressed={shown}
       onClick={onToggle}
       style={{ cursor: disabled ? 'default' : 'pointer', margin: 0 }}
     >

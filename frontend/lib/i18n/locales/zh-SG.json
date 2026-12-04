@@ -4443,7 +4443,7 @@
         "title": "索引与同步筛选条件",
         "description": "索引筛选条件始终生效——可按需切换布尔值或调整取值。同步筛选条件只需添加所需的项；列表和日期筛选条件使用运算符和取值，不需要某项约束时可以清除该同步筛选条件。",
         "syncTitle": "同步筛选条件",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "索引筛选条件",
         "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "添加筛选条件",
@@ -7294,7 +7294,9 @@
       "showPassword": "显示密码",
       "hidePassword": "隐藏密码",
       "accountDisabled": "您的账号已被停用。",
-      "tooManyIncorrectCredentials": "您输入错误凭据的次数过多"
+      "tooManyIncorrectCredentials": "您输入错误凭据的次数过多",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "登录已发送到 PipesHub",

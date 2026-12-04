@@ -375,8 +375,15 @@ export function UploadProgressTracker() {
   useEffect(() => {
     if (!isCollapsed) {
       setBodyMounted(true);
-      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setBodyOpen(true)));
-      return () => cancelAnimationFrame(raf);
+      // Both frames are cancelled on cleanup, so a pending open cannot reverse a collapse.
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        inner = requestAnimationFrame(() => setBodyOpen(true));
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
     }
     setBodyOpen(false);
     const timer = setTimeout(() => setBodyMounted(false), 260);

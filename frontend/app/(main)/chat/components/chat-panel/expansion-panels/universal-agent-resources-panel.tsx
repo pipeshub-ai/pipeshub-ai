@@ -1145,6 +1145,7 @@ export function UniversalAgentResourcesPanel({
           size="1"
           variant="ghost"
           color="gray"
+          className="touch-size"
           onClick={resetToDefaults}
           style={{ height: 28, margin: 0, padding: '0 var(--space-2)', gap: 'var(--space-1)', cursor: 'pointer' }}
         >

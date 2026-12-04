@@ -169,7 +169,7 @@ export function SkillPageLayout({
 
       {/* ── Content ── */}
       {isLoading ? (
-        <Flex direction="column" gap="5" style={{ width: '100%' }}><ShimmerBar width={224} height={32} radius="var(--radius-2)" /><CardGridSkeleton variant="skill" columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.skills.loading')} /></Flex>
+        <Flex direction="column" gap="5" style={{ width: '100%' }}>{skills.length === 0 && <ShimmerBar width={224} height={32} radius="var(--radius-2)" />}<CardGridSkeleton variant="skill" columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.skills.loading')} /></Flex>
       ) : error && skills.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="3" style={{ width: '100%', flex: 1, paddingTop: 80 }}>
           <MaterialIcon name="error_outline" size={48} color="var(--gray-11)" />

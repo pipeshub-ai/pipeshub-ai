@@ -316,6 +316,8 @@ export function WorkspaceRightPanel({
           ...style,
           pointerEvents: closing ? 'none' : 'auto',
         }}
+        // A closing drawer is gone for the keyboard too, not only the pointer.
+        inert={closing}
       >
         <VisuallyHidden>
           <span id={titleId}>{title}</span>

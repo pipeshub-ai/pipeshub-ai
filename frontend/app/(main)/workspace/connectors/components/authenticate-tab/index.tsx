@@ -262,7 +262,7 @@ export function AuthenticateTab() {
       connectorSchema?.documentationLinks ?? []
     );
     if (!baseUrl) return null;
-    return `#prerequisite-email-visibility`;
+    return `${baseUrl}#prerequisite-email-visibility`;
   }, [panelConnector, registryConnectors, connectorSchema?.documentationLinks]);
 
   if (!connectorSchema || !panelConnector) {

@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { Box, Flex, Grid } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 
 /**
  * Shimmer placeholders for pages that load data before showing it. They mirror the shape of
@@ -12,7 +13,8 @@ import { Box, Flex, Grid } from '@radix-ui/themes';
 
 /** Visually hidden text so the status region has a readable name, not only bars. */
 export function SrLabel({ label }: { label?: string }) {
-  if (!label) return null;
+  const { t } = useTranslation();
+  const text = label || t('common.loading');
   return (
     <span
       style={{
@@ -27,7 +29,7 @@ export function SrLabel({ label }: { label?: string }) {
         border: 0,
       }}
     >
-      {label}
+      {text}
     </span>
   );
 }

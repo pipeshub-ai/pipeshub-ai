@@ -478,8 +478,13 @@ export const ChatResponse = React.memo(function ChatResponse({
    * Opens a file in the preview panel. Uploaded attachments show the preview only;
    * collection and connector records (`withDetails`) also get the Details tab.
    */
+  const previewSeqRef = useRef(0);
   const handleAttachmentPreview = useCallback(
     async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
+      const requestSeq = ++previewSeqRef.current;
+      // Stale when another file was opened since, or the preview was closed.
+      const isStale = () =>
+        requestSeq !== previewSeqRef.current || useChatStore.getState().previewFile?.id !== att.recordId;
       const hideFileDetails = !options?.withDetails;
       const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
       setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
@@ -490,6 +495,7 @@ export const ChatResponse = React.memo(function ChatResponse({
         const recordDetails = options?.withDetails
           ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
           : undefined;
+        if (isStale()) return;
         const record = recordDetails?.record;
         const mimeType = record?.mimeType || att.mimeType;
         const name = record?.recordName || att.recordName;
@@ -508,6 +514,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           mimeType,
           name,
         );
+        if (isStale()) return;
         const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
         const extension = record?.fileRecord?.extension ?? att.extension;
         const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
@@ -522,6 +529,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           previewRenderable: true,
         });
       } catch (error) {
+        if (isStale()) return;
         setPreviewFile({
           ...base,
           url: '',
@@ -538,6 +546,8 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   /** Folder, collection or connector chip: its details panel (nothing to preview). */
   const [containerDetails, setContainerDetails] = useState<KnowledgeHubApiResponse | null>(null);
+  // The container the user opened last: an earlier, slower response, or one after the sidebar closed, is dropped.
+  const containerRequestRef = useRef<string | null>(null);
 
   /** A node mentioned in, or scoped to, the question: files preview with details, containers show details. */
   const handleNodePreview = useCallback(
@@ -555,6 +565,7 @@ export const ChatResponse = React.memo(function ChatResponse({
         );
         return;
       }
+      containerRequestRef.current = node.id;
       try {
         // Files count towards "Total items", as in the All records details panel.
         const details = await KnowledgeHubApi.getNodeChildren(node.nodeType as NodeType, node.id, {
@@ -562,7 +573,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           onlyContainers: false,
           include: 'counts,permissions,breadcrumbs',
         });
-        setContainerDetails(details);
+        if (containerRequestRef.current === node.id) setContainerDetails(details);
       } catch {
         // The API client already showed the error.
       }
@@ -1885,7 +1896,10 @@ export const ChatResponse = React.memo(function ChatResponse({
       <FolderDetailsSidebar
         open={!!containerDetails}
         onOpenChange={(open) => {
-          if (!open) setContainerDetails(null);
+          if (!open) {
+            containerRequestRef.current = null;
+            setContainerDetails(null);
+          }
         }}
         tableData={containerDetails}
       />

@@ -4284,7 +4284,7 @@
         "title": "इंडेक्सिंग और सिंक फ़िल्टर",
         "description": "इंडेक्सिंग फ़िल्टर हमेशा लागू होते हैं — आवश्यकतानुसार बूलियन बदलें या मान समायोजित करें। सिंक फ़िल्टर में केवल वही जोड़ें जिनकी आपको ज़रूरत है; सूची और दिनांक फ़िल्टर एक ऑपरेटर और मान का उपयोग करते हैं, और जब आप वह प्रतिबंध नहीं चाहते तो सिंक फ़िल्टर हटा सकते हैं।",
         "syncTitle": "सिंक फ़िल्टर",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "इंडेक्सिंग फ़िल्टर",
         "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "फ़िल्टर जोड़ें",
@@ -7253,7 +7253,9 @@
       "showPassword": "पासवर्ड दिखाएं",
       "hidePassword": "पासवर्ड छुपाएं",
       "accountDisabled": "आपका खाता अक्षम कर दिया गया है।",
-      "tooManyIncorrectCredentials": "आपने बहुत बार ग़लत क्रेडेंशियल दर्ज किए हैं"
+      "tooManyIncorrectCredentials": "आपने बहुत बार ग़लत क्रेडेंशियल दर्ज किए हैं",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "साइन-इन PipesHub को भेज दिया गया",

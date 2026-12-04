@@ -153,6 +153,7 @@ export function EntityDataTable<T>({
                 size="1"
                 checked={allSelected ? true : someSelected ? 'indeterminate' : false}
                 onCheckedChange={handleSelectAll}
+                disabled={isLoading}
                 aria-label={t('table.selectAll')}
               />
               {t('table.selectAll')}
@@ -273,6 +274,7 @@ export function EntityDataTable<T>({
             size="2"
             checked={allSelected ? true : someSelected ? 'indeterminate' : false}
             onCheckedChange={handleSelectAll}
+            disabled={isLoading}
             style={{ cursor: 'pointer' }}
           />
         </Flex>

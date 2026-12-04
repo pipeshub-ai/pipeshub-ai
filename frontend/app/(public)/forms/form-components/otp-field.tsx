@@ -3,6 +3,7 @@
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState } from 'react';
 import { Flex, Text, TextField } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 
 export const OTP_LENGTH = 6;
 
@@ -32,6 +33,7 @@ const OtpField = React.forwardRef<HTMLInputElement, OtpFieldProps>(function OtpF
   ref,
 ) {
   const [focused, setFocused] = useState(false);
+  const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
 
   const handleChange = (raw: string) => {
@@ -81,7 +83,7 @@ const OtpField = React.forwardRef<HTMLInputElement, OtpFieldProps>(function OtpF
         }}
       >
         <TextField.Slot side="right">
-          <PasswordRevealButton shown={visible} onToggle={() => setVisible((v) => !v)} showLabel="Show OTP" hideLabel="Hide OTP" />
+          <PasswordRevealButton shown={visible} onToggle={() => setVisible((v) => !v)} showLabel={t('auth.common.showOtp')} hideLabel={t('auth.common.hideOtp')} />
         </TextField.Slot>
       </TextField.Root>
       {error && (

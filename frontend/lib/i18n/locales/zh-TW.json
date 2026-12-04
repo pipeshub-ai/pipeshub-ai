@@ -4443,7 +4443,7 @@
         "title": "索引與同步篩選條件",
         "description": "索引篩選條件一律生效——可視需要切換布林值或調整數值。同步篩選條件只需新增您需要的項目；清單與日期篩選條件使用運算子和數值，不需要該限制時可以清除該同步篩選條件。",
         "syncTitle": "同步篩選條件",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "索引篩選條件",
         "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "新增篩選條件",
@@ -7294,7 +7294,9 @@
       "showPassword": "顯示密碼",
       "hidePassword": "隱藏密碼",
       "accountDisabled": "您的帳戶已停用。",
-      "tooManyIncorrectCredentials": "您輸入錯誤憑證的次數過多"
+      "tooManyIncorrectCredentials": "您輸入錯誤憑證的次數過多",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "登入已傳送至 PipesHub",

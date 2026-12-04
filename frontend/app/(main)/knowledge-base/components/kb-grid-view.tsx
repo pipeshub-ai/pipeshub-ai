@@ -86,6 +86,8 @@ function GridCard({
   const [isHovered, setIsHovered] = useState(false);
   const canHover = useCanHover();
   const [isFocused, setIsFocused] = useState(false);
+  // Focus anywhere in the card (its checkbox, menu button), so the checkbox stays shown while it has focus.
+  const [focusWithin, setFocusWithin] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
@@ -195,7 +197,7 @@ function GridCard({
     .filter(Boolean)
     .join(' · ');
 
-  const showCheckboxNow = showCheckbox && (isHovered || isFocused || isSelected || selectionActive || !canHover);
+  const showCheckboxNow = showCheckbox && (isHovered || isFocused || focusWithin || isSelected || selectionActive || !canHover);
 
   // Keyboard event handler
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -231,8 +233,14 @@ function GridCard({
       }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      onFocus={(e) => setIsFocused(e.target === e.currentTarget)}
-      onBlur={() => setIsFocused(false)}
+      onFocus={(e) => {
+        setIsFocused(e.target === e.currentTarget);
+        setFocusWithin(true);
+      }}
+      onBlur={(e) => {
+        setIsFocused(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false);
+      }}
       onKeyDown={handleKeyDown}
       onClick={onClick}
     >

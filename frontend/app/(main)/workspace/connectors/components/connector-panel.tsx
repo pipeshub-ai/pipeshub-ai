@@ -227,6 +227,8 @@ export function ConnectorPanel() {
   const connectorTypeName = registryConnectors.find((c) => c.type === connectorType)?.name ?? connectorName;
 
   const prevPanelTabRef = useRef<PanelTab | null>(null);
+  // Only the latest refresh may apply its data or end the loading state.
+  const refreshSeqRef = useRef(0);
   /** Bumped when the panel open-fetch effect re-runs or the drawer closes so stale requests cannot flip loaders. */
   const panelOpenFetchGen = useRef(0);
 
@@ -329,12 +331,14 @@ export function ConnectorPanel() {
     const id = useConnectorsStore.getState().panelConnectorId;
     const type = useConnectorsStore.getState().panelConnector?.type;
     if (!id || !type) return;
+    const seq = ++refreshSeqRef.current;
     try {
       setIsLoadingConfig(true);
       const [schemaRes, configRes] = await Promise.all([
         ConnectorsApi.getConnectorSchema(type),
         ConnectorsApi.getConnectorConfig(id),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       const s = useConnectorsStore.getState();
       if (s.panelConnectorId !== id || s.panelConnector?.type !== type) return;
       setSchemaAndConfig(schemaRes.schema, configRes);
@@ -342,7 +346,7 @@ export function ConnectorPanel() {
       // leave existing form; user can retry
     } finally {
       const s = useConnectorsStore.getState();
-      if (s.panelConnectorId === id && s.panelConnector?.type === type) {
+      if (seq === refreshSeqRef.current && s.panelConnectorId === id && s.panelConnector?.type === type) {
         setIsLoadingConfig(false);
       }
     }
