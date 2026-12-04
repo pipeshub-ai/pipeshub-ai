@@ -39,7 +39,11 @@ MARKER_PREFIX = f"/services/janitor/{TASK_NAME}/uploads/"
 # A marker this young may belong to an upload still running (its budget and its late undo end well within it), and a
 # pass that found nothing is trusted only once another this much later finds nothing too.
 SETTLE_MS = 15 * 60 * 1000
-# A marker that never settles (an erase that keeps failing) is dropped, logged, at this age, so markers cannot pile up.
+# A marker that never settles (a commit that keeps landing) is dropped, logged, at this age after one more pass that
+# completes, so markers cannot pile up. A pass that fails keeps it, and so does one that left a record a client may
+# still send: dropped then, it takes with it the only ids that name what is still stored, and a record awaiting a
+# message is not one the abandoned-upload sweep discovers. That wait ends at ``abandonedUploadHours`` (at most a year),
+# when the pass erases the record and the marker can go.
 MARKER_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
 # Markers swept per batch.
 PAGE = 50
@@ -155,7 +159,8 @@ async def sweep_upload(
     erasable: list[str] = []
     live: set[str] = set()
     for record_id, _virtual_record_id, _document_id in uploads:
-        record = await graph.get_document(record_id, CollectionNames.RECORDS.value)
+        # A failed read must raise: read as None it is a record that is gone, and its stored file is purged.
+        record = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
         if record is None:
             erasable.append(record_id)
         # The ids are the upload's own; a record of another org or source under one is never this upload's.
@@ -186,7 +191,9 @@ async def sweep_upload(
         if any(key not in erasable for key in sharing):
             continue
         found += await blobs.purge_virtual_record_documents(org_id, virtual_record_id)
-        mapping = await graph.get_document(virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
+        mapping = await graph.get_document(
+            virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True,
+        )
         if mapping is not None:
             mappings.append(virtual_record_id)
     if mappings:
@@ -195,7 +202,7 @@ async def sweep_upload(
     for record_id in erasable:
         is_live = record_id in live
         # The rollback deletes RECORDS first: its FILES node outlives it when the second delete fails.
-        if is_live or await graph.get_document(record_id, CollectionNames.FILES.value) is not None:
+        if is_live or await graph.get_document(record_id, CollectionNames.FILES.value, raise_on_error=True) is not None:
             await graph.delete_nodes_and_edges([record_id], CollectionNames.FILES.value)
             found += 1
         if is_live:
@@ -305,18 +312,18 @@ class ChatCancelledUploadsTask:
         key: str, marker: dict[str, Any], age: int, unsent_expiry_ms: int,
     ) -> bool:
         """One pass over one marker; True when the marker was dropped."""
-        if age >= MARKER_EXPIRY_MS:
-            # Counts only: the ids name a person's uploads.
-            logger.warning(
-                "chat_attachment.upload_marker_expired uploads=%d age_days=%d",
-                len(_uploads(marker.get("uploads"))), age // _DAY_MS,
-            )
-            await delete_config_or_raise(cast("Any", config), key)
-            return True
         carried = self._carried or NodeCarriedLookup(cast("Any", ctx.raw_config_service))
         sweep = await sweep_upload(
             graph, blobs, carried, org_id, marker, unsent_expired=age >= unsent_expiry_ms,
         )
+        if age >= MARKER_EXPIRY_MS and not sweep.pending:
+            # Counts only: the ids name a person's uploads.
+            logger.warning(
+                "chat_attachment.upload_marker_expired uploads=%d age_days=%d found=%d",
+                len(_uploads(marker.get("uploads"))), age // _DAY_MS, sweep.found,
+            )
+            await delete_config_or_raise(cast("Any", config), key)
+            return True
         clean_at = marker.get("cleanAt")
         if sweep.found or sweep.pending:
             if clean_at is not None:
