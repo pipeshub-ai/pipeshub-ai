@@ -6052,11 +6052,15 @@ class JiraConnector(BaseConnector):
                 self.logger.warning("Jira custom fields not read (HTTP %s): issues sync without attributes", response.status)
                 return
             payload = response.json()
+            if not isinstance(payload, list):
+                # Read as no fields, this would delete every attribute the catalog holds for the connector.
+                self.logger.warning("Jira custom fields not read (a %s, not a list): issues sync without attributes",
+                                    type(payload).__name__)
+                return
             # The one field list read of the run also names the sprint and story point fields.
-            if isinstance(payload, list):
-                self._note_work_field_ids(payload)
+            self._note_work_field_ids(payload)
             definitions, left_out = catalog_definitions(
-                payload if isinstance(payload, list) else [], connector_id=self.connector_id,
+                payload, connector_id=self.connector_id,
                 connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
             )
             await ConfigCatalogStore(self.config_service).save_scope(

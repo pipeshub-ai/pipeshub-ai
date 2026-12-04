@@ -240,3 +240,30 @@ def test_the_org_field_is_a_plain_keyword_index(index_and_rows: Any) -> None:  #
     org = info["result"]["payload_schema"]["orgId"]
     assert org["data_type"] == "keyword"
     assert set(org["params"]) <= {"type", "on_disk", "enable_hnsw"}, "no co-location hint: one org or many filter alike"
+
+
+def test_a_deferring_scope_counts_no_record_its_stamps_do_not_decide(index_and_rows: Any) -> None:  # noqa: ANN401
+    """The search path's scope carries ``defer``; given to this index, it must not count a ``legacy`` stamp or a
+    connector outside ``current``, since no other permission arm runs here."""
+    from dataclasses import replace
+
+    index, rows, loop = index_and_rows
+    org = f"{ORG}-defer"
+    base = rows[0]
+    group = base["recordGroupId"]
+    legacy = {**base, "_key": "defer-legacy"}
+    outside = {**base, "_key": "defer-outside", "connectorId": "connector-not-current"}
+    readable = {**base, "_key": "defer-readable"}
+    docs = [
+        build_document(legacy, org_id=org, record_version=1, access={**_access(legacy), **ScopeFields.legacy().to_payload()}),
+        build_document(outside, org_id=org, record_version=1, access=_access(outside)),
+        build_document(readable, org_id=org, record_version=1, access=_access(readable)),
+    ]
+    assert loop.run_until_complete(index.upsert(docs)).completed
+    try:
+        scope = ScopeFilter(current=frozenset({base["connectorId"]}), readable_groups=frozenset({group}),
+                            version=SCOPE_FIELDS_VERSION, generation=current_scope_generation())
+        assert loop.run_until_complete(index.count(RecordIndexQuery(org, replace(scope, defer=True)))) == 1
+        assert loop.run_until_complete(index.count(RecordIndexQuery(org, ScopeFilter(generation=-1, defer=True)))) == 0
+    finally:
+        assert loop.run_until_complete(index.delete_org(org)).completed

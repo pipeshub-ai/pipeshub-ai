@@ -23,7 +23,7 @@ who reads a record here and in search.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -115,12 +115,19 @@ IndexCondition = KeywordIn | NumberRange | DateRange | AllOf | AnyOf | NoneOf
 class RecordIndexQuery:
     """Records of ``org_id`` matching ``where`` (None: every record) that ``scope`` admits.
 
-    ``scope`` is required: a query with no viewer is refused rather than run unfiltered."""
+    ``scope`` is required: a query with no viewer is refused rather than run unfiltered. Its ``defer`` is
+    always cleared: a deferring scope admits every point its stamps do not decide (a ``legacy`` stamp, a
+    connector outside ``current``, or every point when it trusts nothing) and leaves them to a search's own
+    permission arms, which no query of this index has. Cleared, those points are not admitted."""
 
     org_id: str
     scope: ScopeFilter
     where: IndexCondition | None = None
     connector_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.scope.defer:
+            object.__setattr__(self, "scope", replace(self.scope, defer=False))
 
 
 @dataclass
