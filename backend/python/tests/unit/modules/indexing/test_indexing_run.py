@@ -536,6 +536,7 @@ class TestPurgeConnectorByMembership:
         pipeline.vector_db_service.filter_collection = AsyncMock(
             side_effect=lambda **kw: kw
         )
+        pipeline.vector_db_service.count_points = AsyncMock(return_value=0)
         pipeline._forget_virtual_record_mappings = AsyncMock()
         return pipeline
 
@@ -652,6 +653,23 @@ class TestPurgeConnectorByMembership:
             for c in pipeline.vector_db_service.delete_points.await_args_list
         }
         assert targeted == {"records", "slack_records"}
+
+    @pytest.mark.asyncio
+    async def test_every_collection_shares_one_time_budget(self) -> None:
+        """A budget per collection would let a purge over several pass the consumer's own timeout before the bound fires."""
+        pipeline = self._pipeline(collections=["records", "slack_records"])
+        _scroll_pages(pipeline, [[]])
+        real = pipeline._delete_exclusive_in_slices
+        deadlines: list[float] = []
+
+        async def spy(*args: object) -> None:
+            deadlines.append(args[-1])
+            await real(*args)
+
+        pipeline._delete_exclusive_in_slices = spy
+        await pipeline.purge_connector(self._ctx())
+
+        assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
 
     @pytest.mark.asyncio
     async def test_mapping_rows_are_forgotten_only_after_the_delete(self):
