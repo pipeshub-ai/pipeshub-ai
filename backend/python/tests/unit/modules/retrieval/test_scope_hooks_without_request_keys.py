@@ -14,7 +14,10 @@ import pytest
 from app import edition_services
 from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
 from app.exceptions.fastapi_responses import Status  # noqa: F401
-from app.modules.retrieval.selection_scope import allowed_filters, resolve_request_scopes
+from app.modules.retrieval.selection_scope import (
+    allowed_filters,
+    resolve_request_scopes,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     AccessCheck,
     PermissionVerificationUnavailableError,
