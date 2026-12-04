@@ -48,3 +48,11 @@ async def test_private_rows_compact_to_a_low_water_mark_below_the_history_cap() 
         row = STARTING_BUDGETS[mode]
         assert row.history_low_tokens is not None and row.history_tokens is not None
         assert row.history_low_tokens < row.history_tokens
+
+
+@pytest.mark.asyncio
+async def test_a_probe_that_lowers_the_history_cap_also_lowers_the_low_mark() -> None:
+    probe = _Probe(EndpointBudget(None, None, 300, None, None))
+    lowered = await budget_for(_Resolved("cpu", True), probe=probe)
+    assert lowered.history_tokens == 300
+    assert lowered.history_low_tokens is not None and lowered.history_low_tokens <= 300

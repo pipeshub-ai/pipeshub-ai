@@ -33,7 +33,7 @@ class EndpointBudget:
 
     def lowered_to(self, other: EndpointBudget) -> EndpointBudget:
         """The stricter of the two for every field; a probe can lower a budget, never raise it."""
-        return replace(
+        merged = replace(
             self,
             max_prompt_tokens=_min(self.max_prompt_tokens, other.max_prompt_tokens),
             evidence_tokens=_min(self.evidence_tokens, other.evidence_tokens),
@@ -42,6 +42,8 @@ class EndpointBudget:
             call_timeout_s=_min(self.call_timeout_s, other.call_timeout_s),
             history_low_tokens=_min(self.history_low_tokens, other.history_low_tokens),
         )
+        # Lowering the cap alone would leave the low mark above it, and compaction would then fire on every turn.
+        return replace(merged, history_low_tokens=_min(merged.history_low_tokens, merged.history_tokens))
 
 
 def _min(a: float | None, b: float | None) -> float | None:  # type: ignore[misc]
