@@ -4,6 +4,7 @@ Handles agent instances, templates, chat, and permissions using graph-based arch
 """
 
 import asyncio
+import copy
 import json
 import logging
 import uuid
@@ -945,11 +946,13 @@ async def _resolve_turn_filters(
         )
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
+    # A copy taken before the hook: one that changes `filters` in place must not move the bounds it is checked against.
+    held = copy.deepcopy({k: filters[k] for k in _HELD_BOUNDS if k in filters})
     prepared = await get_chat_extension().prepare_filters(
         filters, requested_filters=requested_filters, agent_id=agent_id, org_id=org_id,
         caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
     )
-    return _keep_bounds(filters, prepared)
+    return _keep_bounds(held, prepared)
 
 
 #: The bounds this turn was given: the hook may narrow them, never widen, drop or replace one.

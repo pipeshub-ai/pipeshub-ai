@@ -105,3 +105,15 @@ async def test_the_hook_may_narrow_a_bound() -> None:
     resolved = await _resolve_bounded(_Narrowing())
     assert resolved["connectionApps"] == ["app-2"]
     assert resolved["allowedApps"] == []
+
+
+async def test_a_bound_widened_in_place_on_the_given_filters_is_still_kept() -> None:
+    class _InPlace(ChatExtension):
+        async def prepare_filters(self, filters, **_context) -> dict:
+            filters["allowedApps"].append("app-outside")
+            filters["connectionApps"] = ["app-1", "app-2", "app-outside"]
+            return filters
+
+    resolved = await _resolve_bounded(_InPlace())
+    assert resolved["allowedApps"] == ["app-1"]
+    assert resolved["connectionApps"] == ["app-1", "app-2"]
