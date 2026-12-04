@@ -46,6 +46,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("events/events.py", "EventProcessor._reuse_finished_duplicate"): "other-collection vrid lend: the copy never owes",
     ("events/events.py", "EventProcessor._dispatch_event._leave_old_copy"): "update_record_fields drops them",
     ("events/events.py", "EventProcessor._begin_swap"): "a pending vrid beside the record's own: it stays on its vrid",
+    ("events/events.py", "EventProcessor._vrid_has_points_in"): "a vector filter",
     ("events/events.py", "EventProcessor._put_back_kept_record"): "puts back the revision, and its markers with it",
     ("events/processor.py", "Processor._release_skipped_content"): "a release request, no record write",
     ("indexing_main.py", "recover_in_progress_records.process_single_record"): "an event payload",
@@ -64,6 +65,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("modules/transformers/swap_commit.py", "SwapCommitter._repoint_twins.one"): (
         "twins follow the new copy with the same content; their markers stay and a settle that finds no state under the new vrid redrives one"
     ),
+    ("services/janitor/tasks/orphan_vector_points.py", "OrphanVectorPoints._sweep_page"): "a vector filter",
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._repair_membership_after_give_up"): "a match condition",
 }
 
