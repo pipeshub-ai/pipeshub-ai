@@ -19,10 +19,16 @@ const CODE_URL = '/api/v1/code-graph';
 // The parser's filler kinds have no name of their own ("imports:@38ce6710"), so the picture names them by their file.
 const FILLER_KINDS = new Set(['imports', 'statements', 'comment', 'header']);
 
-/** A name a person can read for a node the server could only label with a hash. */
+/**
+ * A name a person can read for a node the server could only label with a hash. A file's imports stand for the file
+ * (it is the file that imports something), and its loose statements are its top-level code.
+ */
 export function readableNode<N extends { kind?: string; file?: string; label?: string }>(node: N): N {
   if (!node.kind || !FILLER_KINDS.has(node.kind) || !node.file) return node;
-  return { ...node, label: i18n.t('graph.ui.fillerNode', { kind: node.kind, file: node.file.split('/').pop() }) };
+  const file = node.file.split('/').pop();
+  if (node.kind === 'imports') return { ...node, label: file };
+  if (node.kind === 'statements') return { ...node, label: i18n.t('graph.ui.topLevelNode', { file }) };
+  return { ...node, label: i18n.t('graph.ui.fillerNode', { kind: node.kind, file }) };
 }
 
 /**
