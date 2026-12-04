@@ -94,7 +94,7 @@
   },
   {
    "id": "approval.org_rule",
-   "label": "An org admin's rule decides (tool rule, class rule)",
+   "label": "An admin's tool rule decides, and the card names whose it is (on this tree the operator's approvals document: org approval policy is an edition's)",
    "area": "approvals"
   },
   {

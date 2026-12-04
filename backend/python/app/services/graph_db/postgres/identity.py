@@ -32,6 +32,7 @@ from app.services.graph_db.common.utils import (
     dedupe_agents_by_id,
     is_full_address,
 )
+from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     NotImplementedInPostgres,
@@ -54,6 +55,8 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
+
+    from app.core.db.uow import Tx
 
 
 _KB = Connectors.KNOWLEDGE_BASE.value
@@ -106,6 +109,22 @@ def _far(coll: str, incoming: bool, e: dict) -> tuple:  # noqa: FBT001
     return (e["from_collection"], e["from_id"], key) if incoming else (e["to_collection"], e["to_id"], key)
 
 
+_PRINCIPALS_BY_EMAIL = "/* pipeshub:graph.principals_by_email */ SELECT coll, node_id, doc FROM graph.principals_by_email($1::text[], $2::text[])"
+
+
+def _in_vetted_bounds(emails: list[str]) -> bool:
+    """Whether graph.principals_by_email answers for ``emails``."""
+    return bool(emails) and len(emails) <= 1000 and all(isinstance(e, str) and 0 < len(e) <= 1000 for e in emails)
+
+
+async def _principals_by_email_in(tx: Tx, colls: list[str], emails: list[str]) -> list | None:
+    """``IdentityMixin._principals_by_email`` in ``tx``."""
+    if not _in_vetted_bounds(emails):
+        return None
+    rows = await tx.fetch(_PRINCIPALS_BY_EMAIL, colls, emails)
+    return rows if len(rows) < _PRINCIPALS_PAGE else None
+
+
 class IdentityMixin(PgBase):
     # ---- helpers -------------------------------------------------------------------------------------------------
     @contextlib.asynccontextmanager
@@ -149,9 +168,9 @@ class IdentityMixin(PgBase):
         """The vetted read of graph_0006: ``(coll, node_id, doc)`` of the users, groups and persons (as ``colls`` names them) whose lower-cased email is one of
         ``emails``. None when it cannot answer for the arguments (out of its bounds) or a page may not be all of the matches: the caller reads with its statement."""
         current_org_id()      # no org is an error here, as for the statement: the function would answer nothing
-        if not emails or len(emails) > 1000 or not all(isinstance(e, str) and 0 < len(e) <= 1000 for e in emails):
+        if not _in_vetted_bounds(emails):
             return None
-        rows = await self._id_rows("/* pipeshub:graph.principals_by_email */ SELECT coll, node_id, doc FROM graph.principals_by_email($1::text[], $2::text[])", [colls, emails], transaction)
+        rows = await self._id_rows(_PRINCIPALS_BY_EMAIL, [colls, emails], transaction)
         return rows if len(rows) < _PRINCIPALS_PAGE else None
 
     async def _users_by_email_rows(self, org: str, emails: list[str], transaction: str | None) -> list:
@@ -386,6 +405,35 @@ class IdentityMixin(PgBase):
             SELECT id, doc->>'fullName' AS "fullName", doc->>'email' AS email FROM hits WHERE exact OR NOT EXISTS (SELECT 1 FROM hits WHERE exact)
             ORDER BY name COLLATE "C", id COLLATE "C" LIMIT $3""", [current_org_id(), wanted, max(1, limit)], None)
         return [dict(r) for r in rows]
+
+    async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
+        # Not _soft: a failed read raises. Two reads: the asked nodes by key, then their email mates through the vetted read of graph_0006,
+        # since row-level security keeps a plain statement from the email indexes; the plain statement only past the function's bounds.
+        wanted = list(dict.fromkeys(str(i) for i in ids or [] if i))
+        if not org_id or not wanted or not self._mine(org_id):
+            return []
+        org = current_org_id()
+
+        async def read(tx: Tx) -> dict[tuple[str, str], dict]:
+            asked = await tx.fetch("""/* pipeshub:graph.get_person_nodes */ SELECT coll, id, doc, lower(doc->>'email') AS email FROM graph.nodes
+                WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND id = ANY($2::text[])""", org, wanted)
+            found = {(r["coll"], r["id"]): _doc(r["doc"]) for r in asked}
+            emails = sorted({r["email"] for r in asked if r["email"]})
+            if not emails:
+                return found
+            mates = await _principals_by_email_in(tx, ["users", "person"], emails)
+            if mates is None:
+                mates = await tx.fetch("""/* pipeshub:graph.get_person_nodes_by_email */ SELECT coll, id AS node_id, doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[])""", org, emails)
+            for r in mates:
+                found.setdefault((r["coll"], r["node_id"]), _doc(r["doc"]))
+            return found
+
+        # One snapshot for both reads: an email moving between them would join two people into one.
+        found = await self._q(read, None, isolation="repeatable_read")
+        # By id then collection in byte order, as COLLATE "C" and the other stores' ordering.
+        nodes = sorted(found.items(), key=lambda kv: (kv[0][1], kv[0][0]))[:max(1, limit)]
+        return [{"id": i, "collection": c, "name": d.get("fullName"), "email": d.get("email")} for (c, i), d in nodes]
 
     async def get_graph_user_keys_by_mongo_user_ids_all_orgs(self, user_ids: list[str], *, chunk_size: int) -> dict[str, str]:
         """Every active org in turn, each bound by ``for_org`` from this enumeration (the database filters on the bound org); the answers are joined."""
@@ -849,18 +897,22 @@ class IdentityMixin(PgBase):
             return [], 0
         # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound
         # parameter of one fixed statement (NULL: not asked).
+        # With no scope a member's list hides a limited team connector its limit does not admit, as the team list does; an unlimited one stays.
         rows = await self._id_rows("""/* pipeshub:graph.get_filtered_connector_instances */ WITH f AS (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
               AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
               AND ($5::text IS NULL OR n.doc->>'type' <> $5)
               AND (NOT $6::boolean OR (n.doc->>'scope' = 'personal' AND n.doc->>'createdBy' = $4))
-              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR n.id IN (
+              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__)
+                OR (n.doc->>'accessLimit' IS NULL AND n.id IN (
                     SELECT e.to_id FROM graph.nodes u JOIN graph.edges e ON e.org_id = u.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = u.id
                     WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4
                     UNION SELECT t.to_id FROM graph.nodes u JOIN graph.edges p ON p.org_id = u.org_id AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = u.id AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                     JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
                     JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'userAppRelation' AND t.from_coll = 'teams' AND t.from_id = tm.id
-                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4))))
+                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4)))))
+              AND ($6::boolean OR $7::boolean OR $8::boolean OR n.doc->>'scope' <> 'team' OR n.doc->>'accessLimit' IS NULL
+                   OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__))
               AND ($9::text IS NULL OR position(lower($9) in lower(coalesce(n.doc->>'name', ''))) > 0 OR position(lower($9) in lower(coalesce(n.doc->>'type', ''))) > 0
                    OR position(lower($9) in lower(coalesce(n.doc->>'appGroup', ''))) > 0)
               AND ($10::boolean IS NULL OR n.doc->'isAuthenticated' = to_jsonb($10::boolean))
@@ -869,7 +921,9 @@ class IdentityMixin(PgBase):
               AND ($13::boolean IS NULL OR coalesce((n.doc->>'isConfigured')::boolean, false) = $13)
               AND ($14::boolean IS NULL OR coalesce((n.doc->>'isAgentActive')::boolean, false) = $14)
               AND ($15::text[] IS NULL OR n.doc->>'type' = ANY($15))), cnt AS (SELECT count(*) AS total FROM f)
-            SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""",
+            SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""".replace(
+                # a limited team connector is listed for whom its limit admits, whatever edges exist (the gate, PermissionsMixin._gate)
+                "__LIMIT_ADMITS__", access_sql.limit_admits("n", "n.org_id", "$4", "(SELECT u.id FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 LIMIT 1)")),
                                   [current_org_id(), collection, edge_collection, user_id, kb_connector_type if exclude_kb and kb_connector_type else None,
                                    scope == "personal", scope == "team", is_admin, search or None, is_authenticated, is_active, connector_type_filter or None,
                                    is_configured, is_agent_active, list(allowed_connector_types) if allowed_connector_types is not None else None,

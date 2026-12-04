@@ -776,6 +776,45 @@ export const POLICY_DIMENSIONS = deepFreeze<PolicyDimensions>({
       "description": "Typed named entities and the tools that read them."
     },
     {
+      "path": "rollout.KNOWLEDGE_GRAPH_TOOLS",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org"
+      ],
+      "flag": "KNOWLEDGE_GRAPH_TOOLS",
+      "description": "The knowledge-graph entity tools and their guidance in the prompt."
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org"
+      ],
+      "flag": "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "description": "People and companies in the knowledge-graph tools."
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org"
+      ],
+      "flag": "KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "description": "The exact record query tool (find_records) in place of the listing tools."
+    },
+    {
       "path": "rollout.CONTROL_PLANE_CAPABILITIES",
       "kind": "ceiling",
       "order": {
