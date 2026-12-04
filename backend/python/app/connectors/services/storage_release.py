@@ -36,6 +36,7 @@ from app.connectors.services.connector_intents import (
 from app.connectors.services.paid_results_cleanup import (
     connector_record_ids,
     purge_paid_results,
+    purge_paid_results_of_gone,
 )
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
@@ -427,6 +428,11 @@ def _connector_finisher(
                 result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
             finally:
                 await notify_principals_changed(org_id)
+            if config_service is not None and result.get("success"):
+                await purge_paid_results(config_service, logger, org_id, record_ids)
+            elif config_service is not None:
+                # What a delete that stopped part way did delete: the next pass lists only what is left.
+                await purge_paid_results_of_gone(graph_provider, config_service, logger, org_id, record_ids)
             if result.get("success"):
                 events = build_connector_cleanup_events(
                     org_id=org_id, connector_id=connector_id,
@@ -435,8 +441,6 @@ def _connector_finisher(
                     connector_name=result.get("connector_name"), record_group_ids=result.get("record_group_ids"),
                     virtual_record_ids=result.get("virtual_record_ids", []),
                 )
-                if config_service is not None:
-                    await purge_paid_results(config_service, logger, org_id, record_ids)
             elif await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) is None:
                 # Gone already (its answer was lost, or a redelivery finished it). No app doc to name it by: the name only picks
                 # a collection, and the purge spans them all.

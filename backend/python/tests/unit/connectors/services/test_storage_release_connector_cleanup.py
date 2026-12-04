@@ -180,3 +180,17 @@ class TestConnectorFinisherForgetsTheReplaySets:
 
         assert order == ["listed", "graph"]
         purge.assert_awaited_once_with(config, ANY, ORG, ["r1"])
+
+
+    @pytest.mark.asyncio
+    async def test_a_finish_that_stops_part_way_purges_the_results_of_what_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
+        graph.get_document = AsyncMock(return_value={"_key": KB})
+        config = MagicMock()
+        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
+        of_gone = AsyncMock()
+        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", of_gone)
+
+        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": False}
+
+        of_gone.assert_awaited_once_with(graph, config, ANY, ORG, ["r1", "r2"])
