@@ -638,6 +638,13 @@ class CountryToRegionMapper:
         """Get all supported country codes."""
         return list(cls._COUNTRY_TO_REGION.keys())
 
+
+# Folder search hits read at once to tell a folder (each is one Graph read).
+_FOLDER_READS_AT_ONCE = 8
+# The file type Microsoft Search gives a folder (and any item whose type it does not know).
+_UNKNOWN_FILE_TYPE = "application/octet-stream"
+
+
 @ConnectorBuilder("SharePoint Online")\
     .in_group("Microsoft 365")\
     .with_description("Sync documents and lists from SharePoint Online")\
@@ -6004,7 +6011,12 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
         def accept_hit(hit: dict[str, object], seen_keys: set[str]) -> FilterOption | None:
             resource = hit.get("resource")
-            if not isinstance(resource, dict) or resource.get("file") is not None:
+            if not isinstance(resource, dict):
+                return None
+            # Microsoft Search returns a folder with a file facet of application/octet-stream and no folder facet: only
+            # a hit with a known file type is passed over unread; the read below tells a folder from the rest.
+            facet = resource.get("file")
+            if isinstance(facet, dict) and str(facet.get("mimeType") or "").lower() not in ("", _UNKNOWN_FILE_TYPE):
                 return None
             if resource.get("@odata.type", "#microsoft.graph.driveItem") != "#microsoft.graph.driveItem":
                 return None
@@ -6034,12 +6046,14 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             debug_log_prefix="SharePoint folder filter options",
             accept_hit=accept_hit,
         )
-        options = []
-        for option in response.options:
-            folder = await self._folder_option(*found[option.id], libraries)
-            if folder is not None:
-                options.append(folder)
-        return replace(response, options=options)
+        gate = asyncio.Semaphore(_FOLDER_READS_AT_ONCE)
+
+        async def read(option: FilterOption) -> FilterOption | None:
+            async with gate:
+                return await self._folder_option(*found[option.id], libraries)
+
+        folders = await asyncio.gather(*(read(option) for option in response.options))
+        return replace(response, options=[folder for folder in folders if folder is not None])
 
     async def _typed_folder_options(self, text: str, libraries: dict[str, str | None]) -> list[FilterOption] | None:
         """The folder a typed ID or link names, as the only option ([] when it names none); None for other text."""

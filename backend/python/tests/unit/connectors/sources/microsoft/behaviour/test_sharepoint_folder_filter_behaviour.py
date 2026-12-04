@@ -1857,6 +1857,19 @@ class TestPicker:
         assert library.reads("x1") == 1, "a hit is read to tell a folder from a file"
         assert library.reads("t1") == 0, "a hit that says it is a file is not read"
 
+    async def test_a_folder_search_returns_with_an_unknown_file_type_is_found(
+        self, connector: SharePointConnector, api: Any, library: Library,  # noqa: ANN401
+    ) -> None:
+        """As a live tenant answers: Microsoft Search gives a folder a file facet of application/octet-stream and no
+        folder facet. The read tells it is a folder."""
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}", {"id": DRIVE_ID, "name": "Documents"})
+        serve_search(api, drive_item_hit("y", "Sub", file={"mimeType": "application/octet-stream"}))
+
+        response = await connector.get_filter_options("folder_ids", search="su")
+
+        assert [(o.id, o.label) for o in response.options] == [(f"{DRIVE_ID}:y", "Excluded/Sub (Documents)")]
+        assert library.reads("y") == 1
+
     @pytest.mark.parametrize(("typed", "expected"), [
         (f"{DRIVE_ID}:x", [(f"{DRIVE_ID}:x", "Excluded (Documents)")]),
         (f"{DRIVE_ID}:t1", []),
