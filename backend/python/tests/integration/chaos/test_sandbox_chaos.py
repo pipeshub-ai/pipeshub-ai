@@ -54,8 +54,8 @@ def _ci_config() -> ChaosConfig:
         # The alert checked below needs three refusals in the load files before the clock jump. The storm's chats
         # arrive at random and the faults inside it stop or kill some of the workers sending them, and a refusal the
         # leader made in the 2 s before it is killed never reaches its file. Loaded runners ended storms with three
-        # refusals, one lost that way, and no alert. The script waits at the end of the storm until the files hold
-        # them (test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can).
+        # refusals, one lost that way, and no alert. The script waits at the end of the storm until the alert runner
+        # has published a critical alert (test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can).
         storm_alert_hold_s=20.0,
     )
 
@@ -91,32 +91,56 @@ def test_the_slow_storm_keeps_its_alert_across_the_clock_jump(tmp_path: Path) ->
     assert "critical" in levels, levels
 
 
-def test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can(tmp_path: Path) -> None:
-    """A storm of fixed length can end before the load files hold enough refusals for an alert: its chats arrive
-    at random, and the scripted faults stop or kill some of the workers sending them. This storm ends by its script
-    before the workers are up, so only a run that holds the script until the files hold a critical alert's worth of
-    refusals sees an alert."""
-    cfg = _hold_config()
-    result = run_chaos(cfg, tmp_path / "run")
+def test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A storm of fixed length can end before its load raises an alert: its chats arrive at random, and the scripted
+    faults stop or kill some of the workers sending them. This storm ends by its script before the workers are up,
+    so only a run that holds the script until the alert runner publishes a critical alert sees one. The first check
+    is forced to say no, so the hold runs even if an alert were somehow out by then."""
+    real_alerted = Controller.alerted
+    checks: list[bool] = []
+
+    def not_alerted_at_first_check(self: Controller) -> bool:
+        checks.append(True)
+        return len(checks) > 1 and real_alerted(self)
+
+    monkeypatch.setattr(Controller, "alerted", not_alerted_at_first_check)
+    result = run_chaos(_hold_config(), tmp_path / "run")
     assert not result["problems"], result["problems"]
     held = _storm_held(tmp_path / "run")
-    assert len(held) == 1 and held[0]["alertable"], held
+    assert len(held) == 1 and held[0]["alerted"] and held[0]["seconds"] > 0, held
     assert result["alerts"]["alerts"].get("critical", 0) >= 1, result["alerts"]
 
 
-def test_a_storm_whose_load_is_already_alertable_ends_unheld_and_says_so(
+def test_a_storm_whose_alert_is_already_out_ends_unheld_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When the load files already hold a critical alert's worth of refusals at the storm's end, the script is not
-    held, and the end is still logged (0 s, alertable), so the check above holds whichever way the workers race."""
-    monkeypatch.setattr(Controller, "alertable", lambda self: True)
-    cfg = _hold_config(duration_s=2.0, drain_s=2.0)
-    run_chaos(cfg, tmp_path / "run")
+    """When the alert runner has already published a critical alert at the storm's end, the script is not held,
+    and the end is still logged (0 s, alerted)."""
+    monkeypatch.setattr(Controller, "alerted", lambda self: True)
+    run_chaos(_hold_config(duration_s=2.0, drain_s=2.0), tmp_path / "run")
     held = _storm_held(tmp_path / "run")
-    assert [(f["seconds"], f["alertable"]) for f in held] == [(0.0, True)], held
+    assert [(f["seconds"], f["alerted"]) for f in held] == [(0.0, True)], held
 
 
-def _hold_config(**overrides: float) -> ChaosConfig:
+def test_each_storm_gets_its_own_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hold budget is per storm: a first storm that uses all of it does not cut the second one short."""
+    monkeypatch.setattr(Controller, "alerted", lambda self: False)
+    cfg = _hold_config(
+        duration_s=3.0, drain_s=2.0, storm_alert_hold_s=1.0,
+        phase_script=[(0, "storm"), (0.2, "calm"), (0.4, "storm"), (0.6, "calm")],
+    )
+    run_chaos(cfg, tmp_path / "run")
+    faults = _faults(tmp_path / "run")
+    held = [f for f in faults if f["e"] == "storm_held"]
+    assert [(f["seconds"] >= 1.0, f["alerted"]) for f in held] == [(True, False), (True, False)], held
+    phases = [f for f in faults if f["e"] == "phase"]
+    storm_lengths = [end["t"] - begin["t"] for begin, end in zip(phases, phases[1:]) if begin["phase"] == "storm"]
+    assert len(storm_lengths) == 2 and min(storm_lengths) >= 1.0, phases
+
+
+def _hold_config(**overrides: object) -> ChaosConfig:
     return ChaosConfig(**{
         "name": "ci-hold", "seed": 12, "duration_s": 8.0, "workers": 3, "indexers": 1,
         "machine_gib": 16.0, "cpus": 1.4, "min_total": 1, "org_cap": 1, "orgs": 8, "expected_ceiling": 2,
@@ -127,9 +151,12 @@ def _hold_config(**overrides: float) -> ChaosConfig:
     })
 
 
+def _faults(run_dir: Path) -> list[dict]:
+    return [json.loads(line) for line in (run_dir / "faults.jsonl").read_text().splitlines()]
+
+
 def _storm_held(run_dir: Path) -> list[dict]:
-    faults = [json.loads(line) for line in (run_dir / "faults.jsonl").read_text().splitlines()]
-    return [f for f in faults if f["e"] == "storm_held"]
+    return [f for f in _faults(run_dir) if f["e"] == "storm_held"]
 
 
 def test_capacity_invariants_hold_under_chaos(tmp_path: Path) -> None:
