@@ -284,6 +284,7 @@ class DriveWorld:
         self.people = people
         self.connector_id: str | None = None
         self._meta: dict[str, dict[str, Any]] = {}
+        self.shown_ok: dict[str, set[str]] = {}
 
     # ---- set-up ---------------------------------------------------------------------------------------
 
@@ -415,25 +416,32 @@ class DriveWorld:
         reach: set[str] = set()
         for person in synced:
             reach |= self.sim.listable(person)
-        must, may, readers = {}, {}, {}
+        must, may, ok, readers = {}, {}, {}, {}
         creator = os.getenv("PIPESHUB_TEST_USER_EMAIL", "").lower()
+        admin = self.sim.admin().lower()
         for email in self.people:
             ids, trash = self.sim.access(email)
             if email == creator:
                 # Who creates a connector is linked to the account it authenticates as (AUTHENTICATED_AS, per
                 # connector) and sees what that account sees.
-                as_ids, as_trash = self.sim.access(self.sim.admin())
+                as_ids, as_trash = self.sim.access(admin)
                 ids, trash = ids | as_ids, trash | as_trash
             may[email] = ids
-            must[email] = (ids - trash) & reach
-            for i in must[email]:
-                readers.setdefault(i, email)
+            # Shown correctly: open in Google and not in the trash. Beyond the reach only once synced (an item whose
+            # owner was suspended after the sync stays: its readers still open it in Google).
+            ok[email] = ids - trash
+            must[email] = ok[email] & reach
+            reader = admin if email == creator else email  # Drive metadata is read as a Google person
+            for i in ok[email]:
+                readers.setdefault(i, reader)
         if scope and (scope.keep or scope.files_only):
             meta = self.meta(set(readers), readers)
             keep = {i for i in readers if (not scope.files_only or meta.get(i, {}).get("mimeType") != FOLDER)
                     and (scope.keep is None or scope.keep(meta.get(i, {})))}
             must = {e: s & keep for e, s in must.items()}
+            ok = {e: s & keep for e, s in ok.items()}
             reach &= keep | {i for i in reach if i not in readers}
+        self.shown_ok = ok
         return must, may, reach
 
     # ---- the comparison ---------------------------------------------------------------------------------
@@ -458,16 +466,18 @@ class DriveWorld:
         everything_must = set().union(*must.values()) if must else set()
         problems += [Difference("MISSING", "-", ext) for ext in sorted(everything_must - set(by_ext))]
         to_open: list[tuple[str, str]] = []
+        listed_by: dict[str, set[str]] = {}
         for email, user in self.people.items():
             listed = {ext_of[i] for i in await asyncio.to_thread(self.kh_listing, user) if i in ext_of}
-            for ext in sorted(listed - must[email]):
+            listed_by[email] = listed
+            for ext in sorted(listed - must[email] - self.shown_ok[email]):
                 problems.append(Difference("LEAK" if ext not in may[email] else "STALE", email, ext))
             for ext in sorted((must[email] - listed) & set(by_ext)):
                 problems.append(Difference("DENIED", email, ext, {"via": "listing"}))
             # Opening: everything listed must open; a sample of the rest must be refused.
             outside = sorted(set(by_ext) - may[email])
             sample = outside[:: max(1, len(outside) // REFUSE_SAMPLE)][:REFUSE_SAMPLE]
-            to_open += [(email, by_ext[ext][0]["id"]) for ext in sorted(listed & must[email]) + sample]
+            to_open += [(email, by_ext[ext][0]["id"]) for ext in sorted(listed & self.shown_ok[email]) + sample]
         opened = await self._opens(to_open)
         for (email, rid), status in opened.items():
             ext = ext_of[rid]
@@ -475,7 +485,7 @@ class DriveWorld:
                 problems.append(Difference("UNSETTLED", email, ext, {"status": status}))
             elif status == 200 and ext not in may[email]:
                 problems.append(Difference("LEAK", email, ext, {"via": "open"}))
-            elif status != 200 and ext in must[email]:
+            elif status != 200 and ext in self.shown_ok[email] and ext in listed_by[email]:
                 problems.append(Difference("DENIED", email, ext, {"via": "open", "status": status}))
         return problems
 

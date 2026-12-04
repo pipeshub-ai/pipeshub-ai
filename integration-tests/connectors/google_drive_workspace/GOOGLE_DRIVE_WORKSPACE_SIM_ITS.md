@@ -41,6 +41,7 @@ they open must be exactly the oracle's:
 
 * the oracle is `/_sim/google/access` (Google's documented sharing rules, `access.py` in the simulator);
 * minus the trash: the connector drops trashed items by design (Drive still lets their readers open them);
+* the connector's creator sees what the account it authenticates as (the Workspace administrator) sees;
 * within the connector's reach: it reads Drive as the people who have a PipesHub account, so it only ever sees what
   they list (`/_sim/google/listable`). An item owned by someone without an account and reachable only through a
   domain or "anyone" share is not in reach.
@@ -63,7 +64,8 @@ differences a known bug causes, which the test names (`allow=`) and a strict xfa
 | TC-GDSIM-FLT-001 | `file_extensions`: only the chosen types; switching the filter removes and adds | `_filter_test.py` |
 | TC-GDSIM-FLT-002 | `drive_ids`: one shared drive, then another | `_filter_test.py` |
 | TC-GDSIM-FLT-003 | `folder_ids`: one folder's subtree | `_filter_test.py` |
-| TC-GDSIM-FLT-004 | `modified` after, then `created` before a date | `_filter_test.py` |
+| TC-GDSIM-FLT-004 | `modified` after, then `created` before a date (folders always pass, by design) | `_filter_test.py` |
+| TC-GDSIM-FLT-005 | `drive_ids` also keeps out items of excluded drives that are shared directly with a synced non-member. **Known bug, strict xfail** | `_filter_test.py` |
 | TC-GDSIM-IDX-001 | Manual indexing: records synced but `AUTO_INDEX_OFF` until indexed on demand, one at a time | `_filter_test.py` |
 | TC-GDSIM-FAIL-001..005 | 429 on listings, 503 on permissions, repeated and short pages, token endpoint errors, a failing change feed | `_failure_test.py` |
 
