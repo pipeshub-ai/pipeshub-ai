@@ -12,8 +12,8 @@ Each test resets the workspace, creates a connector for it with the bot token, s
 again, and compares what PipesHub holds and lets each person open with two answers of the simulator:
 
 * What the sync should hold: the bot token's own reading of every channel in scope (``conversations.history`` and
-  ``conversations.replies``), cut to the messages the connector stores (no join, leave or tombstone rows; replies
-  belong to their thread). Records are conversational bursts, so a message is held when a live record of its place
+  ``conversations.replies``), cut to the messages the connector stores (no tombstones; replies belong to their
+  thread; join and leave rows and broadcast replies may be held in the channel or not). Records are conversational bursts, so a message is held when a live record of its place
   (the channel, or its thread) spans its ts.
 * Who may read it: the oracle (``/_sim/slack/expected``), which lists per person the conversations, messages and
   files they read in Slack. Each person with a PipesHub account opens every record of the connector
@@ -72,13 +72,16 @@ OPEN_CONCURRENCY = 16
 ACCOUNT_DOMAINS = tuple(d.strip().lower() for d in os.getenv("SLACK_SIM_ACCOUNT_DOMAINS", "simcorp.example.com").split(",")
                         if d.strip())
 
-# What the connector never stores as a message of the channel (team/connector.py SKIP_SUBTYPES_BASE).
-NOT_STORED = frozenset({
+# Rows the connector need not store: its change scan skips them (team/connector.py SKIP_SUBTYPES_BASE), while a
+# channel read keeps a join or leave as the start of a burst (_detect_bursts). Either is fine; a tombstone is never
+# held (it is no message).
+OPTIONAL_SUBTYPES = frozenset({
     "channel_join", "channel_leave", "channel_archive", "channel_unarchive", "channel_name", "channel_purpose",
     "channel_topic", "group_join", "group_leave", "group_archive", "group_unarchive", "group_name", "group_purpose",
     "group_topic", "file_comment", "pinned_item", "unpinned_item", "reminder_add", "reminder_delete",
-    "slackbot_response", "tombstone",
+    "slackbot_response",
 })
+TOMBSTONE = "tombstone"
 API_TYPES = frozenset({"public_channel", "private_channel"})
 # Known PipesHub bug: a member deactivated in Slack keeps every private channel they are still listed in, when they
 # have a PipesHub account. team/connector.py:1083-1084 leaves deactivated users out of user_id_to_email_cache, but
@@ -231,8 +234,7 @@ def compare(source: Source, expected: dict[str, Any], records: list[dict[str, An
                 leak = {"type": "LEAK", "user": email, "record": r["recordName"], "kind": r["recordType"],
                         "place": "/".join(place_of(r))}
                 u = users.get(email)
-                if (u and not u["active"] and r["recordType"] == "MESSAGE"
-                        and expected["channels"][place_of(r)[0]]["type"] == "private_channel"):
+                if u and not u["active"] and expected["channels"][place_of(r)[0]]["type"] == "private_channel":
                     leak["known"] = DEACTIVATED_MEMBER
                 problems.append(leak)
             elif status != 200 and email in readers:
@@ -333,11 +335,11 @@ class SlackSim:
                 ts = us(m["ts"])
                 if m.get("reply_count") and m.get("thread_ts") == m["ts"]:
                     for rep in self._pages("conversations.replies", "messages", channel=cid, ts=m["ts"]):
-                        if rep["ts"] != m["ts"] and rep.get("subtype") not in NOT_STORED and us(rep["ts"]) >= oldest:
+                        if rep["ts"] != m["ts"] and rep.get("subtype") != TOMBSTONE and us(rep["ts"]) >= oldest:
                             units[(cid, m["ts"])].add(us(rep["ts"]))
                 reply = m.get("thread_ts") not in (None, m["ts"])  # a reply broadcast to the channel
-                if m.get("subtype") not in NOT_STORED and ts >= oldest:
-                    (optional if reply else units)[(cid,)].add(ts)
+                if m.get("subtype") != TOMBSTONE and ts >= oldest:
+                    (optional if reply or m.get("subtype") in OPTIONAL_SUBTYPES else units)[(cid,)].add(ts)
         files: dict[str, set[str]] = defaultdict(set)
         for cid in channels:
             for fid in expected["channels"][cid].get("files", []):
@@ -421,6 +423,20 @@ class SlackWorld:
         """Apply changes to the workspace (connsim sources/slack/ops.py); a post's result carries its ``ts`` in us."""
         return self.sim.call("POST", "/_sim/slack/ops", list(ops))["applied"]
 
+    def edit(self, channel: str, ts: str, text: str) -> None:
+        """Its author edits a message (chat.update with their user token)."""
+        author = next(m for m in self.sim._pages("conversations.history", "messages", channel=channel,
+                                                   oldest=ts, inclusive="true") if m["ts"] == ts)["user"]
+        resp = self.sim.http.post(f"{self.sim.base_url}/api/chat.update", data={"channel": channel, "ts": ts, "text": text},
+                                  headers={"Authorization": f"Bearer xoxp-{author}"}, timeout=self.sim.timeout)
+        assert resp.json().get("ok"), f"chat.update {channel} {ts}: {resp.text[:300]}"
+
+    async def holder(self, channel: str, ts: str) -> dict[str, Any]:
+        """The live channel record that holds this message."""
+        t = us(ts)
+        return next(r for r in await self.records() if r["recordType"] == "MESSAGE" and place_of(r) == (channel,)
+                    and us(r.get("startTs")) <= t <= us(r.get("endTs") or r.get("startTs")))
+
     def mint_bot_token(self) -> str:
         """A bot token of its own, which the simulator can revoke (the fixed test token cannot be)."""
         return self.sim.call("POST", "/_sim/slack/token", {"user": "bot", "expires_in": None})["access_token"]
@@ -490,13 +506,14 @@ class SlackWorld:
                 "FOR r IN records FILTER r.connectorId == @c LET m = DOCUMENT(CONCAT('messages/', r._key)) "
                 "RETURN {id: r._key, externalRecordId: r.externalRecordId, externalGroupId: r.externalGroupId, "
                 "recordType: r.recordType, recordName: r.recordName, isDeleted: r.isDeleted, "
-                "indexingStatus: r.indexingStatus, startTs: m.startTs, endTs: m.endTs}", bind_vars=params)
+                "indexingStatus: r.indexingStatus, externalRevisionId: r.externalRevisionId, startTs: m.startTs, endTs: m.endTs}", bind_vars=params)
         else:
             rows = await self.graph.client.execute_query(
                 "MATCH (r:Record {connectorId: $c}) OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(m:Message) "
                 "RETURN r.id AS id, r.externalRecordId AS externalRecordId, r.externalGroupId AS externalGroupId, "
                 "r.recordType AS recordType, r.recordName AS recordName, r.isDeleted AS isDeleted, "
-                "r.indexingStatus AS indexingStatus, m.startTs AS startTs, m.endTs AS endTs", params)
+                "r.indexingStatus AS indexingStatus, r.externalRevisionId AS externalRevisionId, m.startTs AS startTs, "
+                "m.endTs AS endTs", params)
         return [r for r in rows or [] if not r.get("isDeleted")]
 
     async def opened(self, records: Iterable[dict[str, Any]]) -> dict[tuple[str, str], int]:
@@ -538,6 +555,8 @@ class SlackWorld:
         logger.info("%s, per person:\n%s", label, "\n".join(table))
         if tolerated := Counter(p["known"] for p in found if "known" in p and p not in problems):
             logger.warning("%s: differences of known bugs let through: %s", label, dict(tolerated))
+        if problems:
+            logger.error("%s: %d difference(s): %s", label, len(problems), problems[:40])
         assert not problems, (
             f"{label}: PipesHub differs from Slack in {len(problems)} way(s) "
             f"({dict(Counter(p['type'] for p in problems))}): {problems[:25]}"
