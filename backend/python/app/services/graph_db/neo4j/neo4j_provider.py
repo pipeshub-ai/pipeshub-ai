@@ -57,9 +57,8 @@ from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
 )
-from app.services.graph_db.common.utils import kh_author_edges, record_status_field
 from app.services.graph_db.common.trash_rules import live_held_records
-from app.services.graph_db.common.utils import record_status_field
+from app.services.graph_db.common.utils import kh_author_edges, record_status_field
 
 if TYPE_CHECKING:
     from collections.abc import (

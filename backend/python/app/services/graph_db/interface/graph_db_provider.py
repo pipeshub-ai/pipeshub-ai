@@ -477,9 +477,9 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
-    from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
+    from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
     from app.services.graph_db.common.record_query_rows import RecordCandidates
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,

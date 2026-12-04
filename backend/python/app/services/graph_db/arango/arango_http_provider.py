@@ -219,6 +219,13 @@ from app.services.graph_db.common.org_scope import (
     aql_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.record_filter_indexes import (
+    ARANGO_RECORD_FILTER_INDEXES,
+)
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
+)
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -231,13 +238,6 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     matches_nothing,
     record_query_seed,
-)
-from app.services.graph_db.common.record_filter_indexes import (
-    ARANGO_RECORD_FILTER_INDEXES,
-)
-from app.services.graph_db.common.record_people_summary import (
-    check_people_summary_args,
-    pick_people_summary,
 )
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
@@ -415,10 +415,8 @@ from app.utils.user_messages import action_failed, folder_in_trash
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
-    from app.services.graph_db.common.record_filter_spec import PeopleSpec
-
-
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
 
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"

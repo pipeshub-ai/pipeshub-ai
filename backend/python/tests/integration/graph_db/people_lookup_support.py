@@ -570,7 +570,9 @@ async def check_any_order_probe_decides_as_the_ordered_one(store: Store) -> None
     nobody reads, is found, Hidra (only unreadable for Arjun) is not. An any-order window never reads past its size,
     and one shorter than its size is every candidate. ``find_nodes_by_emails`` reads every node of the org holding one
     of the addresses (case and spaces ignored), and no other."""
-    from app.agents.actions.knowledge_graph.ops.entity_filters import load_entity_access_context
+    from app.agents.actions.knowledge_graph.ops.entity_filters import (
+        load_entity_access_context,
+    )
     from app.core.org_context import OrgContext, bind
     from app.modules.retrieval import entity_permissions as ep
     from app.modules.retrieval.person_roles import edge_types_for

@@ -37,7 +37,6 @@ from app.modules.retrieval.entity_permissions import (
     parse_cursor,
     readable_person_offsets,
 )
-from app.modules.retrieval.person_roles import ROLE_EDGES
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import ROLE_ALIASES, ROLE_EDGES
 from app.utils.chat_helpers import (

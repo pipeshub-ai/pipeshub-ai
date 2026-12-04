@@ -69,7 +69,7 @@ async def test_generated_two_party_delegated_answers(store: GraphStore) -> None:
     await cases.check_generated_two_party_delegated_answers(store, range(seed, seed + 6))
 
 
-async def test_generated_worlds_show_the_same_provenance(store) -> None:  # noqa: ANN001
+async def test_generated_worlds_show_the_same_provenance(store) -> None:
     """Unreadable-records property: a hit's dates, trail and people are those of the world without the records the reader cannot open."""
     seed = int(os.environ.get("RESTRICTED_WORLD_SEED_BASE") or 0)
     await provenance_cases.check_generated_worlds_show_the_same_provenance(store, range(seed, seed + 4))
@@ -79,13 +79,13 @@ async def test_shared_vrid_shows_the_readable_copys_people(store) -> None:
     await provenance_cases.check_shared_vrid_shows_the_readable_copys_people(store)
 
 
-async def test_hierarchy_worlds_show_the_same_trails(store) -> None:  # noqa: ANN001
+async def test_hierarchy_worlds_show_the_same_trails(store) -> None:
     """Unreadable-records property: a hit's folder trail is the one of the world without the folders the reader cannot read."""
     seed = int(os.environ.get("RESTRICTED_WORLD_SEED_BASE") or 0)
     await provenance_cases.check_hierarchy_worlds_show_the_same_trails(store, range(seed, seed + 6))
 
 
-async def test_two_viewers_see_their_own_trails(store) -> None:  # noqa: ANN001
+async def test_two_viewers_see_their_own_trails(store) -> None:
     """The unreadable-records property for a shared chat's sources (``/chat/records/access``), per viewer, with and without a connected app limit."""
     seed = int(os.environ.get("RESTRICTED_WORLD_SEED_BASE") or 0)
     await provenance_cases.check_two_viewers_see_their_own_trails(store, range(seed, seed + 3))

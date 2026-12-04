@@ -12,7 +12,13 @@ import pytest
 
 from app.modules.retrieval import entity_permissions as ep
 from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, edge_types_for
-from tests.unit.api.routes.people_lookup_fakes import World, authored, context, graph_of, node
+from tests.unit.api.routes.people_lookup_fakes import (
+    World,
+    authored,
+    context,
+    graph_of,
+    node,
+)
 
 EDGES = edge_types_for(AUTHOR_FACET_ROLES)
 
