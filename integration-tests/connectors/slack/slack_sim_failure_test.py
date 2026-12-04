@@ -9,6 +9,9 @@ Slack on the simulator – throttling and failures lose nothing
   TC-SLSIM-FAIL-003  One channel's history refused (not_in_channel) in a full sync: its records stay
   TC-SLSIM-FAIL-004  users.list failing in a full sync: nobody loses access to anything
   TC-SLSIM-FAIL-005  A revoked token: the sync is not a success and nothing is removed
+  TC-SLSIM-FAIL-006  An archived private channel whose member list turns unreadable keeps its members' access
+  TC-SLSIM-FAIL-007  A history read failing part way through a sync with new messages: nothing lost, the next sync
+                     complete
 """
 
 import pytest
@@ -72,3 +75,32 @@ class TestSlackSimFailure:
         w.sim.call("POST", "/_sim/slack/tokens/revoke", {"token": token})
         assert not succeeded(await w.sync()), "a sync with a revoked token reported success"
         await w.assert_nothing_lost(before, "after a sync with a revoked token")
+
+    async def test_tc_slsim_fail_006_archived_private_members_unreadable(self, slack_world: SlackWorld) -> None:
+        w = slack_world
+        assert succeeded(await w.start())
+        w.ops({"op": "archive", "channel": SECRET})
+        assert succeeded(await w.sync())
+        before = await w.holdings()
+        refused = {"type": "shape", "ops": [{"path": "ok", "value": False}, {"path": "error", "value": "not_in_channel"},
+                                            {"path": "members", "delete": True}]}
+        w.faults(fault("conversations.members", refused, query=rf"(^|&)channel={SECRET}(&|$)"))
+        await w.sync(full=True)
+        w.clear_faults()
+        await w.assert_nothing_lost(before, "after a full sync that could not read archived secret-plans' members")
+        await w.assert_matches_source("after a full sync that could not read archived secret-plans' members")
+
+    async def test_tc_slsim_fail_007_history_fails_part_way(self, slack_world: SlackWorld) -> None:
+        w = slack_world
+        assert succeeded(await w.start())
+        people = w.sim.expected()["users"]
+        poster = next(uid for uid in w.sim.expected()["channels"][SECRET]["members"]
+                      if uid in people and people[uid]["active"])
+        w.ops(*[{"op": "post", "channel": SECRET, "user": poster, "text": f"During an outage {i}"} for i in range(3)])
+        before = await w.holdings()
+        w.faults(fault("conversations.history", {"type": "status", "code": 503}, after_n=1, max_times=1))
+        await w.sync()
+        w.clear_faults()
+        await w.assert_nothing_lost(before, "after a sync whose second history read failed")
+        assert succeeded(await w.sync())
+        await w.assert_matches_source("after the clean sync that followed")

@@ -19,6 +19,8 @@ of the Slack Connect channel's other workspace (no account here) and anyone else
   TC-SLSIM-ACL-008  An archived channel stays open to the same people; unarchived, it still is
   TC-SLSIM-ACL-009  A member deactivated in Slack opens no private channel they are still listed in
                     [F-DEACTIVATED-MEMBER, strict xfail until fixed]
+  TC-SLSIM-ACL-010  The deactivated multi-channel guest, reactivated, opens their channels and no other public one
+  TC-SLSIM-ACL-011  A file shared into a second channel opens for that channel's readers too (a single-channel guest)
 
 The other tests let the F-DEACTIVATED-MEMBER leak through (logged), so they keep checking everything else.
 """
@@ -116,6 +118,28 @@ class TestSlackSimAccess:
         w.ops({"op": "unarchive", "channel": SECRET})
         assert succeeded(await w.sync())
         await w.assert_matches_source("after secret-plans was unarchived")
+
+    async def test_tc_slsim_acl_010_multi_channel_guest_reactivated(self, slack_world: SlackWorld) -> None:
+        w = slack_world
+        assert succeeded(await w.start())
+        guest = next(uid for uid, u in _people(w).items() if u["guest"] == "multi" and not u["active"])
+        w.ops({"op": "reactivate", "user": guest})
+        assert succeeded(await w.sync())
+        await w.assert_matches_source("after the multi-channel guest was reactivated")
+
+    async def test_tc_slsim_acl_011_file_shared_into_another_channel(self, slack_world: SlackWorld) -> None:
+        w = slack_world
+        assert succeeded(await w.start())
+        exp = w.sim.expected()
+        guest = _guest(w, "single")
+        target = exp["users"][guest]["channels"][0]
+        fid = next(f for cid in exp["bot"]["channels"] for f in exp["channels"][cid]["files"]
+                   if f not in exp["users"][guest]["files"])
+        sharer = next(m for m in exp["channels"][target]["members"]
+                      if m in exp["users"] and exp["users"][m]["active"] and not exp["users"][m]["guest"])
+        w.ops({"op": "share", "channel": target, "user": sharer, "file": fid, "text": "Have a look"})
+        assert succeeded(await w.sync())
+        await w.assert_matches_source(f"after a file was shared into {target}, the single-channel guest's channel")
 
     @pytest.mark.xfail(strict=True, reason=f"{DEACTIVATED_MEMBER}: a member deactivated in Slack keeps the private "
                        "channels they are still listed in (team/connector.py:1160 re-caches them from the PipesHub "

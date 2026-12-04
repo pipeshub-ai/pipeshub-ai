@@ -21,7 +21,7 @@ pytest -m slack_sim -v
 ```
 
 The `slack-sim` image is the connectors-simulator's (`docker build -t pipeshub/connectors-simulator:it .` in that
-repository, at a commit with `connsim/sources/slack`). The connector calls `https://slack.com/api/`, so the override
+repository, at a commit whose Slack simulator has the `share` op). The connector calls `https://slack.com/api/`, so the override
 gives a TLS front the name `slack.com` and has the app trust its CA; every Slack call from that stack goes to the
 simulator. The tests drive its control API on `127.0.0.1:8120`.
 
@@ -65,10 +65,13 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-ACL-007 | A single-channel guest added to a public channel opens that one only | same |
 | TC-SLSIM-ACL-008 | Archived and unarchived: same people | same |
 | TC-SLSIM-ACL-009 | A deactivated member keeps no private channel [F-DEACTIVATED-MEMBER, strict xfail] | same |
+| TC-SLSIM-ACL-010 | The deactivated multi-channel guest, reactivated, opens their channels only | same |
+| TC-SLSIM-ACL-011 | A file shared into a second channel opens for that channel's readers too | same |
 | TC-SLSIM-SYNC-001 | New messages, a new thread, a late reply to an old thread arrive incrementally | `slack_sim_sync_test.py` |
 | TC-SLSIM-SYNC-002 | The simulator's seeded batch (posts, a join or leave) arrives | same |
 | TC-SLSIM-SYNC-003 | A full sync keeps every record id and picks up a backdated message | same |
 | TC-SLSIM-SYNC-004 | More than one history page (1,100 new messages in a channel) | same |
+| TC-SLSIM-SYNC-005 | An edit to a message of the last day reaches its record incrementally; an older one on a full sync | same |
 | TC-SLSIM-DEL-001 | Deleted message, reply and thread parent with replies (tombstone): gone after an incremental sync, replies kept | same |
 | TC-SLSIM-DEL-002 | A deleted message is gone after a full sync | same |
 | TC-SLSIM-FILT-001 | Channel filter in / not in, and changing it | `slack_sim_filter_test.py` |
@@ -82,10 +85,12 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-FAIL-003 | One channel's history refused in a full sync: its records stay | same |
 | TC-SLSIM-FAIL-004 | users.list failing in a full sync: nobody loses access | same |
 | TC-SLSIM-FAIL-005 | Revoked token: not a success, nothing removed | same |
+| TC-SLSIM-FAIL-006 | An archived private channel's member list unreadable: its members keep access | same |
+| TC-SLSIM-FAIL-007 | A history read failing part way: nothing lost, the next sync complete | same |
 
 ## Not covered here
 
 DMs and group DMs (the team connector syncs public and private channels only; the oracle's DM access is not
-compared), message edits (the simulator only generates them, as `edited`, and has no edit op), channel renames
+compared), channel renames
 (generated `previous_names` only), the personal (Slack Individual) connector and OAuth token rotation: the
 simulator's harness (`harness/slack/`) covers those in-process.
