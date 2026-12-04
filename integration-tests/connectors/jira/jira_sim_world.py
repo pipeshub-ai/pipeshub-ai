@@ -58,6 +58,7 @@ SETTLE_POLL_SEC = 10
 # account, a PipesHub user who is not on the site, and the creator.
 PEOPLE = int(os.getenv("JIRA_SIM_PEOPLE", "16"))
 OPENS_PER_PERSON = 3
+LIST_CONCURRENCY = 4
 EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net", "example")
 MANUAL_INDEXING = {"values": {"enable_manual_sync": {"operator": "is", "type": "boolean", "value": True}}}
 
@@ -78,6 +79,22 @@ def date_filter(after: Optional[int] = None, before: Optional[int] = None) -> di
 
 def adf(text: str) -> dict[str, Any]:
     return {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
+
+
+def _patient(call: Callable[[], Any]) -> Any:
+    """``call()``, again while the shared stack's API rate limit answers 429 (as a response or a client error)."""
+    for attempt in range(8):
+        try:
+            result = call()
+        except PipeshubClientError as exc:
+            if "429" not in str(exc) or attempt == 7:
+                raise
+            time.sleep(5 * (attempt + 1))
+            continue
+        if not isinstance(result, requests.Response) or result.status_code != 429 or attempt == 7:
+            return result
+        time.sleep(float((result.json().get("error") or {}).get("retryAfter") or 5) + attempt)
+    raise AssertionError("unreachable")
 
 
 class JiraSim:
@@ -213,9 +230,9 @@ class JiraSimWorld:
         self.in_scope = in_scope or (lambda issue: True)
         values = {"project_keys": project_filter("in", sorted(self.scope_keys)), **(filters or {})}
         await self._wait_idle()
-        self.client.toggle_sync(self.connector_id, enable=False)
-        self.client.update_connector_filters_sync_config(
-            self.connector_id, filters={"sync": {"values": values}, "indexing": indexing or MANUAL_INDEXING})
+        _patient(lambda: self.client.toggle_sync(self.connector_id, enable=False))
+        _patient(lambda: self.client.update_connector_filters_sync_config(
+            self.connector_id, filters={"sync": {"values": values}, "indexing": indexing or MANUAL_INDEXING}))
         return await self._run(lambda: self.client.toggle_sync(self.connector_id, enable=True))
 
     def undo(self) -> None:
@@ -246,7 +263,7 @@ class JiraSimWorld:
         self._undo.append(undo)
 
     def _connector(self) -> dict[str, Any]:
-        return self.client.get_connector(self.connector_id)
+        return _patient(lambda: self.client.get_connector(self.connector_id))
 
     async def _wait_idle(self) -> None:
         running = {AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value, AppStatus.QUEUED.value}
@@ -260,7 +277,7 @@ class JiraSimWorld:
         await self._wait_idle()
         before = self._connector().get("lastSyncFinishedAtTimestamp") or 0
         started = time.monotonic()
-        trigger()
+        _patient(trigger)
         deadline = started + SYNC_TIMEOUT_SEC
         while True:
             doc = self._connector()
@@ -362,7 +379,7 @@ class JiraSimWorld:
         params: dict[str, Any] = {"flattened": "true", "origins": "CONNECTOR", "connectorIds": self.connector_id,
                                   "limit": 200}
         for _ in range(1000):
-            resp = viewer.get("/api/v1/knowledgeBase/knowledge-hub/nodes", params=params)
+            resp = _patient(lambda: viewer.get("/api/v1/knowledgeBase/knowledge-hub/nodes", params=params))
             if resp.status_code in NO_ACCESS_STATUSES:
                 return ids
             assert resp.status_code == 200, f"knowledge hub as {viewer.email}: HTTP {resp.status_code} {resp.text[:200]}"
@@ -400,7 +417,13 @@ class JiraSimWorld:
         file_records = {str(r["ext"]).removeprefix("attachment_"): r["id"] for r in records if r["type"] == "FILE"}
         by_id = {r["id"]: r for r in records}
 
-        listed = await asyncio.gather(*(asyncio.to_thread(self._listed, v) for v in self.people))
+        gate = asyncio.Semaphore(LIST_CONCURRENCY)
+
+        async def listing(viewer: Viewer) -> set[str]:
+            async with gate:
+                return await asyncio.to_thread(self._listed, viewer)
+
+        listed = await asyncio.gather(*(listing(v) for v in self.people))
         for viewer, seen in zip(self.people, listed):
             want = expected[viewer.expect_as]
             unknown = seen - set(by_id)  # listed, but not a live record of this connector
@@ -430,7 +453,8 @@ class JiraSimWorld:
         out: list[dict[str, Any]] = []
         for rid, should in [(r, True) for r in sorted(listed)[:OPENS_PER_PERSON]] + \
                            [(r, False) for r in sorted(unlisted)[:OPENS_PER_PERSON]]:
-            status = await asyncio.to_thread(lambda: viewer.get(f"/api/v1/knowledgeBase/record/{rid}").status_code)
+            status = await asyncio.to_thread(
+                lambda: _patient(lambda: viewer.get(f"/api/v1/knowledgeBase/record/{rid}")).status_code)
             if status != 200 and status not in NO_ACCESS_STATUSES:
                 out.append({"type": "UNSETTLED", "user": viewer.email, "record": rid, "status": status})
             elif (status == 200) != should:
