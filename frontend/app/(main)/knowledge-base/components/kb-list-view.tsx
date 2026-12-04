@@ -66,6 +66,10 @@ export interface KbListExtraColumns {
   header: ReactNode;
   /** A row's content for the column, placed inside the row's cell. */
   cell: (item: TableItem) => ReactNode;
+  /** Rendered once next to the table, at every width (a panel the row menu or a cell opens). */
+  host?: ReactNode;
+  /** Extra entries for a row's ⋯ menu, placed before Delete. */
+  menuActions?: (item: TableItem) => MenuActionList;
 }
 
 // Type guard to check if item is KnowledgeHubNode
@@ -222,6 +226,8 @@ export interface KbItemMenuHandlers {
   onDelete?: (item: TableItem) => void;
   /** Group permissions: an action the caller may not take stays listed, locked. */
   groupPermissions?: CollectionGroupPermissions;
+  /** Entries an edition adds, listed before Delete. */
+  extraActions?: MenuActionList;
 }
 
 /** The "…" menu of one item, shared by the list rows and the grid cards so both offer the same actions. */
@@ -253,6 +259,7 @@ export function getKbItemMenuActions(item: TableItem, t: TFunction, h: KbItemMen
     !isFolder && h.onReplace && canEditItem && { icon: 'drive_folder_upload', label: t('action.replace'), onClick: () => h.onReplace!(item), permissionLocked: editLocked },
     // Move relocates an item within its collection — a collection itself has nothing to move into.
     h.onMove && canEditItem && !(isHubNode && item.nodeType === 'app') && { icon: 'drive_file_move', label: t('action.move'), onClick: () => h.onMove!(item), permissionLocked: editLocked },
+    ...(h.extraActions ?? []),
     // Includes "a collection only by its OWNER", the same rule the bulk bar applies.
     h.onDelete && canDeleteKbTableItem(item) && { icon: 'delete', label: t('action.delete'), onClick: () => h.onDelete!(item), color: 'red' as const, permissionLocked: gp ? !gp.canDelete : false },
   ];
@@ -886,6 +893,7 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
+              extraActions: extraColumns?.menuActions?.(item),
             })}
           />
         </Box>
