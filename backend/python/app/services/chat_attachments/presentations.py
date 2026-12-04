@@ -299,12 +299,23 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
     started = time.monotonic()
     end = deadline - _CONVERT_RESERVE_S
     gate = _gate("convert")
+
+    def too_late() -> PresentationAttachmentError:
+        _log_phase("convert", record_id, started, len(content), outcome="busy")
+        return PresentationAttachmentError(503, busy(file_name))
+
+    # A free gate admits without suspending, so the timeout below never fires there: the time left is
+    # checked on both sides of the admission.
+    if end - loop.time() < _CONVERT_MIN_S:
+        raise too_late()
     try:
-        async with asyncio.timeout_at(max(loop.time(), end - _CONVERT_MIN_S)):
+        async with asyncio.timeout_at(end - _CONVERT_MIN_S):
             await gate.acquire()
     except TimeoutError as exc:
-        _log_phase("convert", record_id, started, len(content), outcome="busy")
-        raise PresentationAttachmentError(503, busy(file_name)) from exc
+        raise too_late() from exc
+    if end - loop.time() < _CONVERT_MIN_S:
+        gate.release()
+        raise too_late()
     clean = False
     try:
         async with asyncio.timeout_at(end):
