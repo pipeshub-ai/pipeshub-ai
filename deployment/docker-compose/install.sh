@@ -877,9 +877,22 @@ apply_ai_mode() {
     success "AI mode: ${CLI_AI_MODE}. Add your GPU model server in Workspace -> AI Models, declared local."
     return 0
   fi
-  local key threads cpus
-  key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
+  local key threads cpus key_file uid gid
+  # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
+  # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
+  key_file="${SCRIPT_DIR}/local-ai/api-key"
+  key=""
+  [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
+  [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
   [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  mkdir -p "${SCRIPT_DIR}/local-ai"
+  (umask 077 && printf '%s\n' "$key" > "$key_file")
+  chmod 600 "$key_file"
+  # The server runs as the file's owner, so it can read it. Under sudo the file goes to uid 1000, not root.
+  uid="$(id -u)"; gid="$(id -g)"
+  if [[ "$uid" == 0 ]]; then uid=1000; gid=1000; chown "${uid}:${gid}" "$key_file"; fi
+  persist_env_var LOCAL_LLM_UID "$uid"
+  persist_env_var LOCAL_LLM_GID "$gid"
   cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
   threads=$(( cpus > 16 ? 16 : cpus ))
   persist_env_var LOCAL_LLM_API_KEY "$key"

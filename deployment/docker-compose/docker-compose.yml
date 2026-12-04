@@ -1800,7 +1800,8 @@ services:
     restart: always
     user: "${LOCAL_LLM_UID:-1000}:${LOCAL_LLM_GID:-1000}"
     # The key is required: without it any container on the network could call the server around the app's checks.
-    entrypoint: ["/bin/sh", "-c", 'test -s /run/secrets/local_llm_api_key || { echo "Set LOCAL_LLM_API_KEY in .env" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    # The key file is 0600, owned by LOCAL_LLM_UID, which the server runs as.
+    entrypoint: ["/bin/sh", "-c", 'test -s /run/secrets/local_llm_api_key || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
     command:
       - "-m"
       - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
@@ -2234,6 +2235,7 @@ networks:
     driver: bridge
 
 secrets:
-  # The bundled local model server's key (profile local-ai), from .env.
+  # The bundled local model server's key (profile local-ai): the 0600 file install.sh writes. A file, not an
+  # environment value: Compose cannot write a secret into a read-only service (local-llm is one).
   local_llm_api_key:
-    environment: LOCAL_LLM_API_KEY
+    file: ${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}

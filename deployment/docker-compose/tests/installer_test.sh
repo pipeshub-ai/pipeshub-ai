@@ -2493,6 +2493,10 @@ echo "== The Qdrant walk runs after image verification and before anything start
   [[ ! -f "$work/model.log" ]] && pass "--print-env-only downloads no model" || fail "--print-env-only downloads no model"
   (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
   check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
+  check_exact "the server reads the same key from its file" "$(cat "$work/local-ai/api-key")" "$key"
+  key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
+  check_exact "the key file is 0600" "$key_mode" "600"
+  check "the server runs as the key file's owner" "$(cat "$work/.env")" "LOCAL_LLM_UID=$(id -u)"
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     cmd="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(" ".join(s["command"]), "|", s.get("ports"), "|", s["image"])')"
@@ -2505,6 +2509,10 @@ echo "== The Qdrant walk runs after image verification and before anything start
         || fail "the local model server runs without $flag"
     done
     check "the local model server publishes no port" "$cmd" "| None |"
+    secret="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"]["local_llm_api_key"])')"
+    check "the server's key is a file secret (a read-only service takes no other kind)" "$secret" "'file':"
+    check "the file secret is the key install.sh wrote" "$secret" "local-ai/api-key"
     check "the local model server's image is pinned by digest" "$cmd" "llama.cpp@sha256:"
   else
     pass "the local model server's flags (skipped: no docker compose here)"
