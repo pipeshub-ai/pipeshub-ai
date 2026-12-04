@@ -10,7 +10,8 @@ import {
 } from '../../../../../src/modules/configuration_manager/services/migrations/service_account_kind_backfill.migration';
 import { configPaths } from '../../../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../../../src/libs/encryptor/encryptor';
-import { Users } from '../../../../../src/modules/user_management/schema/users.schema';
+import { setIdentityPort } from '../../../../../src/libs/repositories/identity';
+import { setUserRepository } from '../../../../../src/libs/repositories/user';
 
 const algorithm = 'aes-256-gcm';
 const secretKey = crypto.randomBytes(32).toString('hex');
@@ -45,21 +46,19 @@ const makeKvStore = (stored: string | null = null) => ({
   set: sinon.stub().resolves(),
 });
 
-/** Stubs the `find().select().batchSize().lean().cursor()` chain. */
-const stubCursor = (accounts: unknown[]) =>
-  sinon.stub(Users, 'find').returns({
-    select: sinon.stub().returns({
-      batchSize: sinon.stub().returns({
-        lean: sinon.stub().returns({
-          cursor: sinon.stub().returns({
-            async *[Symbol.asyncIterator]() {
-              for (const a of accounts) yield a;
-            },
-          }),
-        }),
-      }),
-    }),
+/** The live service accounts, by organisation, as the identity port and the user repository answer them. */
+const stubAccountsByOrg = (byOrg: Record<string, unknown[]>) => {
+  const orgs = Object.keys(byOrg).sort();
+  setIdentityPort({
+    nextOrgId: async (after: string | null) => orgs.find((o) => after === null || o > after) ?? null,
   } as any);
+  const listServiceAccounts = sinon.stub().callsFake(async (orgId: string) => byOrg[orgId] ?? []);
+  setUserRepository({ listServiceAccounts } as any);
+  return listServiceAccounts;
+};
+
+/** One organisation's live service accounts. */
+const stubCursor = (accounts: unknown[]) => stubAccountsByOrg({ org1: accounts });
 
 const run = (kvStore: any) =>
   new ServiceAccountKindBackfillMigration(
@@ -80,25 +79,23 @@ describe('ServiceAccountKindBackfillMigration', () => {
 
   afterEach(() => {
     sinon.restore();
+    setIdentityPort();
+    setUserRepository();
     (EncryptionService as any).instance = undefined;
   });
 
-  it('reads nothing and stages nothing on PostgreSQL, where no MongoDB exists to read', async () => {
-    const saved = process.env.DOC_STORE;
-    process.env.DOC_STORE = 'postgres';
-    try {
-      const find = sinon.stub(Users, 'find');
-      const kvStore = makeKvStore();
+  it('stages the service accounts of every organisation, read through the user repository', async () => {
+    const third = new mongoose.Types.ObjectId();
+    const list = stubAccountsByOrg({ orgA: [{ _id: first }], orgB: [{ _id: second, isDisabled: true }, { _id: third }] });
+    const kvStore = makeKvStore();
 
-      const result = await run(kvStore);
+    const result = await run(kvStore);
 
-      expect(result).to.deep.equal({ accountsFound: 0, accountsStaged: 0, disabledStaged: 0, skipped: true });
-      expect(find.called).to.equal(false);
-      expect(kvStore.set.called).to.equal(false);
-    } finally {
-      if (saved === undefined) delete process.env.DOC_STORE;
-      else process.env.DOC_STORE = saved;
-    }
+    expect(list.args.map((a) => a[0])).to.deep.equal(['orgA', 'orgB']);
+    expect(result).to.include({ accountsFound: 3, accountsStaged: 3, disabledStaged: 1, skipped: false });
+    const staged = unseal(kvStore.set.firstCall.args[1]);
+    expect(staged.userIds).to.deep.equal([String(first), String(second), String(third)]);
+    expect(staged.disabledUserIds).to.deep.equal([String(second)]);
   });
 
   it('stages the id of every live service account', async () => {
@@ -116,14 +113,11 @@ describe('ServiceAccountKindBackfillMigration', () => {
     );
   });
 
-  it('stages only live accounts of kind service', async () => {
-    const find = stubCursor(accounts);
+  it("asks the user repository for each organisation's live service accounts", async () => {
+    const list = stubCursor(accounts);
     await run(makeKvStore());
 
-    expect(find.firstCall.args[0]).to.deep.equal({
-      kind: 'service',
-      isDeleted: false,
-    });
+    expect(list.args.map((a) => a[0])).to.deep.equal(['org1']);
   });
 
   it('writes something the connector service can read back', async () => {
