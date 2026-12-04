@@ -148,6 +148,12 @@ export { useSkillsPageAction } from '@/app/(main)/workspace/skills/personal/comp
 export { skillReviewNoticeKey } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
 export type { SkillsPageAction } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
 
+// Fields a build adds to chat and search request bodies (OSS: none)
+export { requestExtras } from '@/lib/request/request-extras';
+
+// True while an edition's own filter chip is chosen: the composer then shows its pill strip even with no source selected (OSS: never)
+export { useHasExtraFilterChips, useRecordPickLock } from '@/app/(main)/chat/hooks/use-extra-filter-chips';
+
 // Chat extension points
 export { defaultChatExtension as chatExtension, defaultChatSlots as chatSlots } from '@/app/(main)/chat/chat-extension';
 
