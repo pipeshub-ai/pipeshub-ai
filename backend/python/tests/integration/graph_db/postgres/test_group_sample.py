@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from app.core.db.uow import Tx
 from app.services.graph_db.postgres.lookups import LookupsMixin
 from tests.support import plan_gate
 
@@ -60,7 +61,7 @@ async def test_a_large_groups_sample_stops_at_its_limit(pg_db, stats: str) -> No
         # analysed, as every running install's is, plans the seek below.
         return
 
-    async def explain(tx) -> str:  # noqa: ANN001
+    async def explain(tx: Tx) -> str:
         return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + SAMPLE_SQL, p.org, "g-code", "conn-code", p.org, "CODE_FILE", 5)
     plan = plan_gate.root(await p._q(explain, None))
     read = {rel: sum((n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0)) * n.get("Actual Loops", 1) for n in plan_gate.scans(plan, rel))
