@@ -6,7 +6,8 @@ catches the exception upstream writes the one failure line. The provider's own `
 duplicate that also printed the driver's text, which can quote the query's bound values (an email, a record name, a path).
 A step that fails and carries on writes ``graph.provider.step_failed``, and a method that answers its default (``None``, ``[]``,
 ``False``) writes ``graph.provider.failed``, through ``log_failure(..., include_error_text=False)``: no other log call sits in
-a provider ``except`` handler, and none comes before a raise the handler can still reach.
+a provider ``except`` handler, and none comes before a raise the handler can still reach. An exception raised from the
+failure carries a message of our own, never the cause's text.
 """
 from __future__ import annotations
 
@@ -18,9 +19,15 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from neo4j.exceptions import TransientError
 
 from app.core.org_context import OrgContext, bind
+from app.exceptions.graph_db_exceptions import (
+    GraphLockUnavailableError,
+    GraphQueryError,
+)
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.errors import UniqueConstraintViolation
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.utils import error_class
@@ -705,3 +712,133 @@ async def test_a_postgres_delete_in_its_own_transaction_rolls_back_and_logs_once
     provider.rollback_transaction.assert_awaited_once_with("own-txn")
     assert _the_one(caplog, "graph.provider.failed").op == method
     _assert_text_free(caplog)
+
+
+# ---- AM-05: an exception raised from a driver error carries a message of our own, never the cause's text ----
+# ``log_failure`` hides a stamped cause, but every line that formats the raised error itself (``f"... {read_error}"`` in a
+# connector, a tool result) prints its message. The cause keeps type and text for the stack (``from e``).
+
+EXTERNAL_ID = "f24d-ext.carol@example.com"  # an external id can be an email (docs/logging.md, "Personal data")
+
+
+def _reader(backend: str, exc: Exception) -> Neo4jProvider | ArangoHTTPProvider | PostgresGraphProvider:
+    p = _provider(backend, exc)
+    if backend == "postgres":  # these reads also go through these two
+        p._one = AsyncMock(side_effect=exc)
+        p.get_document = AsyncMock(side_effect=exc)
+    return p
+
+
+MESSAGE_READS = [  # (method, args, an id the message keeps)
+    ("get_record_by_path", ("c1", ["a", "b.txt"], "g1"), "b.txt"),
+    ("get_records_by_file_path", ("c1", "/a/b.txt"), "/a/b.txt"),
+    ("get_records_by_status", ("org-1", "c1", ["QUEUED"]), "c1"),
+    ("get_file_record_by_id", ("r1",), "r1"),
+    ("get_record_by_external_id", ("c1", EXTERNAL_ID), "external id"),
+]
+MESSAGE_CASES = [
+    *[(backend, *read) for backend in ("neo4j", "arango", "postgres") for read in MESSAGE_READS],
+    *[(backend, "get_record_group_by_external_id", ("c1", EXTERNAL_ID), "external id") for backend in ("neo4j", "arango")],
+]
+
+
+@pytest.mark.parametrize(("backend", "method", "args", "kept"), MESSAGE_CASES, ids=[f"{c[0]}-{c[1]}" for c in MESSAGE_CASES])
+async def test_a_failed_read_raises_a_message_without_the_driver_text(backend, method, args, kept) -> None:
+    exc = _driver_error(stamped=True, error_class="bad_request")
+    with pytest.raises(GraphQueryError) as raised:
+        await getattr(_reader(backend, exc), method)(*args)
+
+    assert raised.value.__cause__ is exc
+    assert SENTINEL not in str(raised.value)
+    assert EXTERNAL_ID not in str(raised.value)
+    assert kept in str(raised.value)
+
+
+async def test_an_arango_purge_lock_refusal_carries_no_driver_text(monkeypatch) -> None:
+    exc = _driver_error(stamped=True)
+    monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider._is_lock_timeout", lambda _: True)
+    with pytest.raises(GraphLockUnavailableError) as raised:
+        await _provider("arango", exc)._begin_purge_transaction(read=[], write=[], exclusive=["records"])
+
+    assert raised.value.__cause__ is exc
+    assert SENTINEL not in str(raised.value)
+    assert "records" in str(raised.value)
+
+
+async def test_a_neo4j_purge_lock_race_carries_no_driver_text() -> None:
+    exc = TransientError(f'deadlock on a node holding "{SENTINEL}"')
+    with pytest.raises(GraphLockUnavailableError) as raised:
+        await _provider("neo4j", exc)._purge_write("RETURN 1", parameters={}, txn_id=None)
+
+    assert raised.value.__cause__ is exc
+    assert SENTINEL not in str(raised.value)
+
+
+def _raise(exc: Exception) -> None:
+    raise exc
+
+
+CLASHING = "taken-f24d-handle"  # a Neo4j constraint error names the clashing value
+CONSTRAINT_WRITES = [  # each reaches one of the five ``UniqueConstraintViolation`` raises
+    ("neo4j", "batch_upsert_nodes", ([{"_key": "k", "name": "n", "handle": CLASHING, "orgId": "o"}], "agentInstances")),
+    ("neo4j", "update_node", ("k", "agentInstances", {"handle": CLASHING})),
+    ("arango", "batch_upsert_nodes", ([{"_key": "k", "handle": CLASHING}], "agentInstances")),
+    ("arango", "batch_upsert_nodes", ([{"_key": "k", "recordName": CLASHING}], "records")),
+    ("arango", "update_node", ("k", "agentInstances", {"handle": CLASHING})),
+]
+
+
+@pytest.mark.parametrize(("backend", "method", "args"), CONSTRAINT_WRITES, ids=["neo4j-upsert", "neo4j-update", "arango-upsert", "arango-upsert-records", "arango-update"])
+async def test_a_constraint_hit_raises_without_the_clashing_value(backend, method, args) -> None:
+    exc = RuntimeError(f"Node(7) already exists with label `AgentInstances` and properties `handle` = '{CLASHING}'")
+    provider = _provider(backend, exc)
+    if backend == "neo4j":  # the read before the write (does an incomplete node exist?) answers; the write fails
+        provider.client = MagicMock(execute_query=AsyncMock(side_effect=lambda query, **_: _raise(exc) if "SET" in query else [{"id": "k"}]))
+    with pytest.raises(UniqueConstraintViolation) as raised:
+        await getattr(provider, method)(*args)
+
+    assert raised.value.__cause__ is exc
+    assert CLASHING not in str(raised.value)
+
+
+def exception_text_in_raises(source: str) -> list[int]:
+    """Lines of a ``raise X(...)`` inside an ``except ... as e`` handler whose arguments read ``e`` (or a local derived from
+    it) other than through ``type(e)``, and of a ``raise err`` where ``err`` is such a local (built first, raised by name)."""
+    hits: list[int] = []
+    for handler in (n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ExceptHandler) and n.name):
+        names = _exception_names(handler)
+        hits += [n.lineno for n in _own_nodes(handler) if isinstance(n, ast.Raise) and (
+            (isinstance(n.exc, ast.Call) and _mentions_the_exception(n.exc, names))
+            or (isinstance(n.exc, ast.Name) and n.exc.id in names - {handler.name}))]
+    return sorted(hits)
+
+
+@pytest.mark.parametrize("path", PROVIDER_FILES, ids=lambda p: p.name)
+def test_no_provider_raise_copies_the_cause_into_its_message(path: Path) -> None:
+    hits = exception_text_in_raises(path.read_text())
+    assert not hits, f"{path.name}: a raise in an except handler passes the caught error's text, lines {hits[:10]}"
+
+
+@pytest.mark.parametrize("handler", [
+    'except Exception as e:\n        raise GraphQueryError(f"Could not read {key}: {e}") from e',
+    'except Exception as e:\n        raise UniqueConstraintViolation(str(e)) from e',
+    'except Exception as exc:\n        raise GraphLockUnavailableError("lost: %s" % exc) from exc',
+    'except Exception as e:\n        detail = repr(e)\n        raise GraphQueryError(detail) from e',
+    'except Exception as e:\n        raise GraphQueryError(message=e.args[0]) from e',
+    'except Exception as e:\n        err = GraphQueryError(f"Could not read {key}: {e}")\n        raise err from e',
+])
+def test_the_raise_guard_finds_a_planted_cause_text(handler: str) -> None:
+    source = f"async def f(self):\n    try:\n        await q()\n    {handler}\n"
+    hits = exception_text_in_raises(source)
+    assert len(hits) == 1, source
+    assert "raise" in source.splitlines()[hits[0] - 1]
+
+
+@pytest.mark.parametrize("handler", [
+    'except Exception as e:\n        raise GraphQueryError(f"Could not read {key}") from e',
+    'except Exception as e:\n        raise GraphQueryError(f"Could not read {key} ({type(e).__name__})") from e',
+    'except Exception as e:\n        raise',
+    'except Exception as e:\n        raise e',
+])
+def test_the_raise_guard_leaves_our_own_messages_alone(handler: str) -> None:
+    assert exception_text_in_raises(f"async def f(self):\n    try:\n        await q()\n    {handler}\n") == []

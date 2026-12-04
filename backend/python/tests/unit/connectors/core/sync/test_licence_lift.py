@@ -1,0 +1,276 @@
+"""A licence key entered: every limited connector gets the full sync that lifts its limit, without anyone pressing sync.
+
+That the full sync, once it runs with a licence, lifts the limit is covered in
+tests/unit/connectors/core/test_permission_sync_gate.py (``test_the_limit_stays_after_a_licensed_incremental_sync_and_
+lifts_after_the_licensed_full_sync``); the queued sync runs full because the start path merges ``pendingFullSync``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync import licence_lift
+from app.connectors.core.sync.licence_lift import (
+    limit_gated_connectors,
+    queue_limited_full_syncs,
+    watch_licence,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+_LOG = logging.getLogger("test.licence_lift")
+FULL = ConnectorStateKeys.PENDING_FULL_SYNC
+RESYNC = ConnectorStateKeys.PENDING_RESYNC
+
+
+def _app(key: str, *, limit: str | None = "CREATOR", type_: str = "JIRA", status: str = "IDLE",
+         active: bool = True) -> dict:
+    return {"_key": key, "type": type_, "scope": "team", "accessLimit": limit, "status": status,
+            ConnectorStateKeys.IS_ACTIVE: active, ConnectorStateKeys.IS_AUTHENTICATED: True}
+
+
+def _graph(apps: list[dict]) -> AsyncMock:
+    gp = AsyncMock()
+    gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
+    gp.get_org_apps = AsyncMock(return_value=apps)
+    gp.update_node_fields_if_match = AsyncMock(return_value=True)
+    return gp
+
+
+def _writes(gp: AsyncMock) -> dict[str, dict]:
+    return {c.args[0]: c.args[2] for c in gp.update_node_fields_if_match.await_args_list}
+
+
+@pytest.fixture
+def drain() -> Iterator[AsyncMock]:
+    with patch.object(licence_lift, "drain_queued_syncs", new=AsyncMock(return_value=[])) as mock:
+        yield mock
+
+
+@pytest.mark.asyncio
+async def test_each_limited_idle_connector_is_queued_for_one_full_sync_and_a_running_one_is_left_alone(
+    drain: AsyncMock,
+) -> None:
+    gp = _graph([
+        _app("idle"),
+        _app("off", active=False),
+        _app("running", status="FULL_SYNCING"),
+        _app("queued", status="QUEUED"),
+        _app("going", status="DELETING"),
+        _app("open", limit=None),
+        _app("bucket", type_="S3"),
+    ])
+
+    assert await queue_limited_full_syncs(gp, _LOG) is False, "a running or queued sync may end still limited: watched"
+
+    writes = _writes(gp)
+    assert set(writes) == {"idle", "off", "queued"}
+    assert writes["idle"][FULL] and writes["idle"][RESYNC] and writes["idle"]["status"] == "QUEUED"
+    assert writes["off"] == {FULL: True}, "not started; enabling it later runs a full sync"
+    assert writes["queued"] == {FULL: True}, "already queued: not queued twice"
+    assert all(c.args[1] == CollectionNames.APPS.value for c in gp.update_node_fields_if_match.await_args_list)
+    assert {c.args[0]: c.args[3] for c in gp.update_node_fields_if_match.await_args_list}["idle"] == {"status": "IDLE"}, \
+        "written only over the status it was judged on"
+    drain.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_already_running_is_not_flagged_for_another_on_a_later_pass(drain: AsyncMock) -> None:
+    # The first pass queued it; the retry pass finds its licensed full sync running. Flagged, it ran a second full sync after the lift.
+    tries: dict[str, int] = {}
+    assert await queue_limited_full_syncs(_graph([_app("a")]), _LOG, tries) is False
+    gp = _graph([_app("a", status="FULL_SYNCING")])
+    assert await queue_limited_full_syncs(gp, _LOG, tries) is False
+    gp.update_node_fields_if_match.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_connector_whose_full_sync_ended_still_limited_is_queued_again_up_to_the_cap(drain: AsyncMock) -> None:
+    # The full sync failed (IDLE with pendingFullSync), or read nothing and did not lift: nothing else starts a MANUAL connector.
+    tries: dict[str, int] = {}
+    for n in range(licence_lift.MAX_QUEUED_FULL_SYNCS):
+        gp = _graph([{**_app("a"), FULL: n > 0}])
+        assert await queue_limited_full_syncs(gp, _LOG, tries) is False
+        assert _writes(gp)["a"]["status"] == "QUEUED"
+    gp = _graph([{**_app("a"), FULL: True}])
+    assert await queue_limited_full_syncs(gp, _LOG, tries) is True, "left to its schedule or a person: nothing to watch"
+    gp.update_node_fields_if_match.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_limited_connector_still_queued_is_drained_again_on_a_later_check(drain: AsyncMock) -> None:
+    # The earlier drain may have published nothing (no dispatcher, a lost claim, a refused submit); no finishing sync drains it.
+    gp = _graph([{**_app("a", status="QUEUED"), FULL: True}])
+    assert await queue_limited_full_syncs(gp, _LOG) is False
+    gp.update_node_fields_if_match.assert_not_awaited()
+    drain.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_connector_already_owing_a_full_sync_is_not_written_again(drain: AsyncMock) -> None:
+    gp = _graph([{**_app("off", active=False), FULL: True}])
+    assert await queue_limited_full_syncs(gp, _LOG) is True
+    gp.update_node_fields_if_match.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_with_no_limited_connector_nothing_is_written_or_drained(drain: AsyncMock) -> None:
+    gp = _graph([_app("open", limit=None), _app("bucket", type_="S3")])
+    assert await queue_limited_full_syncs(gp, _LOG) is True
+    gp.update_node_fields_if_match.assert_not_awaited()
+    drain.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_queue_write_asks_for_another_pass(drain: AsyncMock) -> None:
+    gp = _graph([_app("a", active=False), _app("b", active=False)])
+    gp.update_node_fields_if_match = AsyncMock(side_effect=[ConnectionError("down"), True])
+    assert await queue_limited_full_syncs(gp, _LOG) is False
+    assert gp.update_node_fields_if_match.await_count == 2, "one failure does not stop the others"
+
+
+@pytest.mark.asyncio
+async def test_a_sync_that_starts_between_the_read_and_the_write_keeps_its_status(drain: AsyncMock) -> None:
+    """The write is refused because the status moved: the connector is not counted as queued, and the next pass judges it."""
+    gp = _graph([_app("idle")])
+    gp.update_node_fields_if_match = AsyncMock(return_value=False)
+    tries: dict[str, int] = {}
+    assert await queue_limited_full_syncs(gp, _LOG, tries) is False, "watched: its new status is read on the next pass"
+    assert tries == {}, "no full sync was queued by this pass"
+
+
+async def _run_watch(licensed: list[bool], queue: AsyncMock, lapse: AsyncMock | None = None) -> None:
+    """Drive watch_licence through one check per answer in ``licensed``."""
+    sleeps = 0
+
+    async def sleep(_s: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= len(licensed):
+            raise asyncio.CancelledError
+
+    with patch.object(licence_lift, "permission_sync_licensed", new=AsyncMock(side_effect=licensed)), \
+            patch.object(licence_lift, "queue_limited_full_syncs", new=queue), \
+            patch.object(licence_lift, "limit_gated_connectors", new=lapse or AsyncMock(return_value=True)), \
+            patch.object(licence_lift.asyncio, "sleep", new=sleep), pytest.raises(asyncio.CancelledError):
+        await watch_licence(MagicMock(), MagicMock(), _LOG, data_store=MagicMock())
+
+
+@pytest.mark.asyncio
+async def test_once_a_pass_leaves_nothing_to_watch_later_checks_do_nothing() -> None:
+    queue = AsyncMock(return_value=True)
+    await _run_watch([False, False, True, True, True], queue)
+    queue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_first_check_after_a_start_queues_a_licence_entered_while_down() -> None:
+    queue = AsyncMock(return_value=True)
+    await _run_watch([True, True], queue)
+    queue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_is_run_again_on_the_next_check() -> None:
+    queue = AsyncMock(side_effect=[False, RuntimeError("org list down"), True])
+    await _run_watch([True, True, True, True], queue)
+    assert queue.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_checks_go_on_while_a_limited_connector_is_watched_and_share_its_counts() -> None:
+    seen: list[int] = []
+
+    async def queue(_gp: object, _log: object, tries: dict[str, int]) -> bool:
+        tries["a"] = tries.get("a", 0) + 1
+        seen.append(tries["a"])
+        return len(seen) == 3
+
+    await _run_watch([True, True, True, True, True], AsyncMock(side_effect=queue))
+    assert seen == [1, 2, 3], "re-run while watched, with the counts kept; not after"
+
+
+@pytest.mark.asyncio
+async def test_a_lapse_resets_the_counts() -> None:
+    seen: list[int] = []
+
+    async def queue(_gp: object, _log: object, tries: dict[str, int]) -> bool:
+        tries["a"] = tries.get("a", 0) + 1
+        seen.append(tries["a"])
+        return True
+
+    await _run_watch([True, False, True], AsyncMock(side_effect=queue))
+    assert seen == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_licence_that_lapses_and_returns_queues_again() -> None:
+    queue = AsyncMock(return_value=True)
+    await _run_watch([True, False, True], queue)
+    assert queue.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_licence_read_is_retried_not_taken_for_licensed() -> None:
+    queue = AsyncMock(return_value=True)
+    with patch.object(licence_lift, "permission_sync_licensed",
+                      new=AsyncMock(side_effect=[ConnectionError("store down"), True])), \
+            patch.object(licence_lift, "queue_limited_full_syncs", new=queue):
+        sleeps = 0
+
+        async def sleep(_s: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps >= 2:
+                raise asyncio.CancelledError
+
+        with patch.object(licence_lift.asyncio, "sleep", new=sleep), pytest.raises(asyncio.CancelledError):
+            await watch_licence(MagicMock(), MagicMock(), _LOG)
+    queue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_lapse_limits_the_gated_connectors_once() -> None:
+    lapse = AsyncMock(return_value=True)
+    await _run_watch([True, False, False], AsyncMock(return_value=True), lapse)
+    lapse.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_lapse_pass_that_failed_runs_again_on_the_next_check() -> None:
+    lapse = AsyncMock(side_effect=[False, True])
+    await _run_watch([True, False, False, False], AsyncMock(return_value=True), lapse)
+    assert lapse.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_an_unlicensed_first_check_runs_one_limiting_pass() -> None:
+    # The startup sweep may have read the licence just before it lapsed.
+    lapse = AsyncMock(return_value=True)
+    await _run_watch([False, False], AsyncMock(return_value=True), lapse)
+    lapse.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_lapse_pass_limits_each_gated_connector_and_refreshes_one_already_limited() -> None:
+    from app.connectors.core.base.data_processor import (
+        data_source_entities_processor as dsep,
+    )
+
+    limited_app_level = {**_app("done"), "permissionModel": "APP_LEVEL"}
+    gp = _graph([_app("jira", limit=None), _app("half"), limited_app_level, _app("bucket", limit=None, type_="S3")])
+    processor = MagicMock()
+    processor.limit_unlicensed = AsyncMock(side_effect=[None, ConnectionError("down"), None])
+    with patch.object(dsep, "DataSourceEntitiesProcessor", return_value=processor):
+        assert await limit_gated_connectors(gp, MagicMock(), MagicMock(), _LOG) is False, "one write failed: run again"
+    assert [c.args[0] for c in processor.limit_unlicensed.await_args_list] == ["jira", "half", "done"], \
+        "the one already limited too (its refreshes run again, so a failed one is retried), not the open storage type"
+    assert processor.org_id == "org-1"
