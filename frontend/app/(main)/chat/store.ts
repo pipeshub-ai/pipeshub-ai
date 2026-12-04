@@ -405,7 +405,8 @@ let unreadOwnerId: string | null = null;
 
 /** Main-chat slots list in Your chats; an agent's or a project's chat lists in its own sidebar. */
 function listsInYourChats(slot: ChatSlot): boolean {
-  return !slot.threadAgentId && !slot.projectId;
+  // A temporary chat is never in history, not even as a row for the run that is still going.
+  return !slot.threadAgentId && !slot.projectId && !slot.isTemporaryChat;
 }
 
 /** This tab is still answering in the chat, or has not settled its first turn: the server may not list it yet. */

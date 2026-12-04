@@ -1,5 +1,5 @@
 /**
- * Temporary chat e2e (mocked backend).
+ * Temporary chat e2e (mocked chat routes; the signed-in session is the real saved one).
  *
  * Toggle on, send, assert the stream is flagged temporary, the thread stays
  * out of the URL and sidebar, refresh restores it, and leaving hard-deletes it.
@@ -14,18 +14,6 @@ const MSG_USER_ID = 'msg-user-temp-001';
 const MSG_BOT_ID = 'msg-bot-temp-001';
 const QUESTION = 'What is the payroll number?';
 const ANSWER = 'I will not put that in history.';
-
-function unsignedJwt(userId: string): string {
-  const encode = (value: object) =>
-    Buffer.from(JSON.stringify(value)).toString('base64url');
-  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
-    userId,
-    orgId: 'org-e2e',
-    exp: Math.floor(Date.now() / 1000) + 3600,
-  })}.sig`;
-}
-
-const ACCESS_TOKEN = unsignedJwt(USER_ID);
 
 const MOCK_LLMS = {
   status: 'success',
@@ -86,21 +74,6 @@ function listWithKept() {
   };
 }
 
-test.use({
-  storageState: {
-    cookies: [],
-    origins: [
-      {
-        origin: process.env.BASE_URL || 'http://localhost:3001',
-        localStorage: [
-          { name: 'jwt_access_token', value: ACCESS_TOKEN },
-          { name: 'jwt_refresh_token', value: ACCESS_TOKEN },
-        ],
-      },
-    ],
-  },
-});
-
 async function mockBaseline(page: import('@playwright/test').Page, list = EMPTY_LIST) {
   await page.route('**/api/v1/health/services', (route) =>
     route.fulfill({
@@ -135,25 +108,6 @@ async function mockBaseline(page: import('@playwright/test').Page, list = EMPTY_
       contentType: 'application/json',
       body: JSON.stringify({ status: 'configured' }),
     }),
-  );
-  await page.route(`**/api/v1/users/${USER_ID}`, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        _id: USER_ID,
-        userId: USER_ID,
-        firstName: 'E2E',
-        lastName: 'Temp',
-        fullName: 'E2E Temp',
-        email: 'e2e-temp@example.com',
-        role: 'member',
-        hasLoggedIn: true,
-      }),
-    }),
-  );
-  await page.route(`**/api/v1/userGroups/users/${USER_ID}`, (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
   );
   await page.route('**/api/v1/users/dp', (route) => route.fulfill({ status: 204, body: '' }));
   await page.route('**/api/v1/agents**', (route) => {
@@ -224,7 +178,7 @@ async function mockTempConversationGet(page: import('@playwright/test').Page) {
 }
 
 async function mockStream(page: import('@playwright/test').Page) {
-  await page.route('**/api/v1/conversations/stream', (route) => {
+  await page.route('**/api/v1/conversations/stream**', (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     return route.fulfill({
       status: 200,
@@ -243,14 +197,19 @@ async function mockStream(page: import('@playwright/test').Page) {
 }
 
 function tempToggle(page: import('@playwright/test').Page) {
-  return page.getByRole('button', { name: /temporary or incognito chat|turn off temporary chat/i });
+  return page.getByRole('button', { name: /start a temporary or incognito chat/i });
+}
+
+function closeTemp(page: import('@playwright/test').Page) {
+  return page.getByRole('button', { name: /close temporary chat/i });
 }
 
 async function turnTemporaryOn(page: import('@playwright/test').Page) {
   const toggle = tempToggle(page);
   await expect(toggle).toBeVisible();
   await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  // While the chat is temporary the same corner holds the way out.
+  await expect(closeTemp(page)).toBeVisible();
 }
 
 async function sendQuestion(page: import('@playwright/test').Page) {
@@ -261,13 +220,14 @@ async function sendQuestion(page: import('@playwright/test').Page) {
 }
 
 test.describe('Chat — temporary chat (mocked backend)', () => {
-  test('toggle shows the banner and does not write a conversation URL', async ({ page }) => {
+  test('toggle shows the greeting card and does not write a conversation URL', async ({ page }) => {
     await mockBaseline(page);
     await page.goto('/chat/');
     await page.waitForSelector('textarea', { timeout: 15_000 });
 
     await turnTemporaryOn(page);
-    await expect(page.getByText(/won't be saved to your history/i)).toBeVisible();
+    await expect(page.getByText(/won't appear in your chat history or search/i)).toBeVisible();
+    await expect(page.getByPlaceholder(/this chat won't be saved/i)).toBeVisible();
     await expect(page).toHaveURL(/\/chat\/?(\?.*)?$/);
     expect(page.url()).not.toContain('conversationId');
   });
@@ -276,7 +236,7 @@ test.describe('Chat — temporary chat (mocked backend)', () => {
     const streamBodies: unknown[] = [];
     await mockBaseline(page);
     await mockTempConversationGet(page);
-    await page.route('**/api/v1/conversations/stream', async (route) => {
+    await page.route('**/api/v1/conversations/stream**', async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       streamBodies.push(route.request().postDataJSON());
       return route.fulfill({
@@ -321,7 +281,49 @@ test.describe('Chat — temporary chat (mocked backend)', () => {
     await expect(page.getByText(QUESTION).first()).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(ANSWER).first()).toBeVisible();
     expect(page.url()).not.toContain(CONV_ID);
-    await expect(page.getByText(/won't be saved to your history/i)).toBeVisible();
+    await expect(closeTemp(page)).toBeVisible();
+  });
+
+  test('closing an empty temporary chat only turns the mode off', async ({ page }) => {
+    const deletes: string[] = [];
+    await mockBaseline(page);
+    await page.route('**/api/v1/conversations/*/temporary', (route) => {
+      deletes.push(route.request().method());
+      return route.fulfill({ status: 204, body: '' });
+    });
+    await page.goto('/chat/');
+    await page.waitForSelector('textarea', { timeout: 15_000 });
+    await turnTemporaryOn(page);
+
+    await closeTemp(page).click();
+    await expect(tempToggle(page)).toBeVisible();
+    await expect(page.getByText(/won't appear in your chat history or search/i)).toHaveCount(0);
+    expect(deletes).toEqual([]);
+  });
+
+  test('closing after the first message deletes the chat and returns to a new chat', async ({ page }) => {
+    const deletes: string[] = [];
+    await mockBaseline(page);
+    await mockTempConversationGet(page);
+    await mockStream(page);
+    await page.route(`**/api/v1/conversations/${CONV_ID}/temporary`, (route) => {
+      deletes.push(route.request().method());
+      return route.fulfill({ status: 204, body: '' });
+    });
+
+    await page.goto('/chat/');
+    await page.waitForSelector('textarea', { timeout: 15_000 });
+    await turnTemporaryOn(page);
+    await sendQuestion(page);
+    await expect(page.getByText(ANSWER).first()).toBeVisible({ timeout: 20_000 });
+    // The way out is still there after the first answer.
+    await expect(closeTemp(page)).toBeVisible();
+
+    await closeTemp(page).click();
+    await expect.poll(() => deletes).toEqual(['DELETE']);
+    await expect(page.getByText('Temporary chat deleted')).toBeVisible();
+    await expect(page.getByText(ANSWER)).toHaveCount(0);
+    await expect(tempToggle(page)).toBeVisible();
   });
 
   test('opening another chat hard-deletes the temporary one', async ({ page }) => {
@@ -360,7 +362,6 @@ test.describe('Chat — temporary chat (mocked backend)', () => {
     await sendQuestion(page);
     await expect(page.getByText(ANSWER).first()).toBeVisible({ timeout: 20_000 });
 
-    await page.getByText('Recents').click();
     await page.getByRole('link', { name: 'Kept regular chat' }).first().click();
     await expect.poll(() => deletes).toContain('DELETE');
   });

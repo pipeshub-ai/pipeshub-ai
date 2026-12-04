@@ -76,6 +76,19 @@ describe('temporary chat store and API', () => {
     );
   });
 
+  it('a running temporary chat gets no row in Your chats, though a normal one does', () => {
+    const store = useChatStore.getState();
+    const temporary = store.createSlot(null);
+    store.setTemporaryChat(temporary, true);
+    const normal = store.createSlot(null);
+
+    useChatStore.getState().connectNewConversation(temporary, 'conv-temp', 'Temporary chat');
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual([]);
+
+    useChatStore.getState().connectNewConversation(normal, 'conv-normal', 'Hello');
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['conv-normal']);
+  });
+
   it('a new slot is a normal chat until the toggle is on', () => {
     const slotId = useChatStore.getState().createSlot(null);
     expect(useChatStore.getState().slots[slotId].isTemporaryChat).toBe(false);
