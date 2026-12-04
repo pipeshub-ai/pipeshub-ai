@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { CompareAndSetExhaustedError } from '../../../libs/errors/http.errors';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
@@ -88,6 +89,26 @@ export function findModelEntry(
   return null;
 }
 
+/**
+ * Thrown by {@link AiModelsConfigRepository.mutateIfDigest} when the stored
+ * document is no longer the one the caller computed its change from.
+ */
+export class AiModelsDocumentChanged extends Error {
+  constructor() {
+    super('The AI models document changed since it was read');
+    this.name = 'AiModelsDocumentChanged';
+  }
+}
+
+/** Opaque name of a stored AI models document: sha256 of its ciphertext ("" when nothing is stored). */
+export function aiModelsDocDigest(
+  ciphertext: string | null | undefined,
+): string {
+  return `sha256:${createHash('sha256')
+    .update(ciphertext ?? '', 'utf8')
+    .digest('hex')}`;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -130,19 +151,20 @@ export class AiModelsConfigRepository {
     return JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig;
   }
 
-  /**
-   * Replace the whole document. Retries when the stored ciphertext changed
-   * between the read and the write; the replacement itself is not merged.
-   */
-  async replace(next: AIModelsConfig): Promise<void> {
-    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
-      const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
-      const encrypted = this.cipher().encrypt(JSON.stringify(next));
-      const wrote = await this.commit(ciphertext, encrypted, next);
-      if (wrote) return;
-      await sleep(50 * (attempt + 1));
-    }
-    throw new AiModelsConfigConflictError();
+  /** The document (null when nothing has been saved) with the digest of the ciphertext it was read from. */
+  async readWithDigest(): Promise<{
+    config: AIModelsConfig | null;
+    digest: string;
+  }> {
+    const ciphertext = await this.keyValueStore.get<string>(
+      configPaths.aiModels,
+    );
+    return {
+      config: ciphertext
+        ? (JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig)
+        : null,
+      digest: aiModelsDocDigest(ciphertext),
+    };
   }
 
   /**
@@ -150,8 +172,35 @@ export class AiModelsConfigRepository {
    * persist it. `mutate` may throw {@link AiModelsWriteAborted} to skip the write.
    */
   async mutate(mutate: (config: AIModelsConfig) => void): Promise<AIModelsConfig> {
+    return this.write(null, mutate);
+  }
+
+  /**
+   * {@link mutate}, but only while the stored ciphertext is the one named by
+   * `expectedDigest` ({@link aiModelsDocDigest}). The digest is compared
+   * before decrypting, on every attempt, so a write that lands between the
+   * caller's read and this commit throws {@link AiModelsDocumentChanged}
+   * instead of being merged into.
+   */
+  async mutateIfDigest(
+    expectedDigest: string,
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
+    return this.write(expectedDigest, mutate);
+  }
+
+  private async write(
+    expectedDigest: string | null,
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
       const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
+      if (
+        expectedDigest !== null &&
+        aiModelsDocDigest(ciphertext) !== expectedDigest
+      ) {
+        throw new AiModelsDocumentChanged();
+      }
       const config = ciphertext
         ? (JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig)
         : emptyAiModelsConfig();

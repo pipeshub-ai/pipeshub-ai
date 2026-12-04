@@ -5,18 +5,19 @@ import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useOnboardingStore } from './store';
+import { onboardingStepsFor, useOnboardingStore } from './store';
 import { useAuthStore } from '@/config';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
 import { isProcessedError } from '@/lib/api/api-error';
 import { describeFailure } from '@/lib/api/error-description';
-import { getOnboardingStatus, updateOnboardingStatus } from './api';
+import { getOnboardingStatus, getPrivateAiModesAvailable, updateOnboardingStatus } from './api';
 import {
   OnboardingHeader,
   OnboardingBrandFooter,
   OnboardingSteps,
   StepAiModel,
+  StepAiMode,
   StepEmbeddingModel,
   StepStorage,
 } from './components';
@@ -37,6 +38,8 @@ function OnboardingPageInner() {
   const [embeddingDefaultDialog, setEmbeddingDefaultDialog] = useState(false);
   const [embeddingRegistryHasDefault, setEmbeddingRegistryHasDefault] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  // The step list depends on the deployment; the URL is checked against it only once it is known.
+  const [stepsResolved, setStepsResolved] = useState(false);
 
   /**
    * Steps can register a gate function here. handleNext checks it before
@@ -49,6 +52,7 @@ function OnboardingPageInner() {
     currentStepId,
     completedStepIds,
     setCurrentStep,
+    setSteps,
     markStepCompleted,
     setOnboardingActive,
     submitting,
@@ -103,9 +107,22 @@ function OnboardingPageInner() {
       });
   }, [isHydrated, isAuthenticated, isAdmin, router, setOnboardingActive]);
 
-  // Sync URL → store with validation; redirect to safe default if step is missing or unrecognised
   useEffect(() => {
     if (onboardingGate !== 'allowed') return;
+    let live = true;
+    void getPrivateAiModesAvailable().then((available) => {
+      if (!live) return;
+      setSteps(onboardingStepsFor(available));
+      setStepsResolved(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [onboardingGate, setSteps]);
+
+  // Sync URL → store with validation; redirect to safe default if step is missing or unrecognised
+  useEffect(() => {
+    if (onboardingGate !== 'allowed' || !stepsResolved) return;
     if (steps.length === 0) return;
     const stepParam = searchParams.get('step');
     const isValidStep = stepParam ? steps.some((s) => s.id === stepParam) : false;
@@ -118,6 +135,7 @@ function OnboardingPageInner() {
     }
   }, [
     onboardingGate,
+    stepsResolved,
     searchParams,
     steps,
     router,
@@ -232,6 +250,9 @@ function OnboardingPageInner() {
             onRegistryHasSystemDefaultEmbedding={setEmbeddingRegistryHasDefault}
           />
         );
+      case 'ai-mode':
+        // Until the URL check moves off it, a step this deployment does not offer is not drawn.
+        return steps.some((step) => step.id === 'ai-mode') ? <StepAiMode /> : null;
       case 'storage':
         return (
           <StepStorage
@@ -253,7 +274,7 @@ function OnboardingPageInner() {
   // Progress steps to show (exclude 'loading' from the visible progress bar)
   const visibleSteps = steps.filter((s) => s.id !== 'loading');
 
-  if (onboardingGate !== 'allowed') {
+  if (onboardingGate !== 'allowed' || !stepsResolved) {
     return (
       <Flex
         align="center"

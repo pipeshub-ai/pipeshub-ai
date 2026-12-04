@@ -13,6 +13,7 @@ import type {
   UserBackgroundSurveyResponse,
 } from './types';
 import { resolveS3Credentials } from './utils/s3-credentials';
+import { AiModeApi } from '@/app/(main)/workspace/ai-models/api';
 
 // ===============================
 // Onboarding Status Gate
@@ -38,6 +39,18 @@ export async function updateOnboardingStatus(
 ): Promise<void> {
   // The onboarding page shows its own error with a retry, so skip the generic toast.
   await apiClient.put('/api/v1/org/onboarding-status', { status }, { suppressErrorToast: true });
+}
+
+/**
+ * Whether this deployment offers the private AI modes, which adds the AI mode step. A failed
+ * read hides the step: cloud models stay in use and the mode can be set later in Settings.
+ */
+export async function getPrivateAiModesAvailable(): Promise<boolean> {
+  try {
+    return (await AiModeApi.getStatus()).privateModesAvailable;
+  } catch {
+    return false;
+  }
 }
 
 // ===============================

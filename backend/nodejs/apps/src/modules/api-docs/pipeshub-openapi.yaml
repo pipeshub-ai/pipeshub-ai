@@ -2130,6 +2130,283 @@ components:
         message:
           type: string
           nullable: true
+    AiModeName:
+      type: string
+      description: |
+        An AI mode: `cloud`, or a Private mode (`cpu`, `gpu_small`, `gpu_large`) that keeps every model
+        call on local models. Later versions may add modes.
+      enum: [cloud, cpu, gpu_small, gpu_large]
+    AiModeOverrides:
+      type: object
+      description: |
+        Settings that change one part of a mode's defaults. Keys: `webSearch` (boolean),
+        `agentChatMode` (`agent` or `quick`, Private modes only), `rerankTopN` (0-200), `keepMax` (1-30),
+        `promptProfile` (`standard`, `compact_plus`, `compact`), `reasoning` (`off`, `low`, `on`, Private
+        modes only), and `indexing.classify`, `indexing.imageDescription`, `indexing.knowledge`,
+        `indexing.ner`, `indexing.relations`, `indexing.tableLlm` (booleans). Any other key, type or range
+        is refused with 400.
+      additionalProperties:
+        oneOf:
+          - type: boolean
+          - type: integer
+          - type: string
+    AiModeSetting:
+      type: object
+      readOnly: true
+      additionalProperties: false
+      description: |
+        The AI mode stored with the AI model settings. Written only by `PUT /configurationManager/ai-mode`;
+        every other write of the AI model settings keeps it, and a body that sets it is refused.
+      required: [mode, overrides, contractVersion]
+      properties:
+        mode:
+          $ref: '#/components/schemas/AiModeName'
+        overrides:
+          $ref: '#/components/schemas/AiModeOverrides'
+        contractVersion:
+          type: integer
+        appliedPreset:
+          type: object
+          additionalProperties: false
+          description: The preview the last change confirmed, when, and by whom.
+          properties:
+            diffHash:
+              type: string
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: User id of the admin who applied it
+    AiModeCard:
+      type: object
+      additionalProperties: false
+      required: [state, reasons]
+      properties:
+        state:
+          type: string
+          description: |
+            `current` (in effect), `available`, `blocked` (see `reasons`), `locked` (the mode cannot be
+            changed for this organization), `hidden` (not offered on this deployment), or `unknown`
+            (not checked yet). More states may be added; treat an unknown one as unavailable.
+          enum: [hidden, unknown, locked, blocked, available, current]
+        reasons:
+          type: array
+          description: |
+            Codes for why a card is blocked or locked, or advice on an available one. `NO_LOCAL_LLM`: no
+            language model is marked local. `EMBEDDING_NOT_LOCAL`: the embedding model is not local (change it
+            in the embedding settings first; that re-indexes). `PRIVATE_ENDPOINTS_BLOCKED`: this deployment
+            refuses model endpoints on private addresses. `BELOW_DEPLOYMENT_FLOOR`: the deployment runs a
+            Private mode. `SETTINGS_LOCKED`: the mode cannot be changed for this organization.
+            `LLM_HEALTH_UNKNOWN` (advice): calls still go to a model that is not local; choosing the mode
+            moves them to a local language model, which the change checks first. More codes may be added.
+          items:
+            type: string
+    AiModeState:
+      type: object
+      additionalProperties: false
+      required: [stored, effective, deploymentFloor, privateModesAvailable, contractVersion, cards, custom]
+      properties:
+        stored:
+          description: The stored mode, or null when none is stored (or one this version cannot read).
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AiModeSetting'
+        effective:
+          type: object
+          additionalProperties: false
+          required: [mode, source, degraded, clampedFrom]
+          properties:
+            mode:
+              $ref: '#/components/schemas/AiModeName'
+            source:
+              type: string
+              description: |
+                `stored`, `env` (the deployment's `PIPESHUB_AI_MODE`, which also wins over a stored `cloud`),
+                `default` (`cloud`), or `unknown`: a mode is stored that this version cannot read (a later
+                release's). It is never read as cloud: `mode` is then the strictest Private mode, `degraded` is
+                true, no card is `current`, and a change over it names the stored mode in its preview (a
+                `policy` row with key `mode`). More values may be added.
+              enum: [stored, env, default, unknown]
+            degraded:
+              type: boolean
+              description: True while the effective mode is not the stored one as stored (see `unknown`).
+            clampedFrom:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/AiModeName'
+        deploymentFloor:
+          description: The Private mode this deployment runs at least (`PIPESHUB_AI_MODE`), or null.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AiModeName'
+        privateModesAvailable:
+          type: boolean
+          description: Whether this deployment offers the Private modes (`PIPESHUB_PRIVATE_AI_MODES`, off by default).
+        contractVersion:
+          type: integer
+          description: The version of the modes this server applies; send it back on a preview and a change.
+        cards:
+          type: object
+          description: One card per mode, keyed by mode.
+          additionalProperties:
+            $ref: '#/components/schemas/AiModeCard'
+        custom:
+          type: boolean
+          description: True when overrides are stored, or a Private mode still has a default or role on a model that is not local.
+    AiModeRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, contractVersion]
+      properties:
+        mode:
+          $ref: '#/components/schemas/AiModeName'
+        overrides:
+          $ref: '#/components/schemas/AiModeOverrides'
+        contractVersion:
+          type: integer
+          description: '`contractVersion` from `GET /configurationManager/ai-mode`.'
+    AiModeUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, contractVersion, confirmDiffHash]
+      properties:
+        mode:
+          $ref: '#/components/schemas/AiModeName'
+        overrides:
+          $ref: '#/components/schemas/AiModeOverrides'
+        contractVersion:
+          type: integer
+        confirmDiffHash:
+          type: string
+          maxLength: 128
+          description: The `diffHash` of the preview being applied.
+    AiModeDiff:
+      type: object
+      additionalProperties: false
+      required: [roles, defaults, blocked, policy, unresolved]
+      properties:
+        roles:
+          type: array
+          description: Roles moved to a local model.
+          items:
+            type: object
+            additionalProperties: false
+            required: [role, from, to]
+            properties:
+              role: { type: string }
+              from: { type: string, description: modelKey before }
+              to: { type: string, description: modelKey after }
+        defaults:
+          type: array
+          description: Model type defaults moved to a local model.
+          items:
+            type: object
+            additionalProperties: false
+            required: [modelType, from, to]
+            properties:
+              modelType: { $ref: '#/components/schemas/ModelType' }
+              from: { type: string }
+              to: { type: string }
+        blocked:
+          type: array
+          description: Models that are not local. They stay configured, and calls to them are refused in the mode.
+          items:
+            type: object
+            additionalProperties: false
+            required: [modelType, modelKey, name, reason]
+            properties:
+              modelType: { $ref: '#/components/schemas/ModelType' }
+              modelKey: { type: string }
+              name: { type: string }
+              reason:
+                type: string
+                description: '`not_local`. More codes may be added.'
+        policy:
+          type: array
+          description: |
+            Settings the mode changes, by dotted path, with how soon each takes effect. When the stored mode is
+            one this version cannot read, the first row is `{key: mode, from: <stored mode>, to: <new mode>}`.
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, from, to, liveness]
+            properties:
+              key: { type: string, example: retrieval.rerankTopN }
+              from: { nullable: true }
+              to: { nullable: true }
+              liveness:
+                type: string
+                description: |
+                  `live` (new requests), `live_per_record` (records indexed from now on), `restart`, or `reindex`.
+                  More values may be added.
+        unresolved:
+          type: array
+          description: Defaults and roles left on a model that is not local; calls to them are refused in the mode.
+          items:
+            type: object
+            additionalProperties: false
+            required: [modelType, role, modelKey, reason]
+            properties:
+              modelType: { $ref: '#/components/schemas/ModelType' }
+              role: { type: string, nullable: true, description: The role, or null for the type's default }
+              modelKey: { type: string }
+              reason:
+                type: string
+                description: '`not_local` or `no_local_model`. More codes may be added.'
+    AiModePreview:
+      type: object
+      additionalProperties: false
+      required: [diff, diffHash, docDigest]
+      properties:
+        diff:
+          $ref: '#/components/schemas/AiModeDiff'
+        diffHash:
+          type: string
+          description: Opaque. Pass it as `confirmDiffHash` to apply this change.
+        docDigest:
+          type: string
+          description: Opaque name of the stored AI model settings this diff was computed from.
+    AiModeJobEvent:
+      type: object
+      description: |
+        Server-Sent Event envelope for `PUT /configurationManager/ai-mode`. Lines starting with `:` are
+        keep-alive comments.
+
+        - `progress` — `{ step }`: `validating`, `health_check`, `saving`, `publishing`. More steps may be added.
+        - `done` — `{ changed, mode, docDigest }`. `changed: false` when nothing needed changing. After a
+          save whose reply was lost but which landed, also `reconciled: true` and `audited: false`. The
+          stream closes after it.
+        - `error` — `{ code }`, and `modelKey` for `HEALTH_CHECK_FAILED`. Codes: `HEALTH_CHECK_FAILED`
+          (nothing saved), `AI_MODE_DIFF_CHANGED` (the settings changed during the job; nothing saved,
+          preview again), `AI_MODE_SAVE_FAILED`, or the conflict code of a save that kept losing to other
+          writers. More codes may be added.
+      properties:
+        event:
+          type: string
+          enum: [progress, done, error]
+        data:
+          type: object
+          additionalProperties: true
+          description: Decoded JSON payload. Shape depends on `event`.
+          properties:
+            step:
+              type: string
+              enum: [validating, health_check, saving, publishing]
+            changed:
+              type: boolean
+            mode:
+              $ref: '#/components/schemas/AiModeName'
+            docDigest:
+              type: string
+            reconciled:
+              type: boolean
+            audited:
+              type: boolean
+            code:
+              type: string
+            modelKey:
+              type: string
     AIModelBatchSSEEvent:
       type: object
       description: |
@@ -23161,6 +23438,20 @@ components:
           type: number
           nullable: true
           description: Context length for the model, as stored (fractions are not refused on write)
+        locality:
+          type: string
+          enum: [local]
+          description: |
+            `local` when calls to this model stay on this machine or a private network. Its provider must send
+            requests to an address you set (a self-hosted provider such as Ollama, LM Studio, LiteLLM proxy or
+            an OpenAI-compatible server, or OpenAI with a custom base URL; a provider that calls its own fixed
+            service, such as Anthropic, Gemini, Groq or Mistral, is never local), and its
+            `configuration.endpoint` must name a local host (loopback, a private or CGNAT range, a single-label
+            name, or a `.internal`, `.local`, `.lan`, `.home.arpa` or `.localhost` name; never a cloud metadata
+            address); otherwise the write is refused with 400 `LOCALITY_NOT_PRIVATE`. A declaration only: the
+            address a connection reaches is checked when it is made. A model PipesHub runs itself (the default,
+            Hugging Face and Sentence Transformers embedders, and Whisper speech-to-text) counts as local without
+            this mark while it names no `configuration.endpoint`; given one, it is judged by that endpoint.
         modelKey:
           type: string
           description: Unique identifier for this model configuration
@@ -23235,6 +23526,8 @@ components:
             of generating text. Backend code uses the default one; no route calls it yet.
           items:
             $ref: '#/components/schemas/AIModelProviderConfig'
+        aiMode:
+          $ref: '#/components/schemas/AiModeSetting'
         modelRoles:
           type: object
           description: >-
@@ -24747,6 +25040,20 @@ components:
             fractions included; the health check then refuses a value outside 1,024 to
             20,000,000 with 400 (`Context length N is not a usable window`). `null` or leaving
             it out means unknown (the platform assumes 128,000).
+        locality:
+          type: string
+          enum: [local]
+          description: |
+            `local` when calls to this model stay on this machine or a private network. Its provider must send
+            requests to an address you set (a self-hosted provider such as Ollama, LM Studio, LiteLLM proxy or
+            an OpenAI-compatible server, or OpenAI with a custom base URL; a provider that calls its own fixed
+            service, such as Anthropic, Gemini, Groq or Mistral, is never local), and its
+            `configuration.endpoint` must name a local host (loopback, a private or CGNAT range, a single-label
+            name, or a `.internal`, `.local`, `.lan`, `.home.arpa` or `.localhost` name; never a cloud metadata
+            address); otherwise the write is refused with 400 `LOCALITY_NOT_PRIVATE`. A declaration only: the
+            address a connection reaches is checked when it is made. A model PipesHub runs itself (the default,
+            Hugging Face and Sentence Transformers embedders, and Whisper speech-to-text) counts as local without
+            this mark while it names no `configuration.endpoint`; given one, it is judged by that endpoint.
     UpdateAIModelProviderRequest:
       type: object
       description: |
@@ -24799,6 +25106,15 @@ components:
             fractions included; the health check then refuses a value outside 1,024 to
             20,000,000 with 400 (`Context length N is not a usable window`). `null` or leaving
             it out means unknown (the platform assumes 128,000).
+        locality:
+          type: string
+          enum: [local]
+          nullable: true
+          description: |
+            `local` marks the model local (its provider must send requests to an address you set, and its
+            endpoint must name a local host, else 400 `LOCALITY_NOT_PRIVATE`); `null` removes the mark. Left
+            out, a stored mark is kept while the endpoint stays local; when this update moves the model to an endpoint that is not local, the mark
+            is removed and the response carries the warning `LOCALITY_REMOVED`.
     AIModelProviderAddedDetails:
       type: object
       additionalProperties: false
@@ -25205,6 +25521,21 @@ components:
           example: "LLM provider updated successfully"
         details:
           $ref: '#/components/schemas/UpdateAIModelProviderDetails'
+        warnings:
+          type: array
+          description: |
+            Present when the update changed something the request did not ask for: `LOCALITY_REMOVED` when
+            the model moved to an endpoint that is not local and lost its `locality` mark. A notice about a
+            save that succeeded, not an error; more codes and fields may be added.
+          items:
+            type: object
+            additionalProperties: true
+            required: [code, message]
+            properties:
+              code:
+                type: string
+              message:
+                type: string
     UpdateAIModelProviderErrorResponse:
       oneOf:
         - $ref: '#/components/schemas/AIModelProviderSimpleError'
@@ -29983,6 +30314,8 @@ components:
           description: Decision models.
           items:
             $ref: '#/components/schemas/AIModelProviderConfig'
+        aiMode:
+          $ref: '#/components/schemas/AiModeSetting'
         modelRoles:
           type: object
           description: >-
@@ -83072,6 +83405,222 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/ai-mode:
+    get:
+      tags:
+        - AI Models Providers
+      summary: Get the AI mode
+      description: |
+        The organization's AI mode (admin-only): the mode stored, the mode in effect and why, the
+        deployment's settings, and what each mode's card shows. `cloud` sends model calls wherever the
+        configured models are; the Private modes (`cpu`, `gpu_small`, `gpu_large`) keep every model call
+        on local models and set lighter defaults for slower hardware.
+
+        A mode change applies to new requests within 30 seconds (5 seconds on a key-value store without
+        change notifications).
+
+        Every enum here (card `state`, `reasons`, `effective.source`) may gain values; a client treats a
+        value it does not know as "unavailable" and shows the card's message.
+      operationId: getAiMode
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: The AI mode and its cards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiModeState'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization.
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error, including a deployment whose `PIPESHUB_AI_MODE` names no mode (it must be empty, `cloud`, `cpu`, `gpu_small` or `gpu_large`).
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      tags:
+        - AI Models Providers
+      summary: Change the AI mode
+      description: |
+        Applies the change a preview (`POST /configurationManager/ai-mode/preview`) showed, confirmed by
+        its `diffHash`. Refusals are answered as JSON before anything happens. Every `200` is a
+        `text/event-stream` (see `AiModeJobEvent`): a request for the mode and overrides already stored,
+        with nothing left to re-point, is one `done` event with `changed: false`, whatever the hash.
+
+        Otherwise the job health-checks each local model the change points a default or role to
+        (`AI_MODE_HEALTH_TIMEOUT_MS` per check, default 120000), then saves the mode and the re-points in
+        one compare-and-set write, and tells the services to reload their models. A comment line
+        (`: keep-alive`) is sent every 15 seconds while the job runs. A client that leaves before the save
+        stops the job; after the save has started the job runs to the end. No model entry is created or
+        deleted, and the embedding model is never changed.
+
+        On Redis and PostgreSQL key-value stores the write is atomic. On etcd the compare and the write
+        are separate calls, so a concurrent writer can still be overwritten.
+
+        Session only: OAuth access tokens and personal access tokens are refused.
+      operationId: updateAiMode
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiModeUpdateRequest'
+      responses:
+        '200':
+          description: |
+            SSE stream (`text/event-stream`): `progress` frames, then one `done` or `error`. See `AiModeJobEvent`.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/AiModeJobEvent'
+        '400':
+          description: |
+            Invalid body: an unknown mode, or an override this mode does not take (unknown key, wrong type,
+            out of range, or a Private-only override with `cloud`).
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid or expired bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            `AI_MODE_NOT_AVAILABLE`: a Private mode while this deployment does not offer them
+            (`PIPESHUB_PRIVATE_AI_MODES` is off).
+
+            Also returned when the caller is not an admin of this organization, and when the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Nothing was changed. `error.code` says why (more codes may be added):
+
+            - `AI_MODE_CONTRACT_MISMATCH`: `contractVersion` is not this server's; reload.
+            - `AI_MODE_BELOW_DEPLOYMENT_FLOOR`: the deployment runs a Private mode, so `cloud` cannot be chosen.
+            - `AI_MODE_SETTINGS_LOCKED`: the mode cannot be changed for this organization.
+            - `AI_MODE_CARD_BLOCKED`: the mode's card is blocked; `error.details.reasons` lists why.
+            - `AI_MODE_DIFF_CHANGED`: the AI model settings changed since the preview; preview again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error, before the stream started.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/ai-mode/preview:
+    post:
+      tags:
+        - AI Models Providers
+      summary: Preview an AI mode change
+      description: |
+        What choosing the mode would change, computed from the stored AI model settings. Writes nothing.
+
+        A Private mode moves each default of `llm`, `decision`, `imageGeneration`, `tts` and `stt` that is
+        not on a local model to that type's first local model (by `modelKey`), and each role the same way
+        by its model type. The embedding model is never moved. A type with no local model, and a
+        non-local default or role of `slm`, `ocr`, `reasoning` or `multiModal`, is listed in `unresolved`:
+        calls to it will be refused in that mode. Every model that is not local is listed in `blocked`.
+        Choosing `cloud` re-points nothing.
+
+        `diffHash` names this diff against the stored settings; pass it as `confirmDiffHash` to
+        `PUT /configurationManager/ai-mode`. `diffHash` and `docDigest` are opaque: do not parse them.
+
+        Session only: OAuth access tokens and personal access tokens are refused.
+      operationId: previewAiMode
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiModeRequest'
+      responses:
+        '200':
+          description: The change, and the hash a save confirms
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiModePreview'
+        '400':
+          description: |
+            Invalid body: an unknown mode, or an override this mode does not take (unknown key, wrong type,
+            out of range, or a Private-only override with `cloud`).
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid or expired bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            `AI_MODE_NOT_AVAILABLE`: a Private mode while this deployment does not offer them.
+
+            Also returned when the caller is not an admin of this organization, and when the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The mode cannot be chosen: `AI_MODE_CONTRACT_MISMATCH`, `AI_MODE_BELOW_DEPLOYMENT_FLOOR`,
+            `AI_MODE_SETTINGS_LOCKED`, or `AI_MODE_CARD_BLOCKED` with `error.details.reasons`. More codes may be added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/ai-models/providers/batch:
     post:
       tags:
@@ -83110,6 +83659,13 @@ paths:
                 defaultModel:
                   type: string
                   description: Model to make default. If the type has no models yet, the first saved model becomes default even when this one fails.
+                locality:
+                  type: string
+                  enum: [local]
+                  description: |
+                    Mark every model added `local`. The provider must send requests to an address you set and
+                    the shared `configuration.endpoint` must name a local host, else 400 `LOCALITY_NOT_PRIVATE`
+                    before any model is checked.
                 models:
                   type: array
                   minItems: 1

@@ -290,6 +290,10 @@ export interface SSEStreamingOptions<T = unknown> {
   /** Called once with the response of a successful request, before its body is read. */
   onResponse?: (response: Response) => void;
   signal?: AbortSignal;
+  /** POST unless the route answers another method with a stream (`PUT /ai-mode`). */
+  method?: 'POST' | 'PUT';
+  /** Called for every chunk of the body, comments (`: keep-alive`) included: proof the stream is alive. */
+  onChunk?: () => void;
 }
 
 /**
@@ -392,7 +396,7 @@ export async function streamSSERequest<T = unknown>(
   body: Record<string, unknown>,
   options: SSEStreamingOptions<T>
 ): Promise<void> {
-  const { onEvent, onError, onResponse, signal } = options;
+  const { onEvent, onError, onResponse, onChunk, signal, method = 'POST' } = options;
 
   let responseStarted = false;
   try {
@@ -403,7 +407,7 @@ export async function streamSSERequest<T = unknown>(
     }
 
     const requestInit: RequestInit = {
-      method: 'POST',
+      method,
       headers: {
         'x-request-id': generateRequestId(),
         ...streamClientHeaders(),
@@ -437,6 +441,7 @@ export async function streamSSERequest<T = unknown>(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      onChunk?.();
 
       buffer += decoder.decode(value, { stream: true });
 

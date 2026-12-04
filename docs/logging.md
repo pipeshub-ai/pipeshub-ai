@@ -1237,6 +1237,12 @@ run. Each says why it failed on the request's lines:
   (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
   line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
   failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
+- **The AI mode change** (`PUT /configurationManager/ai-mode`) refuses a request through the error middleware before its
+  stream starts; after that, a failure is the stream's last `error` event, inside a 200. A model the health check refuses is
+  one WARNING `ai_model.health_check.failed` with `model_type` and `provider` (and `error_class` when the check could not
+  run), never the provider's text, and marks the access line `bad_request` (or that class). A document another write changed
+  since the preview marks it `conflict`, with no line of its own. A save that failed, and did not land when the document is
+  read again, is one `ai_mode.save.failed` at `levelFor(error_class)` with the error, and marks the access line with that class.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its

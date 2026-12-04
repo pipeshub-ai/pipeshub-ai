@@ -23,9 +23,11 @@ vi.mock('next/navigation', () => ({
 
 const getOnboardingStatus = vi.fn();
 const updateOnboardingStatus = vi.fn();
+const getPrivateAiModesAvailable = vi.fn();
 vi.mock('../api', () => ({
   getOnboardingStatus: () => getOnboardingStatus(),
   updateOnboardingStatus: (s: string) => updateOnboardingStatus(s),
+  getPrivateAiModesAvailable: () => getPrivateAiModesAvailable(),
 }));
 
 vi.mock('../components', () => ({
@@ -33,6 +35,7 @@ vi.mock('../components', () => ({
   OnboardingBrandFooter: () => null,
   OnboardingSteps: () => null,
   StepAiModel: () => null,
+  StepAiMode: () => <div data-testid="step-ai-mode" />,
   StepEmbeddingModel: () => null,
   StepStorage: () => null,
 }));
@@ -54,6 +57,7 @@ beforeEach(() => {
   push.mockReset();
   getOnboardingStatus.mockReset().mockResolvedValue({ status: 'notConfigured' });
   updateOnboardingStatus.mockReset();
+  getPrivateAiModesAvailable.mockReset().mockResolvedValue(false);
   search = 'step=storage';
   window.history.replaceState(null, '', '/chat');
   useAuthStore.setState({ isHydrated: true, isAuthenticated: true });

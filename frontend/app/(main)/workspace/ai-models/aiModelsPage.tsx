@@ -7,7 +7,10 @@ import { useRouter } from 'next/navigation';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ProviderGrid, ModelRolesSection } from './components';
+import { ModeCardRow } from './components/ai-mode';
 import { useAiModelsManager } from './hooks/use-ai-models-manager';
+import { useAiMode } from './hooks/use-ai-mode';
+import { AI_MODE_OVERRIDE_SPECS } from './ai-mode-contract';
 
 export default function AIModelsPage() {
   const { t } = useTranslation();
@@ -19,6 +22,7 @@ export default function AIModelsPage() {
     providerErrorKey: 'workspace.aiModels.toastLoadProvidersError',
     modelsErrorKey: 'workspace.aiModels.toastLoadModelsError',
   });
+  const aiMode = useAiMode(isProfileInitialized && isAdmin === true);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -39,9 +43,20 @@ export default function AIModelsPage() {
           ) : null
         }
         belowHeader={
-          manager.capabilitySection === 'text_generation' ? (
-            <ModelRolesSection configuredModels={manager.configuredModels} />
-          ) : null
+          <>
+            <ModeCardRow
+              status={aiMode.status}
+              loading={aiMode.loading}
+              error={aiMode.error}
+              onReload={() => void aiMode.reload()}
+              configuredModels={manager.configuredModels}
+              overrideSpecs={AI_MODE_OVERRIDE_SPECS}
+              onApplied={() => void manager.loadModels()}
+            />
+            {manager.capabilitySection === 'text_generation' ? (
+              <ModelRolesSection configuredModels={manager.configuredModels} />
+            ) : null}
+          </>
         }
         providers={manager.providers}
         configuredModels={manager.configuredModels}
