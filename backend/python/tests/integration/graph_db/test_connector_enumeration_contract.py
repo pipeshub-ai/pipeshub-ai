@@ -227,6 +227,42 @@ class TestNeo4jEnumerationContract(_Contract):
         finally:
             await clean_neo4j(provider, w)
 
+    async def test_shared_content_names_the_smallest_reachable_record_and_never_an_unreachable_one(self, provider: Any) -> None:  # noqa: ANN401
+        """One content (one virtualRecordId) under two record groups the user is granted, at two depths, and under a third group
+        the user is not granted, there with the smallest record id of all. The walk returns the smallest record it reached (not
+        the first it read), the same on every run and at every statement bound, and nothing of the group it did not reach."""
+        w = World()
+        p = w.run
+        shared, unreachable_only = f"{p}-shared-vr", f"{p}-rx-vr"
+        w.add_node("users", f"{p}-u", userId=w.user_id, orgId=ORG)
+        for g in ("g1", "g2", "g3"):
+            w.add_node("recordGroups", f"{p}-{g}", orgId=ORG, connectorId=w.app)
+        for g in ("g1", "g2"):
+            w.edges.append(("permission", ("users", f"{p}-u"), ("recordGroups", f"{p}-{g}"), {"type": "USER", "role": "READER"}))
+
+        def record(key: str, vrid: str, parent: str, parent_coll: str = "recordGroups") -> None:
+            w.add_node("records", f"{p}-{key}", orgId=ORG, connectorId=w.app, origin="CONNECTOR", recordName=key, isDeleted=False,
+                       indexingStatus="COMPLETED", virtualRecordId=vrid, sourceCreatedAtTimestamp=5, sourceLastModifiedTimestamp=6)
+            w.inherit(f"{p}-{key}", f"{p}-{parent}", parent_coll=parent_coll)
+
+        # The smallest reachable id is the deepest (the walk reads it last, a level below the others) and written last.
+        record("r3", shared, "g1")
+        record("r2", shared, "g2")
+        record("r1", shared, "r2", parent_coll="records")
+        record("r0", shared, "g3")  # the smallest id of all, under the group the user is not granted
+        record("rx", unreachable_only, "g3")
+        await seed_neo4j(provider, w)
+        try:
+            for bounds in (None, TINY, ONE):
+                self.apply(provider, bounds)
+                for _ in range(5):
+                    assert await found(provider, w) == {shared: f"{p}-r1"}, f"bounds {bounds}"
+                rows = await provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True, with_dates=True)
+                assert sorted(r.record_id for r in rows) == [f"{p}-r1", f"{p}-r2", f"{p}-r3"], f"bounds {bounds}"
+        finally:
+            self.apply(provider, None)
+            await clean_neo4j(provider, w)
+
     async def test_a_record_that_qualifies_throughout_survives_writers(self, provider: Any) -> None:  # noqa: ANN401
         """movers and re-granters run between the statements of one walk; whatever qualified before the walk and after
         it is returned, and a record that qualified at neither is not."""
