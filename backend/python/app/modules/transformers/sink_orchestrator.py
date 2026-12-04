@@ -494,7 +494,14 @@ class SinkOrchestrator(Transformer):
                 written_under = ctx.settings.get(WRITTEN_UNDER) if isinstance(ctx.settings, dict) else None
                 if written_under:
                     await self.vector_store.require_epochs_current(written_under)
-                if not await _landed(self._update_indexing_status(ctx)):
+                landed: list[bool] = []
+                try:
+                    completed = await _landed(self._write_completed(ctx, landed))
+                except asyncio.CancelledError:
+                    if landed and landed[0]:
+                        await self._finish_completed_on_cancel(ctx, record_id)
+                    raise
+                if not completed:
                     # Deleted while its vectors were written: nothing more is saved for it
                     # (a reconciliation save would bring back a mapping the delete removed),
                     # and the event ends as an expected outcome, without enrichment.
@@ -1521,6 +1528,32 @@ class SinkOrchestrator(Transformer):
             ) from e
         if isinstance(stored, dict) and stored:
             ctx.reconciliation_context = ReconciliationContext(new_metadata=dict(stored))
+
+    async def _write_completed(self, ctx: TransformContext, landed: list[bool]) -> bool:
+        """The COMPLETED write, its outcome kept in *landed* for a caller cancelled while it ran."""
+        completed = await self._update_indexing_status(ctx)
+        landed.append(completed)
+        return completed
+
+    async def _finish_completed_on_cancel(self, ctx: TransformContext, record_id: str) -> None:
+        """Save what a COMPLETED record owes before a cancel that came during its write goes on.
+
+        A redelivered update that finds the record COMPLETED at the same content is settled without indexing, so
+        nothing else writes these. Within one store-write deadline; a failure is logged, never raised: the run ends
+        as the cancel it is.
+        """
+
+        async def owed() -> None:
+            await self._save_reconciliation_metadata(ctx)
+            if ctx.indexed_at_ms is not None:
+                await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
+
+        try:
+            await _landed(owed())
+        except Exception as exc:
+            self.logger.warning(
+                "Reconciliation metadata of record %s not saved after a cancel: %s", record_id, type(exc).__name__,
+            )
 
     async def _save_reconciliation_metadata(self, ctx: TransformContext) -> None:
         if ctx.reconciliation_context and ctx.reconciliation_context.new_metadata:

@@ -939,6 +939,70 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
         assert remembered == []
 
     @pytest.mark.asyncio
+    async def test_a_cancel_during_the_completed_write_still_saves_the_metadata_and_the_entry(self) -> None:
+        """The COMPLETED write lands although the run is cancelled, and a redelivery of a COMPLETED record does not
+        index it again: what the completion owes the record is written before the cancel goes on."""
+        import asyncio
+
+        order: list[str] = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+        orch = self._orchestrator(order)
+
+        async def completed_write(*_a: object, **_k: object) -> bool:
+            started.set()
+            await release.wait()
+            order.append("completed")
+            return True
+
+        async def remember(record_id: str, completed_at_ms: int) -> None:
+            order.append("remember")
+
+        orch.graph_provider.update_node_fields_if = AsyncMock(side_effect=completed_write)
+        self._bind(remember)
+        run = asyncio.create_task(orch.index(_make_ctx("rec-9")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+        finally:
+            release.set()
+
+        assert order == ["identity", "completed", "metadata", "remember"]
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_whose_completion_writes_fail_still_ends_as_a_cancel(self) -> None:
+        import asyncio
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        orch = self._orchestrator([])
+        orch._save_reconciliation_metadata = AsyncMock(side_effect=RuntimeError("blob store down"))
+
+        async def completed_write(*_a: object, **_k: object) -> bool:
+            started.set()
+            await release.wait()
+            return True
+
+        orch.graph_provider.update_node_fields_if = AsyncMock(side_effect=completed_write)
+        run = asyncio.create_task(orch.index(_make_ctx("rec-9")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+        finally:
+            release.set()
+        orch._save_reconciliation_metadata.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_no_delivery_bound_writes_nothing(self) -> None:
         await self._orchestrator([]).index(_make_ctx())
 
