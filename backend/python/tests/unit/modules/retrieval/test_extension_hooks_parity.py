@@ -8,6 +8,7 @@ functions, and an identity filter hook). The seed is in every failure message; s
 import logging
 import os
 import random
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,14 +18,16 @@ from app import edition_services
 from app.api.routes.agent import _resolve_turn_filters
 from app.modules.retrieval.selection_scope import (
     SelectionNotReadyError,
-    SelectionTooLargeError,
     SelectionScope,
+    SelectionTooLargeError,
     allowed_filters,
-    prepare_turn_scope,
     resolve_request_scopes,
     resolve_selection_scope,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SEED = int(os.environ.get("HOOKS_PARITY_SEED") or int.from_bytes(os.urandom(4), "big"))
 WORLDS = 40
@@ -59,14 +62,14 @@ class World:
                         seen.append(node)
             return seen
 
-        async def selection_nodes(org_id, *, record_ids=(), exact_record_ids=(), limit=10_000, **_):
+        async def selection_nodes(org_id, *, record_ids=(), exact_record_ids=(), limit=10_000, **_) -> dict:
             nodes = under(list(record_ids)) + [i for i in exact_record_ids if i in self.rows]
             return {"groups": [], "records": [
                 {"id": i, "vrid": self.rows[i]["vrid"], "connectorId": self.rows[i]["connectorId"]}
                 for i in dict.fromkeys(nodes)
             ], "truncated": len(nodes) > self.limit}
 
-        async def check_access(user_key, org_id, *, node_ids=(), scopes=(), **_):
+        async def check_access(user_key, org_id, *, node_ids=(), scopes=(), **_) -> AccessCheck:
             ids = frozenset(i for i in node_ids if i in self.rows)
             readable = ids & self.readable
             return AccessCheck(node_ids=readable, node_ids_in_scope=frozenset(
@@ -94,7 +97,7 @@ def random_filters(rng: random.Random, world: World) -> dict:
     return filters
 
 
-async def reference_request_scopes(provider, user_key, org_id, filters):
+async def reference_request_scopes(provider, user_key, org_id, filters) -> tuple:
     """``resolve_request_scopes`` as it was before the hook."""
     selection = await resolve_selection_scope(provider, user_key, org_id, filters)
     bounds = [
@@ -105,7 +108,7 @@ async def reference_request_scopes(provider, user_key, org_id, filters):
     return selection, [*([selection] if selection is not None else []), *bounds]
 
 
-async def outcome(call):
+async def outcome(call) -> tuple:
     try:
         return ("ok", await call())
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
@@ -117,7 +120,7 @@ def admitted(world: World, scopes) -> list[list[str]]:
 
 
 @pytest.fixture(autouse=True)
-def _no_edition_scopes():
+def _no_edition_scopes() -> "Iterator[None]":
     """The reference is the code before the hooks existed: no scope from the edition, whichever build runs this."""
     with patch.object(edition_services, "extra_request_scopes", AsyncMock(return_value=[])):
         yield
@@ -154,7 +157,7 @@ async def test_turn_filters_match_the_code_without_the_hooks(world_no: int) -> N
     knowledge = [{"connectorId": a, "filters": {"recordGroups": []}} for a in APPS[: rng.randint(1, 3)]]
     where = f"seed={SEED} world={world_no} agent={agent_id} requested={requested}"
 
-    async def run(extension):
+    async def run(extension) -> tuple:
         mod._memo.clear()
         with patch("app.api.routes.agent.get_chat_extension", return_value=extension):
             return await outcome(lambda: _resolve_turn_filters(

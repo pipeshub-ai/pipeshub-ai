@@ -3,7 +3,7 @@
 this is the OSS build."""
 
 import importlib.util
-
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,6 +23,9 @@ from app.services.graph_db.interface.graph_db_provider import (
     PROJECT_BOUND_FILTER_KEYS,
     AccessCheck,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 IS_OSS = importlib.util.find_spec("ee") is None
 
@@ -48,14 +51,14 @@ def _nine() -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def _clear_memo():
+def _clear_memo() -> "Iterator[None]":
     mod._memo.clear()
     yield
     mod._memo.clear()
 
 
 @pytest.fixture(autouse=True)
-def _no_extra_family():
+def _no_extra_family() -> "Iterator[None]":
     """The standard three families only, whatever this build adds; a test that wants a family injects it."""
     with patch.object(mod, "EXTRA_BOUND_FILTER_KEYS", {}), patch.object(mod, "ALLOWED_FILTER_KEYS", _nine()):
         yield

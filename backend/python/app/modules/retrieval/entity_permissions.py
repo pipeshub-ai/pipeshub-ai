@@ -28,8 +28,8 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.modules.retrieval.person_identity import expand_person_nodes, people_of
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
-    limits_rows,
     candidate_filters,
+    limits_rows,
     resolve_request_scopes,
     row_limit_key,
 )
@@ -47,7 +47,10 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
 
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider, RowScope
+    from app.services.graph_db.interface.graph_db_provider import (
+        IGraphDBProvider,
+        RowScope,
+    )
 
 logger = logging.getLogger(__name__)
 

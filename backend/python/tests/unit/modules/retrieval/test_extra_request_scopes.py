@@ -2,6 +2,7 @@
 pinned here, and the hook is shown to take effect when something fills it."""
 
 import importlib.util
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,9 @@ import app.modules.retrieval.selection_scope as mod
 from app import edition_services
 from app.modules.retrieval.selection_scope import resolve_request_scopes
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 IS_OSS = importlib.util.find_spec("ee") is None
 ORIGINAL_HOOK = edition_services.extra_request_scopes
@@ -26,14 +30,14 @@ def _provider() -> MagicMock:
 
 
 @pytest.fixture(autouse=True)
-def _no_edition_scopes():
+def _no_edition_scopes() -> "Iterator[None]":
     """What an unextended build resolves, whichever build runs this; a test that wants a scope injects its own."""
     with patch.object(edition_services, "extra_request_scopes", AsyncMock(return_value=[])):
         yield
 
 
 @pytest.fixture(autouse=True)
-def _clear_memo():
+def _clear_memo() -> "Iterator[None]":
     mod._memo.clear()
     yield
     mod._memo.clear()

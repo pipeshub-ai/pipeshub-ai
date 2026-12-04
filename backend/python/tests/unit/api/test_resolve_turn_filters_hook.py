@@ -16,12 +16,12 @@ class _Recording(ChatExtension):
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def prepare_filters(self, filters, **context):
+    async def prepare_filters(self, filters, **context) -> dict:
         self.calls.append({"filters": dict(filters), **context})
         return {**filters, "added": ["x"]}
 
 
-async def _resolve(agent_id: str, *, requested=None, **kwargs):
+async def _resolve(agent_id: str, *, requested=None, **kwargs) -> object:
     graph = AsyncMock()
     prepare = AsyncMock(side_effect=lambda g, u, o, f, **kw: dict(f))
     with patch("app.api.routes.agent.prepare_turn_scope", prepare):

@@ -10,7 +10,6 @@ import app.modules.retrieval.retrieval_service as rs
 from app import edition
 from app.services.graph_db.interface.graph_db_provider import ALLOWED_FILTER_KEYS
 
-
 IS_OSS = importlib.util.find_spec("ee") is None
 
 STANDARD = frozenset({"recordGroups", "records", "recordsExact", "selectionApps"})

@@ -38,7 +38,7 @@ def _graph() -> MagicMock:
     stub_listing(graph, USER_KEY, VISIBLE)
     owner = {row["id"]: app_id for app_id, rows in VISIBLE.items() for row in rows} | {a: a for a in VISIBLE}
 
-    def check(_user_key, _org_id, node_ids=(), scopes=(), **_):
+    def check(_user_key, _org_id, node_ids=(), scopes=(), **_) -> AccessCheck:
         seen = frozenset(i for i in node_ids if i in owner)
         inside = frozenset(i for i in seen if all(s.admits({"id": i, "connectorId": owner[i]}) for s in scopes or ()))
         return AccessCheck(node_ids=seen, node_ids_in_scope=inside)

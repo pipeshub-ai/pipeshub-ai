@@ -25,7 +25,12 @@ from app.modules.retrieval.entity_filters import (
     EntityFilterUnavailableError,
 )
 from tests.support.graph_read_errors import CASES, GRAPH_KEY, SENTINELS, wrapped
-from tests.support.log_capture import HANDLER_HELPERS, assert_not_logged, assert_text_free, failure_line
+from tests.support.log_capture import (
+    HANDLER_HELPERS,
+    assert_not_logged,
+    assert_text_free,
+    failure_line,
+)
 from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     ORG,
     _Access,

@@ -1684,17 +1684,20 @@ class TestTheFirstFetchIsTheLimitOnlyWhenEveryConnectorIsServedAndExact:
 import os  # noqa: E402
 import random  # noqa: E402
 
-from app.services.vector_db.filters import build_filter_expression, build_generic_conditions  # noqa: E402
+from app.services.vector_db.filters import (  # noqa: E402
+    build_filter_expression,
+    build_generic_conditions,
+)
 
 NARROW_FIELDS = [CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD, "virtualRecordId"]
 UNIVERSE = [f"x{i}" for i in range(6)]
 
 
-def _requests():
+def _requests() -> list[tuple[str, dict]]:
     return [
-        ("containers, tool ids", dict(containers=_containers(app_ids=frozenset({"a"}), record_group_ids_verify=frozenset({"rg"}), direct_records={"v1": "r1"}), ids=["v-tool"], selection=None)),
-        ("containers, no ids", dict(containers=_containers(app_ids=frozenset({"a", "b"})), ids=None, selection=None)),
-        ("containers, selection", dict(containers=_containers(app_ids=frozenset({"app-1"})), ids=None, selection=mod.SelectionScope(groups={"g": "app-1"}))),
+        ("containers, tool ids", {"containers": _containers(app_ids=frozenset({"a"}), record_group_ids_verify=frozenset({"rg"}), direct_records={"v1": "r1"}), "ids": ["v-tool"], "selection": None}),
+        ("containers, no ids", {"containers": _containers(app_ids=frozenset({"a", "b"})), "ids": None, "selection": None}),
+        ("containers, selection", {"containers": _containers(app_ids=frozenset({"app-1"})), "ids": None, "selection": mod.SelectionScope(groups={"g": "app-1"})}),
     ]
 
 
@@ -1837,7 +1840,7 @@ def _matches(expr, point: dict) -> bool:
 SEED = int(os.environ.get("NARROWING_SEED") or int.from_bytes(os.urandom(4), "big"))
 
 
-def _random_world(rng: random.Random):
+def _random_world(rng: random.Random) -> tuple:
     pick = lambda: rng.sample(UNIVERSE, rng.randint(0, 4))  # noqa: E731
     containers = _containers(
         app_ids=frozenset(pick()), record_group_ids_verify=frozenset(pick()), record_group_ids_trusted=frozenset(pick()),
@@ -1845,18 +1848,19 @@ def _random_world(rng: random.Random):
     )
     tool_ids = rng.choice([None, pick()])
     narrowing = mod.VectorNarrowing(key=rng.choice(NARROW_FIELDS), values=pick(), incomplete=rng.random() < 0.15)
-    points = []
-    for _ in range(60):
-        points.append({
+    points = [
+        {
             "metadata.orgId": rng.choice(["o1", "o1", "o2"]),
             CONNECTOR_IDS_FIELD: rng.sample(UNIVERSE, rng.randint(0, 2)),
             RECORD_GROUP_IDS_FIELD: rng.sample(UNIVERSE, rng.randint(0, 2)),
             "metadata.virtualRecordId": rng.choice(UNIVERSE),
-        })
+        }
+        for _ in range(60)
+    ]
     return containers, tool_ids, narrowing, points
 
 
-def _expr(must, should):
+def _expr(must, should) -> object:
     return build_filter_expression(must=must, should=should, build_conditions=build_generic_conditions)
 
 
@@ -1901,7 +1905,7 @@ class TestEveryProviderTranslatesItAsAnAnd:
     """A ``must`` with one more IN condition is the shape every provider already translates; nothing about it is new."""
 
     @staticmethod
-    def _expr():
+    def _expr() -> object:
         return build_filter_expression(
             must={"orgId": "o1", "virtualRecordId": ["v1"], CONNECTOR_IDS_FIELD: ["c1", "c2"]}, build_conditions=build_generic_conditions,
         )
@@ -1952,7 +1956,7 @@ class TestScopeFilterPathKeepsTheNarrowing:
         mock_vector_db_service.filter_collection = AsyncMock(return_value="NARROWED")
         seen: dict = {}
 
-        async def search(queries, filter, limit, org_id, user_id, *, plan=None, record_cut=None):  # noqa: A002, ANN001, ANN202
+        async def search(queries, filter, limit, org_id, user_id, *, plan=None, record_cut=None):  # noqa: A002, ANN202
             seen["filter"], seen["scope"] = filter, plan.scope_filter
             return []
 
@@ -1971,7 +1975,7 @@ class TestScopeFilterPathKeepsTheNarrowing:
         retrieval_service.cache_service = None
         seen: list = []
 
-        async def fan_out(collections, requests, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN202
+        async def fan_out(collections, requests, *a, **k):  # noqa: ANN202
             seen.extend(requests)
             return [[] for _ in requests]
 

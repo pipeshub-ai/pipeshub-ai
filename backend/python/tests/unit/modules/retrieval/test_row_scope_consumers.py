@@ -1,6 +1,7 @@
 """The shared consumers of ``resolve_request_scopes`` when a scope an edition adds (decided by ``admits`` alone: no apps,
 groups or records to read) is among them. Each must not raise and must admit no row the scope rejects."""
 
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +22,9 @@ from app.modules.retrieval.selection_scope import (
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 ROWS = {
     "r-ok": {"id": "r-ok", "connectorId": "app-1", "groupIds": []},
     "r-no": {"id": "r-no", "connectorId": "app-1", "groupIds": []},
@@ -37,7 +41,7 @@ class Rejects:
 
 
 @pytest.fixture(autouse=True)
-def _no_edition_scopes():
+def _no_edition_scopes() -> "Iterator[None]":
     """What an unextended build resolves, whichever build runs this; a test that wants a scope injects its own."""
     with patch.object(edition_services, "extra_request_scopes", AsyncMock(return_value=[])):
         yield
@@ -51,7 +55,7 @@ def _fresh() -> None:
 def _graph() -> MagicMock:
     graph = MagicMock()
 
-    async def check_access(user_key, org_id, *, node_ids=(), scopes=(), **_):
+    async def check_access(user_key, org_id, *, node_ids=(), scopes=(), **_) -> AccessCheck:
         seen = frozenset(i for i in node_ids if i in ROWS)
         return AccessCheck(
             node_ids=seen,

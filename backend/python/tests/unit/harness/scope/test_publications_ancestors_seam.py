@@ -2,7 +2,7 @@
 under the ancestors extension point: identical with and without it, and the lookup is never called for scopes that
 do not ask. A scope that asks gets one batched lookup."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,6 +12,9 @@ from app.harness.knowledge.scope_overlay import within_scopes_by_place
 from app.services.graph_db.interface import graph_db_provider as gdp
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from tests.support import scope_world as sw
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SHAPES = ["neo4j", "arango"]
 
@@ -34,7 +37,7 @@ IDS = [sw.REC_B, sw.REC_G2, sw.REC_IN, sw.REC_OUT]
 
 
 @pytest.fixture(autouse=True)
-def _no_edition_scopes():
+def _no_edition_scopes() -> "Iterator[None]":
     """What an unextended build resolves, whichever build runs this; a test that wants a scope injects its own."""
     with patch.object(edition_services, "extra_request_scopes", AsyncMock(return_value=[])):
         yield

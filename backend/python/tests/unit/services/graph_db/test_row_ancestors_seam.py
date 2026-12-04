@@ -4,6 +4,7 @@ that does not ask costs nothing: the lookup is never called and the rows are the
 
 import importlib.util
 import random
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,6 +12,9 @@ import pytest
 from app import edition_services
 from app.services.graph_db.interface import graph_db_provider as gdp
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 IS_OSS = importlib.util.find_spec("ee") is None
 ORIGINAL_LOOKUP = edition_services.row_ancestors
@@ -52,15 +56,15 @@ class Above:
 
 
 @pytest.fixture(autouse=True)
-def _no_edition_lookup():
+def _no_edition_lookup() -> "Iterator[None]":
     """No ancestors from the edition, whichever build runs this; a test that wants a lookup injects its own."""
     with patch.object(edition_services, "row_ancestors", AsyncMock(return_value={})):
         yield
 
 
 @pytest.fixture
-def lookup():
-    async def run(graph, org_id, rows):
+def lookup() -> "Iterator[AsyncMock]":
+    async def run(graph, org_id, rows) -> dict[str, list[str]]:
         return {"n1": ["g-top", "folder"], "n2": ["g-other"], "r1": ["folder"]}
 
     spy = AsyncMock(side_effect=run)
