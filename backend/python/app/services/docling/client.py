@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from app.exceptions.indexing_exceptions import DocumentProcessingError, IndexingError
 from app.models.blocks import BlocksContainer
 from app.services.base_client import (
+    DROPPED_MID_ANSWER,
     TRANSIENT_STATUS_CODES,
     BaseServiceClient,
     ServiceAuthRefusedError,
@@ -23,11 +24,11 @@ from app.utils.error_class import classify_error, mark_error
 if TYPE_CHECKING:
     import contextlib
 
+    import httpx
+
     from app.services.messaging.backpressure import BackpressureCoordinator
-import httpx
 from docling_core.types.doc.document import DoclingDocument
 
-from app.config.constants.http_status_code import HttpStatusCode
 from app.utils.logger import create_logger
 from app.utils.pdf_utils import PAGE_BATCH_SIZE, get_pdf_page_count
 
@@ -145,7 +146,7 @@ def _docling_unavailable(exc: ServiceCallError) -> bool:
     return (
         isinstance(exc, (ServiceUnavailableError, ServiceAuthRefusedError, ServiceBackpressureError))
         or exc.status_code in TRANSIENT_STATUS_CODES
-        or isinstance(exc.__cause__, (httpx.ReadError, httpx.RemoteProtocolError))
+        or isinstance(exc.__cause__, DROPPED_MID_ANSWER)
     )
 
 
@@ -343,47 +344,3 @@ class DoclingClient(BaseServiceClient):
         # concatenate() names the result by joining every input name with " + ".
         merged.name = record_name
         return merged
-
-    async def _check_service_health(self, client: httpx.AsyncClient) -> bool:
-        """
-        Internal method to check service health using an existing client
-
-        Args:
-            client: Existing httpx.AsyncClient instance
-
-        Returns:
-            True if service is healthy, False otherwise
-        """
-        try:
-            response = await client.get(
-                f"{self.service_url}/health",
-                timeout=10.0
-            )
-            is_healthy = response.status_code == HttpStatusCode.SUCCESS.value
-            if is_healthy:
-                self.logger.info("✅ Docling service is healthy")
-            else:
-                self.logger.warning(f"⚠️ Docling service health check returned status {response.status_code}")
-            return is_healthy
-        except httpx.ConnectError:
-            self.logger.error("❌ Cannot connect to Docling service - service appears to be down")
-            return False
-        except Exception as e:
-            self.logger.error(f"❌ Health check failed: {str(e)}")
-            return False
-
-    async def health_check(self) -> bool:
-        """Check if the Docling service is healthy"""
-        try:
-            timeout_config = httpx.Timeout(
-                connect=10.0,
-                read=10.0,
-                write=10.0,
-                pool=10.0
-            )
-
-            async with httpx.AsyncClient(timeout=timeout_config) as client:
-                return await self._check_service_health(client)
-        except Exception as e:
-            self.logger.error(f"❌ Health check failed: {str(e)}")
-            return False

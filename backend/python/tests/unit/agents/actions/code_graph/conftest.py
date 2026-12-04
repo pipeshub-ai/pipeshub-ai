@@ -94,6 +94,23 @@ class FakeGraphProvider:
         self.record_groups = {"repo-1": {"_key": "repo-1", "orgId": ORG, "connectorId": CONN,
                                          "groupName": "acme/shop"}}
 
+    def add_text_file(self, record_id: str, path: str, *, virtual_record_id: str | None = None) -> None:
+        """A file the connector indexed as text: a record named by its path and no `codeFiles` node."""
+        self.records[record_id] = {
+            "_key": record_id, "orgId": ORG, "connectorId": CONN, "virtualRecordId": virtual_record_id or f"v-{record_id}",
+            "recordGroupId": "repo-1", "externalRecordId": path, "recordType": "FILE",
+            "connectorName": "LOCAL REPOSITORY", "indexingStatus": "COMPLETED",
+        }
+
+    async def get_record_by_external_id(self, connector_id, external_id, transaction=None, visibility=None, *, raise_on_error=False) -> object | None:
+        """As the providers do it: the connector's live record with this external id, or None."""
+        from types import SimpleNamespace
+
+        for doc in self.records.values():
+            if doc.get("connectorId") == connector_id and doc.get("externalRecordId") == external_id:
+                return SimpleNamespace(id=doc["_key"], org_id=doc["orgId"], record_type=SimpleNamespace(value=doc["recordType"]))
+        return None
+
     def commit_of(self, record_id: str) -> str | None:
         return self.commits.get(record_id, COMMIT)
 
@@ -104,6 +121,9 @@ class FakeGraphProvider:
              **({"fileRole": self.file_roles[record_id]} if record_id in self.file_roles else {})}
             for record_id, path in self.code_files.items()
         ]
+
+    async def get_sync_point(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        return None     # no scope marker: a path is looked up across the org
 
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, raise_on_error=False) -> list[dict]:
         if collection == CODE_FILES:

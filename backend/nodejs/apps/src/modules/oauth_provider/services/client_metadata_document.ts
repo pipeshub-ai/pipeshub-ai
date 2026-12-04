@@ -2,6 +2,7 @@ import dns from 'dns';
 import https from 'https';
 import net from 'net';
 import { InvalidClientError } from '../../../libs/errors/oauth.errors';
+import { isWebUrl } from '../../../libs/utils/zod-formats';
 
 /**
  * OAuth Client ID Metadata Documents (draft-ietf-oauth-client-id-metadata-document): a client
@@ -23,9 +24,35 @@ export interface ClientMetadataDocument {
   policy_uri?: string;
   tos_uri?: string;
   grant_types?: string[];
-  token_endpoint_auth_method?: string;
+  token_endpoint_auth_method: MetadataClientAuthMethod;
+  /** For `private_key_jwt`: where the client publishes the keys it signs assertions with. */
+  jwks_uri?: string;
+  /** For `private_key_jwt`: the keys themselves, when the document carries them. */
+  jwks?: { keys: Record<string, unknown>[] };
+  /** For `private_key_jwt`: the one algorithm the client signs with, when it names one. */
+  token_endpoint_auth_signing_alg?: string;
   scope?: string;
 }
+
+/**
+ * How a metadata document client authenticates at the token endpoint. A document cannot hold a
+ * secret, so the choice is none (a public client with PKCE) or a JWT signed with a key the client
+ * publishes (RFC 7523 section 2.2), which is what ChatGPT's document declares.
+ */
+export type MetadataClientAuthMethod = 'none' | 'private_key_jwt';
+
+/** Asymmetric algorithms only: a document client has no shared secret to key an HMAC with. */
+export const CLIENT_ASSERTION_ALGORITHMS = [
+  'RS256',
+  'RS384',
+  'RS512',
+  'PS256',
+  'PS384',
+  'PS512',
+  'ES256',
+  'ES384',
+  'ES512',
+] as const;
 
 export function cimdEnabled(): boolean {
   return process.env.PIPESHUB_ENABLE_CIMD !== 'false';
@@ -132,6 +159,46 @@ const guardedLookup = ((
   });
 }) as net.LookupFunction;
 
+/**
+ * The client's host could not answer for now (unreachable, timed out, overloaded): the client's
+ * credentials were not checked, so the token endpoint answers 503 and the client retries, where
+ * `invalid_client` could make it drop its refresh token.
+ */
+export class ClientMetadataUnavailableError extends InvalidClientError {}
+
+// Socket errors that say the host is unreachable for now, not that it refused.
+const TRANSIENT_NETWORK_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ETIMEDOUT',
+]);
+// Statuses a host answers when it is busy or broken, not when the document is gone.
+const TRANSIENT_STATUS = /^HTTP (408|429|5\d\d)$/;
+
+function isTransientFetchFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return (
+    (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) ||
+    error.name === 'TimeoutError' ||
+    error.name === 'AbortError' ||
+    error.message === 'timed out' ||
+    TRANSIENT_STATUS.test(error.message)
+  );
+}
+
+/** A failed fetch of the client's document or keys: the host's outage, or the client's refusal. */
+function fetchFailure(what: string, error: unknown): InvalidClientError {
+  const message = `Could not fetch ${what}: ${(error as Error).message}`;
+  return isTransientFetchFailure(error)
+    ? new ClientMetadataUnavailableError(message)
+    : new InvalidClientError(message);
+}
+
 type Getter = (url: URL) => Promise<string>;
 
 const httpsGet: Getter = (url) =>
@@ -193,7 +260,14 @@ const isStringList = (v: unknown): v is string[] =>
 const optionalString = (v: unknown): string | undefined =>
   typeof v === 'string' && v.length > 0 ? v : undefined;
 
-/** Fetches and checks the document a client id names. Every failure is an `InvalidClientError`. */
+/** A link or logo shown on the consent page: anything but http(s) is dropped. */
+const optionalWebUrl = (v: unknown): string | undefined =>
+  typeof v === 'string' && isWebUrl(v) ? v : undefined;
+
+/**
+ * Fetches and checks the document a client id names. Every failure is an `InvalidClientError`;
+ * a host that cannot answer for now is its `ClientMetadataUnavailableError`.
+ */
 export async function fetchClientMetadataDocument(
   clientId: string,
 ): Promise<ClientMetadataDocument> {
@@ -202,9 +276,7 @@ export async function fetchClientMetadataDocument(
   try {
     body = await getter(url);
   } catch (error) {
-    throw new InvalidClientError(
-      `Could not fetch the client metadata document: ${(error as Error).message}`,
-    );
+    throw fetchFailure('the client metadata document', error);
   }
   let parsed: unknown;
   try {
@@ -229,11 +301,12 @@ export async function fetchClientMetadataDocument(
     );
   }
   const authMethod = doc.token_endpoint_auth_method ?? 'none';
-  if (authMethod !== 'none') {
+  if (authMethod !== 'none' && authMethod !== 'private_key_jwt') {
     throw new InvalidClientError(
       `token_endpoint_auth_method ${JSON.stringify(authMethod)} is not supported for metadata document clients`,
     );
   }
+  const keys = authMethod === 'private_key_jwt' ? signingKeysOf(doc) : {};
   const redirectUris = doc.redirect_uris;
   if (!isStringList(redirectUris) || redirectUris.length === 0) {
     throw new InvalidClientError(
@@ -248,12 +321,88 @@ export async function fetchClientMetadataDocument(
     client_id: clientId,
     redirect_uris: redirectUris,
     client_name: optionalString(doc.client_name),
-    client_uri: optionalString(doc.client_uri),
-    logo_uri: optionalString(doc.logo_uri),
-    policy_uri: optionalString(doc.policy_uri),
-    tos_uri: optionalString(doc.tos_uri),
+    client_uri: optionalWebUrl(doc.client_uri),
+    logo_uri: optionalWebUrl(doc.logo_uri),
+    policy_uri: optionalWebUrl(doc.policy_uri),
+    tos_uri: optionalWebUrl(doc.tos_uri),
     grant_types: grantTypes,
-    token_endpoint_auth_method: 'none',
+    token_endpoint_auth_method: authMethod,
+    ...keys,
     scope: optionalString(doc.scope),
   };
+}
+
+/** Where a `private_key_jwt` document client's keys are: a `jwks_uri` or inline `jwks`, not both. */
+function signingKeysOf(
+  doc: Record<string, unknown>,
+): Pick<
+  ClientMetadataDocument,
+  'jwks_uri' | 'jwks' | 'token_endpoint_auth_signing_alg'
+> {
+  const alg = doc.token_endpoint_auth_signing_alg;
+  if (
+    alg !== undefined &&
+    !(CLIENT_ASSERTION_ALGORITHMS as readonly unknown[]).includes(alg)
+  ) {
+    throw new InvalidClientError(
+      `token_endpoint_auth_signing_alg ${JSON.stringify(alg)} is not supported`,
+    );
+  }
+  const signingAlg = alg as string | undefined;
+  const { jwks_uri: jwksUri, jwks } = doc;
+  if ((jwksUri === undefined) === (jwks === undefined)) {
+    throw new InvalidClientError(
+      'A private_key_jwt client metadata document must give exactly one of jwks_uri and jwks',
+    );
+  }
+  if (jwksUri !== undefined) {
+    // The same URL rules as the client id: the server fetches it on the client's behalf.
+    if (typeof jwksUri !== 'string') {
+      throw new InvalidClientError('jwks_uri must be a string');
+    }
+    try {
+      parseClientIdUrl(jwksUri);
+    } catch {
+      throw new InvalidClientError(
+        'jwks_uri must be a canonical https URL with a path and no fragment or credentials',
+      );
+    }
+    return { jwks_uri: jwksUri, token_endpoint_auth_signing_alg: signingAlg };
+  }
+  return {
+    jwks: checkedJwks(jwks),
+    token_endpoint_auth_signing_alg: signingAlg,
+  };
+}
+
+function checkedJwks(value: unknown): { keys: Record<string, unknown>[] } {
+  const keys = (value as { keys?: unknown } | null)?.keys;
+  if (
+    !Array.isArray(keys) ||
+    keys.length === 0 ||
+    !keys.every((k) => typeof k === 'object' && k !== null && !Array.isArray(k))
+  ) {
+    throw new InvalidClientError('jwks must be a JSON Web Key Set with keys');
+  }
+  return { keys: keys as Record<string, unknown>[] };
+}
+
+/** Fetches a client's JSON Web Key Set, with the same address and size limits as its document. */
+export async function fetchClientJwks(
+  jwksUri: string,
+): Promise<{ keys: Record<string, unknown>[] }> {
+  const url = parseClientIdUrl(jwksUri);
+  let body: string;
+  try {
+    body = await getter(url);
+  } catch (error) {
+    throw fetchFailure("the client's jwks_uri", error);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw new InvalidClientError("The client's jwks_uri is not JSON");
+  }
+  return checkedJwks(parsed);
 }

@@ -6,7 +6,7 @@ That filter stands in for each provider's own time conditions, so for every
 range inside the span it must return exactly what the provider's live dated
 read returns: the same virtual records, each through a record the range admits.
 
-Requires the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml.
+Requires the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml.
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
 
@@ -30,7 +30,9 @@ ARANGO_DB = "dated_scope_it"
 _DOC_COLLECTIONS = (
     "users", "records", "recordGroups", "groups", "roles", "organizations", "anyone", "apps", "teams",
 )
-_EDGE_COLLECTIONS = ("permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation")
+_EDGE_COLLECTIONS = (
+    "permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation",
+)
 _NEO4J_LABELS = {"users": "User", "records": "Record"}
 
 DAY = 86_400_000

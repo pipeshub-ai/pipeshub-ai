@@ -3,22 +3,13 @@ import { Router, Response, NextFunction } from 'express';
 import { attachContainerMiddleware } from '../../auth/middlewares/attachContainer.middleware';
 import { Container } from 'inversify';
 import { MailController } from '../controller/mail.controller';
-import { z } from 'zod';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AuthenticatedServiceRequest } from '../../../libs/middlewares/types';
 import { smtpConfigChecker } from '../middlewares/checkSmtpConfig';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { MailSenderService } from '../services/mail.sender.service';
-export const smtpConfigSchema = z.object({
-  body: z.object({
-    host: z.string().min(1, { message: 'SMTP host is required' }),
-    port: z.number().min(1, { message: 'SMTP port is required' }),
-    username: z.string().optional(),
-    password: z.string().optional(),
-    fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
-  }),
-});
+export { smtpConfigSchema } from '../../configuration_manager/validator/validators';
 export function createMailServiceRouter(container: Container) {
   const router = Router();
   router.use(attachContainerMiddleware(container));

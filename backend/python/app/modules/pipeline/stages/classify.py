@@ -17,7 +17,11 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, Protocol
 
-from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
+from app.config.constants.arangodb import DepartmentNames
+from app.exceptions.indexing_exceptions import (
+    EntityLookupStoreUnavailableError,
+    EntityLookupUnavailableError,
+)
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.pipeline.leases import RecordBusy, RevisionSuperseded
 from app.modules.pipeline.models import (
@@ -44,6 +48,7 @@ from app.services.base_client import (
 )
 from app.services.extraction.client import ExtractionClientError
 from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
 # Bump when the classification prompt or its output mapping changes. 2: cacheable instructions
@@ -115,7 +120,10 @@ class ClassifyStage:
             {
                 "model": await io.model_identity(job.org_id),
                 "prompt": CLASSIFY_PROMPT_VERSION,
-                "departments": sorted(await io.departments(job.org_id)),
+                # The list the prompt offers: an org with none gets the defaults (DocumentExtraction), so seeding them leaves an org's
+                # digest as it is. A digest stored before this hashed the empty list, so such a record is classified once more on its
+                # next reindex.
+                "departments": sorted(await io.departments(job.org_id) or [d.value for d in DepartmentNames]),
                 **(await io.classify_config(job)),
             },
             sort_keys=True,
@@ -174,6 +182,9 @@ class ClassifyStage:
         except ExtractionContentFilteredError as exc:
             return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
         except (ExtractionLLMError, ExtractionClientError) as exc:
+            if is_budget_refusal(exc):
+                # The gateway refused the model call for budget: no retry count helps. The job waits for the budget.
+                return StageResult.paused_for_budget()
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Classification failed: {exc}")
         except ServiceCallError as exc:
             if exc.status_code is None or exc.status_code in TRANSIENT_STATUS_CODES:
@@ -181,17 +192,52 @@ class ClassifyStage:
             return StageResult(outcome=StageOutcome.FAILED, reason=f"Extraction service rejected the document: {exc}")
         if metadata is None:
             return StageResult(outcome=StageOutcome.SKIPPED, reason="nothing to classify", record_view=job.view)
+        return await self._save(job, io, record_ids, metadata)
+
+    async def resume_paused(self, job: StageJob, io: ClassifyIO, output: str) -> StageResult | None:
+        """Save the classification a store outage paused (``ResumesPaused``), without calling the model again; None
+        when the kept output does not parse, so the stage runs from the start."""
+        try:
+            metadata = SemanticMetadata.model_validate_json(output)
+        except ValueError:
+            return None
+        record_ids = await io.current_record_ids(job)
+        if not record_ids:
+            return StageResult(outcome=StageOutcome.STALE)
+        return await self._save(job, io, record_ids, metadata)
+
+    async def _save(
+        self, job: StageJob, io: ClassifyIO, record_ids: list[str], metadata: SemanticMetadata
+    ) -> StageResult:
+        # ``save`` resolves names in place, so what a paused save keeps is the classification as the model gave it.
+        classified = metadata.model_dump_json()
         try:
             await io.save(job, record_ids, metadata)
         except RevisionSuperseded:
             return StageResult(outcome=StageOutcome.STALE)
         except RecordBusy as exc:
             return StageResult(outcome=StageOutcome.RETRY, reason=str(exc))
+        except EntityLookupStoreUnavailableError as exc:
+            # The vector or graph store is down or timing out, not the document: wait with the stage's growing delay
+            # and spend no attempt. Retried at once, every job ran the same slow searches against the failing store again.
+            # The model call answered, so this outcome is not a send (failed requests before it are the worker's to commit
+            # from the run's trace), and its classification is kept with the pause (``output``): the next wake only saves
+            # it (``resume_paused``) instead of paying for the model call again.
+            return StageResult(
+                outcome=StageOutcome.PAUSED, reason=f"Entity resolution deferred: {exc}", sent=False,
+                waited_for="vector or graph database", output=classified,
+            )
         except EntityLookupUnavailableError as exc:
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
+        except Exception as exc:
+            if not is_budget_refusal(exc):
+                raise
+            # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the
+            # classification already paid for so the next wake only saves it.
+            return StageResult.paused_for_budget(output=classified)
         return StageResult(
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),

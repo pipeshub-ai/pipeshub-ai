@@ -5,7 +5,9 @@ import { Theme } from '@radix-ui/themes';
 import type { User } from '@/app/(main)/workspace/users/types';
 import type { McpMyServerEntry } from '../../../types';
 
+// The error toasts import the app's i18n setup, which needs initReactI18next.
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, options?: { name?: string }) => (options?.name ? `${key}: ${options.name}` : key),
   }),
@@ -46,7 +48,8 @@ vi.mock('../../../../components/workspace-right-panel', () => ({
   WorkspaceRightPanel: ({ open, headerActions }: { open: boolean; headerActions?: React.ReactNode }) =>
     open ? <div>{headerActions}</div> : null,
 }));
-vi.mock('../../../../components', async () => ({
+vi.mock('../../../../components', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   // The real wrapper: the panel's fields read the mocked FormField's ids through it.
   FormFieldTextField: (await vi.importActual<typeof import('../../../../components/form-field')>('../../../../components/form-field')).FormFieldTextField,
   FormField: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

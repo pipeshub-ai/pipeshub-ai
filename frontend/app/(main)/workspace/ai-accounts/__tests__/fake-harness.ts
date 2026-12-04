@@ -18,7 +18,7 @@ export interface FakeState {
   access: Json;
   engine: Json;
   /** ENGPICK: the coding-engine view the routes answer. */
-  coding: { engines: Json[]; orgDefault: string | null; choice: string; withoutGvisor?: boolean; gvisorSyscallFilter?: boolean; autoRoute?: boolean };
+  coding: { engines: Json[]; orgDefault: string | null; choice: string; withoutGvisor?: boolean; gvisorSyscallFilter?: boolean; autoRoute?: boolean; setup?: Json };
   /** `METHOD path` → the failure that call answers with. */
   fail: Record<string, FakeFailure>;
   calls: Array<{ method: string; url: string; body?: unknown }>;

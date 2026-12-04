@@ -37,6 +37,7 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
     DC_EPIC_LINK_SCHEMA_CUSTOM,
     MAX_FAILED_ISSUE_ATTEMPTS,
     JiraDataCenterConnector,
+    _non_user_rows,
     _parse_jira_dc_user_list_page,
 )
 from app.connectors.sources.atlassian.jira_data_center_personal.connector import (
@@ -1160,6 +1161,27 @@ class TestUserDirectoryFallbacks:
         users, cursor = _parse_jira_dc_user_list_page(payload)
         assert [u["key"] for u in users] == expected_keys
         assert cursor == expected_cursor
+
+    def test_a_row_that_is_not_a_user_leaves_whoever_it_was_unknown(self) -> None:
+        """The row is dropped and the read goes on, but it may be anyone: a listing that read it never shows an
+        address it does not hold as absent."""
+        from types import SimpleNamespace
+
+        from app.connectors.core.base.connector.source_user_listing import Presence
+
+        assert _non_user_rows([{"key": "a"}, "junk", None]) == 2
+        assert _non_user_rows({"values": [{"key": "a"}, 7]}) == 1
+        assert _non_user_rows({"users": [{"key": "a"}]}) == 0
+        state = SimpleNamespace(
+            _user_bulk_incomplete=False, _user_bulk_forbidden=False, _user_read_unfinished=False,
+            _user_list_end_unsaid=False, _user_list_rows_dropped=0,
+        )
+        rows = [{"key": "a", "emailAddress": "a@example.com"}]
+        assert JiraDataCenterConnector._listing_of(state, rows, {}).presence("x@example.com") is Presence.ABSENT
+        state._user_list_rows_dropped = 1
+        listing = JiraDataCenterConnector._listing_of(state, rows, {})
+        assert listing.presence("x@example.com") is Presence.UNKNOWN
+        assert listing.presence("a@example.com") is Presence.PRESENT
 
 
 class TestDeletions:
