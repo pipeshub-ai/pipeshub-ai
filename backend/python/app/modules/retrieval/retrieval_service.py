@@ -35,6 +35,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.core.org_context import spawn_in_request
 from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
@@ -930,8 +931,8 @@ class RetrievalService:
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
-        first_run = asyncio.ensure_future(self._search_with_filters_once(*args, **opts, _chunk_sink=sink))
-        chunked = asyncio.ensure_future(sink.chunked.wait())
+        first_run = spawn_in_request(self._search_with_filters_once(*args, **opts, _chunk_sink=sink), name="narrowing-first-chunk")
+        chunked = spawn_in_request(sink.chunked.wait(), name="narrowing-chunked")
         try:
             await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
             if not first_run.done():
