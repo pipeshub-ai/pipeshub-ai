@@ -4195,7 +4195,7 @@
       "refreshAllInstances": "Obnovit vše",
       "refreshInstance": "Obnovit údaje instance",
       "saveConfig": "Uložit konfiguraci",
-      "continueToConfiguration": "Pokračovat ke konfiguraci →",
+      "continueToConfiguration": "Pokračovat ke konfiguraci",
       "oauthSigningIn": "Dokončete přihlášení u svého poskytovatele…",
       "authRequiredBeforeConfig": "Před nastavením synchronizace a filtrů dokončete autorizaci OAuth",
       "backToCredentials": "Zpět k přihlašovacím údajům",

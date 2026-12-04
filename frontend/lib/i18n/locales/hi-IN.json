@@ -3863,7 +3863,7 @@
       "refreshAllInstances": "सभी रीफ़्रेश करें",
       "refreshInstance": "इंस्टेंस विवरण रीफ़्रेश करें",
       "saveConfig": "कॉन्फ़िगरेशन सहेजें",
-      "continueToConfiguration": "Continue to configuration →",
+      "continueToConfiguration": "Continue to configuration",
       "oauthSigningIn": "Finish signing in with your provider…",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",

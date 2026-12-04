@@ -3873,7 +3873,7 @@
       "refreshAllInstances": "Alle aktualisieren",
       "refreshInstance": "Instanzdetails aktualisieren",
       "saveConfig": "Konfiguration speichern",
-      "continueToConfiguration": "Weiter zur Konfiguration →",
+      "continueToConfiguration": "Weiter zur Konfiguration",
       "oauthSigningIn": "Schließen Sie die Anmeldung bei Ihrem Anbieter ab…",
       "authRequiredBeforeConfig": "Schließen Sie die OAuth-Autorisierung ab, bevor Sie Synchronisierung und Filter konfigurieren",
       "backToCredentials": "Zurück zu den Anmeldedaten",

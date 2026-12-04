@@ -15,10 +15,12 @@ import {
   ROW_ACTION_BUTTON,
 } from './kb-list-view';
 import { rowRevealDelay } from '../utils/row-reveal';
+import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { formatDate, formatSize } from '@/lib/utils/formatters';
 import {
   needsCollectionContext,
   runItemMenuOpenFromMenu,
+  type KbPreviewOptions,
   shouldHideIndexingStatusForHubRecord,
 } from '../utils/kb-table-item-actions';
 import { useTranslation } from 'react-i18next';
@@ -50,7 +52,7 @@ interface GridCardProps {
   onSelect: () => void;
   onClick: () => void;
   onOpen: () => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
   onReindex?: (item: TableItem, statusFilters?: string[]) => void;
@@ -236,41 +238,75 @@ function GridCard({
     >
       {/* Top row: selection, type, then the same actions a list row offers */}
       <Flex align="center" gap="2" style={{ height: isMobile ? 40 : 24 }}>
-        {/* Kept as a spacer when hidden so the icon doesn't shift */}
-        <Flex
-          align="center"
-          className="touch-hit"
-          style={{ flexShrink: 0, visibility: showCheckboxNow ? 'visible' : 'hidden' }}
-          onClick={(e: React.MouseEvent) => {
-            e.stopPropagation();
-            if (showCheckbox) onSelect();
+        {/* Touch screens show the checkbox beside the icon. With a pointer it takes the icon's
+            place on hover, so the icon never sits shifted behind an empty gap. */}
+        <Box
+          style={{
+            position: 'relative',
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 'var(--space-2)',
+            ...(canHover ? { width: 20, height: 20 } : {}),
           }}
         >
-          {showCheckbox && (
-            <Checkbox
-              size="1"
-              checked={isSelected}
-              aria-label={t('kb.rowActions.select', { name: item.name })}
-              onCheckedChange={() => onSelect()}
-              onClick={(e: React.MouseEvent) => e.stopPropagation()}
-              style={{ cursor: 'pointer' }}
+          <Flex
+            align="center"
+            className="touch-hit"
+            style={
+              canHover
+                ? {
+                    position: 'absolute',
+                    inset: 0,
+                    justifyContent: 'center',
+                    zIndex: 1,
+                    opacity: showCheckboxNow ? 1 : 0,
+                    pointerEvents: showCheckboxNow ? 'auto' : 'none',
+                    transition: 'opacity 120ms ease',
+                  }
+                : { flexShrink: 0 }
+            }
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              if (showCheckbox) onSelect();
+            }}
+          >
+            {showCheckbox && (
+              <Checkbox
+                size="1"
+                checked={isSelected}
+                aria-label={t('kb.rowActions.select', { name: item.name })}
+                onCheckedChange={() => onSelect()}
+                onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                style={{ cursor: 'pointer' }}
+              />
+            )}
+          </Flex>
+          <Box
+            style={{
+              width: 20,
+              height: 20,
+              flexShrink: 0,
+              display: 'flex',
+              alignItems: 'center',
+              opacity: canHover && showCheckboxNow ? 0 : 1,
+              transition: 'opacity 120ms ease',
+            }}
+          >
+            <KbNodeNameIcon
+              isKnowledgeHub={isHubNode}
+              nodeType={isHubNode ? item.nodeType : undefined}
+              connector={isHubNode ? item.connector : undefined}
+              subType={isHubNode ? item.subType : undefined}
+              extension={isHubNode ? item.extension : undefined}
+              mimeType={isHubNode ? item.mimeType ?? undefined : undefined}
+              legacyType={!isHubNode ? item.type : undefined}
+              legacyFileType={!isHubNode ? item.fileType : undefined}
+              name={item.name}
+              size={20}
+              isPlaceholder={isHubNode ? item.isPlaceholder : undefined}
             />
-          )}
-        </Flex>
-        <Box style={{ width: 20, height: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-          <KbNodeNameIcon
-            isKnowledgeHub={isHubNode}
-            nodeType={isHubNode ? item.nodeType : undefined}
-            connector={isHubNode ? item.connector : undefined}
-            subType={isHubNode ? item.subType : undefined}
-            extension={isHubNode ? item.extension : undefined}
-            mimeType={isHubNode ? item.mimeType ?? undefined : undefined}
-            legacyType={!isHubNode ? item.type : undefined}
-            legacyFileType={!isHubNode ? item.fileType : undefined}
-            name={item.name}
-            size={20}
-            isPlaceholder={isHubNode ? item.isPlaceholder : undefined}
-          />
+          </Box>
         </Box>
         {isHubNode && <DemoSourceBadge connectorId={item.connectorId} />}
         <Box style={{ flex: 1 }} />
@@ -319,6 +355,10 @@ function GridCard({
           onOpenChange={setIsMenuOpen}
           actions={getKbItemMenuActions(item, t, {
             onOpen,
+            onDetails:
+              onPreview && isHubNode
+                ? () => onPreview(item, { tab: 'file-details' })
+                : undefined,
             onStartRename: startEditing,
             onDownload,
             onRename,
@@ -448,7 +488,7 @@ interface KbGridViewProps {
   onItemClick: (item: TableItem) => void;
   onCursorChange?: (cursor: string | null, direction?: 'next' | 'prev') => void;
   onLimitChange?: (limit: number) => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   /** Set while the cards are search or filter results: each card then offers its parent. */
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
@@ -489,6 +529,7 @@ export function KbGridView({
   return (
     <Flex direction="column" style={{ flex: 1, minHeight: 0 }}>
       {/* Grid content area */}
+      <Box style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <Box
         className="no-scrollbar"
         style={{
@@ -535,6 +576,9 @@ export function KbGridView({
           ))}
         </Box>
         <Box style={{ height: 96 }} />
+      </Box>
+      {/* Cards dissolve under the floating composer dock instead of meeting it at a hard edge. */}
+      <ProgressiveBlur height={104} />
       </Box>
 
       {/* Pagination */}

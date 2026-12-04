@@ -155,7 +155,7 @@ export function PermissionFreshness({
               : k('reachUnknown', { connector: instance.name })}
           </Text>
           {onSyncNow && (
-            <Button size="2" variant="soft" style={{ minHeight: 44 }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
+            <Button size="1" variant="soft" className="touch-hit" style={{ cursor: syncBusy ? 'default' : 'pointer' }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
               {k('syncNow')}
             </Button>
           )}

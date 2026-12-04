@@ -3920,7 +3920,7 @@
       "refreshAllInstances": "Actualizar todo",
       "refreshInstance": "Actualizar detalles de la instancia",
       "saveConfig": "Guardar configuración",
-      "continueToConfiguration": "Continuar a la configuración →",
+      "continueToConfiguration": "Continuar a la configuración",
       "oauthSigningIn": "Termine de iniciar sesión con su proveedor…",
       "authRequiredBeforeConfig": "Complete la autorización OAuth antes de configurar la sincronización y los filtros",
       "backToCredentials": "Volver a credenciales",

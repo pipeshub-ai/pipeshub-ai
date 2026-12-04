@@ -4022,7 +4022,7 @@
       "refreshAllInstances": "모두 새로 고침",
       "refreshInstance": "인스턴스 정보 새로 고침",
       "saveConfig": "설정 저장",
-      "continueToConfiguration": "설정으로 계속 →",
+      "continueToConfiguration": "설정으로 계속",
       "oauthSigningIn": "공급자를 통한 로그인을 완료해 주세요…",
       "authRequiredBeforeConfig": "동기화 및 필터를 구성하기 전에 OAuth 인증을 완료하세요",
       "backToCredentials": "자격 증명으로 돌아가기",

@@ -4022,7 +4022,7 @@
       "refreshAllInstances": "全部刷新",
       "refreshInstance": "刷新实例详情",
       "saveConfig": "保存配置",
-      "continueToConfiguration": "继续进行配置 →",
+      "continueToConfiguration": "继续进行配置",
       "oauthSigningIn": "请完成您的提供商登录…",
       "authRequiredBeforeConfig": "请先完成 OAuth 授权，再配置同步和筛选条件",
       "backToCredentials": "返回凭证",

@@ -211,7 +211,7 @@ export function FilePreviewMobile({
 
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>

@@ -653,7 +653,8 @@ interface ChatState {
 
   // ── File preview (global — only one preview open at a time) ──
   previewFile: ChatPreviewFile | null;
-  previewMode: 'sidebar' | 'fullscreen';
+  /** `sidebar`: split pane beside the chat (citations); `panel`: slide-over panel (attachments, file chips). */
+  previewMode: 'sidebar' | 'panel' | 'fullscreen';
 
   // ── Expansion panel (global — applies to the active chat input) ──
   expansionViewMode: 'inline' | 'overlay';
@@ -916,7 +917,7 @@ interface ChatState {
 
   // ── Preview actions ──
   setPreviewFile: (file: ChatPreviewFile | null) => void;
-  setPreviewMode: (mode: 'sidebar' | 'fullscreen') => void;
+  setPreviewMode: (mode: 'sidebar' | 'panel' | 'fullscreen') => void;
   clearPreview: () => void;
 
   // ── Settings actions ──
@@ -1188,7 +1189,7 @@ const initialState = {
   scopedAgentCapabilities: {} as Record<string, AgentCapabilities>,
 
   previewFile: null as ChatPreviewFile | null,
-  previewMode: 'sidebar' as 'sidebar' | 'fullscreen',
+  previewMode: 'sidebar' as 'sidebar' | 'panel' | 'fullscreen',
   expansionViewMode: 'inline' as 'inline' | 'overlay',
   collectionNamesCache: {} as Record<string, string>,
   collectionMetaCache: {} as Record<string, CollectionMeta>,
