@@ -60,6 +60,14 @@ class ChatExtension:
         """A stream that answers the request before the agent runs, or None."""
         return None
 
+    async def prepare_filters(
+        self, filters: dict[str, Any], *, requested_filters: Mapping[str, Any] | None, agent_id: str, org_id: str,
+        caller_user_id: str, graph_provider: IGraphDBProvider, logger: Logger,
+    ) -> dict[str, Any]:
+        """The turn's source filters, as `_resolve_turn_filters` resolved them for any agent (the assistant or a
+        custom one), before the turn runs. `requested_filters` are the request's own. Default: as they are."""
+        return filters
+
     def offers_unconnected_tools(self, chat_query: BaseModel) -> bool:
         """Whether an agent's run goes on without the toolsets and MCP servers the caller hasn't connected,
         offering each to the model as a stub (`not_connected_tools`). Default: no, the run stops and names

@@ -45,6 +45,38 @@ sql_extension = default_sql_extension
 agent_caller_policy = default_agent_caller_policy
 
 
+async def extra_request_scopes(
+    graph_provider: "IGraphDBProvider",  # noqa: ARG001
+    user_key: str,  # noqa: ARG001
+    org_id: str,  # noqa: ARG001
+    filters: "Mapping[str, Any] | None",  # noqa: ARG001
+) -> "list[RowScope]":
+    """Further scopes a cited record must lie in, each deciding by a test of the row (``RowScope.admits``)
+    rather than by an expanded set of ids. They are ANDed with the selection and the bounds. None here."""
+    return []
+
+
+async def extra_vector_narrowing(
+    graph_provider: "IGraphDBProvider",  # noqa: ARG001
+    org_id: str,  # noqa: ARG001
+    user_key: str,  # noqa: ARG001
+    filters: "Mapping[str, Any] | None",  # noqa: ARG001
+) -> "VectorNarrowing | None":
+    """One more condition for the vector filter (``VectorNarrowing``: a field and its values), ANDed in so it only narrows: the access
+    check still decides every hit. None here: the filter is what the containers and the selection make it."""
+    return None
+
+
+async def row_ancestors(
+    graph_provider: "IGraphDBProvider",  # noqa: ARG001
+    org_id: str,  # noqa: ARG001
+    rows: "Sequence[Mapping[str, Any]]",  # noqa: ARG001
+) -> "dict[str, list[str]]":
+    """The ids above each row, by row id: its parents, the folders and groups on the way up, and its app. Asked once
+    for a whole batch of rows, and only when a scope sets ``needs_ancestors`` (see ``RowScope``). None here."""
+    return {}
+
+
 def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
     return True
@@ -178,7 +210,7 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from fastapi import FastAPI
     from langchain_core.embeddings import Embeddings
@@ -189,7 +221,8 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider, RowScope
     from app.services.janitor.org_redis_keys import OrgRedisKeyPurger
     from app.services.janitor.task import JanitorTask
     from app.services.messaging.consumer_concurrency import AdmissionBacklog

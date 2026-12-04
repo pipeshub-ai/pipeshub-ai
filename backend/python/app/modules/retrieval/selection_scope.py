@@ -14,12 +14,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
+from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.interface.graph_db_provider import (
     AGENT_BOUND_FILTER_KEYS,
     ALLOWED_FILTER_KEYS,
     CONNECTION_BOUND_FILTER_KEYS,
     CONTAINER_SCOPE_FILTER_KEYS,
+    EXTRA_BOUND_FILTER_KEYS,
     PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     SELECTION_FILTER_KEYS,
@@ -142,6 +144,20 @@ def selection_error(
 
 
 @dataclass(frozen=True)
+class VectorNarrowing:
+    """What an edition adds to the vector filter (``edition_services.extra_vector_narrowing``): one condition, ``key`` is any of ``values``,
+    ANDed into the filter so it can only narrow (every hit is still decided by the access check). ``values`` empty and not ``incomplete``
+    means nothing can match; ``incomplete`` means the narrowing is coarser than asked (it still applies) and the answer says it may be
+    short."""
+
+    key: str = ""
+    values: list[str] = field(default_factory=list)
+    incomplete: bool = False
+    #: Set when the values do not fit one query: the search runs once per chunk (``values`` is the first) and the results are merged. Empty: one query.
+    chunks: list[list[str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class SelectionScope:
     """What a selection covers, read from the hierarchy alone (no permissions)."""
 
@@ -220,13 +236,15 @@ def has_selection(filters: Mapping[str, Any] | None) -> bool:
 def limits_rows(filters: Mapping[str, Any] | None) -> bool:
     """Whether ``filters`` limit the turn to part of its apps: a selection
     below app level, or a server-set bound (present, even when empty)."""
-    return has_selection(filters) or any(key in (filters or {}) for key in ALLOWED_FILTER_KEYS)
+    return has_selection(filters) or any(
+        key in (filters or {}) for key in (*ALLOWED_FILTER_KEYS, *EXTRA_REQUEST_FILTER_KEYS)
+    )
 
 
 def row_limit_key(filters: Mapping[str, Any] | None) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """A hashable summary of what limits the turn's rows, for caching anything
     resolved from it: two turns with the same key resolve the same scopes."""
-    keys = (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS)
+    keys = (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, *EXTRA_REQUEST_FILTER_KEYS)
     return tuple(
         (key, tuple(sorted(_ids(filters, key)))) for key in keys if key in (filters or {})
     )
@@ -238,7 +256,10 @@ def allowed_filters(filters: Mapping[str, Any] | None) -> list[dict[str, list[st
     present but lists nothing admits nothing."""
     return [
         {target: _ids(filters, key) for key, target in keys.items()}
-        for keys in (AGENT_BOUND_FILTER_KEYS, PROJECT_BOUND_FILTER_KEYS, CONNECTION_BOUND_FILTER_KEYS)
+        for keys in (
+            AGENT_BOUND_FILTER_KEYS, PROJECT_BOUND_FILTER_KEYS, CONNECTION_BOUND_FILTER_KEYS,
+            EXTRA_BOUND_FILTER_KEYS,
+        )
         if any(key in (filters or {}) for key in keys)
     ]
 
@@ -305,6 +326,24 @@ async def resolve_selection_scope(
     return scope
 
 
+def selection_scopes(scopes: Iterable[Any]) -> list[SelectionScope]:
+    """The scopes among ``scopes`` that are selections of places (they have apps, groups and records to read). A scope
+    an edition adds through ``extra_request_scopes`` decides by ``admits`` alone: pass it on to ``check_access``, never
+    read these attributes from it."""
+    return [scope for scope in scopes if isinstance(scope, SelectionScope)]
+
+
+def candidate_filters(scopes: Iterable[Any]) -> list[dict[str, list[str]]] | None:
+    """How the selections among ``scopes`` narrow a scan of candidate records (None when none does). A scope that
+    decides by ``admits`` alone narrows nothing here; the access check decides each row against it."""
+    return [scope.candidate_filter() for scope in scopes if callable(getattr(scope, "candidate_filter", None))] or None
+
+
+def unreached_source_ids(scopes: Iterable[Any]) -> list[str]:
+    """The apps the selections among ``scopes`` reach only through some of their groups or records."""
+    return [c for scope in selection_scopes(scopes) for c in sorted(scope.connector_ids - scope.app_ids)]
+
+
 async def resolve_request_scopes(
     graph_provider: IGraphDBProvider,
     user_key: str,
@@ -312,15 +351,18 @@ async def resolve_request_scopes(
     filters: Mapping[str, Any] | None,
 ) -> tuple[SelectionScope | None, list[SelectionScope]]:
     """The request's selection below app level (None without one) and every
-    scope a cited record must lie in: the selection, a saved agent's sources
-    and a project's sources."""
+    scope a cited record must lie in: the selection, a saved agent's sources,
+    a project's sources, and any scope an edition adds (``extra_request_scopes``)."""
+    from app import edition_services
+
     selection = await resolve_selection_scope(graph_provider, user_key, org_id, filters)
     bounds = [
         await resolve_selection_scope(graph_provider, user_key, org_id, bound, readable_only=False)
         or SelectionScope(app_ids=frozenset(bound["apps"]))
         for bound in allowed_filters(filters)
     ]
-    return selection, [*([selection] if selection is not None else []), *bounds]
+    extra = await edition_services.extra_request_scopes(graph_provider, user_key, org_id, filters)
+    return selection, [*([selection] if selection is not None else []), *bounds, *extra]
 
 
 def connection_sources_of(filters: Mapping[str, Any] | None) -> dict[str, list[str]] | None:
@@ -482,7 +524,7 @@ async def connection_coverage(
         return frozenset(), frozenset()
     bound: dict[str, Any] = {}
     _set_bound(bound, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
-    _, (scope,) = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
+    _, (scope, *_) = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
     return scope.app_ids, scope.connector_ids - scope.app_ids
 
 

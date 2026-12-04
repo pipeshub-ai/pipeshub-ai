@@ -937,7 +937,10 @@ async def _resolve_turn_filters(
         )
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
-    return filters
+    return await get_chat_extension().prepare_filters(
+        filters, requested_filters=requested_filters, agent_id=agent_id, org_id=org_id,
+        caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
 
 
 async def _knowledge_within_connection(

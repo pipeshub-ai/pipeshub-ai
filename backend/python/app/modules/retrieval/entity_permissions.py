@@ -29,6 +29,7 @@ from app.modules.retrieval.person_identity import expand_person_nodes, people_of
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
     limits_rows,
+    candidate_filters,
     resolve_request_scopes,
     row_limit_key,
 )
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
 
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider, RowScope
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ class EntityAccessContext:
     # The turn's limit (a selection below app level, a saved agent's or a
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
-    row_scopes: tuple[SelectionScope, ...] = ()
+    row_scopes: tuple[RowScope, ...] = ()
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -142,7 +143,7 @@ class EntityAccessContext:
     @property
     def limited_group_ids(self) -> frozenset[str]:
         """Record groups the turn's limit names (selection or bound), nested ones included."""
-        return frozenset(g for scope in self.row_scopes for g in scope.groups)
+        return frozenset(g for scope in self.row_scopes if hasattr(scope, "groups") for g in scope.groups)
 
     def connector_scope(self, entity_type: str, entity_id: str) -> list[str]:
         """Connectors whose records may be listed for this entity. A record
@@ -345,7 +346,7 @@ async def _load_access_context(
 
 async def _row_scopes(
     graph_provider: "IGraphDBProvider", context: EntityAccessContext, filters: Mapping[str, Any] | None,
-) -> tuple[SelectionScope, ...]:
+) -> tuple[RowScope, ...]:
     try:
         _, scopes = await resolve_request_scopes(graph_provider, context.user_key, context.org_id, filters)
     except PermissionVerificationUnavailableError as exc:
@@ -357,7 +358,8 @@ async def _row_scopes(
     # sources already limit; only scopes that cut into an app narrow anything.
     return tuple(
         scope for scope in scopes
-        if scope.groups or scope.records or not context.app_ids <= scope.app_ids
+        if not isinstance(scope, SelectionScope)
+        or scope.groups or scope.records or not context.app_ids <= scope.app_ids
     )
 
 
@@ -384,7 +386,7 @@ async def _fetch_permitted(
             context.user_key,
             app_level_connector_ids=sorted({c for ref in refs for c in ref.get("connectorIds") or ()}),
             record_types=record_types,
-            within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+            within=candidate_filters(context.row_scopes),
             limit_per_entity=window,
             offset=offset,
             window=window,

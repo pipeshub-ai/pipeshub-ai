@@ -57,6 +57,7 @@ from app.modules.retrieval.selection_scope import (
     limits_rows,
     resolve_request_scopes,
     resolve_user_key,
+    unreached_source_ids,
     within_connection,
 )
 from app.modules.retrieval.title_hits import UnindexedMatch, find_unindexed_matches
@@ -573,7 +574,7 @@ async def _unindexed_matches(
             user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if user_key:
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
-                source_ids += [c for sc in scopes for c in sorted(sc.connector_ids - sc.app_ids)]
+                source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
             None,
             graph_provider,

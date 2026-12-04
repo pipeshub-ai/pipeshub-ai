@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import dataclasses
 import logging
 import math
 import os
@@ -34,6 +35,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications, PublishedMap
@@ -51,6 +53,11 @@ from app.modules.retrieval.lexical_search import (
     LexicalHit,
     LexicalSearchResult,
     LexicalSearchUnavailableError,
+)
+from app.modules.retrieval.narrowing_chunks import (
+    candidate_virtual_ids,
+    join_flags,
+    merge_chunk_responses,
 )
 from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_cut import (
@@ -74,6 +81,7 @@ from app.modules.retrieval.selection_scope import (
     SelectionNotReadyError,
     SelectionScope,
     SelectionTooLargeError,
+    VectorNarrowing,
     connection_bound_scope,
     connection_sources_of,
     require_membership_ready,
@@ -172,6 +180,10 @@ class _PublicationScope:
 # Applied when a caller passes no limit at all. Matches `search_with_filters`'s
 # own default so the None path and the omitted path retrieve the same amount.
 DEFAULT_SEARCH_LIMIT = 20
+#: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
+_NARROWING_REQUEST_SECONDS = 30.0
+#: Most records the one search that fuses the chunks' answers may name (the best of what the chunks found; a chunk's own list is as long).
+_NARROWING_FUSE_CANDIDATES = 5_000
 
 _RETRIEVAL_EMBED_MAX_RETRIES = 3
 # All a hit is read for (`_point_to_result`, `point_record_id`); the membership
@@ -348,6 +360,8 @@ class _QueryPlan:
     # Every connector the viewer is gated into is served and exact (``ServingPlanner.plan_exact``): the filter decides every point, so the first fetch is
     # exactly the limit asked. Meaningless without ``scope_filter``.
     served_exact: bool = False
+    #: An edition's narrowing of the vector filter could not be built in full, so the search ran without it (the access check still decided every hit).
+    narrowing_incomplete: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -533,6 +547,28 @@ def _graph_filters(filter_groups: dict[str, Any] | None) -> dict[str, Any]:
     return filters
 
 
+_ORG_KEYS = frozenset({"orgId", "metadata.orgId"})
+
+
+def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> dict[str, Any] | None:
+    """``must`` with an edition's narrowing ANDed in as one more condition, so it can only narrow; ``must`` as it is when there is
+    none (or an incomplete one that names no condition). ``incomplete`` only flags the answer: a coarser condition still applies.
+    None when the narrowing leaves nothing to match: no values, a key that could name the org, or a field ``must`` already
+    bounds whose ids it shares none of."""
+    if narrowing is None or (narrowing.incomplete and not (narrowing.key and narrowing.values)):
+        return must
+    if not narrowing.key or narrowing.key in _ORG_KEYS or not narrowing.values:
+        return None
+    ids = list(dict.fromkeys(narrowing.values))
+    if narrowing.key in must:
+        current = must[narrowing.key]
+        current = current if isinstance(current, (list, tuple)) else [current]
+        ids = [i for i in current if i in set(ids)]
+        if not ids:
+            return None
+    return {**must, narrowing.key: ids}
+
+
 def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[str]:
     if not current:
         return allowed
@@ -543,7 +579,7 @@ def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[s
 # Filter keys that carry a selection below app level or an allow-list. They
 # keep their case and never reach the permission queries as metadata filters.
 _SELECTION_REQUEST_KEYS = frozenset(
-    (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
+    (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY, *EXTRA_REQUEST_FILTER_KEYS)
 )
 
 class QueryEmbeddingRateLimitedError(Exception):
@@ -868,7 +904,68 @@ class RetrievalService:
 
         ``caller_user_id``: whom the search answers when ``user_id`` is not them (a service-account agent
         retrieving as its creator). With knowledge publications on it bounds the creator's scope (D21).
-        """
+
+        An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
+        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
+        started = time.monotonic()
+        sink: dict[str, Any] = {}
+        args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
+        opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id}
+        first = await self._search_with_filters_once(*args, **opts, _chunk_sink=sink)
+        plan = sink.get("narrowing")
+        if plan is None:
+            return first
+        deadline = started + _NARROWING_REQUEST_SECONDS
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        answers = [first]
+        cut = False
+        for chunk in plan.chunks[1:]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                cut = True
+                break
+            try:
+                answers.append(await asyncio.wait_for(
+                    self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=chunk, chunks=[])), timeout=remaining,
+                ))
+            except asyncio.TimeoutError:
+                cut = True                              # one slow chunk is bounded by what is left of the deadline
+                break
+        merged = merge_chunk_responses(answers, size, incomplete=cut)
+        candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
+        if candidates is None or merged.get("status") != Status.SUCCESS.value:
+            return merged
+        # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
+        # fused over all of them in one query (the one-query answer).
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**merged, "narrowingIncomplete": True}
+        try:
+            final = await asyncio.wait_for(
+                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=candidates, chunks=[])), timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            return {**merged, "narrowingIncomplete": True}
+        if final.get("status") != Status.SUCCESS.value:
+            return merged if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
+        return join_flags(final, merged)
+
+    async def _search_with_filters_once(
+        self,
+        queries: list[str],
+        user_id: str,
+        org_id: str,
+        filter_groups: dict[str, list[str]] | None = None,
+        limit: int | None = 20,
+        virtual_record_ids_from_tool: list[str] | None = None,
+        *,
+        knowledge_search: bool = False,
+        time_range: dict[str, int] | None = None,
+        caller_user_id: str | None = None,
+        _narrowing: VectorNarrowing | None = None,
+        _chunk_sink: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
 
         try:
             # Get accessible records
@@ -1030,6 +1127,8 @@ class RetrievalService:
                     response["searchIncomplete"] = incomplete
                 if plan.degraded:
                     response["searchDegraded"] = True
+                if plan.narrowing_incomplete:
+                    response["narrowingIncomplete"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
                 notices = access_status.notices(plan.access_apps, empty=True)
                 if notices:
@@ -1048,8 +1147,27 @@ class RetrievalService:
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                 )
 
+            narrowing: VectorNarrowing | None = None
+            if scope_request:
+                from app import edition_services
+
+                if _narrowing is not None:
+                    narrowing = _narrowing
+                else:
+                    narrowing = await edition_services.extra_vector_narrowing(self.graph_provider, org_id, user_key, scope_request)
+                    if narrowing is not None and narrowing.chunks:
+                        if _chunk_sink is not None:
+                            _chunk_sink["narrowing"] = narrowing
+                        narrowing = dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                plan.narrowing_incomplete = bool(narrowing is not None and narrowing.incomplete)
+                if narrowing is not None and not narrowing.incomplete and not narrowing.values:
+                    # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.
+                    return empty(
+                        "No relevant documents found for your search query. Try using different keywords or broader search terms.",
+                        Status.EMPTY_RESPONSE,
+                    )
             permission_filter = await self._permission_filter(
-                org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection,
+                org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection, narrowing,
             )
             if permission_filter is None:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -1700,6 +1818,8 @@ class RetrievalService:
                     response_data["searchIncomplete"] = incomplete
                 if plan.degraded:
                     response_data["searchDegraded"] = True
+                if plan.narrowing_incomplete:
+                    response_data["narrowingIncomplete"] = True
                 if plan.access_notices:
                     response_data["accessNotices"] = plan.access_notices
 
@@ -2057,13 +2177,14 @@ class RetrievalService:
         accessible_virtual_id_to_record_id: dict[str, str],
         virtual_record_ids: list[str] | None,
         selection: SelectionScope | None = None,
+        narrowing: VectorNarrowing | None = None,
     ) -> tuple[Any, list[str] | None] | None:
         """The vector filter confining a search to what this user may reach, and
         the virtual record ids it is confined to (None when the containers decide
         and any number of records may match). None when nothing is reachable.
         """
         if containers is not None:
-            clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection)
+            clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection, narrowing)
             if clauses is None:
                 return None
             must, should = clauses
@@ -2079,14 +2200,20 @@ class RetrievalService:
             ]
             if not scoped_virtual_ids:
                 return None
+            must = _with_narrowing({"orgId": org_id, "virtualRecordId": scoped_virtual_ids}, narrowing)
+            if must is None:
+                return None
             vector_filter = await self.vector_db_service.filter_collection(
-                must={"orgId": org_id, "virtualRecordId": scoped_virtual_ids},
+                must=must,
                 **({"should": selection.should_clauses()} if selection else {}),
             )
             return vector_filter, scoped_virtual_ids
         scope_virtual_ids = list(accessible_virtual_id_to_record_id.keys())
+        must = _with_narrowing({"orgId": org_id, "virtualRecordId": scope_virtual_ids}, narrowing)
+        if must is None:
+            return None
         vector_filter = await self.vector_db_service.filter_collection(
-            must={"orgId": org_id, "virtualRecordId": scope_virtual_ids},
+            must=must,
             **({"should": selection.should_clauses()} if selection else {}),
         )
         return vector_filter, scope_virtual_ids
@@ -2097,6 +2224,7 @@ class RetrievalService:
         containers: "AccessibleContainers",
         virtual_record_ids_from_tool: list[str] | None,
         selection: SelectionScope | None = None,
+        narrowing: VectorNarrowing | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """``(must, should)`` for a container-scoped filter, or None if nothing is reachable.
 
@@ -2141,6 +2269,11 @@ class RetrievalService:
             # Narrowing, not authorising — the containers in `should` still
             # decide what this user may see.
             must["virtualRecordId"] = list(virtual_record_ids_from_tool)
+        # An edition's narrowing is one more condition beside the org: ANDed, so each hit is still decided by the containers above
+        # and by the access check.
+        must = _with_narrowing(must, narrowing)
+        if must is None:
+            return None
         return must, should
 
     @staticmethod
