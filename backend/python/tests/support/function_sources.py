@@ -8,11 +8,21 @@ Here the file is parsed once, split into lines once, and each function's text is
 from __future__ import annotations
 
 import ast
+import re
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+
+def split_lines(source: str) -> list[bytes]:
+    """The lines of ``source`` as the parser counts them: ended by ``\\r\\n``, ``\\r`` or ``\\n`` only (``str.splitlines`` also ends one at a form feed,
+    a vertical tab, U+0085, U+2028 and U+2029, which would move every later line number), each encoded for the parser's byte columns."""
+    return [line.encode() for line in _LINE.findall(source)]
 
 
 def segment(lines: list[bytes], node: ast.AST) -> str:
@@ -29,7 +39,7 @@ def segment(lines: list[bytes], node: ast.AST) -> str:
 def functions_of_source(source: str) -> dict[str, str]:
     """name -> text of every (async) function in ``source``; a later function of the same name replaces an earlier one, as in the guards' own dict."""
     tree = ast.parse(source)
-    lines = [line.encode() for line in source.splitlines(keepends=True)]
+    lines = split_lines(source)
     return {n.name: segment(lines, n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
 
 
