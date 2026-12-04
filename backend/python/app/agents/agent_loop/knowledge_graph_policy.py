@@ -117,6 +117,15 @@ class KnowledgeGraphPolicy:
         people = {PERSON_ENTITY_TYPE, ORGANIZATION_ENTITY_TYPE}
         return _TAXONOMY_MODE_TYPES | people | ({NAMED_ENTITY_TYPE} if self.named_entities else set())
 
+    @property
+    def scope_types(self) -> frozenset[str]:
+        """The entity types ``search(entity_ids)`` and ``search_timeline(entity_ids)`` may narrow to. Off, only a
+        record group the conversation already names: it narrows a search and searches no graph, while
+        ``entity_types`` also opens the entity listings, which stay closed."""
+        if self.mode is KnowledgeGraphMode.OFF:
+            return frozenset({RECORD_GROUP_ENTITY_TYPE})
+        return self.entity_types
+
     def allows(self, entity_type: str) -> bool:
         return entity_type in self.entity_types
 
