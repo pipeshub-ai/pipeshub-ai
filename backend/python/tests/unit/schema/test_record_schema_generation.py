@@ -46,7 +46,11 @@ APPS_PINNED = {
     1: "98a503a14a4e9c5c6c9d7268889bc88f8e0422abf815da390f0252ad88c51fe8",
     2: "cfdd018a2668045ed11c1fe51a478f0d30ad34001e918821299b1909e4a068bf",  # + accessLimit
     3: "db48101707174de95784700079f30fa221c6913b5fdad4dfc5ceed7573a8dfff",  # + scopeChangedAt, indexingFiltersChangedAt, lastFullSyncDeleteAt
-    4: "d1521a92bec0f40396c0f7bf5ab8898a3a1e50290ddaad4dc44ed5db581fe978",  # + propSweepEpoch, propSweep
+    # Stamped by record-query builds made before they took generation 3 above, without its fields; 5 follows it so
+    # a database such a build stamped still takes the merged rule.
+    4: "aae66c4a49f862874e1563356442719835fc6c4acb8ac8b905da50ade1c81939",
+    5: "ce687bad959023f9cf0cca71f20e3358a9f226b87fdf88aaa6e083e7699a54c2",  # 3 + roleCarriers, roleCarriersVersion, roleCarriersComplete, roleCarriersAfter, roleCarriersScan, roleCarriersClaim, roleCarriersClaimUntil
+    6: "8f6a9593c93b34cbc36b048b7728ed7bd36b5c195472baee0f979858aa14409c",  # 5 + propSweepEpoch, propSweep
 }
 
 

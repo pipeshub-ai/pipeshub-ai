@@ -114,7 +114,8 @@ def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
     """R4: apps of the org reached by PERMISSION or USER_APP_RELATION from a principal,
     plus apps the user authenticated as a source account in. ORG_APP_RELATION never.
     An app whose accessLimit is set (not null) ignores all of these and admits whom the
-    limit admits (``_limit_admits``)."""
+    limit admits (``_limit_admits``); it is the org's when its orgId names the org, or when it
+    has none and the org links it (ORG_APP_RELATION), as the connector list reads it."""
     apps: set[str] = set()
     for p in ps:
         for t in ("PERMISSION", "USER_APP_RELATION"):
@@ -125,8 +126,9 @@ def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
         a = e["props"].get("connectorId")
         if isinstance(a, str) and s.kind(a) == "App" and s.p(a).get("orgId") == org:
             apps.add(a)
-    limited = {n["id"] for n in s.nodes if n["kind"] == "App" and n["props"].get("orgId") == org
-               and n["props"].get("accessLimit") is not None}
+    linked = {e["to"] for e in s.out[("ORG_APP_RELATION", org)]}
+    limited = {n["id"] for n in s.nodes if n["kind"] == "App" and n["props"].get("accessLimit") is not None
+               and (n["props"].get("orgId") == org or (not n["props"].get("orgId") and n["id"] in linked))}
     return (apps - limited) | {a for a in limited if _limit_admits(s, user, a)}
 
 

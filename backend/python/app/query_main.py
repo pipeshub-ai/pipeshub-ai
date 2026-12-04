@@ -577,6 +577,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 pass
 
     try:
+        # The record query's role-carrier backfill worker; its connector goes back to the queue as it stops.
+        from app.modules.retrieval.record_query.role_carriers import (
+            stop_role_carrier_backfills,
+        )
+
+        await stop_role_carrier_backfills()
+    except Exception as e:
+        logger.error(f"Error stopping the role-carrier backfill: {type(e).__name__}")
+
+    try:
         from app.agent_loop_lib.sandbox.live_limit import get_live_limit
 
         live_limit = get_live_limit()

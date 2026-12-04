@@ -50,6 +50,22 @@ def _make_concrete_class():
 # ---------------------------------------------------------------------------
 
 
+def _type_checking_modules(module: types.ModuleType) -> list[str]:
+    """The modules ``module`` imports under ``if TYPE_CHECKING:``."""
+    import ast
+    import inspect
+
+    names: list[str] = []
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
+            for stmt in node.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module:
+                    names.append(stmt.module)
+                elif isinstance(stmt, ast.Import):
+                    names.extend(alias.name for alias in stmt.names)
+    return names
+
+
 class TestModuleImports:
     """Verify that the module can be imported and exposes the expected symbols."""
 
@@ -85,6 +101,13 @@ class TestModuleImports:
         # reload, which can trigger circular import noise in test environments.
         fake_fastapi = types.ModuleType("fastapi")
         fake_fastapi.Request = type("Request", (), {})
+
+        # The guarded imports run for real inside the patched reload, and
+        # patch.dict(sys.modules) drops what is first imported there; import
+        # them beforehand (all but the faked fastapi).
+        for module_name in _type_checking_modules(mod):
+            if module_name != "fastapi":
+                importlib.import_module(module_name)
 
         original = dict(vars(mod))
         try:
@@ -324,6 +347,11 @@ class TestAbstractMethodInventory:
         "get_permitted_entity_records",
         "find_users",
         "find_people",
+        "get_person_nodes",
+        "get_record_query_candidates",
+        "get_record_query_rows",
+        "get_role_carriers",
+        "backfill_role_carriers",
         "get_record_people",
         "get_record_organizations",
         "get_record_group_organization",

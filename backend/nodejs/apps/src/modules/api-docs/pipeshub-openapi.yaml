@@ -22717,6 +22717,9 @@ components:
             - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
+            - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
+            - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES (advanced): Those tools also find colleagues, companies and extracted named entities (default: true)
+            - KNOWLEDGE_GRAPH_RECORD_QUERY (advanced): With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
             - ENABLE_ARTIFACT_WRITE (advanced): While indexing, also store each new version of a record's processed content as a set of files (default: false)
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
@@ -23619,7 +23622,8 @@ components:
             ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
-            ENABLE_KH_SCOPE_LISTING.
+            ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
+            KNOWLEDGE_GRAPH_RECORD_QUERY.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
         label:
@@ -42811,6 +42815,10 @@ paths:
                     type: boolean
                     description: Whether an organization has been created
                     example: true
+                  telemetry:
+                    type: boolean
+                    description: Whether this deployment records telemetry, so the sign-up page shows what creating a workspace shares with PipesHub
+                    example: true
         '400':
           $ref: '#/components/responses/XssRejected'
         '500':
@@ -42956,6 +42964,11 @@ paths:
                     Domain of the site that linked to the signup page. Kept only when `ref` is
                     absent or not a valid tag, and only if it is a plain domain name.
                   example: "news.ycombinator.com"
+                contactOptOut:
+                  type: boolean
+                  description: |
+                    True when the admin ticked "Don't email me" in the sign-up notice. Recorded on the
+                    workspace-created telemetry event so PipesHub does not email them; any other value is ignored.
                 sendEmail:
                   type: boolean
                   description: When true, an account-creation mail is sent to `contactEmail` after the org is created.
@@ -67383,8 +67396,11 @@ paths:
         a `403`.
 
         **A connected app with a limit:** the rendered text names nothing
-        outside the limit beside the record. Its `External Parent ID` reads
-        `N/A` for a parent the limit leaves out, and a code file's `Path:`
+        outside the limit beside the record. A parent the limit leaves out
+        is not named: a budgeted read (any of `maxChars`, `startBlock`,
+        `startRecord`, `query`, `mode` or `extract`) leaves its
+        `External Parent ID` line out, and a read with none of them shows it
+        as `N/A`. A code file's `Path:`
         line is left out unless the limit covers the whole app. Linked
         records, related tables, a deal's orgs and products, and live Jira
         parent, epic, sub-task and linked-issue lines appear only for
@@ -84343,6 +84359,9 @@ paths:
         - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
+        - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)
+        - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
+        - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
