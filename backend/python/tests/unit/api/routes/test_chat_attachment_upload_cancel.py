@@ -778,3 +778,39 @@ async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_
     assert len(kv.values) == 1, "the clean passes so far are not a settle window apart"
     await _janitor_passes(graph, kv, blob, start + 2 + SETTLE_MS)
     assert kv.values == {}, "the marker outlived two clean passes a settle window apart"
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_finishes_at_the_late_undo_bound_is_still_named_and_purged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The save lands as the bound expires, before the naming step has resumed: the undo's cancel of that step must
+    not lose the document from the purge or the marker."""
+    from app.api.routes import chatbot
+
+    monkeypatch.setattr(chatbot, "_LATE_WRITE_UNDO_BOUND_S", 0.05)
+    loop = asyncio.get_running_loop()
+    saving: asyncio.Future[tuple[str, None]] = loop.create_future()
+    marker = MagicMock(stored=AsyncMock())
+    stored: list[tuple[str, str]] = []
+    naming = asyncio.ensure_future(chatbot._name_late_save(saving, marker, "rec-1", "vr-1", stored))
+    await _pump()
+    real_wait = asyncio.wait
+    calls = 0
+
+    async def bound_expires_as_the_save_lands(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        nonlocal calls
+        calls += 1
+        result = await real_wait(*args, **kwargs)
+        if calls == 1:
+            saving.set_result(("doc-late", None))
+        return result
+
+    monkeypatch.setattr(asyncio, "wait", bound_expires_as_the_save_lands)
+    blob = MagicMock(purge_document=AsyncMock(), purge_virtual_record_documents=AsyncMock())
+    graph = MagicMock(delete_nodes_and_edges=AsyncMock())
+    await asyncio.wait_for(chatbot._undo_once_settled([naming], graph, ["rec-1"], blob, "org-1", stored), 5)
+
+    blob.purge_document.assert_awaited_once_with("org-1", "doc-late")
+    marker.stored.assert_awaited_once_with("rec-1", "doc-late")
+    assert naming.cancelled()
