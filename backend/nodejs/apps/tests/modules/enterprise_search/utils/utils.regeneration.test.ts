@@ -113,10 +113,12 @@ const asRes = (res: FakeResponse): Response => res as unknown as Response
 const written = (res: FakeResponse): string =>
   res.write.getCalls().map((call) => String(call.args[0])).join('')
 
-/** Lets the fire-and-forget persistence inside the stream handler settle. */
+/** The persistence writes the stream handler starts without awaiting, handed out through its `trackWrite` hook. */
+const pendingWrites: Array<Promise<void>> = []
+
+/** Waits for every write the handler started: the writes themselves, not a guess at how many ticks they take. */
 const settle = async (): Promise<void> => {
-  for (let i = 0; i < 10; i++) await Promise.resolve()
-  await new Promise((resolve) => setImmediate(resolve))
+  while (pendingWrites.length > 0) await Promise.all(pendingWrites.splice(0))
 }
 
 const completeAnswer = (overrides: Partial<IAIResponse> = {}): IAIResponse => ({
@@ -154,6 +156,10 @@ const feed = (res: FakeResponse, call: StreamCall): string => {
     call.accumulator,
     call.onUpstreamError,
     call.onAskUserQuestion,
+    undefined,
+    (write) => {
+      pendingWrites.push(write)
+    },
   )
 }
 
@@ -166,6 +172,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
   })
 
   afterEach(() => {
+    pendingWrites.length = 0
     sinon.restore()
     setConversationRepository()
   })
