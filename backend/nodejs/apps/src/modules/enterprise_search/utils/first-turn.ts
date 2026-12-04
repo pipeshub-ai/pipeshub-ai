@@ -58,7 +58,9 @@ const sessionFields = (
     ...scheduledSessionFields(input),
     ...(link.projectId
       ? {
-          projectId: link.projectId,
+          // The id of the project that passed the access check: a request may spell it in capitals, which listings
+          // of the project never match.
+          projectId: link.project?._id ?? link.projectId,
           projectVisibility: link.projectVisibility,
         }
       : {}),

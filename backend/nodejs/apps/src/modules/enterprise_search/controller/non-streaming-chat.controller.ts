@@ -36,6 +36,7 @@ import {
 } from '../utils/utils';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { viewerOf } from '../utils/viewer-redaction';
+import { withoutSourcesRead } from '../services/conversation/privacy/label';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 import {
   aiRequestBody,
@@ -273,9 +274,12 @@ const nonStreamingTurn =
         ...searchDegradedMeta(turn),
       };
       if (mode === 'create') {
-        res
-          .status(HTTP_STATUS.CREATED)
-          .json({ conversation: turn.conversation, meta });
+        // The records the run read stay on the server: they are kept only to judge other readers' access.
+        const created = turn.conversation as { messages?: unknown };
+        const conversation = Array.isArray(created.messages)
+          ? { ...created, messages: created.messages.map(withoutSourcesRead) }
+          : created;
+        res.status(HTTP_STATUS.CREATED).json({ conversation, meta });
       } else {
         // The response carries the stored history: answers the reader lost access to go out hidden. An agent an
         // answer's label names is checked as the caller, a scoped token's person since it was hydrated above.

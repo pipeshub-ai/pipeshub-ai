@@ -120,6 +120,19 @@ describe('reattaching the in-flight run (F-13, F-1)', () => {
     ]);
   });
 
+  it('keeps the finished conversation’s stored rows, so its answer keeps the asker its turn names', async () => {
+    fakeApi({});
+    fetchMock.mockImplementation(async (_url, init) =>
+      sseResponse({ chunks: [toWire(completedRun())], signal: init?.signal }),
+    );
+    const slotId = newSlot();
+
+    await resumeActiveDurableRunForSlot(slotId, AGENT, SESSION_ID, RUN_ID);
+
+    // Who asked each turn is read from these rows: without them the finished answer read as the viewer's own.
+    expect(slot(slotId).rawMessages?.map((row) => row._id)).toEqual(['u1', 'b1']);
+  });
+
   it('announces a reattached run that finishes while another chat is open, as a fresh send does (#4249)', async () => {
     fakeApi({});
     fetchMock.mockImplementation(async (_url, init) =>

@@ -1764,6 +1764,11 @@ export interface ConversationMessage {
   /** Copied from another conversation by a fork: its saved steps show, but it names none of that conversation's runs. */
   copied?: boolean;
   /**
+   * Who sent this row's turn, when it was not the conversation's owner: someone it was shared with for editing, whose
+   * question and answer the agent harness stores under their id. Absent on the owner's turns.
+   */
+  senderId?: string;
+  /**
    * The run that wrote this row: the durable run, when the server records it (always a run of this conversation).
    * A question still without an answer carries the id a cancel has to name.
    */
