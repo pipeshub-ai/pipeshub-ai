@@ -8,6 +8,7 @@ import pytest
 
 from app.modules.parsers.text_splitting import (
     MAX_TEXT_BLOCK_CHARS,
+    _cut_at_script_terminators,
     _split_at_sentence_punctuation,
     detect_language,
     split_into_sentences,
@@ -187,10 +188,28 @@ class TestScriptTerminators:
 
     def test_long_terminator_run_before_a_digit_takes_linear_time(self) -> None:
         # A match tried at every character of the run was quadratic: 200,000 dandas and a digit took 69 s.
-        text = "।" * 200_000 + "1"
-        started = time.perf_counter()
-        assert split_into_sentences(text, "en") == [text]
-        assert time.perf_counter() - started < 5
+        def best_seconds(run: int) -> float:
+            text = "।" * run + "1"
+            best = float("inf")
+            for _ in range(3):
+                started = time.perf_counter()
+                pieces = _cut_at_script_terminators([text])
+                best = min(best, time.perf_counter() - started)
+            assert pieces == [text]
+            return best
+
+        control, ten_times_longer = best_seconds(4_000), best_seconds(40_000)
+        # Linear is about 10x the control and quadratic about 100x; the 10 ms floor absorbs timer noise on
+        # the microsecond timings of the linear case.
+        assert ten_times_longer < 30 * control + 0.01
+
+    def test_cjk_closing_quote_stays_with_its_sentence(self) -> None:
+        assert split_into_sentences("「पहला वाक्य।」 अगला वाक्य।", "en") == ["「पहला वाक्य।」 ", "अगला वाक्य।"]
+
+    def test_cjk_closing_quote_stays_with_its_sentence_when_the_segmenter_fails(self) -> None:
+        with patch("app.modules.parsers.text_splitting._get_segmenter", side_effect=RuntimeError("boom")):
+            result = split_into_sentences("「पहला वाक्य।」 अगला वाक्य।", "hi")
+        assert result == ["「पहला वाक्य।」 ", "अगला वाक्य।"]
 
     def test_closing_quote_stays_with_its_sentence(self) -> None:
         assert split_into_sentences("ठीक है।”, a.b: नया", "en") == ["ठीक है।”", ", a.b: नया"]

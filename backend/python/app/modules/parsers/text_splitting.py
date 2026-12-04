@@ -32,12 +32,12 @@ _WHITESPACE_RE = re.compile(r"\s")
 # left out (English rules already cut them), and so is the Greek question mark, which NFC turns into an ASCII ";".
 _SCRIPT_TERMINATORS = "।॥۔؟።፧။։។"
 _SCRIPT_TERMINATOR_RE = re.compile(f"[{_SCRIPT_TERMINATORS}]")
-# A run of terminators and any closing quotes or brackets end a sentence, unless a digit follows: verse numbers
-# (॥१॥) and times written with the Armenian full stop as a colon (12։30) stay whole. Possessive, so ।।२ cannot
-# backtrack into a cut between the two dandas; anchored at the start of a run, so a run followed by a digit is tried
-# once, not once per character (quadratic: 200,000 dandas and a digit took 69 s).
+# A run of terminators and any closing quotes or brackets (CJK ones too: 「…।」) end a sentence, unless a digit
+# follows: verse numbers (॥१॥) and times written with the Armenian full stop as a colon (12։30) stay whole.
+# Possessive, so ।।२ cannot backtrack into a cut between the two dandas; anchored at the start of a run, so a run
+# followed by a digit is tried once, not once per character (quadratic: 200,000 dandas and a digit took 69 s).
 _SCRIPT_BOUNDARY_RE = re.compile(
-    f"(?<![{_SCRIPT_TERMINATORS}])[{_SCRIPT_TERMINATORS}]++[\"'”’»)\\]]*+(?!\\d)\\s*"
+    f"(?<![{_SCRIPT_TERMINATORS}])[{_SCRIPT_TERMINATORS}]++[\"'”’»)\\]」』〉》】）]*+(?!\\d)\\s*"
 )
 
 
