@@ -154,7 +154,7 @@ KNOWN = {
         "chat_kb_filters_v1", "chat_sessions_v1", "connector_sync_scheduled_jobs_v2", "document_orgid_v1",
         "sign_in_methods_removal_v1", "web_search_duckduckgo_default_v1",
         # Written encrypted by builds before the registry made /migrations/ plain.
-        "agent_org_id_v1", "artifactDeletedAtBackfill", "dangling_team_edges_v1",
+        "agent_org_id_v1", "artifactDeletedAtBackfill", "dangling_team_edges_v1", "department_relink_v1",
     )},
     # The PDF page-limit audit's marker, resume cursor and pass count: plain, never written encrypted by a release.
     **{f"/migrations/{name}": None for name in (
