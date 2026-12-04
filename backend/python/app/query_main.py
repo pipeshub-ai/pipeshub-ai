@@ -18,6 +18,7 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
 from app.api.routes.records import router as records_router
 from app.config.boot_keys import boot_guard
@@ -686,6 +687,10 @@ configure_app(app, "query")
 EXCLUDE_PATHS = ["/health", "/api/v1/harness/"]
 
 
+def _is_open(path: str) -> bool:
+    return any(path.startswith(open_path) for open_path in EXCLUDE_PATHS)
+
+
 class AuthenticateRequests:
     """Authenticates every request outside EXCLUDE_PATHS.
 
@@ -712,7 +717,7 @@ class AuthenticateRequests:
             return message
 
         request = Request(scope, recording_receive)
-        if any(request.url.path.startswith(path) for path in EXCLUDE_PATHS):
+        if _is_open(request.url.path):
             await self.app(scope, receive, send)
             return
         try:
@@ -736,6 +741,7 @@ def _replaying(messages: list[dict], receive: Callable) -> Callable:
 
 
 app.add_middleware(AuthenticateRequests)
+app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=_is_open)
 
 
 # Trace context and the request line — outside auth, so both see every request.

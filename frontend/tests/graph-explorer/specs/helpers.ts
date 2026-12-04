@@ -6,6 +6,7 @@ type Fake = {
   revoked: Set<number>;
   outage: boolean;
   latencyMs: number;
+  searchReadCap: number;
   status: string;
   incomplete: boolean;
   hubs: string[];

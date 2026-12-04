@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -3357,7 +3358,7 @@ class TestDuplicateAndSyncOperations:
         # Knowledge Hub then reports as "No items found" for files that exist.
         neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("graph down"))
         with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_app_ids("user-1")
+            await neo4j_provider.get_user_app_ids("user-1", org_id="org-1")
         with pytest.raises(RuntimeError):
             await neo4j_provider.get_user_permission_app_ids("user-1", "org-1")
 
@@ -3471,7 +3472,9 @@ class TestVirtualAccessAndRecordLookup:
         query = neo4j_provider.client.execute_query.await_args.args[0]
         assert "(userDoc)-[:PERMISSION]->(g:Group)-[:PERMISSION]->" not in query
         assert "(userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)" in query
-        assert "WHERE (g:Group OR g:Role OR g:Teams)" in query
+        # the principal must be a team, group or role of the request's org (the shared org-scope fragment)
+        from app.services.graph_db.common.org_scope import cypher_team_of_org
+        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_returns_empty_on_exception(
@@ -6628,8 +6631,8 @@ class TestGetUserKbPermissionLogging:
         provider.client = AsyncMock()
         provider.client.execute_query.return_value = []
 
-        with caplog.at_level(logging.DEBUG, logger=logger_name):
-            assert await provider.get_user_kb_permission("app-1", "u1") is None
+        with caplog.at_level(logging.DEBUG, logger=logger_name), bind(OrgContext("org-1", None, "job", "job:t", "t")):
+            assert await provider.get_user_kb_permission("app-1", "u1", org_id="org-1") is None
 
         assert any("No permission found" in r.getMessage() for r in caplog.records)
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

@@ -860,8 +860,10 @@ class IdentityMixin(PgBase):
         rows = await self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
-    async def get_user_app_ids(self, user_key: str, transaction: str | None = None) -> list[str]:
+    async def get_user_app_ids(self, user_key: str, transaction: str | None = None, *, org_id: str | None = None) -> list[str]:
         """Apps the user is linked to, directly, through a team, or by authenticating as another account; hidden ones left out."""
+        if org_id is not None and org_id != current_org_id():     # a request of another org than the one the read is bound to: nothing
+            return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_app_ids */ WITH ids AS (
               SELECT e.to_id AS app FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'apps'
               UNION SELECT t.to_id FROM graph.edges p JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
@@ -1483,6 +1485,7 @@ class IdentityMixin(PgBase):
               AND ((p.from_coll = 'users' AND p.from_id = $2 AND p.doc->>'type' = 'USER') OR (p.from_coll = 'organizations' AND p.from_id = $3 AND p.doc->>'type' = 'ORG'))
             JOIN graph.nodes g ON g.org_id = $1 AND g.coll = p.from_coll AND g.id = p.from_id
             WHERE a.org_id = $1 AND a.coll = 'agentInstances' AND coalesce(a.doc->>'isDeleted' = 'true', false) = $4
+              AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)
               AND ($5::text IS NULL OR strpos(lower(a.doc->>'name'), $5) > 0 OR strpos(lower(a.doc->>'description'), $5) > 0
                 OR (jsonb_typeof(a.doc->'tags') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.doc->'tags') t WHERE strpos(lower(t #>> '{}'), $5) > 0)))
             ORDER BY a.id, (p.doc->>'type' = 'USER') DESC""", [current_org_id(), user_id, org_id or None, bool(is_deleted), q], transaction)

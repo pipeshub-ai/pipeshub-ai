@@ -11,6 +11,8 @@ import {
   type ExpandRequest,
   type ExpandResponse,
   type NodeId,
+  type PathRequest,
+  type PathResponse,
   type ResolveRequest,
   type ResolveResponse,
   type RevalidateRequest,
@@ -21,6 +23,21 @@ export interface ExplorerApi {
   expand: (body: ExpandRequest, signal?: AbortSignal) => Promise<ExpandResponse>;
   revalidate: (body: RevalidateRequest, signal?: AbortSignal) => Promise<RevalidateResponse>;
   resolve: (body: ResolveRequest, signal?: AbortSignal) => Promise<ResolveResponse>;
+  path?: (body: PathRequest, signal?: AbortSignal) => Promise<PathResponse>;
+}
+
+/** The path on screen: from where to where, and whether one was found (and which way it runs). */
+export interface PathView {
+  from: NodeId;
+  to: NodeId;
+  found: boolean;
+  reversed: boolean;
+  /** Not found, and the search stopped at its cap: none within what was searched, not proof there is none. */
+  limited?: boolean;
+  /** The path's links in the order walked: the answer, kept apart from links an Expand adds to the picture later. */
+  hops?: string[];
+  /** The ends' names when the search began, for an end the picture does not hold (a searched symbol, no path). */
+  names?: { from?: string; to?: string };
 }
 
 export interface ExplorerSnapshot {
@@ -38,6 +55,8 @@ export interface ExplorerSnapshot {
   loading: boolean;
   /** A move along the trail (the toolbar's arrows, the browser's Back or Forward) is under way: the address waits for where it lands. */
   moving: boolean;
+  /** The view is a path between two symbols instead of a node's neighbours. */
+  path: PathView | null;
 }
 
 /** Neighbours a group shows at first, and adds per "more": enough to read, few enough that no group crowds out another. */
@@ -82,7 +101,7 @@ const nodeTotal = (model: GraphModel): number => Object.keys(model.nodes).length
  * answer is in, and the trail and the filters move only when that worked.
  */
 export class ExplorerController {
-  private snapshot: ExplorerSnapshot = { model: emptyModel(), failure: null, failureDetail: null, lastAdded: null, selectionGone: false, loading: false, moving: false };
+  private snapshot: ExplorerSnapshot = { model: emptyModel(), failure: null, failureDetail: null, lastAdded: null, selectionGone: false, loading: false, moving: false, path: null };
   private listeners = new Set<() => void>();
   /** Bumped by every new view, so an answer to a question asked before it is ignored. */
   private generation = 0;
@@ -99,6 +118,8 @@ export class ExplorerController {
   private unresolved = new Map<string, { anchors: NodeId[]; read: GroupRead }>();
   /** The filters the view on screen was read with: a failed filter change puts the controls back to these. */
   private drawnFilters: Required<FilterPatch> | null = null;
+  /** The model on screen is a found path, not a centre's neighbours: leaving it must re-read the focus. */
+  private onPath = false;
   /** Expands in flight, by anchors and cursor: a second click for the same page waits for the first. */
   private inFlight = new Set<string>();
 
@@ -126,6 +147,96 @@ export class ExplorerController {
     const ok = await this.readGroups([id], true);
     if (ok && track) useGraphStore.getState().focusOn(id);
     return ok;
+  }
+
+  /**
+   * Show how `from` reaches `to` as a view of its own: the hops in a row. No path is an answer, said in the
+   * panel, and the view it was asked from stays. The trail does not move: Back to the graph re-opens the focus.
+   */
+  async findPath(from: NodeId, to: NodeId, names?: PathView['names']): Promise<boolean> {
+    this.last = () => this.findPath(from, to, names);
+    if (!this.api.path) return false;
+    this.generation += 1;
+    const generation = this.generation;
+    this.revoked.clear();
+    // As open does: a read the new generation abandons would otherwise keep its guard, and its node could not expand.
+    this.inFlight.clear();
+    const startEpoch = this.epoch;
+    this.set({ failure: null });
+    this.begin();
+    try {
+      const { includeTests } = useGraphStore.getState();
+      const answer = await this.api.path({ source: 'code', fromId: from, toId: to, includeTests });
+      if (generation !== this.generation) return false;
+      if (!answer.found) {
+        this.keepView({ from, to, found: false, reversed: false, limited: Boolean(answer.limited), names });
+        return true;
+      }
+      const model = pathModel(answer, answer.reversed ? to : from);
+      // A node an access re-check took while the answer was on its way breaks the path: no hop of it may come back.
+      if ([...this.revoked].some(([id, at]) => at > startEpoch && model.nodes[id])) {
+        this.keepView({ from, to, found: false, reversed: false, names });
+        return true;
+      }
+      model.view = ++this.views;
+      // The path replaces the view: groups the old one could not load are not this one's to retry.
+      this.unresolved.clear();
+      this.onPath = true;
+      const path = { from, to, found: true, reversed: Boolean(answer.reversed), hops: answer.edges.map((e) => e.id), names };
+      this.set({ model, path, lastAdded: null, selectionGone: false });
+      return true;
+    } catch (error) {
+      if (generation === this.generation) {
+        this.keepView();
+        this.fail(error, classifyGraphFailure(error as ProcessedError));
+      }
+      return false;
+    } finally {
+      this.end();
+    }
+  }
+
+  /**
+   * A path search that leaves the view on screen (no path, or it failed): that view's partial warning comes back,
+   * and the controls go back to the filters it was read with, whatever change the search overtook.
+   */
+  private keepView(path?: PathView): void {
+    this.set({ ...(path ? { path } : {}), failure: this.unresolved.size && !this.onPath ? 'partial' : null });
+    if (!this.onPath && this.drawnFilters) useGraphStore.getState().setFilters(this.drawnFilters);
+  }
+
+  /** The same, when the second symbol is an address (a search hit) rather than a node on screen. */
+  async findPathToAddress(from: NodeId, request: ResolveRequest, names?: PathView['names']): Promise<boolean> {
+    this.last = () => this.findPathToAddress(from, request, names);
+    // Taken before the wait, so a navigation that starts meanwhile wins and this answer is dropped; and, as open
+    // does, the guards of reads this abandons go, even if the lookup then fails and no path search follows.
+    this.generation += 1;
+    const generation = this.generation;
+    this.inFlight.clear();
+    this.begin();
+    let nodeId: NodeId;
+    try {
+      ({ nodeId } = await this.api.resolve(request));
+    } catch (error) {
+      // As openAddress does: an ambiguous name keeps the server's list of the repositories that match.
+      if (generation === this.generation) this.fail(error, classifyGraphFailure(error as ProcessedError));
+      return false;
+    } finally {
+      this.end();
+    }
+    if (generation !== this.generation) return false;
+    const to = request.qualifiedName?.replace(/^[a-z_]+:/, '') ?? request.filePath;
+    return this.findPath(from, nodeId, { ...names, to: names?.to ?? to });
+  }
+
+  /** Leave the path: back to the focus's neighbours. */
+  async closePath(): Promise<boolean> {
+    if (this.snapshot.path && !this.snapshot.path.found && !this.onPath) {
+      // Nothing was drawn for a missing path: the view underneath is still the focus's.
+      this.set({ path: null });
+      return true;
+    }
+    return this.reload();
   }
 
   /**
@@ -253,9 +364,9 @@ export class ExplorerController {
     const read: GroupRead = {
       side: group.side,
       family: group.family,
-      types: typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes)),
+      types: group.more.types ?? typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes)),
     };
-    await this.readPage(group.more.anchors, read, group.more.cursor);
+    await this.readPage(group.more.anchors, read, group.more.cursor, group.more.includeTests);
   }
 
   /** Do the last thing again (the Retry on a failure); on a partial view, read the groups that did not load. */
@@ -279,7 +390,16 @@ export class ExplorerController {
     this.epoch += 1;
     for (const id of revoked) this.revoked.set(id, this.epoch);
     const selectionRevoked = store.selection !== null && revoked.includes(store.selection);
-    this.set({ model, lastAdded: null, selectionGone: selectionRevoked || this.snapshot.selectionGone });
+    // A found path that lost a hop is no longer a path the caller can see; Back to the graph still re-reads the focus.
+    const { path } = this.snapshot;
+    const hopNodes = path?.found ? (path.hops ?? []).flatMap((id) => { const e = this.snapshot.model.edges[id]; return e ? [e.from, e.to] : []; }) : [];
+    const pathBroken = hopNodes.some((id) => revoked.includes(id));
+    this.set({
+      model,
+      lastAdded: null,
+      selectionGone: selectionRevoked || this.snapshot.selectionGone,
+      ...(pathBroken && path ? { path: { ...path, found: false, reversed: false, hops: [] } } : {}),
+    });
     const focusLeft = store.node !== null && revoked.includes(store.node);
     // Only what the check took away is forgotten. A node that merely lost its only link to it is still readable:
     // it leaves the picture with the rest of the view, but stays on the trail.
@@ -316,8 +436,8 @@ export class ExplorerController {
     }
   }
 
-  private request(anchors: NodeId[], read: GroupRead, cursor?: string): ExpandRequest {
-    const { includeTests } = useGraphStore.getState();
+  private request(anchors: NodeId[], read: GroupRead, cursor?: string, tests?: boolean): ExpandRequest {
+    const includeTests = tests ?? useGraphStore.getState().includeTests;
     return {
       source: 'code',
       nodeIds: anchors,
@@ -325,7 +445,8 @@ export class ExplorerController {
       edgeTypes: read.types,
       includeTests,
       limit: GROUP_PAGE,
-      ...(cursor ? { cursor } : {}),
+      // A group's first page says how many it has, so its heading can say "Called by · 1,004", not "10+".
+      ...(cursor ? { cursor } : { count: true }),
     };
   }
 
@@ -370,7 +491,10 @@ export class ExplorerController {
       });
       merged = this.withoutRevoked(merged, startEpoch);
       if (fresh) merged.view = ++this.views;
-      if (fresh) this.drawnFilters = { direction, edgeTypes, includeTests };
+      if (fresh) {
+        this.drawnFilters = { direction, edgeTypes, includeTests };
+        this.onPath = false;
+      }
       if (fresh) this.unresolved.clear();
       settled.forEach((result, i) => {
         const at = `${anchors.join(',')}|${reads[i].side}|${reads[i].family}`;
@@ -382,6 +506,7 @@ export class ExplorerController {
         failure: this.unresolved.size ? 'partial' : null,
         lastAdded: fresh ? null : nodeTotal(merged) - nodeTotal(base),
         selectionGone: false,
+        ...(fresh ? { path: null } : {}),
       });
       return true;
     } finally {
@@ -392,13 +517,16 @@ export class ExplorerController {
   }
 
   /** One page of one group, continuing `cursor`. */
-  private async readPage(anchors: NodeId[], read: GroupRead, cursor?: string): Promise<boolean> {
+  private async readPage(anchors: NodeId[], read: GroupRead, cursor?: string, tests?: boolean): Promise<boolean> {
     const generation = this.generation;
+    // A page belongs to the view it was asked for: one opened meanwhile (its generation taken before this began) is not it.
+    const view = this.snapshot.model.view;
+    const stale = () => generation !== this.generation || this.snapshot.model.view !== view;
     if (nodeTotal(this.snapshot.model) >= MAX_MODEL_NODES) {
       this.set({ failure: 'full' });
       return false;
     }
-    const request = this.request(anchors, read, cursor);
+    const request = this.request(anchors, read, cursor, tests);
     const startEpoch = this.epoch;
     const key = `${anchors.join(',')}|${read.side}|${read.family}|${cursor ?? ''}`;
     if (this.inFlight.has(key)) return true;
@@ -406,18 +534,18 @@ export class ExplorerController {
     this.begin();
     try {
       const response = await this.api.expand(request);
-      if (generation !== this.generation) return false;
+      if (stale()) return false;
       const base = this.snapshot.model;
       const merged = this.withoutRevoked(mergeExpand(base, request, response, read), startEpoch);
       this.set({ model: merged, failure: this.unresolved.size ? 'partial' : null, lastAdded: nodeTotal(merged) - nodeTotal(base), selectionGone: false });
       return true;
     } catch (error) {
-      if (generation !== this.generation) return false;
+      if (stale()) return false;
       const failure = classifyGraphFailure(error as ProcessedError, Boolean(cursor));
       if (failure === 'bad-cursor') {
         // The cursor is only a place in a walk: read the group again from the top, silently.
         this.end();
-        const ok = await this.readPage(anchors, read);
+        const ok = await this.readPage(anchors, read, undefined, tests);
         this.begin();
         return ok;
       }
@@ -486,4 +614,19 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/** A path as a model: its nodes in a row in the order the hops run, with nothing to page. */
+function pathModel(answer: PathResponse, start: NodeId): GraphModel {
+  const model = emptyModel();
+  for (const node of answer.nodes) model.nodes[node.id] = node;
+  for (const edge of answer.edges) model.edges[edge.id] = edge;
+  const order = [start];
+  for (const edge of answer.edges) for (const end of [edge.from, edge.to]) if (!order.includes(end)) order.push(end);
+  for (const id of Object.keys(model.nodes)) if (!order.includes(id)) order.push(id);
+  // Every other node a row down, so the links between them stay readable.
+  order.forEach((id, i) => (model.positions[id] = { c: i, r: i % 2 }));
+  for (const id of order) model.expanded[id] = true;
+  model.centre = start;
+  return model;
 }

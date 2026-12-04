@@ -16,10 +16,11 @@ test.describe('kinds of link', () => {
     const decorations = await cyDecorations(page);
     expect(decorations.filter((id) => id.startsWith('group-head:'))).toHaveLength(3); // called by, subtypes, calls
     expect(decorations.filter((id) => id.startsWith('group-more:')).length).toBeGreaterThanOrEqual(2);
-    // The panel lists them with counts that say "at least" while a group is cut off.
+    // The panel lists them with their true counts, though each shows only a page.
     const panel = page.getByRole('region', { name: en.graph.ui.details });
-    await expect(panel.getByRole('button', { name: new RegExp(en.graph.group.in.calls) })).toContainText('+');
-    await expect(panel.getByRole('button', { name: new RegExp(en.graph.group.in.types) })).toContainText('+');
+    const subclasses = await fake(page, (f) => f.visibleNeighbours('block:b0000', 'inbound', false, ['INHERITS']));
+    await expect(panel.getByRole('button', { name: new RegExp(en.graph.group.in.types) })).toContainText(String(subclasses.length));
+    await expect(panel.getByRole('button', { name: new RegExp(en.graph.group.in.calls) })).not.toContainText('+');
   });
 
   test('pointing at a link says what kind it is; clicking it shows where it was found', async ({ page }) => {

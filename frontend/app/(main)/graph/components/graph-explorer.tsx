@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, Spinner, Text } from '@radix-ui/themes';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { GraphApi } from '../api';
@@ -43,7 +43,7 @@ export function GraphExplorer() {
   const params = useSearchParams();
   const store = useGraphStore();
   const controller = useMemo(() => new ExplorerController(GraphApi), []);
-  const { model, failure, failureDetail, loading, lastAdded, selectionGone, moving } = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const { model, failure, failureDetail, loading, lastAdded, selectionGone, moving, path } = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [tableView, setTableView] = useState(false);
@@ -295,6 +295,7 @@ export function GraphExplorer() {
       } else if (event.key === 'Escape' && !typing) {
         useGraphStore.getState().select(null);
         useGraphStore.getState().selectEdge(null);
+        useGraphStore.getState().setPathFrom(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -351,6 +352,21 @@ export function GraphExplorer() {
     useGraphStore.getState().selectEdge(id);
     controller.acknowledgeSelection();
   }, [controller]);
+  const readLines = useCallback(
+    (recordId: string, from: number, to: number, signal: AbortSignal) =>
+      GraphApi.readLines(recordId, from, to, useGraphStore.getState().includeTests, signal),
+    [],
+  );
+  const pathTo = useCallback(
+    (id: NodeId) => {
+      const { pathFrom: from, pathFromName } = useGraphStore.getState();
+      useGraphStore.getState().setPathFrom(null);
+      // The names as they read now, for a result that keeps a view without one of the ends.
+      const labels = displayLabels(controller.getSnapshot().model.nodes);
+      if (from) void controller.findPath(from, id, { from: labels[from] ?? pathFromName ?? undefined, to: labels[id] });
+    },
+    [controller],
+  );
   const selectNode = useCallback((id: NodeId) => {
     useGraphStore.getState().select(id);
     controller.acknowledgeSelection();
@@ -391,9 +407,16 @@ export function GraphExplorer() {
         includeTests={store.includeTests}
         initialRepo={repoScope}
         focusSignal={searchFocus}
-        onPick={({ repo, filePath, qualifiedName }) =>
-          void controller.openAddress({ source: 'code', repo, filePath, qualifiedName, includeTests: store.includeTests })
-        }
+        onPick={({ repo, filePath, qualifiedName }) => {
+          const address = { source: 'code' as const, repo, filePath, qualifiedName, includeTests: store.includeTests };
+          // While a path is being looked for, the symbol picked is its other end.
+          if (store.pathFrom) {
+            const from = store.pathFrom;
+            const fromName = names[from] ?? store.pathFromName ?? undefined;
+            store.setPathFrom(null);
+            void controller.findPathToAddress(from, address, { from: fromName });
+          } else void controller.openAddress(address);
+        }}
       />
       <Toolbar
         direction={store.direction}
@@ -411,6 +434,14 @@ export function GraphExplorer() {
         onToggleView={() => setTableView((v) => !v)}
       />
       <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} />
+      {store.pathFrom ? (
+        <Callout.Root size="1" color="blue">
+          <Flex gap="3" align="center" wrap="wrap">
+            <Callout.Text>{t('graph.path.picking', { name: names[store.pathFrom] ?? store.pathFromName ?? '' })}</Callout.Text>
+            <Button size="1" variant="soft" onClick={() => store.setPathFrom(null)}>{t('graph.path.cancel')}</Button>
+          </Flex>
+        </Callout.Root>
+      ) : null}
       <Flex gap="3" style={{ flex: 1, minHeight: 0 }} direction={{ initial: 'column', md: 'row' }}>
         <Box ref={canvasBox} style={{ position: 'relative', flex: 1, minHeight: 'max(420px, 55dvh)', minWidth: 0, overflow: tableOnly ? 'auto' : 'hidden' }} aria-busy={loading}>
 
@@ -503,6 +534,12 @@ export function GraphExplorer() {
             onShowMore={showMore}
             onOnly={only}
             onSelect={selectNode}
+            readLines={readLines}
+            pathFrom={store.pathFrom}
+            onStartPath={(id) => store.setPathFrom(id, names[id])}
+            onPathTo={pathTo}
+            path={path}
+            onClosePath={() => void controller.closePath()}
           />
         </Box>
       </Flex>
