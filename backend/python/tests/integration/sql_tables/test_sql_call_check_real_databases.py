@@ -29,6 +29,7 @@ from app.utils.sql_call_check import (
 )
 from app.utils.sql_table_guard import SqlTableGuard
 from app.utils.sql_tables import parse_query_tables, unqualified_table_spans
+from tests.integration.sql_tables.own_pool import OwnPool
 
 pytestmark = pytest.mark.integration
 
@@ -54,26 +55,6 @@ def guard_admits(query: str, source: str) -> bool:
     default = "public" if source == "postgres" else "app"
     return all(t.name.lower() == "orders" and (t.schema or default).lower() == default for t in parsed.tables)
 
-
-class _OwnPool:
-    """The client with another pool in place of its own: asyncpg's ``Pool.acquire`` cannot be replaced on the pool."""
-
-    def __init__(self, client: object, pool: object) -> None:
-        self._client = client
-        self._other_pool = pool
-
-    def get_pool(self) -> object:
-        return self._other_pool
-
-    async def __aenter__(self) -> _OwnPool:
-        await self._client.__aenter__()  # type: ignore[attr-defined]
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self._client.__aexit__(*exc)  # type: ignore[attr-defined]
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._client, name)
 
 
 async def run_product(query: str, source: str, client: object, *, limited: bool = True) -> dict:
@@ -317,14 +298,16 @@ def test_pg_the_checks_and_the_query_run_on_one_connection_in_one_transaction(pg
         from app.utils.sql_limited_run import run_limited_postgres
 
         # Not connected first: the product sizes the pool before it connects.
-        result = await run_product(
-            "SELECT name FROM public.orders", "postgres", _OwnPool(client, Counting()),
-        )
-        # ``current_setting`` is no function a limited query may call: the runner reads it directly.
-        _columns, read_only = await run_limited_postgres(
-            client, "SELECT current_setting('transaction_read_only') AS ro", [], timeout_s=5,
-        )
-        await client.close()
+        try:
+            result = await run_product(
+                "SELECT name FROM public.orders", "postgres", OwnPool(client, Counting()),
+            )
+            # ``current_setting`` is no function a limited query may call: the runner reads it directly.
+            _columns, read_only = await run_limited_postgres(
+                client, "SELECT current_setting('transaction_read_only') AS ro", [], timeout_s=5,
+            )
+        finally:
+            await client.close()
         return result, read_only
 
     result, read_only = asyncio.run(go())
