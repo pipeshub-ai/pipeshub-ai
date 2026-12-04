@@ -16,7 +16,7 @@ import type { GroupDto } from '../../../../src/libs/repositories/group';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search';
 import { setActivityRepository } from '../../../../src/libs/repositories/activity';
-import { setAgentCallRepository } from '../../../../src/libs/repositories/agent-call-event';
+import { setAgentCallEraser } from '../../../../src/libs/middlewares/agent-call-hooks';
 import { setResetLinkRepository } from '../../../../src/libs/repositories/reset-link';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { setPictureRepository } from '../../../../src/libs/repositories/picture';
@@ -419,7 +419,7 @@ describe("userPurge: the person's own documents", () => {
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();
-    setAgentCallRepository();
+    setAgentCallEraser();
     setResetLinkRepository();
     setSessionFamilyRepository();
     setPictureRepository();
@@ -435,7 +435,7 @@ describe("userPurge: the person's own documents", () => {
     setConversationRepository({ softDeleteByOwner: note('chats') } as never);
     setSemanticSearchRepository({ deleteVisible: note('searches') } as never);
     setActivityRepository({ deleteForUser: note('activities') } as never);
-    setAgentCallRepository({ deleteForUser: note('agentCalls') } as never);
+    setAgentCallEraser(note('agentCalls'));
     setResetLinkRepository({ deleteForUser: note('resetLinks') } as never);
     setSessionFamilyRepository({ deleteForUser: note('sessions') } as never);
     setPictureRepository({ remove: note('picture') } as never);

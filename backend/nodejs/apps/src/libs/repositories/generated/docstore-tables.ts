@@ -198,6 +198,8 @@ export interface ConversationChatSessions {
   access_revoked_at: string | null;
   rev: Generated<number>;
   failed_run_by: string | null;
+  is_temporary: Generated<boolean>;
+  expires_at: Date | null;
 }
 
 export interface ConversationCitations {

@@ -279,11 +279,12 @@ class TestChunksRunOneSearchEach:
         await service.search_with_filters(
             queries=["q"], user_id="u1", org_id="o1", filter_groups={"projectApps": ["a"]}, limit=7,
             virtual_record_ids_from_tool=["v9"], knowledge_search=True, time_range={"from": 1}, caller_user_id="creator-1",
+            code_vector_scope="summary",
         )
         assert [v for v, _, _ in seen][:2] == [("c1",), ("c2",)] and len(seen) == 3, "two chunks and the final search"
         for _, a, k in seen:
             assert a == (["q"], "u1", "o1", {"projectApps": ["a"]}, 7, ["v9"])
-            assert k == {"knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1"}
+            assert k == {"knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1", "code_vector_scope": "summary"}
 
     @pytest.mark.asyncio
     async def test_a_final_search_that_finds_nothing_keeps_the_merged_answer(self, service) -> None:

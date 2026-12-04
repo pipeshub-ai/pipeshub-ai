@@ -1226,7 +1226,7 @@ _VS = "app.modules.transformers.vectorstore"
 
 
 class _CountingPool(ThreadPoolExecutor):
-    """A one-thread default executor that counts its submits."""
+    """A one-thread executor that counts its submits."""
 
     def __init__(self) -> None:
         super().__init__(max_workers=1)
@@ -1252,15 +1252,15 @@ class _Split:
 
 
 class TestTextProcessingTimeout:
-    """The text split's timeout counts its run time, not the wait for a thread in the shared default executor."""
+    """The text split's timeout counts its run time, not the wait for a thread in the shared record executor."""
 
     BUDGET = 0.2
 
     @pytest.fixture
-    async def busy_pool(self) -> AsyncIterator[tuple[_CountingPool, threading.Event]]:
-        """The default executor's only thread is held until `free` is set; the split queues behind it."""
+    async def busy_pool(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[_CountingPool, threading.Event]]:
+        """The record executor's only thread is held until `free` is set; the split queues behind it."""
         pool = _CountingPool()
-        asyncio.get_running_loop().set_default_executor(pool)
+        monkeypatch.setattr(f"{_VS}._RECORD_CPU", pool)
         free = threading.Event()
         pool.submit(free.wait, 10)
         yield pool, free
@@ -1353,7 +1353,7 @@ class TestTextProcessingTimeout:
             with pytest.raises(asyncio.CancelledError):
                 await task
             free.set()
-            await asyncio.to_thread(lambda: None)  # everything queued before this has run or was dropped
+            await asyncio.wrap_future(pool.submit(lambda: None))  # everything queued before this has run or was dropped
         assert not split.ran.is_set()
 
 

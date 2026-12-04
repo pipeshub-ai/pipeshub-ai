@@ -17,10 +17,11 @@ import json
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.constants.arangodb import AppStatus, CollectionNames
+from app.config.constants.arangodb import AppStatus, CollectionNames, PermissionModel
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
     IncompleteSyncError,
@@ -28,6 +29,9 @@ from app.connectors.core.base.connector.connector_service import (
     connector_sync_lock,
     dispose_connector,
     note_sync_started,
+)
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import (
     ensure_written,
@@ -47,6 +51,7 @@ from app.connectors.core.sync.run_context import (
     reset_timeout_budget,
     set_run_sync_id,
 )
+from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.sync_coordinator import (
     SyncCoordinator,
     SyncLease,
@@ -868,6 +873,19 @@ async def _finish_full_sync_memberships(
     return True
 
 
+def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
+    coverage = getattr(connector, "full_sync_coverage", None)
+    coverage = coverage() if callable(coverage) else None
+    return coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+
+
+def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
+    """Whether a full sync with this coverage can account for the access of every record the connector keeps: the
+    source lists everything it holds. A date window is fine: a record outside it loses its grants in the unlink, and
+    its shares the source does not confirm before the limit lifts (``settle_shares_outside_window``)."""
+    return coverage.lists_everything
+
+
 async def _unlink_what_full_sync_missed(
     connector: "BaseConnector",
     connector_id: str,
@@ -882,10 +900,7 @@ async def _unlink_what_full_sync_missed(
     going to see. Returns False when another full sync is owed: the removal
     failed, or the sync skipped part of the source (one retry, not a chain of them).
     """
-    coverage = getattr(connector, "full_sync_coverage", None)
-    coverage = coverage() if callable(coverage) else None
-    if not isinstance(coverage, FullSyncCoverage):
-        coverage = FullSyncCoverage()
+    coverage = _full_sync_coverage(connector)
     if not coverage.lists_everything:
         logger.debug("Full sync: the source lists only part of itself; nothing is unlinked")
         if not coverage.complete:
@@ -915,6 +930,10 @@ async def _unlink_what_full_sync_missed(
         await note_structure_change(graph_provider, connector_id, logger)
         return False
     try:
+        processor = getattr(connector, "data_entities_processor", None)
+        if isinstance(processor, DataSourceEntitiesProcessor):
+            # Groups and roles it skipped writing while unlicensed keep their members and grants.
+            await processor.keep_skipped_groups(connector_id)
         deleted, ok = await graph_provider.unlink_nodes_missed_by_full_sync(
             connector_id,
             seen.by_collection,
@@ -932,6 +951,62 @@ async def _unlink_what_full_sync_missed(
         logger.info("Full sync removed the edges of nodes it did not see", extra={"removed_edges": deleted})
         await _note_full_sync_unlinked(connector, logger)
     return bool(ok)
+
+
+async def _lift_access_limit(
+    connector: "BaseConnector",
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    graph_provider: IGraphDBProvider,
+    seen: FullSyncSeen,
+    logger: logging.Logger,
+) -> None:
+    """After a full sync with a licence that accounted for the access of everything it holds (``_reads_whole_source``), so
+    the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
+    that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
+    logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
+    coverage = _full_sync_coverage(connector)
+    if not coverage.complete:
+        return
+    if not _reads_whole_source(coverage):
+        # A record the source no longer lists kept grants this run did not rewrite.
+        return
+    # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
+    if getattr(connector, "kept_unread_access", False) is True:
+        return
+    # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
+    if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):
+        return
+    from app.connectors.core.registry.connector_registry import ConnectorRegistry
+
+    metadata = getattr(type(connector), "_connector_metadata", None) or {}
+    try:
+        if await processor.lift_access_limit(connector_id, PermissionModel(ConnectorRegistry._permission_model_for(metadata))):
+            logger.info("Full sync with a licence finished: the connector's access limit is lifted")
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
+
+
+async def _finish_then_finalize(
+    on_finished: Callable[[str | None], Awaitable[None]] | None,
+    failure_reason: str | None,
+    graph_provider: IGraphDBProvider,
+    logger: logging.Logger,
+    connector_id: str,
+    *finalize_args: Any,  # noqa: ANN401 - passed through to _finalize unchanged
+    **finalize_kwargs: Any,  # noqa: ANN401 - passed through to _finalize unchanged
+) -> None:
+    # Ahead of _finalize: that releases the lease and re-issues a pending
+    # resync, which must already see what the caller records about this run.
+    try:
+        if on_finished is not None:
+            try:
+                await on_finished(failure_reason)
+            except Exception as e:
+                error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="completion_hook")
+    finally:
+        # A hook that is itself cancelled must not leave the connector SYNCING and its lease held.
+        await _finalize(graph_provider, logger, connector_id, *finalize_args, **finalize_kwargs)
 
 
 async def _note_full_sync_unlinked(connector: "BaseConnector", logger: logging.Logger) -> None:
@@ -986,8 +1061,11 @@ async def run_sync_task(
     coordinator: SyncCoordinator | None = None,
     close_connector: bool = False,
     resync_spec: object | None = None,
+    on_finished: Callable[[str | None], Awaitable[None]] | None = None,
     sync_points_reset: bool = True,
 ) -> None:
+    """``on_finished`` is awaited once the run ends, with None after a run that succeeded, or a short reason:
+    why a stopped run stopped ("lease_lost", "requested", "shutdown", "cancelled"), the skip code, or "sync failed"."""
     start = time.monotonic()
     stopped = False
     failed = False
@@ -1091,6 +1169,18 @@ async def run_sync_task(
                 )
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="clear_pending_resync")
+        # The licence gate, before the source is read: raises (the run does not start) when it cannot be applied.
+        gate = getattr(connector, "data_entities_processor", None)
+        if not isinstance(gate, DataSourceEntitiesProcessor):
+            gate = None
+        if gate is not None:
+            try:
+                can_lift = _reads_whole_source(_full_sync_coverage(connector))
+            except Exception:  # read again after the run, where it decides; here it only spares futile full syncs
+                can_lift = True
+            lifts_limit = await gate.apply_licence_gate(connector_id, full_sync=full_sync, can_lift=can_lift)
+        else:
+            lifts_limit = False
         incomplete: IncompleteSyncError | None = None
         try:
             # Sync spends the vendor budget its org's agents share, behind their interactive calls (G-31).
@@ -1113,7 +1203,11 @@ async def run_sync_task(
                 unlink_failed = not await _unlink_what_full_sync_missed(
                     connector, connector_id, graph_provider, logger, seen
                 )
+                # Not after one that wrote nothing: that most likely failed without saying so.
+                if lifts_limit and not unlink_failed and incomplete is None and seen.count():
+                    await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger)
             else:
+                # Also leaves the access limit on: the full sync it owes is the one that lifts it.
                 logger.warning(
                     "Full sync could not reset the connector's sync points; nothing it did not see is unlinked, and a full sync is owed"
                 )
@@ -1185,8 +1279,16 @@ async def run_sync_task(
         # request, appDisabled, shutdown) aimed at this task must not be able to
         # kill the IDLE write and leave the connector stuck SYNCING, nor skip
         # the lease release and leave it un-startable for a full TTL.
+        # From the outcome, as the end line and the finalizer read it: a lost lease ends the run without raising.
+        failure_reason = {
+            SyncRunOutcome.SUCCEEDED: None,
+            SyncRunOutcome.SKIPPED: skipped_code,
+            SyncRunOutcome.FAILED: "sync failed",
+        }.get(outcome, stop_cause)
         cleanup = asyncio.get_running_loop().create_task(
-            _finalize(
+            _finish_then_finalize(
+                on_finished,
+                failure_reason,
                 graph_provider,
                 logger,
                 connector_id,

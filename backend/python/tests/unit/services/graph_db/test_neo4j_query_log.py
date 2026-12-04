@@ -117,7 +117,7 @@ class TestExecuteQuery:
         assert fields["bulk"] == "group replace" and fields["size"] == 10_000
         records.clear()
         EC.log_failure(logger, "sync_run.end", raised.value)
-        assert "NEO4J_HEAP_MAX" in records[0].error_message
+        assert "NEO4J_MEMORY_LIMIT" in records[0].error_message
 
     async def test_not_connected_is_unavailable_and_keeps_its_text(self, capture) -> None:
         logger, records = capture
