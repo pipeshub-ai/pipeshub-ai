@@ -4371,6 +4371,12 @@
         "typePrompt": "Geben Sie zur Bestätigung {{token}} ein."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Vollständige Testfirma",
+            "help": "Fügt mehrere Hundert weitere Datensätze hinzu (Arbeit aus Entwicklung, Vertrieb, Support und dem ganzen Unternehmen sowie weitere Personen), um den Wissensgraphen mit größeren Datenmengen zu testen. Synchronisierung und Indexierung dauern um ein Mehrfaches länger."
+          }
+        },
         "web": {
           "url": {
             "label": "Start-URL",
@@ -7161,6 +7167,9 @@
       "confirmPasswordPlaceholder": "Passwort bestätigen",
       "passwordHint": "Mindestens 8 Zeichen: Kleinbuchstaben, Großbuchstaben, Zahl, Symbol.",
       "continueButton": "Weiter",
+      "telemetryNotice": "Die PipesHub Community Edition ist kostenlos. Im Gegenzug erhalten wir beim Anlegen dieses Arbeitsbereichs Ihren Namen und Ihre E-Mail-Adresse sowie Nutzungsdaten, und unser Team kann Ihnen E-Mails zu PipesHub senden. Sie können diesen E-Mails jederzeit kostenlos widersprechen.",
+      "telemetryOptOut": "Keine E-Mails an mich",
+      "telemetryLearnMore": "Mehr erfahren",
       "savingToast": "Details werden gespeichert...",
       "savingToastDescription": "Dies dauert einige Sekunden",
       "successToast": "Konto erfolgreich erstellt!",
@@ -7875,12 +7884,12 @@
       },
       "people": {
         "title": "Personen",
-        "description": "Beispielmitarbeitende. Ihre Namen stehen als Autoren an den Datensätzen; nur zwei von ihnen können sich anmelden.",
+        "description": "Beispielmitarbeitende. Ihre Namen stehen als Autoren an den Datensätzen; nur einige von ihnen können sich anmelden.",
         "canSignIn": "Kann sich anmelden"
       },
       "restricted": {
         "title": "Wer was sieht",
-        "description": "Wer den Demo-Connector hinzugefügt hat, kann fast alles davon lesen, und Alice und Bob können lesen, was ihre Teams lesen dürfen. Sonst kann niemand in Ihrer Organisation etwas davon lesen; die Demo in Ihren Antworten anzuzeigen, gibt keinen Zugriff. Jeden Datensatz unten können nur Mitglieder seiner Gruppe lesen, daher bekommt dieselbe Frage je nach Fragendem eine andere Antwort.",
+        "description": "Wer den Demo-Connector hinzugefügt hat, kann fast alles davon lesen, und jedes Beispielkonto kann lesen, was sein Team lesen darf. Sonst kann niemand in Ihrer Organisation etwas davon lesen; die Demo in Ihren Antworten anzuzeigen, gibt keinen Zugriff. Jeden Datensatz unten können nur Mitglieder seiner Gruppe lesen, daher bekommt dieselbe Frage je nach Fragendem eine andere Antwort.",
         "readers": "Können diese öffnen: {{names}}",
         "noReaders": "Keines der Beispielkonten kann diese öffnen."
       },
@@ -7889,7 +7898,7 @@
       },
       "accounts": {
         "title": "Beispielkonten zum Anmelden",
-        "description": "Melden Sie sich in einem anderen Browser als Alice oder Bob an, um dieselbe Frage mit anderen Berechtigungen beantwortet zu sehen.",
+        "description": "Melden Sie sich in einem anderen Browser mit einem dieser Beispielkonten an, um dieselbe Frage mit anderen Berechtigungen beantwortet zu sehen.",
         "state": {
           "checking": "Wird geprüft…",
           "active": "Kann sich anmelden",
@@ -7899,7 +7908,7 @@
         },
         "password": "Sie verwenden das Startpasswort, das bei der Installation von PipesHub gewählt wurde (PIPESHUB_DEMO_PASSWORD). PipesHub speichert es nur in verschlüsselter Form, daher kann es hier nicht angezeigt werden.",
         "lostPassword": "Hat es niemand, hilft Passwort vergessen nicht, denn .example-Adressen können keine E-Mails empfangen. Wer den Server betreibt, kann mit diesem Befehl im PipesHub-Container einen Link zum Festlegen eines neuen Passworts ausgeben:",
-        "missing": "Beispielkonten werden nur bei der Installation angelegt, wenn PIPESHUB_DEMO_PERSONAS=1 gesetzt ist. Die Demo funktioniert auch ohne sie; Sie können sich nur nicht als Alice oder Bob anmelden.",
+        "missing": "Beispielkonten werden nur bei der Installation angelegt, wenn PIPESHUB_DEMO_PERSONAS=1 gesetzt ist. Die Demo funktioniert auch ohne sie; Sie können sich nur nicht mit den Beispielkonten anmelden.",
         "retry": "Erneut versuchen"
       },
       "close": "Schließen"

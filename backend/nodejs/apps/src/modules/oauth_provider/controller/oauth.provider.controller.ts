@@ -55,7 +55,14 @@ import {
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
-import { isClientIdMetadataUrl } from '../services/client_metadata_document';
+import {
+  ClientMetadataUnavailableError,
+  isClientIdMetadataUrl,
+} from '../services/client_metadata_document';
+import {
+  ClientAssertionReplayStoreError,
+  clientIdOfAssertion,
+} from '../services/client_assertion';
 import { OAuthDeviceService } from '../services/oauth.device.service';
 import { AgentRegistrationService } from '../services/agent-registration.service';
 import {
@@ -455,8 +462,36 @@ export class OAuthProviderController {
         return;
       }
 
+      // A private_key_jwt client may send no client_id: its assertion names it (RFC 7521 section 4.2).
+      // `client_id` is optional in the request body, whatever TokenRequest says.
+      if (
+        ((clientId as string | undefined) ?? '') === '' &&
+        tokenRequest.client_assertion !== undefined
+      ) {
+        clientId = clientIdOfAssertion(tokenRequest.client_assertion) ?? '';
+      }
       if (!clientId) {
         throw new InvalidClientError('client_id is required');
+      }
+      if (
+        tokenRequest.client_assertion !== undefined &&
+        clientIdOfAssertion(tokenRequest.client_assertion) !== clientId
+      ) {
+        throw new InvalidClientError(
+          'client_assertion is for a different client',
+        );
+      }
+
+      // Metadata document clients authenticate with what their document declares; other clients
+      // are checked inside each grant, as before.
+      if (
+        tokenRequest.grant_type === 'authorization_code' ||
+        tokenRequest.grant_type === 'refresh_token'
+      ) {
+        await this.oauthDcrService.authenticateMetadataClient(
+          clientId,
+          tokenRequest,
+        );
       }
 
       const grant = async (): Promise<TokenResponse> => {
@@ -523,8 +558,10 @@ export class OAuthProviderController {
       }
     } catch (error) {
       // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
+      // Not on a 503: a metadata host that could not answer refused no credentials.
       if (
         error instanceof InvalidClientError &&
+        !(error instanceof ClientMetadataUnavailableError) &&
         req.headers.authorization?.startsWith('Basic ')
       )
         res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
@@ -1098,6 +1135,15 @@ export class OAuthProviderController {
 
   /** Answers a failed RFC 6749 endpoint: a refusal with its code, anything else as our failure. */
   private answerFailure(res: Response, error: unknown): void {
+    // The client's host, or our replay store, being down is not the client's credentials being
+    // wrong: retry, keep the tokens.
+    if (
+      error instanceof ClientMetadataUnavailableError ||
+      error instanceof ClientAssertionReplayStoreError
+    ) {
+      answerOAuthServerFailure(this.logger, res, error, 503);
+      return;
+    }
     if (isOAuthRefusal(error)) {
       this.answerRefusal(res, error);
       return;
