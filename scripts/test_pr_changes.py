@@ -374,7 +374,7 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "connectors-5", "core"})
 
     def test_a_connector_with_no_suite_runs_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/box/connector.py"), {"core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/zoom/connector.py"), {"core"})
 
     def test_shared_or_unlisted_connector_code_runs_every_shard(self) -> None:
         for path in (

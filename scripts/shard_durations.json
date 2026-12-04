@@ -22,7 +22,8 @@
     "linear_sim": "Measured locally on one leg, not in CI: 13.3 min of pytest time on Neo4j (83 tests) against the Linear simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
     "zoom_sim": "Measured locally on one leg, not in CI: 21 min of pytest time on Neo4j (75 tests) against the Zoom simulator, on a host running other stacks at the same time, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
     "zendesk_sim": "Measured locally on one leg, not in CI: 16 min of pytest time on Neo4j (97 tests) against the Zendesk simulator, on a host running other stacks at the same time, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
-    "jira_sim": "Estimated from one Neo4j leg on a shared dev stack, not CI (2026-12-04, a 2,001-issue simulator world): 37 min for jira_sim_access_test (two syncs of ten projects, 19 people), 46 min for jira_sim_incremental_test (one connector, about 20 incremental syncs), 16 min for jira_sim_filter_test; most of it waiting for syncs queued behind other connectors. Doubled for the ArangoDB leg and rounded down for an idle CI stack. Replace with the minutes from the first nightly that runs it."
+    "jira_sim": "Estimated from one Neo4j leg on a shared dev stack, not CI (2026-12-04, a 2,001-issue simulator world): 37 min for jira_sim_access_test (two syncs of ten projects, 19 people), 46 min for jira_sim_incremental_test (one connector, about 20 incremental syncs), 16 min for jira_sim_filter_test; most of it waiting for syncs queued behind other connectors. Doubled for the ArangoDB leg and rounded down for an idle CI stack. Replace with the minutes from the first nightly that runs it.",
+    "box_sim": "Estimated, not measured in CI: 31 tests took 45.5 min of pytest time on one Neo4j leg on a shared dev stack (2026-12-04), much of it waiting in the stack's sync queue behind other connectors; a dedicated CI stack should take about 30 min a leg, so 60 across both. Replace with the minutes from the first nightly that runs it."
   },
   "minutes": {
     "notion": 71.0,
@@ -66,6 +67,7 @@
     "linear_sim": 26.6,
     "zoom_sim": 42.0,
     "zendesk_sim": 32.0,
-    "jira_sim": 120.0
+    "jira_sim": 120.0,
+    "box_sim": 60.0
   }
 }
