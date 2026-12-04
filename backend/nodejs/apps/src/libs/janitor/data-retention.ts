@@ -82,6 +82,7 @@ export const NODE_JANITOR_TASKS: readonly string[] = [
   'conversationPurge',
   'conversationDeletedAtBackfill',
   'legacyConversationDrop',
+  'temporaryChatSweep',
   'fileVersions',
   'userActivities',
   'mailLog',

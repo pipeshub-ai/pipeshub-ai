@@ -1489,7 +1489,7 @@ class TestRecordEditContext:
         _, refusal = await service._record_edit_context("user1", "rec1")
 
         assert (refusal or {}).get("code") == code
-        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id="org1")
 
     @pytest.mark.asyncio
     async def test_a_record_outside_any_collection_is_not_found(self, service):
@@ -2005,7 +2005,7 @@ class TestCreateKbPermissions:
 
         assert result == failure
         assert service.graph_provider.create_kb_permissions.await_args.kwargs["user_ids"] == ["gk_u2"]
-        notified.assert_awaited_once_with("kb1", scope_org=None)  # no org bound in this test: the global bump
+        notified.assert_awaited_once_with("kb1", scope_org="org1")  # the org the package fixture binds, as a request does
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", ["ORGANIZER", "COMMENTER", "FILEORGANIZER"])

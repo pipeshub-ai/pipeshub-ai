@@ -111,6 +111,12 @@
         }
       ],
       "labelVer": "oid-7",
+      "sourcesRead": {
+        "recordIds": [
+          "live:00000000000000000000000000000001"
+        ],
+        "complete": true
+      },
       "_id": "oid-8",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

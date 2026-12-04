@@ -89,6 +89,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'limits',
   'command',
   'earlierResults',
+  'sourcesRead',
 ];
 
 const jsonArray = (col: string, path: string): FieldMap => ({
@@ -131,6 +132,13 @@ export const chatSessions: CollectionMapping = {
     { col: 'archived_by', path: 'archivedBy', type: 'oid', presence: 'listed' },
     // the application stores the pin only while set; a stored false reads as unset (transform below)
     { col: 'is_pinned', path: 'isPinned', type: 'bool', absentWhen: false },
+    {
+      col: 'is_temporary',
+      path: 'isTemporary',
+      type: 'bool',
+      readAbsentAs: false,
+    },
+    { col: 'expires_at', path: 'expiresAt', type: 'date' },
     { col: 'last_activity_at', path: 'lastActivityAt', type: 'epoch_ms' },
     { col: 'status', path: 'status', type: 'text' },
     { col: 'fail_reason', path: 'failReason', type: 'text' },
@@ -194,6 +202,13 @@ export const chatSessions: CollectionMapping = {
         "a chat's chosen repository lives in harness.personal_choices on PostgreSQL (R45MIGR-FU-1)",
     },
   ],
+  // A Compare models branch is a chat of its own that the chat list leaves out. This store keeps no branch marker, so a
+  // copied branch would be listed as an ordinary chat: it is not copied, and its messages are refused with it (their
+  // session has no row).
+  skip: (doc) =>
+    doc.compareOf !== undefined && doc.compareOf !== null
+      ? 'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied'
+      : null,
   dropped: [
     {
       path: 'projectVisibleAt',
