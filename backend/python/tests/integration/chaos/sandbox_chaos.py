@@ -1137,7 +1137,8 @@ class Controller:
                     if held_s < cfg.storm_alert_hold_s and not self.alertable():
                         held_since = now
                         elapsed = phases[0][0] - 1e-6
-                    elif held_s:
+                    else:
+                        # Logged at every scripted storm end, held or not (0 s when the load was already alertable).
                         self.faults("storm_held", seconds=round(held_s, 2), alertable=held_s < cfg.storm_alert_hold_s)
                 if elapsed >= cfg.duration_s:
                     break

@@ -20,6 +20,7 @@ import pytest
 from tests.integration.chaos.sandbox_chaos import (
     AlertCfg,
     ChaosConfig,
+    Controller,
     alert_settings,
     run_chaos,
 )
@@ -95,20 +96,40 @@ def test_a_storm_too_short_to_raise_an_alert_is_held_until_its_load_can(tmp_path
     at random, and the scripted faults stop or kill some of the workers sending them. This storm ends by its script
     before the workers are up, so only a run that holds the script until the files hold a critical alert's worth of
     refusals sees an alert."""
-    cfg = ChaosConfig(
-        name="ci-hold", seed=12, duration_s=8.0, workers=3, indexers=1,
-        machine_gib=16.0, cpus=1.4, min_total=1, org_cap=1, orgs=8, expected_ceiling=2,
-        alert=AlertCfg(window_s=10, eval_s=1.0, warn_busy_pct=40, warn_min_waited=3,
-                       crit_min_refused=3, crit_refused_pct=5, cooldown_s=30),
-        fault_every_s=0.0, phase_script=[(0, "storm"), (0.2, "calm")], fault_script=[],
-        drain_s=10.0, storm_alert_hold_s=30.0,
-    )
+    cfg = _hold_config()
     result = run_chaos(cfg, tmp_path / "run")
     assert not result["problems"], result["problems"]
-    faults = [json.loads(line) for line in (tmp_path / "run" / "faults.jsonl").read_text().splitlines()]
-    held = [f for f in faults if f["e"] == "storm_held"]
+    held = _storm_held(tmp_path / "run")
     assert len(held) == 1 and held[0]["alertable"], held
     assert result["alerts"]["alerts"].get("critical", 0) >= 1, result["alerts"]
+
+
+def test_a_storm_whose_load_is_already_alertable_ends_unheld_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the load files already hold a critical alert's worth of refusals at the storm's end, the script is not
+    held, and the end is still logged (0 s, alertable), so the check above holds whichever way the workers race."""
+    monkeypatch.setattr(Controller, "alertable", lambda self: True)
+    cfg = _hold_config(duration_s=2.0, drain_s=2.0)
+    run_chaos(cfg, tmp_path / "run")
+    held = _storm_held(tmp_path / "run")
+    assert [(f["seconds"], f["alertable"]) for f in held] == [(0.0, True)], held
+
+
+def _hold_config(**overrides: float) -> ChaosConfig:
+    return ChaosConfig(**{
+        "name": "ci-hold", "seed": 12, "duration_s": 8.0, "workers": 3, "indexers": 1,
+        "machine_gib": 16.0, "cpus": 1.4, "min_total": 1, "org_cap": 1, "orgs": 8, "expected_ceiling": 2,
+        "alert": AlertCfg(window_s=10, eval_s=1.0, warn_busy_pct=40, warn_min_waited=3,
+                          crit_min_refused=3, crit_refused_pct=5, cooldown_s=30),
+        "fault_every_s": 0.0, "phase_script": [(0, "storm"), (0.2, "calm")], "fault_script": [],
+        "drain_s": 10.0, "storm_alert_hold_s": 30.0, **overrides,
+    })
+
+
+def _storm_held(run_dir: Path) -> list[dict]:
+    faults = [json.loads(line) for line in (run_dir / "faults.jsonl").read_text().splitlines()]
+    return [f for f in faults if f["e"] == "storm_held"]
 
 
 def test_capacity_invariants_hold_under_chaos(tmp_path: Path) -> None:
