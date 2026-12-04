@@ -409,6 +409,17 @@ async def _build_partitioned_edges(
             learn_fact_bytes(records)
             budget.sizer.observe(len(records), sum(file_bytes(r) for r in records))
 
+    def give_back(records: list[str], keep: dict[str, object]) -> None:
+        """Let go of the facts read for files this unit has no room for: they are loaded again by the unit that takes them."""
+        blocks = [b for r in records for b in (index.blocks_by_record[r] or ())]
+        unpin = getattr(index.rows, "unpin", None)
+        if unpin is not None:
+            unpin(blocks)
+        else:
+            for block_id in blocks:
+                if block_id in keep:
+                    index.rows[block_id] = keep.pop(block_id)
+
     async def load_window(window: list[str], only: set[str] | None) -> tuple[list[str], dict[str, object], int, list[str]]:
         """Read the facts of a window of files a few at a time, and stop when the unit is full.
 
@@ -436,6 +447,7 @@ async def _build_partitioned_edges(
             for position, record_id in enumerate(chunk):
                 if taken and used >= allowance:
                     at -= len(chunk) - position          # the allowance is spent: the rest of this chunk is the next unit's
+                    give_back(chunk[position:], keep)
                     break
                 size = file_bytes(record_id)
                 if size > allowance:

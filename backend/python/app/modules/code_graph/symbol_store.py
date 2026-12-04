@@ -623,12 +623,18 @@ class SpillDict(dict):
         dict.__setitem__(self, key, value)
 
     def unpin_all(self) -> None:
-        for key in self._pinned:
+        self.unpin(list(self._pinned))
+
+    def unpin(self, keys: Any) -> None:  # noqa: ANN401
+        """Drop the pins of ``keys`` (those that are pinned): a file whose facts were read for a unit that had no room for it."""
+        for key in keys:
+            if key not in self._pinned:
+                continue
+            del self._pinned[key]
             dict.pop(self, key, None)
             size = self._sz.pop(key, None)      # a write made before the pin charged this key; the entry is gone now
             if size:
                 self._used -= size
-        self._pinned.clear()
 
     # -- mapping
     def get(self, key: Any, default: Any = None) -> Any:  # noqa: ANN401

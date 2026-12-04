@@ -48,3 +48,31 @@ async def test_a_group_index_that_is_not_ready_falls_back_to_the_unhinted_statem
     assert await p.max_edge_generation(RELATIONS, FILTERS) == 4
     hinted, unhinted = (c.args[0] for c in p.client.execute_query.call_args_list)
     assert "USING INDEX" in hinted and "USING INDEX" not in unhinted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["id) DETACH DELETE rel //", "recordGroupId = 1 OR 1", "unknownKey", ""])
+async def test_a_filter_key_outside_the_allowlist_raises_before_any_statement_is_sent(key: str) -> None:
+    """The keys of ``filters`` are written into the statement's text; only the build counter's own three may be."""
+    p = _provider([{"generation": 1}])
+    with pytest.raises(ValueError, match="filter"):
+        await p.max_edge_generation(RELATIONS, {**FILTERS, key: "x"})
+    p.client.execute_query.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edge_collection", ["anything", "records) DETACH DELETE r //", ""])
+async def test_an_edge_collection_outside_the_mapping_raises_before_any_statement_is_sent(edge_collection: str) -> None:
+    """An unmapped name would be upper-cased into the relationship type in the text: it is refused instead."""
+    p = _provider([{"generation": 1}])
+    with pytest.raises(ValueError, match="edge collection"):
+        await p.max_edge_generation(edge_collection, FILTERS)
+    p.client.execute_query.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_every_mapped_edge_collection_and_the_builds_own_keys_are_accepted() -> None:
+    from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
+    for edge_collection in (*EDGE_COLLECTION_TO_RELATIONSHIP, RELATIONS):
+        p = _provider([{"generation": 2}])
+        assert await p.max_edge_generation(edge_collection, {"source": "code_graph", "orgId": "o1"}) == 2

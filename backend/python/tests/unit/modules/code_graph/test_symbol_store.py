@@ -305,6 +305,17 @@ def test_a_pinned_value_survives_eviction_and_leaves_with_the_unit(scratch) -> N
     assert d["k0"] == "x" * 100, "the cold table never saw the pin"
 
 
+def test_unpinning_some_keys_leaves_the_other_pins_in_place(scratch) -> None:
+    d = _spilled_dict(scratch)
+    d.pin("k0", "first")
+    d.pin("k1", "second")
+    d.unpin(["k0", "never-pinned"])
+    assert d["k0"] == "x" * 100, "the cold table's value answers again"
+    assert d["k1"] == "second"
+    d.unpin_all()
+    assert d["k1"] == "x" * 100
+
+
 def test_a_set_is_a_table_of_true(scratch) -> None:
     s = scratch.set()
     s.update(["a", "b"])
