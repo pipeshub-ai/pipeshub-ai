@@ -45,7 +45,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.constants import CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -192,7 +192,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError):
             ),
         ]
     )
-    .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)
+    .with_info(CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO)
     .configure(
         lambda builder: builder
         .with_icon(IconPaths.connector_icon(Connectors.GITLAB.value))
