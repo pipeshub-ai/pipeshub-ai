@@ -1,5 +1,6 @@
 'use client';
 
+import { ServicesSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useEffect, useCallback, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +14,6 @@ import {
   Button,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
@@ -272,9 +272,7 @@ export default function ServicesPage() {
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.services.loading')} />
-      </Flex>
+      <ServicesSkeleton label={t('workspace.services.loading')} />
     );
   }
 
