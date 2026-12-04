@@ -109,6 +109,7 @@ from app.connectors.core.base.data_store import (
     graph_data_store as graph_data_store_module,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
 from app.core.org_context import OrgContext, bind
@@ -124,7 +125,6 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from app.services.messaging.kafka.handlers import entity as entity_handler_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.kb_org import bound_to_org
@@ -1593,7 +1593,7 @@ async def test_a_failed_default_knowledge_base_create_leaves_no_knowledge_base(
     await _add_org(w)
     user_key, _ = await _add_user(w, "newcomer")
     service = _entity_service(w)
-    monkeypatch.setattr(entity_handler_module.ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None))
+    monkeypatch.setattr(ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None))
 
     hold, expected = _holding_org_app_link(w)
     async with hold:

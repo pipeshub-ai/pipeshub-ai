@@ -178,7 +178,12 @@ async def _upload(failure: BaseException, monkeypatch: pytest.MonkeyPatch) -> ob
     from app.api.routes import chatbot
 
     monkeypatch.setattr(chatbot, "_upload_chat_attachments", _raising(failure))
-    return await chatbot.upload_chat_attachments(_request(), MagicMock(), MagicMock())
+    request = _request()
+    # The route reads and checks its body before the catch-all: a malformed one is the caller's 400, not a failure.
+    request.json = AsyncMock(return_value={"attachments": [
+        {"fileName": "notes.txt", "mimeType": "text/plain", "size": 2, "contentBase64": base64.b64encode(b"hi").decode()},
+    ]})
+    return await chatbot.upload_chat_attachments(request, MagicMock(), MagicMock())
 
 
 async def _share_attachments(failure: BaseException, monkeypatch: pytest.MonkeyPatch, *, grant: bool = True) -> object:

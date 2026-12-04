@@ -120,10 +120,14 @@ const ROUTING_FIELDS = new Set([
  * field a client starts sending never moves its turns to today's loop unnoticed.
  */
 export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
+  temporary:
+    "the harness keeps its own record of a run, which the temporary chat's purge does not delete",
   compareTurn:
     "Compare models answers one question with two models side by side, which only today's loop does",
   toolApproval:
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
+  codeVectorScope:
+    "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
@@ -182,6 +186,11 @@ export interface ChatTurnRouteOptions {
    * ModelGroupStep holds harness turns to them. Absent: group access is not composed.
    */
   modelGroups?: Pick<ChatModelGroups, 'admits'>;
+  /** An existing conversation whose turns today's loop must serve, whatever routing says. */
+  legacyOnly?: (
+    identity: RequestIdentity,
+    sessionId: string,
+  ) => Promise<boolean>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
 }
@@ -266,6 +275,8 @@ export function chatTurnInput(
   if (Array.isArray(history) && history.length === 0) {
     delete sent['previousConversations'];
   }
+  // `units` is the default `codeVectorScope`: the same turn as one that omits it, so it routes the same (no reason to keep it on today's loop).
+  if (sent['codeVectorScope'] === 'units') delete sent['codeVectorScope'];
   const durable = (key: string): boolean => {
     const role = chatTurnFieldRole(key);
     return role !== undefined && role !== 'legacy';
@@ -674,7 +685,12 @@ export function chatTurnMiddleware(
     const turn = options.turn ?? 'send';
     const input = chatTurnInput(body, options.kind, turn, expandedCommand(res));
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit.
-    if (input === null || knowledgeLimited(req)) {
+    if (
+      input === null ||
+      knowledgeLimited(req) ||
+      (sessionId !== undefined &&
+        (await options.legacyOnly?.(identity, sessionId)) === true)
+    ) {
       if (await refusedAsGatedAnswer(identity)) return;
       service.declined({ ...who, chatMode }, 'surface_request_not_supported');
       await legacy();

@@ -513,9 +513,11 @@ describe('ProjectService', () => {
 
       const match = (aggregateStub.firstCall.args[0][0] as any).$match;
       const [visible, , scoped] = match.$and;
-      expect(visible.$and[0].orgId).to.be.instanceOf(mongoose.Types.ObjectId);
-      expect(visible.$and[0].$or[0].userId).to.be.instanceOf(mongoose.Types.ObjectId);
-      expect(visible.$and[0].$or[0].userId.toString()).to.equal(OWNER_ID);
+      // The edition's filter first, cast, then the rule that a temporary chat is never counted.
+      const edition = visible.$and[0].$and[0];
+      expect(edition.orgId).to.be.instanceOf(mongoose.Types.ObjectId);
+      expect(edition.$or[0].userId).to.be.instanceOf(mongoose.Types.ObjectId);
+      expect(edition.$or[0].userId.toString()).to.equal(OWNER_ID);
       expect(scoped.projectId.$in.map(String)).to.deep.equal([projectId.toString()]);
     });
 

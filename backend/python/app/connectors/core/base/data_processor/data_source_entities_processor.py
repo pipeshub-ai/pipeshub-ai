@@ -2010,13 +2010,15 @@ class DataSourceEntitiesProcessor:
 
     # ==================== The licence gate (permission_sync_gate) ====================
 
-    async def apply_licence_gate(self, connector_id: str, *, full_sync: bool) -> bool:
+    async def apply_licence_gate(self, connector_id: str, *, full_sync: bool, can_lift: bool = True) -> bool:
         """At the start of a sync of this connector, before it reads the source.
 
         Unlicensed (``permission_sync_gate.gated``): limit it to its creator, or keep the limit it has
         (``limit_unlicensed``); a stored limit has its refreshes run again, so one that failed after the write
         committed is made good by the next attempt. Licensed while still limited: it owes a full sync, and only that one may lift the
         limit (``lift_access_limit``); content that changed while it was limited has no fresh permissions until then.
+        ``can_lift`` False (a source that lists only part of what it holds): none is owed, since none would lift the
+        limit.
 
         Returns whether this run is that full sync. Raises when the licence, the app or a write cannot be read or
         written, so the sync does not start. A processor not yet initialized has no licence to read and changes
@@ -2032,7 +2034,7 @@ class DataSourceEntitiesProcessor:
         if not await permission_sync_licensed(self.config_service):
             await self.limit_unlicensed(connector_id, app)
             return False
-        if limit is None:
+        if limit is None or not can_lift:
             return False
         if not full_sync:
             ensure_written(
@@ -6988,7 +6990,7 @@ class DataSourceEntitiesProcessor:
                 raise GraphMemoryLimitError(
                     f"{len(skipped)} of {len(user_groups)} user groups were not written because the graph "
                     "server's transaction memory pool refused their member list (the others are written and "
-                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_HEAP_MAX (with NEO4J_MEMORY_LIMIT)",
+                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) or, if you pinned them, NEO4J_HEAP_MAX, NEO4J_dbms_memory_transaction_total_max or NEO4J_db_memory_transaction_max",
                     operation="group replace",
                     groups=skipped,
                 )

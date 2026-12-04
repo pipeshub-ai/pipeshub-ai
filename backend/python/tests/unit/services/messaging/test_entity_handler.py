@@ -1358,7 +1358,7 @@ class TestDefaultKbCreateConverges:
         graph = _KbGraph(conflicts_on=2, honours_explicit=honours_explicit)
         svc = _service_on(graph)
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock, return_value=None,
         ):
             result = await svc._get_or_create_knowledge_base("user-key", "user-1", "org-1")
@@ -1386,7 +1386,7 @@ class TestDefaultKbCreateConverges:
             assert _kb_edges(graph, kb_id) == {(CollectionNames.PERMISSION.value, "user-key")}
 
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock, return_value=None,
         ):
             result = await svc._get_or_create_knowledge_base("user-key", "user-1", "org-1")
@@ -1797,7 +1797,7 @@ class TestGetOrCreateKnowledgeBaseCreationActive:
         svc.app_container.connectors_map = {}
 
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
             side_effect=RuntimeError("connector start failed"),
         ):
@@ -1921,7 +1921,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     result = await svc._create_kb_connector_app_instance("org-1", "u1")
@@ -1947,7 +1947,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     # Pass no created_by_user_id

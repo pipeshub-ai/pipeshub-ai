@@ -4214,7 +4214,7 @@ describe('chatSessions helpers', () => {
     expect(ids).to.deep.equal([String(accessible)])
     const [scope, own] = (find.firstCall.args[0] as { $and: Array<Record<string, unknown>> }).$and
     // The policy's own filter, as given, and the rule that a Compare models branch is never listed.
-    expect(scope).to.deep.equal({ $and: [filter, { compareOf: { $exists: false } }] })
+    expect(scope).to.deep.equal({ $and: [{ $and: [filter, { isTemporary: { $ne: true } }] }, { compareOf: { $exists: false } }] })
     expect(own).to.deep.equal({ orgId: new mongoose.Types.ObjectId(VALID_OID2), userId: new mongoose.Types.ObjectId(VALID_OID) })
     expect(chain.sort.firstCall.args[0]).to.deep.equal({ lastActivityAt: -1, _id: -1 })
     // one past the cap, to tell whether the scan was cut short
