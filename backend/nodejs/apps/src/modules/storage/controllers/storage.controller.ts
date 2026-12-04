@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isActiveContentType } from '../../../libs/utils/untrusted-content.utils';
 import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
@@ -13,6 +14,7 @@ import {
   STORAGE_WRITE_FAILED_MESSAGE,
   MAX_SIGNED_URL_TTL_SECONDS,
   CONNECTOR_VRID_PAGE_DEFAULT,
+  CONNECTOR_DOCUMENT_PAGE_DEFAULT,
   ARTIFACT_URL_TTL_SECONDS,
   ARTIFACT_RETIRING_STALE_MS,
   ARTIFACT_RETIRING_HEARTBEAT_MS,
@@ -27,6 +29,7 @@ import {
 } from '../config/storage.config';
 import { Logger } from '../../../libs/services/logger.service';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
+import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { ConfigurationManagerServiceCommand } from '../../../libs/commands/configuration_manager/cm.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
@@ -66,13 +69,13 @@ import {
   getBaseUrl,
   getDocumentInfo,
   getFullDocumentPath,
-  storedCopies,
   getStorageVendor,
   getVersionFilePath,
   hasExtension,
   isValidStorageVendor,
   normalizeExtension,
   serveFileFromLocalStorage,
+  storageUnavailable,
   writeToStorage,
 } from '../utils/utils';
 import {
@@ -87,12 +90,24 @@ import {
   paidResultsRecordRoot,
 } from '../utils/paid-results';
 import { purgePaidResultsOlderThan } from '../utils/paid-results-purge';
+import { UPLOADS_PAGE_SCAN_MAX } from '../validators/validators';
+import {
+  assertVersionStored,
+  pruneAfterNewVersion,
+} from '../utils/file-versions';
 import { localEtagOf } from '../utils/storage-fingerprint';
 import { UploadDocumentService } from './storage.upload.service';
 import { withWriteWindow } from './storage.write-window';
 import { readDocumentWithFingerprint } from './storage.fingerprint';
+import {
+  artifactSetRootOf,
+  deleteConnectorDocuments,
+  purgeStoredDocuments,
+} from './storage.removal';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
 import { storedServiceEndpoint } from '../utils/service-endpoint';
+import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
+import { KB_UPLOAD_LIMITS } from '../../knowledge_base/constants/kb.constants';
 import { FileBufferInfo } from '../../../libs/middlewares/file_processor/fp.interface';
 import {
   ENVELOPE_PREFIXES,
@@ -105,7 +120,8 @@ import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { getMimeType } from '../mimetypes/mimetypes';
 import path from 'path';
 import type { FileHandle } from 'fs/promises';
-import { ErrorMetadata } from '../../../libs/errors/base.error';
+import { ErrorMetadata, withCause } from '../../../libs/errors/base.error';
+import { storageCause } from '../providers/vendor-failure';
 import {
   StorageError,
   StorageNotFoundError,
@@ -190,20 +206,6 @@ function tagOf(doc: ScopedDocument, key: string): unknown {
 const flatRecordPath = (orgId: string, virtualRecordId: string): string =>
   getFullDocumentPath(orgId, `records/${virtualRecordId}`);
 
-// Rebuilt from the set's ids rather than read from the stored root, so a
-// damaged row can never point a tree delete anywhere else. `rev` is the set's
-// key, so a stored write's own set rebuilds to its own root here and in code
-// built before writes had their own sets.
-function artifactSetRootOf(document: {
-  orgId: unknown;
-  artifactSet?: { virtualRecordId: string; rev: string };
-}): string | null {
-  const set = document.artifactSet;
-  return set
-    ? getArtifactSetRoot(String(document.orgId), set.virtualRecordId, set.rev)
-    : null;
-}
-
 /** A set's key (`artifactSet.rev`): the revision, or `{rev}-{writeId}` for a stored write's own set. */
 const artifactSetKey = (rev: string, writeId: string | undefined): string =>
   writeId === undefined ? rev : `${rev}-${writeId}`;
@@ -244,11 +246,11 @@ const PAID_RESULT_PURGE_BATCH_CONCURRENCY = 8;
 @injectable()
 export class StorageController {
   constructor(
-    @inject('StorageConfig') private config: DefaultStorageConfig,
-    private logger: Logger,
+    @inject('StorageConfig') protected config: DefaultStorageConfig,
+    protected logger: Logger,
     @inject('KeyValueStoreService')
-    private keyValueStoreService: KeyValueStoreService,
-    private readonly scopedJwtSecret: string,
+    protected keyValueStoreService: KeyValueStoreService,
+    protected readonly scopedJwtSecret: string,
   ) {}
 
   /**
@@ -318,9 +320,7 @@ export class StorageController {
     };
     // Throws rather than calling next: every caller is inside its own try, and
     // answering here as well would send a second response.
-    return writeToStorage(adapter, cloneFilePayload, {
-      documentId: document._id,
-    });
+    return writeToStorage(adapter, cloneFilePayload);
   }
 
   /** Writes a change to a row this request read; the row may have been removed since. */
@@ -382,18 +382,19 @@ export class StorageController {
   async initializeStorageAdapter(
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<StorageServiceAdapter> {
-    storageConfig = await this.getStorageConfig(
+    const config = await this.getStorageConfig(
       req,
       this.keyValueStoreService,
       this.config,
     );
-    if (!storageConfig) {
+    if (!config) {
       throw new InternalServerError('Storage configuration not found');
     }
     const storageService = new StorageService(
       this.keyValueStoreService,
-      storageConfig,
+      config,
       this.config,
+      await this.readConfiguredStorageType(req),
     );
     await storageService.initialize();
     const adapter = storageService.getAdapter();
@@ -419,26 +420,46 @@ export class StorageController {
       if (!(error instanceof StorageError)) {
         throw error;
       }
-      this.logger.error('Could not open storage to save a file', {
-        error: error.message,
-        metadata: error.metadata,
-      });
-      throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+      throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
     }
   }
 
   /**
+   * The storage type configured for the request, or undefined when none is.
    * getStorageConfig's cached return shape (AzureBlobStorageConfig |
-   * LocalStorageConfig | S3StorageConfig) doesn't carry `storageType` --
-   * mirror uploadDocument's pattern of reading it straight from etcd instead.
+   * LocalStorageConfig | S3StorageConfig) doesn't carry `storageType`, so it is
+   * read from the key-value store. Every storage-type read in this controller
+   * goes through here, so a subclass that resolves it differently is honoured
+   * everywhere.
    */
-  private async getConfiguredStorageType(
+  protected async readConfiguredStorageType(
     _req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     const storageConfig =
       (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-    const { storageType } = JSON.parse(storageConfig);
-    return storageType ?? 'local';
+    const { storageType } = parseKvObject(storageConfig);
+    return storageType ?? undefined;
+  }
+
+  /** A missing or empty saved type is local, as in StorageService.initialize. */
+  protected async getConfiguredStorageType(
+    req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
+  ): Promise<string> {
+    return (await this.readConfiguredStorageType(req)) || 'local';
+  }
+
+  /** The per-file cap the internal upload route enforces, before its own ceiling. */
+  async uploadSizeLimitBytes(
+    _req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
+  ): Promise<number> {
+    try {
+      const settings = await getPlatformSettingsFromStore(
+        this.keyValueStoreService,
+      );
+      return settings.fileUploadMaxSizeBytes;
+    } catch {
+      return KB_UPLOAD_LIMITS.defaultMaxFileSizeBytes;
+    }
   }
 
   async uploadDocument(
@@ -448,9 +469,7 @@ export class StorageController {
   ): Promise<void> {
     try {
       const adapter = await this.initializeStorageAdapterForWrite(req);
-      const storageConfig =
-        (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-      const { storageType } = JSON.parse(storageConfig);
+      const storageType = await this.readConfiguredStorageType(req);
       if (!isValidStorageVendor(storageType ?? '')) {
         throw new BadRequestError(`Invalid storage type: ${storageType}`);
       }
@@ -502,9 +521,7 @@ export class StorageController {
       }
 
       const fullDocumentPath = getFullDocumentPath(orgId, documentPath);
-      const storageConfig =
-        (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-      const { storageType } = JSON.parse(storageConfig);
+      const storageType = await this.readConfiguredStorageType(req);
       const storageVendor = getStorageVendor(storageType ?? '');
       const documentInfo: Partial<Document> = {
         documentName,
@@ -626,12 +643,13 @@ export class StorageController {
         try {
           const adapter = await this.initializeStorageAdapter(req);
           await adapter.deleteTree(rootPath);
-          this.logger.info(
-            `Hard-delete: blob cleanup successful for ${documentId}, ${rootPath}`,
-          );
+          this.logger.debug('Hard-delete: blob cleanup done', {
+            document_id: documentId,
+          });
         } catch (blobErr) {
           this.logger.warn(
-            `Hard-delete: blob cleanup failed for ${documentId}, ${rootPath}, continuing with Mongo removal`,
+            'Hard-delete: blob cleanup failed; removing the record anyway',
+            { document_id: documentId, ...storageCause(blobErr) },
           );
         }
         await repo.remove(document._id);
@@ -822,50 +840,7 @@ export class StorageController {
       return;
     }
     const adapter = await this.initializeStorageAdapter(req);
-    for (const document of documents) {
-      const artifactRoot = artifactSetRootOf(document);
-      if (artifactRoot !== null) {
-        try {
-          await adapter.deleteTree(artifactRoot);
-        } catch (error) {
-          this.logger.error(
-            'Could not remove an artifact set; its document was kept',
-            {
-              documentId: document._id,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-          throw new ServiceUnavailableError(
-            'Could not remove the stored files; the document was kept so the removal can be retried',
-          );
-        }
-      }
-      for (const copy of storedCopies(document)) {
-        try {
-          await adapter.deleteObject(copy);
-        } catch (error) {
-          this.logger.error(
-            'Could not remove a stored file; its document was kept',
-            {
-              documentId: document._id,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-          throw new ServiceUnavailableError(
-            'Could not remove the stored file; the document was kept so the removal can be retried',
-          );
-        }
-      }
-      if (claims === undefined) {
-        await getDocumentRepository().remove(document._id, orgId);
-      } else {
-        await getDocumentRepository().removeClaimedArtifactSet(
-          document._id,
-          orgId,
-          claims,
-        );
-      }
-    }
+    await purgeStoredDocuments(adapter, documents, orgId, claims);
   }
 
   /**
@@ -983,12 +958,7 @@ export class StorageController {
           body,
         );
       } catch (error) {
-        this.logger.error('Could not write an artifact file', {
-          documentId: String(document._id),
-          path,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+        throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
       }
       res.status(HTTP_STATUS.OK).json({ path, size: Buffer.byteLength(body) });
     } catch (error) {
@@ -1379,10 +1349,7 @@ export class StorageController {
           written = await adapter.writeObjectIfAbsent(storageKey, body);
         }
       } catch (error) {
-        this.logger.error('Could not write a paid result', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+        throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
       }
       if (!written) {
         // Answered here, not thrown: losing the race is the normal outcome, not a request error to log.
@@ -1972,12 +1939,9 @@ export class StorageController {
       try {
         exists = await adapter.objectExists(document);
       } catch (error) {
-        this.logger.error('Could not check whether a direct upload arrived', {
-          documentId: document._id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw new ServiceUnavailableError(
+        throw storageUnavailable(
           'Could not confirm the file is absent from storage; the document was kept',
+          error,
         );
       }
       if (exists) {
@@ -2032,6 +1996,118 @@ export class StorageController {
     }
   }
 
+  /**
+   * Removes a placeholder whose file never reached storage, for a writer whose upload failed before or during its
+   * PUT. Refused (and kept) for anything that holds content: versions, a retirement, an artifact set, a live writer,
+   * an object at its path, or a write after the state was read.
+   */
+  async abandonUnstored(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = requireId(extractOrgId(req), 'organization');
+      const repo = getDocumentRepository();
+      const document = await repo.get(orgId, String(req.params.documentId));
+      if (!document) {
+        res.status(HTTP_STATUS.OK).json({ deleted: false });
+        return;
+      }
+      if (
+        document.versionHistory?.length ||
+        document.retiredAt ||
+        document.artifactSet
+      ) {
+        throw new ConflictError('This document holds content; it was kept');
+      }
+      const state = await repo.peekWriteState(orgId, document._id);
+      if (!state) {
+        res.status(HTTP_STATUS.OK).json({ deleted: false });
+        return;
+      }
+      if (state.writers.length > 0) {
+        throw new ConflictError('This document is being written; it was kept');
+      }
+      const adapter = await this.initializeStorageAdapter(req);
+      let exists: boolean;
+      try {
+        exists = await adapter.objectExists(document);
+      } catch (error) {
+        throw storageUnavailable(
+          'Could not confirm the file is absent from storage; the document was kept',
+          error,
+        );
+      }
+      if (exists) {
+        throw new ConflictError(
+          'The file is in storage; the document was kept',
+        );
+      }
+      if (!(await repo.removeIfWriteSeq(orgId, document._id, state.writeSeq))) {
+        throw new ConflictError(
+          'The document changed while it was being removed; it was kept',
+        );
+      }
+      try {
+        await adapter.deleteObject(document);
+      } catch (error) {
+        this.logger.warn(
+          'Could not clear the path of an abandoned placeholder',
+          {
+            documentId: document._id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
+      res.status(HTTP_STATUS.OK).json({ deleted: true });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** One page of the rows filed under a knowledge-base folder, for the abandoned-upload sweep. */
+  async pageUploads(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = requireId(extractOrgId(req), 'organization');
+      const q = req.query as Record<string, string | undefined>;
+      const after =
+        q.afterPath !== undefined && q.afterId !== undefined
+          ? { documentPath: q.afterPath, _id: q.afterId }
+          : undefined;
+      const page = await getDocumentRepository().pageUnderPrefix(
+        orgId,
+        getFullDocumentPath(orgId, String(q.prefix)),
+        after,
+        Number(q.scan ?? UPLOADS_PAGE_SCAN_MAX),
+        Number(q.createdAfter),
+        Number(q.createdBefore),
+      );
+      res.status(HTTP_STATUS.OK).json({
+        items: page.items.map((i) => {
+          const connectorId = i.customMetadata?.find(
+            (m) => m.key === 'connectorId' && typeof m.value === 'string',
+          )?.value as string | undefined;
+          return {
+            _id: i._id,
+            createdAt: i.createdAt,
+            awaitingDirectUpload: i.awaitingDirectUpload === true,
+            tags: connectorId ? { connectorId } : {},
+          };
+        }),
+        next: page.next
+          ? { afterPath: page.next.documentPath, afterId: page.next._id }
+          : null,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   // Same condition as download (getDocumentInfoFromDb): absent, another org's, or deleted.
   async findMissingDocuments(
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
@@ -2068,42 +2144,19 @@ export class StorageController {
     try {
       const orgId = String(extractOrgId(req));
       const connectorId = String(req.params.connectorId);
-      const { prefixes, scope } = connectorStorageScope(orgId, connectorId);
-      const repo = getDocumentRepository();
-
+      const { scope } = connectorStorageScope(orgId, connectorId);
       const adapter = await this.initializeStorageAdapter(req);
-
-      for (const prefix of prefixes) {
-        await adapter.deleteTree(prefix);
-      }
-
-      // A tagged document can live outside those prefixes (e.g. the flat
-      // records/<vrid> path); its files go with its row.
-      for await (const doc of repo.streamTaggedOutsidePrefixes(orgId, scope)) {
-        const root = getDocumentRootPath(
-          orgId,
-          doc._id,
-          undefined,
-          doc.documentPath,
-        );
-        try {
-          await adapter.deleteTree(root);
-        } catch (error) {
-          this.logger.warn(
-            'deleteByConnector: could not delete a tagged document outside the connector prefixes',
-            {
-              documentId: doc._id,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      const deleted = await repo.deleteByConnector(orgId, scope);
-
-      this.logger.info(
-        `Deleted ${deleted} storage documents for connector ${connectorId}`,
+      const deleted = await deleteConnectorDocuments(
+        adapter,
+        orgId,
+        scope,
+        this.logger,
       );
+
+      this.logger.info('Deleted storage documents for a connector', {
+        connector_id: connectorId,
+        deleted,
+      });
 
       res.status(HTTP_STATUS.OK).json({
         deleted,
@@ -2143,6 +2196,54 @@ export class StorageController {
       const last = docs[docs.length - 1];
       res.status(HTTP_STATUS.OK).json({
         virtualRecordIds: [...ids],
+        next: docs.length === limit && last !== undefined ? last._id : null,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Pages a connector's live documents with their string tags and creation
+   * time, optionally only those uploaded to one folder, so a caller can find
+   * the ones no record refers to any more.
+   */
+  async listConnectorDocuments(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = extractOrgId(req);
+      const connectorId = String(req.params.connectorId);
+      const after =
+        typeof req.query.after === 'string' ? req.query.after : undefined;
+      const limit = Number(req.query.limit ?? CONNECTOR_DOCUMENT_PAGE_DEFAULT);
+      const folder =
+        typeof req.query.path === 'string'
+          ? getFullDocumentPath(orgId, req.query.path)
+          : undefined;
+      const { scope } = connectorStorageScope(orgId, connectorId);
+      const docs = await getDocumentRepository().pageConnectorDocuments(
+        orgId,
+        scope,
+        after,
+        limit,
+        folder,
+      );
+      const last = docs[docs.length - 1];
+      res.status(HTTP_STATUS.OK).json({
+        documents: docs.map((doc) => ({
+          documentId: doc._id,
+          documentName: doc.documentName ?? null,
+          documentPath: doc.documentPath ?? null,
+          createdAt: typeof doc.createdAt === 'number' ? doc.createdAt : null,
+          tags: Object.fromEntries(
+            (doc.customMetadata ?? [])
+              .filter((m) => typeof m.value === 'string')
+              .map((m) => [m.key, m.value]),
+          ),
+        })),
         next: docs.length === limit && last !== undefined ? last._id : null,
       });
     } catch (error) {
@@ -2487,11 +2588,7 @@ export class StorageController {
     if (missing > 0) {
       this.logger.warn(
         'moveTree: documents not found under the new path were left as they were',
-        {
-          oldFullPath,
-          newFullPath,
-          missing,
-        },
+        { missing },
       );
     }
     // Bounded round trips for a large tree; each update names its own row, so
@@ -2581,8 +2678,8 @@ export class StorageController {
         await getDocumentRepository().setFields(doc._id, extraSet);
         return true;
       } catch (error) {
-        this.logger.warn(`relocate: could not update document ${docId}`, {
-          documentId: docId,
+        this.logger.warn('relocate: could not update a document', {
+          document_id: docId,
           error: error instanceof Error ? error.message : String(error),
         });
         return false;
@@ -2609,17 +2706,11 @@ export class StorageController {
       }
       await adapter.renameObject(oldFilePath, newFilePath);
     } catch (error) {
-      // StorageError wraps the real provider error (e.g. the actual AWS
-      // AccessDenied/NoSuchKey reason) in `metadata.originalError` --
-      // `.message` alone is just the generic "Failed to rename object in
-      // S3" wrapper text and hides the reason the operation failed.
-      const detail =
-        error instanceof StorageError
-          ? (error.metadata?.['originalError'] ?? error.message)
-          : ((error as Error)?.message ?? error);
+      // The wrapper's message ("Failed to rename object in S3") hides why;
+      // the vendor's code (AccessDenied, NoSuchKey) says it.
       this.logger.warn(
-        `moveTree: failed to relocate blob for document ${docId}; leaving it at its old path`,
-        { documentId: docId, oldFilePath, newFilePath, error: detail },
+        'moveTree: failed to relocate a blob; leaving it at its old path',
+        { document_id: docId, ...storageCause(error) },
       );
       return false;
     }
@@ -2644,9 +2735,9 @@ export class StorageController {
     } catch (error) {
       // The blob already moved but Mongo didn't take the update -- this
       // document is now genuinely inconsistent and needs manual repair.
-      this.logger.warn(
-        `moveTree: blob relocated for document ${docId} but the Mongo update failed; document needs manual repair`,
-        { documentId: docId, error: (error as Error)?.message ?? error },
+      this.logger.error(
+        'moveTree: blob relocated but the record update failed; the document needs manual repair',
+        { document_id: docId, error },
       );
       return false;
     }
@@ -2697,6 +2788,7 @@ export class StorageController {
 
     if (doc.isVersionedFile && doc.versionHistory?.length) {
       set.versionHistory = doc.versionHistory.map((v) => {
+        if (v.prunedAt !== undefined) return v;
         const vExt = normalizeExtension(v.extension ?? doc.extension ?? '');
         const versionUrl = adapter.getObjectUrl(
           getVersionFilePath(newRoot, v.version ?? 0, vExt),
@@ -2755,23 +2847,27 @@ export class StorageController {
       if (!document.isVersionedFile && resolvedVersion !== undefined) {
         throw new BadRequestError('This is a non-versioned document');
       }
+      assertVersionStored(document, resolvedVersion);
 
-      const storageConfig =
-        (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-      const { storageType } = JSON.parse(storageConfig);
+      const storageType = await this.readConfiguredStorageType(req);
       const storageVendorInETCD = storageType;
 
       // TODO: fix this usage
       if (document.storageVendor !== storageVendorInETCD) {
-        throw new BadRequestError(
+        throw new ConflictError(
           'Storage vendor mismatch, provided storage vendor is not the same as the one used to create the document',
         );
       }
 
+      // A stored document may lack an extension, whatever the schema type says.
+      const stored: { extension?: string } = document;
       const signedUrlResult = await adapter.getSignedUrl(
         document,
         resolvedVersion,
-        undefined, // fileName is not required for download TODO: fix this usage
+        // An active type (HTML, SVG) through a signed URL is a download, never a page (SEC-FS-04).
+        isActiveContentType(getMimeType(stored.extension ?? ''))
+          ? document.documentName
+          : undefined,
         Math.min(
           expirationTimeInSeconds ? Number(expirationTimeInSeconds) : 3600,
           MAX_SIGNED_URL_TTL_SECONDS,
@@ -2827,6 +2923,7 @@ export class StorageController {
       ) {
         throw new BadRequestError("This version doesn't exist");
       }
+      assertVersionStored(document, resolvedVersion);
 
       const adapter = await this.initializeStorageAdapter(req);
       const bufferResult = await adapter.getBufferFromStorageService(
@@ -2878,20 +2975,13 @@ export class StorageController {
         try {
           uploadResult = await adapter.updateBuffer(buffer, document);
         } catch (error) {
-          this.logger.error('Failed to upload buffer', {
-            documentId: document._id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+          throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
         }
 
         if (uploadResult.statusCode !== 200) {
-          this.logger.error('Failed to upload buffer', {
-            documentId: document._id,
+          throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, {
             statusCode: uploadResult.statusCode,
-            error: uploadResult.msg,
           });
-          throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
         }
         await this.saveDocument(document, {
           mutationCount: (document.mutationCount ?? 0) + 1,
@@ -3036,10 +3126,9 @@ export class StorageController {
           throw new InternalServerError(STORAGE_WRITE_FAILED_MESSAGE);
         }
 
-        const storageConfig =
-          (await this.keyValueStoreService.get<string>(storageEtcdPaths)) ||
-          '{}';
-        const { storageType: configStorageType } = JSON.parse(storageConfig);
+        const configStorageType = (await this.readConfiguredStorageType(
+          req,
+        )) as string;
 
         addVersion({
           version: 0,
@@ -3153,17 +3242,11 @@ export class StorageController {
         // The version file first, then the current file. Written together, a
         // failed version write could still replace the current file while the
         // document keeps describing the previous one.
-        const logContext = { documentId: document._id };
         const versionResponse = await writeToStorage(
           adapter,
           nextVersionPayload,
-          logContext,
         );
-        const currentResponse = await writeToStorage(
-          adapter,
-          currentPayload,
-          logContext,
-        );
+        const currentResponse = await writeToStorage(adapter, currentPayload);
 
         const fileExtension = path.extname(originalname);
 
@@ -3206,9 +3289,21 @@ export class StorageController {
       });
 
       res.status(HTTP_STATUS.OK).json(saved);
+      void this.pruneAfterNewVersion(req, saved);
     } catch (error) {
       next(error);
     }
+  }
+
+  private pruneAfterNewVersion(
+    req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
+    document: Document,
+  ): Promise<void> {
+    return pruneAfterNewVersion(
+      () => this.initializeStorageAdapter(req),
+      document,
+      this.logger,
+    );
   }
 
   async rollBackToPreviousVersion(
@@ -3256,6 +3351,7 @@ export class StorageController {
           `Cannot rollback to version ${versionNum}: current latest is version ${currentVersion - 1}`,
         );
       }
+      assertVersionStored(document, versionNum);
       const adapter = await this.initializeStorageAdapter(req);
       const basePath = getDocumentRootPath(
         orgId,
@@ -3385,10 +3481,6 @@ export class StorageController {
         await adapter.generatePresignedUrlForDirectUpload(pathForUpload);
 
       if (presignedUrlResponse.statusCode !== 200) {
-        this.logger.error(
-          'Error generating presigned URL for part:',
-          presignedUrlResponse.data?.url,
-        );
         const errorMetadata: ErrorMetadata = {
           statusCode: presignedUrlResponse.statusCode,
           requestedUrl: presignedUrlResponse.data?.url,
@@ -3431,11 +3523,10 @@ export class StorageController {
           document._id,
         );
       } catch (error) {
-        this.logger.error('Could not record a direct-upload link', {
-          documentId: document._id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+        throw withCause(
+          new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE),
+          error,
+        );
       }
       if (!bumped) {
         throw new NotFoundError('Document does not exist');

@@ -7,7 +7,7 @@ import { Box, Button, Callout, Checkbox, Flex, IconButton, Text, Tooltip } from 
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { TableSkeleton } from '@/app/components/data-display';
-import { MOBILE_HAMBURGER_GUTTER_PX } from '@/app/components/sidebar/constants';
+import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
@@ -166,6 +166,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
   const { t } = useTranslation();
   const router = useRouter();
   const isMobile = useIsMobile();
+  const isDrawerLayout = useIsBelowDesktop();
   // The fixed-width columns need about 710px, more than a tablet leaves next to the sidebar.
   const compact = useIsBelowDesktop();
   // The cursor each page was read with: page n is cursors[n - 1], and the first page has none.
@@ -300,7 +301,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
         gap="3"
         style={{
           height: '40px',
-          padding: isMobile ? `0 var(--space-2) 0 ${MOBILE_HAMBURGER_GUTTER_PX}px` : '0 var(--space-3)',
+          padding: isDrawerLayout ? '0 var(--space-2) 0 var(--space-3)' : '0 var(--space-3)',
           borderBottom: '1px solid var(--olive-3)',
           backgroundColor: 'var(--effects-translucent)',
           backdropFilter: 'var(--frost-filter-subtle)',
@@ -308,6 +309,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
         }}
       >
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+          <SidebarExpandButton placement="inline" />
           <IconButton variant="ghost" size="1" color="gray" onClick={backToCollection} aria-label={t('collections.trash.back')} style={{ cursor: 'pointer' }}>
             <MaterialIcon name="arrow_back" size={18} color="var(--slate-11)" />
           </IconButton>
@@ -316,7 +318,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
               <Text size="2" weight="medium" style={{ ...cellTextStyle, cursor: 'pointer' }} onClick={backToCollection}>
                 {collectionName}
               </Text>
-              <MaterialIcon name="chevron_right" size={16} color="var(--slate-9)" />
+              <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" />
             </>
           )}
           <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', whiteSpace: 'nowrap' }}>
@@ -417,7 +419,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
             <TableSkeleton rows={5} hasRowActions hasCheckbox rowHeight={56} />
           ) : loadError && !data ? (
             <Flex direction="column" align="center" gap="3" style={{ padding: 'var(--space-8) var(--space-4)', textAlign: 'center' }}>
-              <MaterialIcon name="error_outline" size={32} color="var(--slate-9)" />
+              <MaterialIcon name="error_outline" size={32} color="var(--slate-11)" />
               <Text size="2" style={{ color: 'var(--slate-11)', maxWidth: '28rem' }}>{loadError}</Text>
               <Button variant="soft" size="1" onClick={() => void load(page, cursor)} style={{ cursor: 'pointer' }}>
                 {t('action.tryAgain')}
@@ -425,7 +427,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
             </Flex>
           ) : items.length === 0 ? (
             <Flex direction="column" align="center" gap="2" style={{ padding: 'var(--space-8) var(--space-4)', textAlign: 'center' }}>
-              <MaterialIcon name="delete_outline" size={32} color="var(--slate-9)" />
+              <MaterialIcon name="delete_outline" size={32} color="var(--slate-11)" />
               <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>{t('collections.trash.emptyTitle')}</Text>
               <Text size="2" style={{ color: 'var(--slate-11)', maxWidth: '28rem' }}>{t('collections.trash.empty')}</Text>
             </Flex>
@@ -465,7 +467,7 @@ export function RecentlyDeletedView({ kbId }: { kbId: string }) {
             flexShrink: 0,
           }}
         >
-          <Text size="2" style={{ color: 'var(--slate-9)' }}>
+          <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {t(pagination.totalCapped ? 'collections.trash.showingAtLeast' : 'collections.trash.showing', {
               from,
               to,

@@ -35,6 +35,7 @@ from app.modules.retrieval.selection_scope import (
     allowed_filters,
     has_selection,
     resolve_request_scopes,
+    resolve_user_key,
     selection_app_ids,
 )
 from app.models.source_dates import (
@@ -57,6 +58,7 @@ from app.utils.exact_text_index import (
     run_index_pattern_match,
 )
 from app.utils.llm import get_llm_for_role
+from app.utils.run_model_scope import run_model_scope_bound
 from app.utils.storage_path import build_record_group_prefix_from_chain
 from app.utils.turn_memo import memo
 from app.utils.chat_helpers import (
@@ -204,6 +206,18 @@ _WHOLE_WORD_NOTE = (
     "cut-off stem), or only in a record's title or metadata, can be missed there."
 )
 
+# A source that hit the exact-text time limit is a limit of this run, not the
+# user's access: without this the model tells the user their collection is
+# "unavailable" and asks them to restore access. Only for time limits: a source
+# that failed for another reason (an access check that could not run) gets no
+# such promise.
+PATTERN_MATCH_NOT_ACCESS_NOTE = (
+    "A source that hit the time limit is a limit of this search run, not an access problem: "
+    "the semantic search results are not affected. Do not tell the user that such a source "
+    "is unavailable or ask them to restore access; at most say the exact-text check did not finish there."
+)
+
+
 def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") -> str:
     """One paragraph for the tool result when exact-text matching was cut
     short or fell back to scanning files; empty when it looked everything up
@@ -224,7 +238,9 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
     if coverage.timed_out:
         parts.append(f"{len(coverage.timed_out)} source(s) hit the time limit")
     if coverage.failed - coverage.timed_out:
-        parts.append(f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched")
+        parts.append(
+            f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched this time"
+        )
     if coverage.capped:
         parts.append(f"{len(coverage.capped)} source(s) matched more than could be listed")
     if coverage.index_unverified:
@@ -248,6 +264,8 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
         "Records it did not reach may still contain the exact words, so a record "
         "missing from the keyword matches is not evidence that the text is absent."
     )
+    if coverage.timed_out:
+        note += " " + PATTERN_MATCH_NOT_ACCESS_NOTE
     return f"{note} {scan_note}" if scan_note else note
 
 
@@ -656,6 +674,7 @@ async def generate_grep_command_via_llm(
     in the Opik trace alongside the rest of the agent loop.
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
+    from app.modules.agents.privacy.ledger import CallKind, model_call_scope
     from app.utils.streaming import _apply_structured_output, answer_error_class
 
     messages = [
@@ -677,10 +696,12 @@ async def generate_grep_command_via_llm(
         if attempt > 1 and remaining < _LLM_GREP_MIN_RETRY_SECS:
             break
         try:
-            response = await asyncio.wait_for(
-                structured_llm.ainvoke(messages, config=config),
-                timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
-            )
+            # Given only the tool query and the asker's words.
+            with model_call_scope("grep_generation", CallKind.INSIDE_TOOL):
+                response = await asyncio.wait_for(
+                    structured_llm.ainvoke(messages, config=config),
+                    timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
+                )
         except asyncio.TimeoutError:
             logger_instance.info(
                 "generate_grep_command_via_llm: attempt %d timed out after %.1fs",
@@ -874,7 +895,10 @@ async def _grep_generation_llm(
     The chat's own model runs at the conversation's effort, often high, and its
     completions were often cut off before any command was written.
     """
-    cached = _grep_llm_cache.get(org_id)
+    # A harness run's model is that run's (its ledger account, its provider slot class, its conversation's level):
+    # cached, a later run or a classic chat would call it.
+    shared = not run_model_scope_bound()
+    cached = _grep_llm_cache.get(org_id) if shared else None
     if cached is not None:
         return cached
     try:
@@ -891,7 +915,8 @@ async def _grep_generation_llm(
     except Exception as exc:
         logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", exc)
         return fallback
-    _grep_llm_cache[org_id] = llm
+    if shared:
+        _grep_llm_cache[org_id] = llm
     return llm
 
 
@@ -2255,7 +2280,9 @@ async def merge_pattern_match_results(
     and filtered before the expensive blob fetch.
     """
     scope = requested_scope_ids(filters)
-    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY):
+    # Strict with no app named means nothing, unless a selection below app level
+    # stands in for the apps: its scope (resolved below) then bounds every hit.
+    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY) and not has_selection(filters):
         return []
 
     # Rank across connectors before the cap; each connector's list is already
@@ -2285,8 +2312,7 @@ async def merge_pattern_match_results(
     try:
         scopes: list[SelectionScope] = []
         if has_selection(filters) or allowed_filters(filters):
-            user = await graph_provider.get_user_by_user_id(user_id=user_id)
-            user_key = (user.get("_key") or user.get("id")) if user else None
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if not user_key:
                 return []
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
@@ -2374,7 +2400,7 @@ async def merge_pattern_match_results(
         accessible_records = accessible_records[:max_records]
 
     matches = _best_match_by_vrid(raw_records)
-    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, logger_instance)
+    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
     results: list[dict] = []
     for rec in accessible_records:
@@ -2414,9 +2440,10 @@ async def _viewer_email_for(
     graph_records: Iterable[dict],
     graph_provider: IGraphDBProvider,
     user_id: str,
+    org_id: str,
     logger_instance: logging.Logger,
 ) -> str | None:
-    """The searcher's email, read only when a record's link waits on it.
+    """The searcher's email (their user node in ``org_id``), read only when a record's link waits on it.
 
     These records come from the graph, not from search, so a shared Gmail
     link still holds the placeholder search fills in for the viewer.
@@ -2424,7 +2451,7 @@ async def _viewer_email_for(
     if not any(USER_EMAIL_PLACEHOLDER in (r.get("webUrl") or "") for r in graph_records):
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception:
         logger_instance.warning("Pattern match: user unreadable; mail links keep the placeholder", exc_info=True)
         return None

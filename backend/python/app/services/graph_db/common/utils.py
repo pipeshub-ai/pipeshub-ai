@@ -1,3 +1,6 @@
+import contextlib
+import hashlib
+import json
 import os
 import re
 import uuid
@@ -8,9 +11,12 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
-    EntityRelations,
     OriginTypes,
     RecordRelations,
+)
+from app.modules.retrieval.record_fields import (
+    PERSON_EDGES_FROM_PERSON,
+    PERSON_EDGES_TO_PERSON,
 )
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
 
@@ -254,19 +260,164 @@ class PermittedEntityRows(EntityCandidateRows):
         )
 
 
-# A person (User node) as a listable entity: the connector-written relations
-# linking a person to a record, by the direction they are stored in.
+# An engine agent's settings on the agent document (AG1). The narrowing is stored as JSON text on
+# both backends: a Neo4j property cannot hold a map, and Arango's PATCH would merge a stored object
+# with the new one, so a narrowing that drops a dimension could never be written.
+AGENT_ENGINE_PROFILE_FIELD = "engineProfile"
+AGENT_MODEL_ACCOUNT_FIELD = "modelAccountId"
+AGENT_ENGINE_FIELDS = (AGENT_ENGINE_PROFILE_FIELD, AGENT_MODEL_ACCOUNT_FIELD)
+# The team whose layer narrows the agent's runs and whose admins manage it (CPD-9); a team id or null.
+AGENT_OWNER_TEAM_FIELD = "ownerTeam"
+# The model each sub-agent role runs on (MA1), stored as JSON text for the reasons the narrowing is: replacing
+# the map must be able to drop a role.
+AGENT_ROLE_MODELS_FIELD = "roleModels"
+# The agent's own run gates (WP-31 D: plan approval, checks), JSON text for the same reason: a save that drops a
+# gate must be able to drop it.
+AGENT_GATES_FIELD = "gates"
+# The agent's environment for its engine runs (C20.18, WP-100), JSON text for the same reason: a save that drops a
+# variable or a cache folder must be able to drop it.
+AGENT_ENVIRONMENT_FIELD = "environment"
+AGENT_JSON_TEXT_FIELDS = (AGENT_ENGINE_PROFILE_FIELD, AGENT_ROLE_MODELS_FIELD, AGENT_GATES_FIELD, AGENT_ENVIRONMENT_FIELD)
+
+
+def encode_agent_engine_profile(value: object) -> object:
+    """The stored form of an agent's ``engineProfile``: canonical JSON text for an object."""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return value
+
+
+def decode_agent_engine_profile(agent: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``agent`` with its stored ``engineProfile`` text read back as JSON, in place. Text that does
+    not parse is kept as is, so the run definition refuses it as invalid rather than run the loop."""
+    if not agent:
+        return agent
+    stored = agent.get(AGENT_ENGINE_PROFILE_FIELD)
+    if isinstance(stored, str):
+        with contextlib.suppress(ValueError):
+            agent[AGENT_ENGINE_PROFILE_FIELD] = json.loads(stored)
+    return agent
+
+
+def encode_agent_json_fields(document: dict[str, Any]) -> None:
+    """``document`` with each setting it names that is stored as JSON text in its stored form, in place."""
+    for field in AGENT_JSON_TEXT_FIELDS:
+        if field in document:
+            document[field] = encode_agent_engine_profile(document[field])
+
+
+def decode_agent_json_fields(agent: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``agent`` with every setting stored as JSON text read back as JSON, in place. Text that does not parse is
+    kept as is, so its reader refuses it rather than take it for unset."""
+    if not agent:
+        return agent
+    for field in AGENT_JSON_TEXT_FIELDS:
+        stored = agent.get(field)
+        if isinstance(stored, str):
+            with contextlib.suppress(ValueError):
+                agent[field] = json.loads(stored)
+    return agent
+
+
+# The agent document fields a save may change; tools, knowledge, toolsets and MCP servers are edges, not fields.
+AGENT_UPDATABLE_FIELDS = (
+    "name", "description", "startMessage", "systemPrompt", "instructions", "tags", "isActive", "isServiceAccount",
+    "serviceAccountUserId", "sendUserContext", "webSearch", "defaultReasoningEffort", "apiToolsetTools",
+    *AGENT_ENGINE_FIELDS, AGENT_OWNER_TEAM_FIELD, AGENT_ROLE_MODELS_FIELD, AGENT_GATES_FIELD, AGENT_ENVIRONMENT_FIELD,
+)
+
+
+def agent_model_entries(raw_models: object) -> list[str] | None:
+    """The stored ``models`` of an agent save: ``<modelKey>[_<modelName>]`` strings, first occurrence kept; None when the save
+    names no list (the stored value stays), ``[]`` for an explicit null."""
+    if raw_models is None:
+        return []
+    if not isinstance(raw_models, list):
+        return None
+    entries: list[str] = []
+    for model in raw_models:
+        if isinstance(model, dict):
+            key, name = model.get("modelKey"), model.get("modelName", "")
+        elif isinstance(model, str):
+            key, _, name = model.partition("_")
+        else:
+            continue
+        if key:
+            entry = f"{key}_{name}" if name else key
+            if entry not in entries:
+                entries.append(entry)
+    return entries
+
+
+def agent_update_document(agent_updates: dict[str, Any], user_id: str, now_ms: int) -> dict[str, Any]:
+    """What an agent save writes to the stored agent: the updatable fields it names (JSON-text settings in their stored form),
+    the normalised model list, and who saved it when."""
+    document: dict[str, Any] = {"updatedAtTimestamp": now_ms, "updatedBy": user_id}
+    for field in AGENT_UPDATABLE_FIELDS:
+        if field in agent_updates:
+            document[field] = agent_updates[field]
+    encode_agent_json_fields(document)
+    if "models" in agent_updates:
+        models = agent_model_entries(agent_updates["models"])
+        if models is not None:
+            document["models"] = models
+    return document
+
+
+# A person as a listable entity: the connector-written relations linking a
+# person to a record (record_fields), by the direction most connectors store
+# them in. Listings match either direction (``person_query_ref``).
 PERSON_ENTITY_TYPE = "person"
-PERSON_EDGES_TO_USER: tuple[str, ...] = tuple(r.value for r in (
-    EntityRelations.ASSIGNED_TO, EntityRelations.REPORTED_BY,
-    EntityRelations.CREATED_BY, EntityRelations.LEAD_BY,
-    EntityRelations.AUTHORED_BY, EntityRelations.OWNED_BY,
-    EntityRelations.REVIEWED_BY, EntityRelations.ADDRESSED_TO,
-    EntityRelations.LAST_MODIFIED_BY,
-))
-PERSON_EDGES_FROM_USER: tuple[str, ...] = tuple(r.value for r in (
-    EntityRelations.MENTIONED_IN, EntityRelations.INVOLVED_IN,
-))
+PERSON_EDGES_TO_USER: tuple[str, ...] = PERSON_EDGES_TO_PERSON
+PERSON_EDGES_FROM_USER: tuple[str, ...] = PERSON_EDGES_FROM_PERSON
+_PERSON_EDGES: tuple[str, ...] = (*PERSON_EDGES_TO_USER, *PERSON_EDGES_FROM_USER)
+PERSON_ROLE_EDGE_TYPES: frozenset[str] = frozenset(_PERSON_EDGES)
+
+
+def role_carrier_probes(edges: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    """``{rid, edge}`` for each person-role edge in ``edges`` (a record and a
+    user or person, either shape, either direction): what
+    ``batch_create_entity_relations`` notes in the record's connector as a
+    role its record type carries."""
+    records = CollectionNames.RECORDS.value
+    people = (CollectionNames.USERS.value, CollectionNames.PEOPLE.value)
+    seen: dict[tuple[str, str], dict[str, str]] = {}
+    for edge in edges:
+        edge_type = edge.get("edgeType")
+        if edge_type not in PERSON_ROLE_EDGE_TYPES:
+            continue
+        if "_from" in edge and "_to" in edge:
+            from_coll, _, from_id = str(edge["_from"]).partition("/")
+            to_coll, _, to_id = str(edge["_to"]).partition("/")
+        else:
+            from_coll, from_id = edge.get("from_collection"), edge.get("from_id")
+            to_coll, to_id = edge.get("to_collection"), edge.get("to_id")
+        record_id = (from_id if from_coll == records and to_coll in people
+                     else to_id if to_coll == records and from_coll in people else None)
+        if record_id:
+            seen.setdefault((record_id, edge_type), {"rid": record_id, "edge": edge_type})
+    return list(seen.values())
+
+
+# What a connector's ``RECORD_TYPE:EDGE_TYPE`` set was computed under (``docs/record-query.md``, "Role carriers"). The set
+# is exact for the person-role edge types and the writer protocol it was backfilled under, and for nothing else: a
+# connector whose stored version differs reads as pending and is backfilled again. Raise the protocol number when a
+# writer starts noting something it did not before, or stops.
+ROLE_CARRIERS_WRITER_PROTOCOL = 1
+# How long a backfill claim on a connector holds without being renewed; a page is far shorter, so only a stopped
+# process leaves one to expire.
+ROLE_CARRIERS_CLAIM_TTL_MS = 120_000
+
+
+def role_carrier_edge_types() -> list[str]:
+    """The edge types the backfill and the writers note, in a fixed order."""
+    return sorted(PERSON_ROLE_EDGE_TYPES)
+
+
+def role_carriers_version() -> str:
+    """A stable hash of the person-role edge-type set and the writer protocol."""
+    basis = f"{ROLE_CARRIERS_WRITER_PROTOCOL}|{','.join(role_carrier_edge_types())}"
+    return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
 
 _FULL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")
@@ -279,20 +430,30 @@ def is_full_address(text: str) -> bool:
 
 def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
     """The person fields of a ``person`` ref as a candidate query reads them:
-    its user ids, and its edge types kept to the allow-list of each direction
-    (Record->User ``outTypes``, User->Record ``inTypes``). A ref naming
-    neither (a person entity from search) links by every person relation."""
-    person_ids = list(dict.fromkeys(str(i) for i in ref.get("personIds") or () if i))
-    # A person from search is a User node: the ref id stands for it when no node list is given.
-    user_ids = list(dict.fromkeys(str(i) for i in ref.get("userIds") or ([] if person_ids else [ref.get("id")]) if i))
+    its user and person node ids, and its edge types kept to the person
+    allow-list. A role is one edge type whichever way a connector stored it,
+    so each named type is matched in both directions: Record->person
+    ``outTypes`` and person->Record ``inTypes`` carry the same list. The far
+    end must be a users or people node, which keeps a record group's
+    MENTIONED_IN out. A ref naming neither key (a person entity from search)
+    links by every person relation."""
+    if "userIds" not in ref and "personIds" not in ref:
+        # A person entity from search: its id is a member's or an outsider's node, whichever holds it. A
+        # listing that knows which passes the lists, so a member and an outsider sharing an id stay apart.
+        user_ids = person_ids = [str(ref["id"])] if ref.get("id") else []
+    else:
+        person_ids = list(dict.fromkeys(str(i) for i in ref.get("personIds") or () if i))
+        user_ids = list(dict.fromkeys(str(i) for i in ref.get("userIds") or ([] if person_ids else [ref.get("id")]) if i))
     if "outTypes" not in ref and "inTypes" not in ref:
-        return {"userIds": user_ids, "personIds": person_ids,
-                "outTypes": list(PERSON_EDGES_TO_USER), "inTypes": list(PERSON_EDGES_FROM_USER)}
+        edge_types = list(_PERSON_EDGES)
+    else:
+        named = {*(ref.get("outTypes") or ()), *(ref.get("inTypes") or ())}
+        edge_types = [t for t in _PERSON_EDGES if t in named]
     return {
         "userIds": user_ids,
         "personIds": person_ids,
-        "outTypes": [t for t in PERSON_EDGES_TO_USER if t in (ref.get("outTypes") or ())],
-        "inTypes": [t for t in PERSON_EDGES_FROM_USER if t in (ref.get("inTypes") or ())],
+        "outTypes": edge_types,
+        "inTypes": list(edge_types),
     }
 
 
@@ -442,6 +603,7 @@ TRASH_STATE_FIELDS = (
     "deletedByUserId",
     "purgeAttempts",
     "purgeLastError",
+    "purgeLastFailedAt",
     "trashedExternalRecordId",
 )
 
@@ -550,6 +712,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "deleteBatchId",
     "purgeAttempts",
     "purgeLastError",
+    "purgeLastFailedAt",
     "trashedExternalRecordId",
     "rateLimitedSince",
     "deferredUntilMs",
@@ -563,6 +726,8 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "failedAt",
     "indexingAttempts",
     "pageCount",
+    "indexedMd5",
+    "pendingTaxonomyRefs",
     "duplicateReconcilePending",
     "duplicateReconcileAttempts",
     "extractionDeferred",
@@ -765,6 +930,21 @@ def cleans_taxonomy_points(record: dict[str, Any]) -> bool:
     )
 
 
+def taxonomy_refs_from_links(links: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, str]]]:
+    """``{record key: [{"id", "type"}]}`` from the rows of ``get_record_taxonomy_links``, deduplicated per record."""
+    refs: dict[str, list[dict[str, str]]] = {}
+    for link in links:
+        entity_type = TAXONOMY_ENTITY_TYPE_BY_COLLECTION.get(link.get("collection"))
+        record_key, entity_id = link.get("recordId"), link.get("entityId")
+        if not entity_type or not record_key or not entity_id:
+            continue
+        ref = {"id": str(entity_id), "type": entity_type}
+        bucket = refs.setdefault(str(record_key), [])
+        if ref not in bucket:
+            bucket.append(ref)
+    return refs
+
+
 async def record_taxonomy_refs(
     graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger,
 ) -> dict[str, list[dict[str, str]]]:
@@ -787,17 +967,7 @@ async def record_taxonomy_refs(
             len(keys), exc,
         )
         return {}
-    refs: dict[str, list[dict[str, str]]] = {}
-    for link in links:
-        entity_type = TAXONOMY_ENTITY_TYPE_BY_COLLECTION.get(link.get("collection"))
-        record_key, entity_id = link.get("recordId"), link.get("entityId")
-        if not entity_type or not record_key or not entity_id:
-            continue
-        ref = {"id": str(entity_id), "type": entity_type}
-        bucket = refs.setdefault(str(record_key), [])
-        if ref not in bucket:
-            bucket.append(ref)
-    return refs
+    return taxonomy_refs_from_links(links)
 
 
 async def deleted_record_taxonomy_refs(

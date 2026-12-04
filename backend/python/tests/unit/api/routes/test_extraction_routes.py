@@ -18,6 +18,7 @@ from app.api.routes.extraction import router as extraction_router
 from app.models.blocks import SemanticMetadata
 from app.modules.transformers.document_extraction import (
     DocumentClassification,
+    ExtractionContentFilteredError,
     ExtractionLLMError,
     SubCategories,
     semantic_metadata_from_classification,
@@ -247,9 +248,10 @@ def test_classify_reports_no_language_for_a_record_in_code_and_formats_only() ->
 # ---------------------------------------------------------------------------
 
 
-def test_classify_llm_failure_returns_500() -> None:
+def test_classify_unexpected_failure_returns_500_without_the_exception_text() -> None:
+    """The exception text can quote document content, so the body carries a constant."""
     mock_extraction = MagicMock()
-    mock_extraction.classify = AsyncMock(side_effect=RuntimeError("LLM timeout"))
+    mock_extraction.classify = AsyncMock(side_effect=RuntimeError("LLM timeout quoting the document"))
 
     app = _build_app(mock_extraction)
     client = TestClient(app)
@@ -262,7 +264,8 @@ def test_classify_llm_failure_returns_500() -> None:
     assert response.status_code == 500
     body = response.json()
     assert body["success"] is False
-    assert "LLM timeout" in body["error"]
+    assert body["error"] == "Unexpected error during classification"
+    assert "quoting the document" not in response.text
 
 
 def test_classify_refusal_is_not_answered_as_retryable() -> None:
@@ -490,14 +493,15 @@ def test_entities_with_no_model_configured_look_only_for_deterministic_kinds(
     assert kinds and not semantic_kinds(kinds)
 
 
-def test_entities_failure_releases_the_slot(entities_app) -> None:
+def test_entities_failure_answers_a_constant_and_releases_the_slot(entities_app) -> None:
     app, _, extract = entities_app
     extract.side_effect = RuntimeError("extraction broke")
 
     response = _post_entities(app)
 
     assert response.status_code == 500
-    assert response.json()["error"] == "RuntimeError"
+    assert response.json()["error"] == "Unexpected error during entity extraction"
+    assert "RuntimeError" not in response.text and "extraction broke" not in response.text
     assert not app.state.entity_extraction_semaphore.locked()
 
 
@@ -585,6 +589,7 @@ def test_classify_without_a_configured_llm_returns_422_with_error_code() -> None
     [
         (LLMUnavailableError("connection refused"), "LLM_UNAVAILABLE"),
         (ExtractionLLMError("no usable output"), "LLM_FAILED"),
+        (ExtractionContentFilteredError(), "LLM_CONTENT_FILTERED"),
     ],
 )
 def test_model_failures_answer_424_with_a_code(error: Exception, code: str) -> None:
@@ -790,3 +795,71 @@ def test_a_model_failure_is_one_text_free_line_with_the_org(caplog, error, error
     fields = failure_line(caplog.records, "document_classify.failed", error_class, level, *SENTINELS)
     assert fields["org_id"] == "org-123"
     assert_text_free(caplog.records, *SENTINELS)
+
+
+# ---------------------------------------------------------------------------
+# A model call refused for budget, through the route and the client (service mode)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_classify_the_gateway_refused_for_budget_reaches_the_stage_as_a_pause() -> None:
+    """Route answers EXTRACTION_BUDGET_REFUSED, the client raises ExtractionBudgetRefusedError, and the real ClassifyStage
+    pauses the job instead of counting a retry (which dead-letters after three deliveries)."""
+    import httpx
+    from google.genai import errors as genai_errors
+
+    from app.modules.pipeline.models import StageOutcome
+    from app.modules.pipeline.stages.classify import ClassifyStage
+    from app.modules.transformers.document_extraction import _call_failed
+    from app.services.extraction.client import (
+        BUDGET_REFUSED_CODE,
+        ExtractionBudgetRefusedError,
+        ExtractionClient,
+    )
+    from tests.support import stage_worker_harness as hs
+
+    refusal = genai_errors.ClientError(402, {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}, None)
+    failure = _call_failed("Document classification", refusal)
+    failure.__cause__ = refusal
+    extraction = MagicMock()
+    extraction.classify = AsyncMock(side_effect=failure)
+    wire = TestClient(_build_app(extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+    assert wire.status_code == 424 and wire.json()["error_code"] == BUDGET_REFUSED_CODE
+
+    # An ordinary failed call keeps its own code.
+    extraction.classify = AsyncMock(side_effect=ExtractionLLMError("Document classification call failed: boom"))
+    plain = TestClient(_build_app(extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+    assert plain.json()["error_code"] == ExtractionLLMError.code
+
+    # The client maps the code back to the budget error ...
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=1, config_service=MagicMock())
+    client._context_length_ceiling = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    reply = httpx.Response(424, json=wire.json())
+    from unittest.mock import patch
+
+    from app.models.blocks import BlocksContainer
+
+    with patch.object(client, "_post_for_job", new=AsyncMock(return_value=reply)):
+        with pytest.raises(ExtractionBudgetRefusedError):
+            await client.classify(BlocksContainer(blocks=[], block_groups=[]), "org-123")
+
+        # ... and the stage built on that client pauses.
+        class IO:
+            async def current_record_ids(self, job: object) -> list[str]:
+                return list(job.record_ids)  # type: ignore[attr-defined]
+
+            async def load_blocks(self, job: object) -> object:
+                return BlocksContainer(blocks=[], block_groups=[])
+
+            async def departments(self, org: str) -> list[str]:
+                return []
+
+            async def classify(self, blocks: object, org: str, departments: object = None) -> object:
+                return await client.classify(blocks, org, departments)
+
+        result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget"

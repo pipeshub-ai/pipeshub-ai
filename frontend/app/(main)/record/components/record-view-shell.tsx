@@ -30,6 +30,8 @@ import {
   requiresForceReindexConfirmation,
 } from '@/app/(main)/knowledge-base/utils/reindex-label';
 import { toast } from '@/lib/store/toast-store';
+import { isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { NoAccessPage } from '@/app/components/feedback';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { DeleteConfirmationDialog } from '@/app/(main)/knowledge-base/components/dialogs/delete-confirmation-dialog';
@@ -53,13 +55,13 @@ function isStreamableRecordType(recordType: string): boolean {
   return recordType === 'FILE' || recordType === 'ARTIFACT';
 }
 
+/**
+ * What failed, then why in the server's words (with its reference) when it wrote them for a reader.
+ * Our own code's error text ("Cannot read properties of undefined", "Session ended") is never shown.
+ */
 function getErrorMessage(e: unknown, fallback: string): string {
-  if (e instanceof Error && e.message.trim()) return e.message.trim();
-  if (e && typeof e === 'object' && 'message' in e) {
-    const msg = (e as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg.trim();
-  }
-  return fallback;
+  const reason = isProcessedError(e) ? describeFailure(e) : '';
+  return reason ? `${asSentence(fallback)} ${reason}` : fallback;
 }
 
 /** Returns a Material icon name matching the record type. */
@@ -374,7 +376,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         await el.requestFullscreen();
       }
     } catch {
-      /* ignore */
+      // eslint-disable-next-line api-errors/no-toast-without-error -- the browser refused fullscreen, not an API call
+      toast.error(t('recordView.fullscreenBlocked'));
     }
   };
 
@@ -634,7 +637,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
           >
             {hasError ? (
               <Flex direction="column" align="center" justify="center" gap="3" style={{ padding: 'var(--space-6)' }}>
-                <MaterialIcon name="error_outline" size={48} color="var(--red-9)" />
+                <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
                 <Text size="3" weight="medium" color="red">
                   {error}
                 </Text>
@@ -647,12 +650,12 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                 gap="4"
                 style={{ width: '100%', height: '100%', minHeight: '280px', padding: 'var(--space-6)' }}
               >
-                <MaterialIcon name="error_outline" size={48} color="var(--amber-9)" />
+                <MaterialIcon name="error_outline" size={48} color="var(--amber-11)" />
                 <Flex direction="column" align="center" gap="1" style={{ maxWidth: '360px', textAlign: 'center' }}>
                   <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
                     {fileName}
                   </Text>
-                  <Text size="2" style={{ color: 'var(--gray-9)' }}>
+                  <Text size="2" style={{ color: 'var(--gray-11)' }}>
                     {previewError}
                   </Text>
                 </Flex>
@@ -695,7 +698,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                     <MaterialIcon
                       name={recordTypeIcon(recordDetails?.record.recordType ?? '')}
                       size={36}
-                      color="var(--gray-9)"
+                      color="var(--gray-11)"
                     />
                   )}
                 </Box>
@@ -723,7 +726,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                       padding: '2px var(--space-2)',
                     }}
                   >
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-10)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                       {recordDetails?.record.recordType ?? ''}
                     </Text>
                   </Box>
@@ -735,7 +738,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                     {t('recordView.openExternal')}
                   </Button>
                 ) : (
-                  <Text size="2" style={{ color: 'var(--gray-9)', textAlign: 'center', maxWidth: '280px' }}>
+                  <Text size="2" style={{ color: 'var(--gray-11)', textAlign: 'center', maxWidth: '280px' }}>
                     {t('recordView.previewUnavailable')}
                   </Text>
                 )}
@@ -828,13 +831,13 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               ) : null}
 
               <Tooltip content={t('recordView.download')}>
-                <Button variant="outline" color="gray" size="2" onClick={handleDownload}>
+                <Button aria-label={t('recordView.download')} variant="outline" color="gray" size="2" onClick={handleDownload}>
                   <MaterialIcon name="download" size={18} />
                 </Button>
               </Tooltip>
 
               <Tooltip content={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}>
-                <Button variant="outline" color="gray" size="2" onClick={handleFullscreenToggle}>
+                <Button aria-label={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')} variant="outline" color="gray" size="2" onClick={handleFullscreenToggle}>
                   <MaterialIcon name={isFs ? 'close_fullscreen' : 'open_in_full'} size={18} />
                 </Button>
               </Tooltip>

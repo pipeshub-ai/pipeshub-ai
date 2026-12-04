@@ -13,6 +13,7 @@ import {
   deleteSkill,
   searchSkills,
   getSkillCategories,
+  listOrgSkills,
   patchSkillBody,
   deprecateSkill,
   getSkillUsage,
@@ -30,7 +31,16 @@ import {
   finalizeSkillImport,
   previewUploadSkillImport,
   exportSkill,
+  decideSkillCandidateThroughWorkflow,
 } from '../../../../src/modules/skills/controller/skills.controller'
+import {
+  BadGatewayError,
+  ConflictError,
+  NotFoundError,
+  UnprocessableEntityError,
+} from '../../../../src/libs/errors/http.errors'
+import { orgContextStorage } from '../../../../src/libs/context/orgContext'
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly'
 
 function makeReq(overrides: Record<string, any> = {}): any {
   return {
@@ -64,7 +74,7 @@ describe('SkillsController', () => {
       const res = makeRes()
       const req = makeReq({ query: { page: '1' } })
 
-      await listSkills(appConfig)(req, res, sinon.stub())
+      await listSkills(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(stub.calledOnce).to.be.true
       const cfg = stub.firstCall.args[0]
@@ -76,14 +86,16 @@ describe('SkillsController', () => {
       expect(res.json.calledWith([{ name: 's1' }])).to.be.true
     })
 
-    it('should forward non-200 upstream status', async () => {
+    it('should answer a non-2xx upstream status through the error envelope, keeping the status', async () => {
       sinon.stub(axios, 'request').resolves({ status: 503, data: { detail: 'down' } })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await listSkills(appConfig)(makeReq(), res, sinon.stub())
+      await listSkills(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(503)).to.be.true
-      expect(res.json.calledWith({ detail: 'down' })).to.be.true
+      expect(res.json.called).to.be.false
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
 
     it('should call next on upstream response error', async () => {
@@ -114,7 +126,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { name: 'my skill' } })
       const req = makeReq({ params: { name: 'my skill' } })
 
-      await getSkill(appConfig)(req, makeRes(), sinon.stub())
+      await getSkill(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/my%20skill')
     })
@@ -123,7 +135,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'test/slash&amp' } })
 
-      await getSkill(appConfig)(req, makeRes(), sinon.stub())
+      await getSkill(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('test%2Fslash%26amp')
     })
@@ -135,7 +147,7 @@ describe('SkillsController', () => {
       const body = { name: 'new-skill', body: '# My skill' }
       const res = makeRes()
 
-      await createSkill(appConfig)(makeReq({ body }), res, sinon.stub())
+      await createSkill(appConfig)(makeReq({ body }), res, sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].data).to.deep.equal(body)
       expect(stub.firstCall.args[0].method).to.equal('POST')
@@ -148,7 +160,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'sk1' }, body: { body: 'updated' } })
 
-      await updateSkill(appConfig)(req, makeRes(), sinon.stub())
+      await updateSkill(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/sk1')
       expect(stub.firstCall.args[0].method).to.equal('PUT')
@@ -162,7 +174,7 @@ describe('SkillsController', () => {
       const req = makeReq({ params: { name: 'old-skill' }, query: { detach: 'true' } })
       const res = makeRes()
 
-      await deleteSkill(appConfig)(req, res, sinon.stub())
+      await deleteSkill(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].method).to.equal('DELETE')
       expect(stub.firstCall.args[0].data).to.be.undefined
@@ -170,17 +182,25 @@ describe('SkillsController', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
-    it('should forward 409 safe-delete payload verbatim', async () => {
+    it('should answer a 409 safe-delete refusal with its message, keeping its fields as details', async () => {
+      // skills.py `_handle_in_use_error`
       sinon.stub(axios, 'request').resolves({
         status: 409,
-        data: { detail: 'in use', usedByAgents: ['a1'], requiredBySkills: ['s1'] },
+        data: { detail: { message: 'in use', usedByAgents: [{ id: 'a1', name: 'Agent' }], requiredBySkills: ['s1'] } },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await deleteSkill(appConfig)(makeReq({ params: { name: 'busy' } }), res, sinon.stub())
+      await deleteSkill(appConfig)(makeReq({ params: { name: 'busy' } }), res, next)
 
-      expect(res.status.calledWith(409)).to.be.true
-      expect(res.json.firstCall.args[0].usedByAgents).to.deep.equal(['a1'])
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(ConflictError)
+      expect(error.message).to.equal('in use')
+      expect(error.metadata.relayedDetails).to.deep.equal({
+        usedByAgents: [{ id: 'a1', name: 'Agent' }],
+        requiredBySkills: ['s1'],
+      })
     })
   })
 
@@ -189,7 +209,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'sk1' }, body: { body: 'patched' } })
 
-      await patchSkillBody(appConfig)(req, makeRes(), sinon.stub())
+      await patchSkillBody(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/sk1/body')
       expect(stub.firstCall.args[0].method).to.equal('PATCH')
@@ -201,7 +221,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: [] })
       const req = makeReq({ query: { q: 'hello', category: 'email' } })
 
-      await searchSkills(appConfig)(req, makeRes(), sinon.stub())
+      await searchSkills(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/search')
       expect(stub.firstCall.args[0].params).to.deep.equal({ q: 'hello', category: 'email' })
@@ -213,10 +233,22 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: ['email', 'slack'] })
       const res = makeRes()
 
-      await getSkillCategories(appConfig)(makeReq(), res, sinon.stub())
+      await getSkillCategories(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/categories')
       expect(res.json.calledWith(['email', 'slack'])).to.be.true
+    })
+  })
+
+  describe('listOrgSkills', () => {
+    it('should GET /admin/skills', async () => {
+      const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { skills: [] } })
+      const res = makeRes()
+
+      await listOrgSkills(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+
+      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/admin/skills')
+      expect(res.json.calledWith({ skills: [] })).to.be.true
     })
   })
 
@@ -225,7 +257,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: [{ v: 1 }] })
       const req = makeReq({ params: { name: 'sk1' } })
 
-      await listSkillVersions(appConfig)(req, makeRes(), sinon.stub())
+      await listSkillVersions(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/sk1/versions')
     })
@@ -234,7 +266,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'sk1', version: '3' } })
 
-      await getSkillVersion(appConfig)(req, makeRes(), sinon.stub())
+      await getSkillVersion(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/sk1/versions/3')
     })
@@ -243,7 +275,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'sk1' }, body: { version: 2 } })
 
-      await rollbackSkill(appConfig)(req, makeRes(), sinon.stub())
+      await rollbackSkill(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/sk1/rollback')
       expect(stub.firstCall.args[0].method).to.equal('POST')
@@ -255,7 +287,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { content: 'abc' } })
       const req = makeReq({ params: { name: 'sk1' } })
 
-      await getSkillResource(appConfig)(req, makeRes(), sinon.stub())
+      await getSkillResource(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/sk1/resource')
       expect(stub.firstCall.args[0].method).to.equal('GET')
@@ -265,7 +297,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'sk1' }, body: { content: 'new' } })
 
-      await writeSkillResource(appConfig)(req, makeRes(), sinon.stub())
+      await writeSkillResource(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].method).to.equal('PUT')
       expect(stub.firstCall.args[0].data).to.deep.equal({ content: 'new' })
@@ -275,7 +307,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'sk1' } })
 
-      await removeSkillResource(appConfig)(req, makeRes(), sinon.stub())
+      await removeSkillResource(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].method).to.equal('DELETE')
       expect(stub.firstCall.args[0].data).to.be.undefined
@@ -286,7 +318,7 @@ describe('SkillsController', () => {
     it('getPendingSkillCandidates should GET /candidates/pending', async () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: [] })
 
-      await getPendingSkillCandidates(appConfig)(makeReq(), makeRes(), sinon.stub())
+      await getPendingSkillCandidates(appConfig)(makeReq(), makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/candidates/pending')
     })
@@ -295,7 +327,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { candidateId: 'c42' } })
 
-      await approveSkillCandidate(appConfig)(req, makeRes(), sinon.stub())
+      await approveSkillCandidate(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/candidates/c42/approve')
       expect(stub.firstCall.args[0].method).to.equal('POST')
@@ -305,7 +337,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { candidateId: 'c42' } })
 
-      await rejectSkillCandidate(appConfig)(req, makeRes(), sinon.stub())
+      await rejectSkillCandidate(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/candidates/c42/reject')
     })
@@ -316,7 +348,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { preview: true } })
       const req = makeReq({ body: { package: '@scope/skill' } })
 
-      await previewNpmSkillImport(appConfig)(req, makeRes(), sinon.stub())
+      await previewNpmSkillImport(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/import/npm/preview')
       expect(stub.firstCall.args[0].method).to.equal('POST')
@@ -326,7 +358,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ body: { url: 'https://example.com/skill.zip' } })
 
-      await previewUrlSkillImport(appConfig)(req, makeRes(), sinon.stub())
+      await previewUrlSkillImport(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/import/url/preview')
     })
@@ -335,7 +367,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 201, data: { name: 'imported' } })
       const res = makeRes()
 
-      await finalizeSkillImport(appConfig)(makeReq({ body: { importId: 'i1' } }), res, sinon.stub())
+      await finalizeSkillImport(appConfig)(makeReq({ body: { importId: 'i1' } }), res, sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/import/finalize')
       expect(res.status.calledWith(201)).to.be.true
@@ -347,7 +379,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: {} })
       const req = makeReq({ params: { name: 'old-skill' } })
 
-      await deprecateSkill(appConfig)(req, makeRes(), sinon.stub())
+      await deprecateSkill(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/old-skill/deprecate')
       expect(stub.firstCall.args[0].method).to.equal('POST')
@@ -360,7 +392,7 @@ describe('SkillsController', () => {
       const res = makeRes()
       const req = makeReq({ params: { name: 'sk1' } })
 
-      await getSkillUsage(appConfig)(req, res, sinon.stub())
+      await getSkillUsage(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].url).to.include('/sk1/usage')
       expect(res.json.calledWith({ agents: 3 })).to.be.true
@@ -373,7 +405,7 @@ describe('SkillsController', () => {
     it('should return 400 when no file is uploaded', async () => {
       const res = makeRes()
 
-      await previewUploadSkillImport(appConfig)(makeReq(), res, sinon.stub())
+      await previewUploadSkillImport(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(400)).to.be.true
       expect(res.json.firstCall.args[0].detail).to.include('required')
@@ -394,7 +426,7 @@ describe('SkillsController', () => {
       })
       const res = makeRes()
 
-      await previewUploadSkillImport(appConfig)(req, res, sinon.stub())
+      await previewUploadSkillImport(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(stub.calledOnce).to.be.true
       expect(stub.firstCall.args[0]).to.include('/import/upload/preview')
@@ -413,9 +445,13 @@ describe('SkillsController', () => {
       })
       const res = makeRes()
 
-      await previewUploadSkillImport(appConfig)(req, res, sinon.stub())
+      const next = sinon.stub()
+      await previewUploadSkillImport(appConfig)(req, res, next)
 
-      expect(res.status.calledWith(422)).to.be.true
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(UnprocessableEntityError)
+      expect(error.message).to.equal('invalid skill format')
     })
 
     it('should call next on network error', async () => {
@@ -439,7 +475,7 @@ describe('SkillsController', () => {
         body: {},
       })
 
-      await previewUploadSkillImport(appConfig)(req, makeRes(), sinon.stub())
+      await previewUploadSkillImport(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
     })
 
     it('should strip original content-type headers', async () => {
@@ -453,7 +489,7 @@ describe('SkillsController', () => {
         body: {},
       })
 
-      await previewUploadSkillImport(appConfig)(req, makeRes(), sinon.stub())
+      await previewUploadSkillImport(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       const passedHeaders = stub.firstCall.args[2]?.headers as Record<string, string>
       expect(passedHeaders['content-type']).to.include('multipart/form-data')
@@ -476,7 +512,7 @@ describe('SkillsController', () => {
       const req = makeReq({ params: { name: 'my-skill' } })
       const res = makeRes()
 
-      await exportSkill(appConfig)(req, res, sinon.stub())
+      await exportSkill(appConfig)(req, res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.setHeader.calledWith('Content-Type', 'text/markdown')).to.be.true
@@ -492,7 +528,7 @@ describe('SkillsController', () => {
       })
       const res = makeRes()
 
-      await exportSkill(appConfig)(makeReq({ params: { name: 's' } }), res, sinon.stub())
+      await exportSkill(appConfig)(makeReq({ params: { name: 's' } }), res, sinon.stub<unknown[]>())
 
       expect(res.setHeader.calledWith('Content-Type', 'text/markdown')).to.be.true
     })
@@ -505,7 +541,7 @@ describe('SkillsController', () => {
       })
       const res = makeRes()
 
-      await exportSkill(appConfig)(makeReq({ params: { name: 's' } }), res, sinon.stub())
+      await exportSkill(appConfig)(makeReq({ params: { name: 's' } }), res, sinon.stub<unknown[]>())
 
       const setHeaderCalls = res.setHeader.getCalls().map((c: any) => c.args[0])
       expect(setHeaderCalls).to.not.include('Content-Disposition')
@@ -515,7 +551,7 @@ describe('SkillsController', () => {
       sinon.stub(axios, 'get').resolves({ status: 404, data: 'Not found', headers: {} })
       const res = makeRes()
 
-      await exportSkill(appConfig)(makeReq({ params: { name: 'ghost' } }), res, sinon.stub())
+      await exportSkill(appConfig)(makeReq({ params: { name: 'ghost' } }), res, sinon.stub<unknown[]>())
 
       expect(res.status.calledWith(404)).to.be.true
     })
@@ -534,7 +570,7 @@ describe('SkillsController', () => {
       const stub = sinon.stub(axios, 'get').resolves({ status: 200, data: '', headers: {} })
       const req = makeReq({ params: { name: 'my skill/v2' } })
 
-      await exportSkill(appConfig)(req, makeRes(), sinon.stub())
+      await exportSkill(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0]).to.include('my%20skill%2Fv2/export')
     })
@@ -566,7 +602,7 @@ describe('SkillsController', () => {
         },
       })
 
-      await listSkills(appConfig)(req, makeRes(), sinon.stub())
+      await listSkills(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       const headers = stub.firstCall.args[0].headers
       expect(headers).to.not.have.property('host')
@@ -581,9 +617,9 @@ describe('SkillsController', () => {
         headers: { 'x-multi': ['a', 'b'], authorization: 'Bearer tok' },
       })
 
-      await listSkills(appConfig)(req, makeRes(), sinon.stub())
+      await listSkills(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].headers['x-multi']).to.equal('a, b')
+      expect(stub.firstCall.args[0].headers!['x-multi']).to.equal('a, b')
     })
 
     it('should skip null/undefined header values', async () => {
@@ -592,7 +628,7 @@ describe('SkillsController', () => {
         headers: { 'x-null': null, authorization: 'Bearer tok' },
       })
 
-      await listSkills(appConfig)(req, makeRes(), sinon.stub())
+      await listSkills(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
       expect(stub.firstCall.args[0].headers).to.not.have.property('x-null')
     })
@@ -614,5 +650,66 @@ describe('SkillsController', () => {
       }
       expect(logs.map((stub) => stub.callCount)).to.deep.equal([0, 0, 0, 0])
     })
+  })
+})
+
+// E5: a skills-service refusal reaches the browser in the error envelope, its words as the message, never raw JSON.
+describe('SkillsController: upstream refusals go through the error envelope', () => {
+  afterEach(() => sinon.restore())
+
+  it('a concurrent edit (409) keeps its message and currentUpdatedAt for the reload flow', async () => {
+    // skills.py `_handle_conflict_error`
+    sinon.stub(axios, 'request').resolves({
+      status: 409,
+      data: {
+        detail: {
+          message: 'Skill was modified by someone else.',
+          currentUpdatedAt: 1764000000000,
+          currentVersion: '1.0.3',
+        },
+      },
+    })
+    const res = makeRes()
+    const next = sinon.stub()
+
+    await updateSkill(appConfig)(makeReq({ params: { name: 'notes' }, body: { body: 'x' } }), res, next)
+
+    expect(res.json.called).to.be.false
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(ConflictError)
+    expect(error.message).to.equal('Skill was modified by someone else.')
+    expect(error.metadata.relayedDetails).to.deep.equal({ currentUpdatedAt: 1764000000000, currentVersion: '1.0.3' })
+  })
+
+  it('a 5xx gets our sentence, not the service\'s text', async () => {
+    sinon.stub(axios, 'request').resolves({ status: 500, data: { detail: 'Traceback: db at 10.0.0.4' } })
+    const next = sinon.stub()
+
+    await updateSkill(appConfig)(makeReq({ params: { name: 'notes' } }), makeRes(), next)
+
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(BadGatewayError)
+    expect(error.message).to.equal(serverFailureMessage('update skill'))
+  })
+
+  it('a refused decision on the caller\'s own candidate answers the envelope, not the raw body', async () => {
+    const request = sinon.stub(axios, 'request')
+    request.onFirstCall().resolves({ status: 200, data: { candidates: [{ candidate_id: 'c1', mine: true }] } })
+    request.onSecondCall().resolves({ status: 404, data: { detail: 'Candidate not found.' } })
+    const res = makeRes()
+    const next = sinon.stub()
+    const handler = decideSkillCandidateThroughWorkflow('approve')(appConfig, () => {
+      throw new Error('the workflow is not used for the caller\'s own candidate')
+    })
+
+    await orgContextStorage.run(
+      { kind: 'user', orgId: 'org-1', source: 'test', requestId: 'r-1' } as any,
+      () => handler(makeReq({ params: { candidateId: 'c1' }, user: { userId: 'u-1' } }), res, next),
+    )
+
+    expect(res.json.called).to.be.false
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(NotFoundError)
+    expect(error.message).to.equal('Candidate not found.')
   })
 })

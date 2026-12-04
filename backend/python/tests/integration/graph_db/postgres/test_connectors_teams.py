@@ -12,6 +12,7 @@ from app.core import org_context
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
 
 from .test_access import APP, World, rec
+from .test_grants import failing
 from .test_identity import _org, member
 from .test_identity import w as _identity_world  # noqa: F401
 
@@ -69,6 +70,78 @@ async def test_filtered_instances_page_count_and_narrow_as_the_listing_does(w: W
     assert [r["_key"] for r in rows] == ["viaTeam", "notMine"] and total == 5
     assert await p.get_filtered_connector_instances("apps", "orgAppRelation", _org(), "uid-me") == ([], 0)
     assert await p.get_filtered_connector_instances("apps", "orgAppRelation", "", "uid-me") == ([], 0)
+
+
+async def test_a_limited_team_connector_is_listed_for_whom_its_limit_admits_whatever_edges_exist(w: World) -> None:
+    """accessLimit CREATOR lists a team connector for its creator alone, linked or not; ORG for every member of its own org; a limit stored null is
+    no limit. A link to a limited connector lists nothing."""
+    await w.nodes("users", {"_key": "me", "userId": "uid-me"}, {"_key": "you", "userId": "uid-you"})
+    await w.nodes("organizations", {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "you"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "me"), ("organizations", "elsewhere"), entityType="ORGANIZATION")      # a member of another org only
+    await app(w, "mineLimited", ts=4, accessLimit="CREATOR")                     # created by uid-me, nobody linked
+    await app(w, "theirsLimited", ts=3, accessLimit="CREATOR", created_by="uid-you")
+    await app(w, "orgWide", ts=2, accessLimit="ORG")
+    await app(w, "cleared", ts=1, accessLimit=None)
+    for key in ("theirsLimited", "cleared"):
+        await w.edge("userAppRelation", ("users", "me"), ("apps", key))
+
+    async def keys(user_id: str) -> list[str]:
+        rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return [r["_key"] for r in rows]
+    assert await keys("uid-me") == ["mineLimited", "cleared"]                    # not the creator's link to theirsLimited; me belongs to another org only
+    assert await keys("uid-you") == ["theirsLimited", "orgWide"]
+
+
+async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(pg_provider, pg_db, org_ctx) -> None:
+    """The same userId has a user node in another organization too, a member there and linked there to a team connector. Here the limited
+    connectors are listed and reached for this org's node: the creator's and the company one, not someone else's, and nothing of the other org."""
+    here, there = World(pg_provider, _org()), World(pg_provider, _org())
+    try:
+        with org_ctx(there.org):
+            await there.nodes("organizations", {"_key": there.org, "isActive": True, "accountType": "enterprise"})
+            await member(there, "there", userId="uid-me")
+            await app(there, "foreign", ts=9)
+            await there.edge("userAppRelation", ("users", "there"), ("apps", "foreign"))
+        with org_ctx(here.org):
+            await here.nodes("organizations", {"_key": here.org, "isActive": True, "accountType": "enterprise"})
+            await member(here, "here", userId="uid-me")
+            await app(here, "mineLimited", ts=3, accessLimit="CREATOR", permissionModel="APP_LEVEL")
+            await app(here, "orgWide", ts=2, accessLimit="ORG", created_by="uid-you", permissionModel="APP_LEVEL")
+            await app(here, "theirsLimited", ts=1, accessLimit="CREATOR", created_by="uid-you", permissionModel="APP_LEVEL", type="CONFLUENCE")
+            for key in ("mineLimited", "orgWide", "theirsLimited"):
+                await here.nodes("records", rec(f"r-{key}", connectorId=key, virtualRecordId=f"v-{key}", indexingStatus="COMPLETED",
+                                                origin="CONNECTOR", recordType="FILE"))
+                await here.child(("apps", key), ("records", f"r-{key}"))
+
+            rows, _ = await pg_provider.get_filtered_connector_instances("apps", "orgAppRelation", here.org, "uid-me", scope="team")
+            assert [r["_key"] for r in rows] == ["mineLimited", "orgWide"]
+            context = await pg_provider.get_entity_access_context("uid-me", here.org)
+            assert context["user_key"] == "here"
+            assert {a["id"] for a in context["apps"]} == {"mineLimited", "orgWide"}
+            # search and the record check: the same gate, on this org's node
+            assert set(await pg_provider.get_accessible_virtual_record_ids("uid-me", here.org, raise_on_error=True)) == {"v-mineLimited", "v-orgWide"}
+            assert set(await pg_provider.get_accessible_connector_types("uid-me", here.org)) == {"SLACK"}
+            assert await pg_provider.check_record_access_with_details("uid-me", here.org, "r-orgWide") is not None
+            assert await pg_provider.check_record_access_with_details("uid-me", here.org, "r-theirsLimited") is None
+    finally:
+        for o in (here.org, there.org):
+            with org_ctx(o):
+                await pg_db.run(lambda tx, o=o: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", o), write=True)
+                await pg_db.run(lambda tx, o=o: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
+
+
+async def test_a_failed_connector_list_is_empty_unless_asked_and_another_org_is_never_an_error(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await app(w, "team1")
+    lists = {"get_user_connector_instances": ("apps", "uid-me", w.org, "team", "personal"),
+             "get_filtered_connector_instances": ("apps", "orgAppRelation", w.org, "uid-me")}
+    absent = {"get_user_connector_instances": [], "get_filtered_connector_instances": ([], 0)}
+    monkeypatch.setattr(w.p, "_q", failing)
+    for name, args in lists.items():
+        assert await getattr(w.p, name)(*args) == absent[name]
+        with pytest.raises(RuntimeError):                   # a route asks for the failure: [] would read "no connectors"
+            await getattr(w.p, name)(*args, raise_on_error=True)
+        assert await getattr(w.p, name)(*args[:2], _org(), *args[3:], raise_on_error=True) == absent[name]   # another org: absent, read nothing
 
 
 async def test_a_connector_name_clashes_by_scope_ignoring_case_and_surrounding_whitespace(w: World) -> None:
@@ -133,6 +206,52 @@ async def test_a_users_teams_carry_their_active_members_and_what_the_user_may_do
     assert await w.p.get_user_teams("me", org_id=_org(), is_org_admin=True) == ([], 0)
 
 
+async def test_a_users_team_roles_are_the_teams_of_the_org_they_are_in_with_their_role(pg_provider, pg_db, org_ctx) -> None:
+    """As Neo4j: every team of the org the user has a permission edge to, ordered by team key; another org's rows never show."""
+    mine, other = _org(), _org()
+    with org_ctx(other):                                                                        # the same keys in another org, written first
+        o = World(pg_provider, other)
+        await o.nodes("users", {"_key": "me"})
+        await o.nodes("teams", {"_key": "t1"}, {"_key": "tx"})
+        for t in ("t1", "tx"):
+            await o.edge("permission", ("users", "me"), ("teams", t), type="USER", role="OWNER")
+    try:
+        with org_ctx(mine):
+            w = World(pg_provider, mine)
+            await member(w, "me", userId="uid-me", isActive=True)
+            await member(w, "ann", userId="uid-ann", isActive=True)
+            await _team(w, "t2", owner="me")
+            await _team(w, "t1")
+            await w.edge("permission", ("users", "me"), ("teams", "t1"), type="USER", role="READER")
+            await _team(w, "t3", owner="ann")                                                   # not the user's
+            await pg_provider.batch_upsert_nodes([{"_key": "orphan", "name": "orphan"}], "teams")  # no orgId: Neo4j's team.orgId filter drops it
+            await w.edge("permission", ("users", "me"), ("teams", "orphan"), type="USER", role="OWNER")
+            assert await pg_provider.get_user_team_roles("me", mine) == [{"teamId": "t1", "role": "READER"}, {"teamId": "t2", "role": "OWNER"}]
+            assert await pg_provider.get_user_team_roles("ann", mine) == [{"teamId": "t3", "role": "OWNER"}]
+            assert await pg_provider.get_user_team_roles("nobody", mine) == []
+            assert await pg_provider.get_user_team_roles("me", other) == []                    # another org than the bound one reads nothing
+    finally:
+        for org in (mine, other):
+            with org_ctx(org):
+                await pg_db.run(lambda tx, org=org: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
+                await pg_db.run(lambda tx, org=org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+
+
+async def test_the_skills_and_control_plane_membership_reads_answer_on_postgres(w: World) -> None:
+    """Both routes used to answer 503 here: the store had no team-role read."""
+    import logging
+
+    import app.edition_config  # noqa: F401 - binds the routes in the order their imports need
+    from app.api.routes import skills as skills_routes
+    from app.api.routes.control_plane_drivers import user_teams
+
+    await member(w, "me", userId="uid-me", isActive=True)
+    await _team(w, "t1", owner="me")
+    assert await skills_routes._team_roles(w.p, "me", w.org, logging.getLogger("skills")) == {"t1": "OWNER"}
+    assert await user_teams("uid-me", {"orgId": w.org}, w.p) == {"teams": [{"teamId": "t1", "role": "OWNER"}]}
+    assert await user_teams("uid-nobody", {"orgId": w.org}, w.p) == {"teams": []}
+
+
 async def test_a_team_without_an_org_cannot_be_deleted_by_anyone(w: World) -> None:
     """Neo4j compares the id with ``'all_' + orgId``: null for a team with no orgId, so nothing is true."""
     await member(w, "me", userId="uid-me", isActive=True)
@@ -186,7 +305,7 @@ CALLS = [
     ("get_user_connector_instances", ("apps", "u", "o", "team", "personal")), ("get_filtered_connector_instances", ("apps", "orgAppRelation", "o", "u")),
     ("check_connector_name_exists", ("apps", "n", "personal")), ("batch_update_connector_status", ("apps", ["c"])), ("check_connector_in_use", ("c",)),
     ("get_user_teams", ("u",)), ("get_team_with_users", ("t", "o", "u")), ("find_team_by_name", ("o", "n")), ("get_team_users", ("t", "o", "u")),
-    ("delete_team_member_edges", ("t", ["u"])), ("get_team_owner_removal_info", ("t", ["u"])),
+    ("delete_team_member_edges", ("t", ["u"])), ("get_team_owner_removal_info", ("t", ["u"])), ("get_user_team_roles", ("u", "o")),
 ]
 
 
@@ -197,6 +316,9 @@ async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_
         await getattr(pg_provider, name)(*args, **kwargs)
     with org_context.system("test.no-org"), pytest.raises((SystemContextNotAllowed, MissingOrgContext)):
         await getattr(pg_provider, name)(*args, **kwargs)
+    if name.endswith("_connector_instances"):
+        with pytest.raises(MissingOrgContext):
+            await getattr(pg_provider, name)(*args, raise_on_error=True)
 
 
 async def test_names_compare_with_the_databases_lower_on_both_sides_even_beyond_ascii(w: World) -> None:

@@ -37,6 +37,7 @@ export type ConnectorType =
   | 'amazon-s3'
   | 'gcs'
   | 'minio'
+  | 'cloudflare-r2'
   | 'azure-blob'
   | 'azure-files'
   | 'azure-fileshares'
@@ -66,6 +67,7 @@ export type ConnectorType =
   | 'gitlab'
   | 'github'
   | 'servicenow'
+  | 'todoist'
   | 'zendesk'
   | 'zammad'
   // Enterprise & Admin
@@ -96,6 +98,8 @@ export type ConnectorType =
   | 'discord'
   | 'posthog'
   | 'brave'
+  // A repository the run fetched (ADR-RUN-01 D3): its files are cited as sources
+  | 'repository'
   | 'stripe'
   | 'paypal'
   | 'vercel'
@@ -112,8 +116,12 @@ export type ConnectorType =
   | 'fathom'
   | 'lucid'
   | 'miro'
+  | 'canva'
   | 'instantly'
+  | 'smartlead'
   | 'apollo'
+  | 'zapmail'
+  | 'clay'
   | 'greenhouse'
   // Generic / Fallback
   | 'web'
@@ -157,6 +165,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'amazon-s3': { svg: svg('s3'), fallback: 'cloud' },
   'gcs': { svg: svg('gcs'), fallback: 'cloud' },
   'minio': { svg: svg('minio'), fallback: 'cloud' },
+  'cloudflare-r2': { svg: svg('cloudflarer2'), fallback: 'cloud' },
   'azure-blob': { svg: svg('azureblob'), fallback: 'cloud' },
   'azure-files': { svg: svg('azurefiles'), fallback: 'folder_shared' },
   'azure-fileshares': { svg: svg('azurefiles'), fallback: 'folder_shared' },
@@ -185,6 +194,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'linear': { svg: svg('linear'), fallback: 'view_kanban', needDarkModeInvert: true },
   'monday': { svg: svg('monday'), fallback: 'view_kanban' },
   'servicenow': { svg: svg('servicenow'), fallback: 'build' },
+  'todoist': { svg: svg('todoist'), fallback: 'checklist' },
   'zendesk': { svg: svg('zendesk'), fallback: 'support' },
   'zammad': { svg: svg('zammad'), fallback: 'support_agent' },
   // Enterprise & Admin
@@ -215,6 +225,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'discord': { svg: null, fallback: 'forum' },
   'posthog': { svg: svg('posthog'), fallback: 'insights' },
   'brave': { svg: svg('brave'), fallback: 'travel_explore' },
+  'repository': { svg: null, fallback: 'code' },
   'stripe': { svg: svg('stripe'), fallback: 'payments' },
   'paypal': { svg: svg('paypal'), fallback: 'payments' },
   'vercel': { svg: svg('vercel'), fallback: 'code' },
@@ -232,8 +243,12 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'fathom': { svg: svg('fathom'), fallback: 'videocam' },
   'lucid': { svg: svg('lucid'), fallback: 'schema', needDarkModeInvert: true },
   'miro': { svg: svg('miro'), fallback: 'dashboard', needDarkModeInvert: true },
+  'canva': { svg: svg('canva'), fallback: 'palette' },
   'instantly': { svg: svg('instantly'), fallback: 'mail' },
+  'smartlead': { svg: `${CONNECTOR_ICONS_BASE_PATH}/smartlead.png`, fallback: 'mail' },
   'apollo': { svg: svg('apollo'), fallback: 'search' },
+  'zapmail': { svg: svg('zapmail'), fallback: 'mail', needDarkModeInvert: true },
+  'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
   'greenhouse': { svg: svg('greenhouse'), fallback: 'work' },
   // Generic / Fallback
   'web': { svg: svg('web'), fallback: 'language' },
@@ -274,8 +289,9 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['azure-storage', 'azure-blob'],
   ['local-filesystem', 'local-fs'], ['local-fs', 'local-fs'], ['localfs', 'local-fs'],
   ['local-files', 'local-fs'],
-  ['dropbox', 'dropbox'], ['box', 'box'],
+  ['dropbox', 'dropbox'], ['smartlead', 'smartlead', true], ['box', 'box'],
   ['minio', 'minio'], ['nextcloud', 'nextcloud'],
+  ['cloudflare-r2', 'cloudflare-r2'], ['cloudflarer2', 'cloudflare-r2'],
   ['network-drive', 'smb'], ['smb3', 'smb'], ['smb2', 'smb'], ['smb', 'smb'],
   ['cifs', 'cifs'],
   // Dev tools & project tracking
@@ -315,8 +331,10 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['fathom', 'fathom', true],
   ['lucid', 'lucid'],
   ['miro', 'miro'],
+  ['canva', 'canva'],
   ['instantly', 'instantly', true],
   ['apollo', 'apollo', true],
+  ['zapmail', 'zapmail', true],
   // Whole-word only, so `greenhouse` doesn't match inside a longer name such as "Greenhouses".
   ['greenhouse', 'greenhouse', true],
   // Broad fallbacks (last — only match if nothing specific matched)

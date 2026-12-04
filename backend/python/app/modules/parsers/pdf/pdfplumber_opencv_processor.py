@@ -25,7 +25,11 @@ from app.models.blocks import (
     TableMetadata,
 )
 from app.modules.parsers import parse_pool
-from app.modules.parsers.pdf.layout_pages import ParsedPageData, parse_pdf_layout
+from app.modules.parsers.pdf.layout_pages import (
+    ParsedPageData,
+    parse_pdf_layout,
+    parse_pdf_layout_file,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
@@ -37,14 +41,16 @@ from app.utils.aimodels import INDEXING_SDK_RETRIES
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
 )
+from app.utils.table_row_memory import with_row_digest
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from app.config.configuration_service import ConfigurationService
 
@@ -101,7 +107,10 @@ def running_noise(pages: list[ParsedPageData]) -> set[int]:
                 continue
             # A page number follows the page's last line, wherever that falls
             # (3M_2022_10K p.49 prints "49" a third of the way down a short page).
-            in_margin = region.bbox[1] <= pd.height * _MARGIN_BAND or region.bbox[3] >= pd.height * (1 - _MARGIN_BAND)
+            # OCR text has no position of its own, so only the edge rule can mark it.
+            in_margin = not region.from_ocr and (
+                region.bbox[1] <= pd.height * _MARGIN_BAND or region.bbox[3] >= pd.height * (1 - _MARGIN_BAND)
+            )
             at_edge = (region is texts[0] or region is texts[-1]) and _PAGE_NUMBER_RE.match(text)
             if in_margin or at_edge:
                 norm = re.sub(r"\d+", "#", " ".join(text.lower().split()))
@@ -178,9 +187,13 @@ def _plain_row_texts(raw_headers: list[str], data_rows: list[list]) -> list[str]
 
 
 def _table_row_blocks(
-    row_texts: list[str], first_index: int, parent_index: int, citation: CitationMetadata
+    row_texts: list[str],
+    first_index: int,
+    parent_index: int,
+    citation: CitationMetadata,
+    row_digests: Sequence[Optional[str]] = (),
 ) -> list[Block]:
-    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``."""
+    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``, with the row's digest when it has one."""
     out: list[Block] = []
     for i, row_text in enumerate(row_texts):
         if not row_text:
@@ -193,10 +206,10 @@ def _table_row_blocks(
                 format=DataFormat.JSON,
                 comments=[],
                 parent_index=parent_index,
-                data={
+                data=with_row_digest({
                     "row_natural_language_text": row_text,
                     "row_number": i + 1,
-                },
+                }, row_digests, i),
                 citation_metadata=citation,
             )
         )
@@ -219,21 +232,33 @@ class PDFPlumberOpenCVProcessor:
         self.config = config
 
     async def parse_document(
-        self, doc_name: str, content: bytes | BytesIO
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle
     ) -> List[ParsedPageData]:
-        stream = content if isinstance(content, BytesIO) else BytesIO(content)
-        stream.seek(0)
-        pdf_bytes = stream.read()
+        if isinstance(content, SpoolHandle):
+            # The job carries the path and the worker opens the record's file: no copy of it in this process or in
+            # the job. The caller keeps the handle until this returns (the handler releases it after the parse).
+            pages_data = await parse_pool.submit(
+                parse_pdf_layout_file,
+                content.path,
+                label=doc_name,
+                size=content.size,
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
+        else:
+            stream = content if isinstance(content, BytesIO) else BytesIO(content)
+            stream.seek(0)
+            pdf_bytes = stream.read()
 
-        # The worker may run as long as the PDF record it parses for.
-        pages_data = await parse_pool.submit(
-            parse_pdf_layout,
-            pdf_bytes,
-            label=doc_name,
-            size=len(pdf_bytes),
-            timeout=messaging_env.pdf_record_processing_timeout,
-            kind=ParseKind.PDF_LAYOUT,
-        )
+            # The worker may run as long as the PDF record it parses for.
+            pages_data = await parse_pool.submit(
+                parse_pdf_layout,
+                pdf_bytes,
+                label=doc_name,
+                size=len(pdf_bytes),
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
         for pd in pages_data:
             self.logger.debug(
                 f"Page {pd.page_number}: detected {len(pd.regions)} layout regions"
@@ -405,6 +430,7 @@ class PDFPlumberOpenCVProcessor:
             table_rows_text = await _run_sized(
                 _plain_row_texts, len(data_rows), raw_headers, data_rows
             )
+            row_digests: list[Optional[str]] = []
         else:
             if enrichment is None:
                 # The pre-pass and this walk are meant to visit the same table
@@ -423,6 +449,7 @@ class PDFPlumberOpenCVProcessor:
             table_summary = enrichment.summary
             column_headers = enrichment.headers
             table_rows_text = enrichment.descriptions
+            row_digests = enrichment.row_digests
 
         num_rows = len(grid)
         num_cols = len(grid[0]) if grid else 0
@@ -450,7 +477,7 @@ class PDFPlumberOpenCVProcessor:
         )
 
         row_blocks = await _run_sized(
-            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation
+            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests
         )
         row_indices = [b.index for b in row_blocks]
         blocks.extend(row_blocks)

@@ -69,7 +69,7 @@ interface Cred {
 }
 type Record_ = Record<string, any>;
 
-describe('userAccount routes: error_class of a 401 (F32)', function () {
+describe('userAccount routes: error_class of a refused credential, 401 or 400 (F32)', function () {
   this.timeout(20000);
   useCommunitySignInLists();
 
@@ -174,6 +174,7 @@ describe('userAccount routes: error_class of a 401 (F32)', function () {
       latestPasswordChange: async () => null,
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
+      isActive: async () => true,
       getFirstLive: async () => ({ _id: orgId, shortName: 'Acme' }),
       getLive: async () => ({ _id: orgId, shortName: 'Acme' }),
     } as any);
@@ -264,6 +265,17 @@ describe('userAccount routes: error_class of a 401 (F32)', function () {
     expect(end).to.include({ status: 401, error_class: 'bad_request', outcome: 'failure' });
   }
 
+  /** A field refused on a route the caller is signed in to: a 400, so no client reads it as the session ending. */
+  async function expectSignedInFieldRefusal(r: { status: number; body: any }): Promise<void> {
+    expect({ status: r.status, code: r.body?.error?.code }, JSON.stringify(r.body)).to.deep.equal({
+      status: 400,
+      code: 'HTTP_BAD_REQUEST',
+    });
+    const { error, end } = await linesFor();
+    expect(error).to.include({ status: 400, error_class: 'bad_request', error_type: 'BadRequestError' });
+    expect(end).to.include({ status: 400, error_class: 'bad_request', outcome: 'failure' });
+  }
+
   /** A sign-in code sent to alice, and a sign-in session to submit it in. */
   async function otpSession(): Promise<string> {
     expect((await call('/login/otp/generate', { email: alice.email })).status).to.equal(200);
@@ -330,17 +342,17 @@ describe('userAccount routes: error_class of a 401 (F32)', function () {
       await expectWrongCredential();
     });
 
-    it('wrong current password on a password change', async () => {
+    it('wrong current password on a password change is a 400, not a 401', async () => {
       const r = await changePassword(await bearer());
-      expect(r.status, JSON.stringify(r.body)).to.equal(401);
-      await expectWrongCredential();
+      expect(r.body.error.message).to.equal('Current password is incorrect.');
+      await expectSignedInFieldRefusal(r);
     });
 
-    it('a failed CAPTCHA on a password change', async () => {
+    it('a failed CAPTCHA on a password change is a 400, not a 401', async () => {
       failCaptcha();
       const r = await changePassword(await bearer(), { turnstileToken: 'nope' });
-      expect(r.status, JSON.stringify(r.body)).to.equal(401);
-      await expectWrongCredential();
+      expect(r.body.error.message).to.equal('Invalid CAPTCHA verification. Please try again.');
+      await expectSignedInFieldRefusal(r);
     });
 
     it('a failed CAPTCHA on a forgotten-password request', async () => {

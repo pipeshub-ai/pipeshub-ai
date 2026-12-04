@@ -1203,6 +1203,7 @@ class TestRefreshAccessToken:
 
     @pytest.mark.asyncio
     async def test_a_form_encoded_answer_saves_expires_in_as_a_number(self, mock_config_service) -> None:
+        mock_config_service.get_config = AsyncMock(return_value={"auth": {}})
         provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
         response = AsyncMock(status=200, headers={"Content-Type": "application/x-www-form-urlencoded"})
         response.text = AsyncMock(return_value="access_token=new&expires_in=3600")
@@ -1220,6 +1221,7 @@ class TestRefreshAccessToken:
     async def test_basic_refresh(self, mock_config_service):
         """Basic refresh returns new token and updates config."""
         config = _make_oauth_config()
+        mock_config_service.get_config = AsyncMock(return_value={"auth": {}})
         provider = OAuthProvider(config, mock_config_service, "/path")
 
         provider._make_token_request = AsyncMock(return_value={
@@ -1351,6 +1353,40 @@ class TestRefreshAccessToken:
         assert not isinstance(exc_info.value, RefreshTokenInvalidError)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status, permanent", [(401, True), (400, False), (500, False)])
+    async def test_refresh_zoom_invalid_request_is_permanent_only_as_a_401(self, mock_config_service, status, permanent) -> None:
+        """Zoom refuses a replaced, revoked or removed-app refresh token with 401 and invalid_request."""
+        config = _make_oauth_config(token_url="https://zoom.us/oauth/token")
+        provider = OAuthProvider(config, mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(
+            side_effect=OAuthTokenRequestError(
+                f'OAuth token request failed with status {status}. Response: {{"reason":"Invalid Token!","error":"invalid_request"}}',
+                status=status,
+                error_code="invalid_request",
+            )
+        )
+
+        with pytest.raises(Exception) as exc_info:
+            await provider.refresh_access_token("replaced-refresh")
+        assert isinstance(exc_info.value, RefreshTokenInvalidError) is permanent
+
+    @pytest.mark.asyncio
+    async def test_refresh_invalid_request_on_another_provider_is_not_permanent(self, mock_config_service) -> None:
+        config = _make_oauth_config(token_url="https://login.example.com/oauth/token")
+        provider = OAuthProvider(config, mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(
+            side_effect=OAuthTokenRequestError(
+                'OAuth token request failed with status 401. Response: {"error":"invalid_request"}',
+                status=401,
+                error_code="invalid_request",
+            )
+        )
+
+        with pytest.raises(Exception) as exc_info:
+            await provider.refresh_access_token("refresh")
+        assert not isinstance(exc_info.value, RefreshTokenInvalidError)
+
+    @pytest.mark.asyncio
     async def test_refresh_non_403_error_reraises(self, mock_config_service):
         """Non-403 errors are re-raised without modification."""
         config = _make_oauth_config()
@@ -1383,8 +1419,8 @@ class TestRefreshAccessToken:
         assert stored_config["credentials"]["access_token"] == "refreshed"
 
     @pytest.mark.asyncio
-    async def test_refresh_config_not_dict_creates_new(self, mock_config_service):
-        """When get_config returns non-dict, a new dict is created."""
+    async def test_refresh_config_not_dict_writes_nothing(self, mock_config_service) -> None:
+        """A record that is not a dict reads as unset, and a credentials-only record is never written."""
         config = _make_oauth_config()
         mock_config_service.get_config = AsyncMock(return_value="not a dict")
         provider = OAuthProvider(config, mock_config_service, "/path")
@@ -1395,9 +1431,18 @@ class TestRefreshAccessToken:
 
         token = await provider.refresh_access_token("ref-tok")
 
-        set_call = mock_config_service.set_config.call_args
-        stored_config = set_call[0][1]
-        assert "credentials" in stored_config
+        assert token.access_token == "tok"
+        mock_config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_refresh_does_not_create_missing_key(self, mock_config_service) -> None:
+        provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(return_value={"access_token": "tok"})
+
+        token = await provider.refresh_access_token("ref-tok")
+
+        assert token.access_token == "tok"
+        mock_config_service.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_refresh_error_without_status_in_msg(self, mock_config_service):
@@ -1956,6 +2001,7 @@ class TestSlackTokenEndpoint:
     ) -> None:
         slack = FakeSlackOAuth("xoxe-1-live")
         monkeypatch.setattr(oauth_service, "ClientSession", slack.client_session)
+        mock_config_service.get_config = AsyncMock(return_value={"auth": {}})
 
         token = await self._provider(mock_config_service).refresh_access_token("xoxe-1-live")
 

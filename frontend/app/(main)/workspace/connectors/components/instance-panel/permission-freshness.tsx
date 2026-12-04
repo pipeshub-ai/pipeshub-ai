@@ -5,12 +5,16 @@ import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/app/components/ui/Select';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { ConnectorsApi } from '../../api';
-import type { ConnectorInstance, PermissionStatus } from '../../types';
+import type { ProcessedError } from '@/lib/api/api-error';
+import { serverReason } from '../../utils/failure-messages';
+import type { ConnectorInstance, PermissionFilter, PermissionFilterMode, PermissionStatus } from '../../types';
 
 const MAX_WARNINGS = 5;
 const REFRESH_MS = 30_000;
+const FILTER_MODES: PermissionFilterMode[] = ['inherit', 'legacy', 'scopes'];
 
 /** The server sends codes; each is worded by one of these keys under `attention.`, and anything else by `other`. */
 const ATTENTION_KEY: Record<string, string> = {
@@ -73,21 +77,57 @@ export function PermissionFreshness({
     { refreshInterval: REFRESH_MS }
   );
   const [showAll, setShowAll] = useState(false);
+  const [savingMode, setSavingMode] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  /** The server's reason and reference for a failed change; the call is quiet, so it is read only here. */
+  const [saveDetail, setSaveDetail] = useState('');
+  /** The blockers of a refused change (409), worded instead of the generic failure. */
+  const [refused, setRefused] = useState<PermissionFilter['blockers'] | null>(null);
+  const [saved, setSaved] = useState(false);
 
   if (!id) return null;
   const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
   const when = (iso: string) =>
     new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
   const headingId = `${uid}-h`;
+  const filterLabelId = `${uid}-filter`;
+  const filterHelpId = `${uid}-filter-help`;
+
+  const chooseMode = async (mode: PermissionFilterMode) => {
+    setSavingMode(true);
+    setSaveFailed(false);
+    setSaveDetail('');
+    setRefused(null);
+    setSaved(false);
+    try {
+      await ConnectorsApi.setPermissionFilter(id as string, mode);
+      setSaved(true);
+      await mutate();
+    } catch (e) {
+      const body = ((e as ProcessedError)?.originalError as { response?: { data?: { blockers?: unknown } } } | undefined)?.response?.data;
+      const blockers = (e as ProcessedError)?.statusCode === 409 && Array.isArray(body?.blockers) ? (body.blockers as PermissionFilter['blockers']) : null;
+      setRefused(blockers && blockers.length ? blockers : null);
+      setSaveDetail(blockers && blockers.length ? '' : serverReason(e));
+      setSaveFailed(true);
+      void mutate();      // the stored mode may differ from what the card showed
+    } finally {
+      setSavingMode(false);
+    }
+  };
 
   const body = () => {
     if (isLoading) {
       return <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>{k('loading')}</Text>;
     }
     if (error || !data) {
+      // The read is quiet, so the reason the server gave is shown with the card's own sentence.
+      const detail = error ? serverReason(error) : '';
       return (
         <Flex align="center" gap="3" wrap="wrap" role="alert">
-          <Text size="2" color="red">{k('loadError')}</Text>
+          <Flex direction="column" gap="1">
+            <Text size="2" color="red">{k('loadError')}</Text>
+            {detail && <Text size="2" color="red">{detail}</Text>}
+          </Flex>
           <Button size="2" variant="soft" style={{ minHeight: 44 }} onClick={() => void mutate()}>
             {k('retry')}
           </Button>
@@ -102,6 +142,8 @@ export function PermissionFreshness({
             : last.outcome === 'stopped' || last.outcome === 'skipped' ? 'incomplete'
               : 'succeeded';
     const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
+    const filter = data.filter;
+    const blocked = (filter?.blockers.length ?? 0) > 0;
     const problems = attention.length + warnings.length;
 
     return (
@@ -113,7 +155,7 @@ export function PermissionFreshness({
               : k('reachUnknown', { connector: instance.name })}
           </Text>
           {onSyncNow && (
-            <Button size="2" variant="soft" style={{ minHeight: 44 }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
+            <Button size="1" variant="soft" className="touch-hit" style={{ cursor: syncBusy ? 'default' : 'pointer' }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
               {k('syncNow')}
             </Button>
           )}
@@ -139,6 +181,44 @@ export function PermissionFreshness({
             <Text size="2">{k('pending.some', { count: pending.roots })}</Text>
           )}
         </Row>
+
+        {filter && (
+          <Flex direction="column" gap="1">
+            <Text size="1" weight="medium" id={filterLabelId} style={{ color: 'var(--gray-11)' }}>{k('filter.label')}</Text>
+            <Select value={filter.mode} onValueChange={(v) => void chooseMode(v as PermissionFilterMode)} disabled={savingMode}>
+              <SelectTrigger aria-labelledby={filterLabelId} aria-describedby={filterHelpId} aria-busy={savingMode} style={{ minHeight: 44, alignSelf: 'start' }} />
+              <SelectContent>
+                {FILTER_MODES.map((mode) => (
+                  <SelectItem key={mode} value={mode} disabled={mode === 'scopes' && blocked && filter.mode !== 'scopes'}>
+                    {k(`filter.mode.${mode}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Flex direction="column" gap="1" id={filterHelpId}>
+              <Text size="2">{k(`filter.effective.${filter.effective}`, { connector: instance.name })}</Text>
+              {filter.blockers.map((code) => (
+                <Text size="2" key={code} style={{ color: 'var(--gray-11)' }}>{k(`filter.blocker.${code}`)}</Text>
+              ))}
+              {!blocked && filter.mode === 'scopes' && filter.effective === 'legacy' && (
+                <Text size="2" style={{ color: 'var(--gray-11)' }}>{k('filter.waiting', { connector: instance.name })}</Text>
+              )}
+              {saved && <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>{k('filter.applies')}</Text>}
+              {saveFailed && (
+                <Flex direction="column" gap="1" role="alert">
+                  {refused
+                    ? refused.map((code) => <Text size="2" color="red" key={code}>{k(`filter.blocker.${code}`)}</Text>)
+                    : (
+                      <>
+                        <Text size="2" color="red">{k('filter.saveError')}</Text>
+                        {saveDetail && <Text size="2" color="red">{saveDetail}</Text>}
+                      </>
+                    )}
+                </Flex>
+              )}
+            </Flex>
+          </Flex>
+        )}
 
         <Row label={k('attention.label', { count: problems })}>
           {problems === 0 ? (

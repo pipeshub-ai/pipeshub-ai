@@ -4,6 +4,8 @@ import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import type { Conversation, ConversationMessage, AgentArchivedGroup } from './types';
 import { ArchivedChatsApi } from './api';
+import { i18n } from '@/lib/i18n';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 
 // ======================================================
 // Constants
@@ -150,7 +152,7 @@ export const useArchivedChatsStore = create<ArchivedChatsStore>()(
             };
           });
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Failed to load archived chats';
+          const message = loadFailureText(i18n.t('workspace.archivedChats.loadListError'), err);
           set((state) => {
             state.listError = message;
             state.isLoadingList = false;
@@ -203,7 +205,8 @@ export const useArchivedChatsStore = create<ArchivedChatsStore>()(
         try {
           const [groupsRes, agentsRes] = await Promise.all([
             ArchivedChatsApi.fetchAllAgentsArchivedConversations({ agentPage: 1, agentLimit: AGENT_GROUPS_PAGE_SIZE }),
-            ArchivedChatsApi.getAgents({ limit: 200 }),
+            // Names only: if the agent list fails, the groups still list under their agent key.
+            ArchivedChatsApi.getAgents({ limit: 200 }, { suppressErrorToast: true }).catch(() => ({ agents: [] })),
           ]);
 
           // Build and cache a name lookup map for the lifetime of this session.
@@ -229,7 +232,7 @@ export const useArchivedChatsStore = create<ArchivedChatsStore>()(
             };
           });
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Failed to load agent archived chats';
+          const message = loadFailureText(i18n.t('workspace.archivedChats.loadListError'), err);
           set((state) => {
             state.agentGroupsError = message;
             state.isLoadingAgentGroups = false;
@@ -303,7 +306,7 @@ export const useArchivedChatsStore = create<ArchivedChatsStore>()(
               state.isLoadingConversation = false;
             });
           } catch (err) {
-            const message = err instanceof Error ? err.message : 'Failed to load conversation';
+            const message = loadFailureText(i18n.t('workspace.archivedChats.loadConversationError'), err);
             set((state) => {
               state.conversationError = message;
               state.isLoadingConversation = false;
@@ -342,7 +345,7 @@ export const useArchivedChatsStore = create<ArchivedChatsStore>()(
             state.isLoadingConversation = false;
           });
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Failed to load conversation';
+          const message = loadFailureText(i18n.t('workspace.archivedChats.loadConversationError'), err);
           set((state) => {
             state.conversationError = message;
             state.isLoadingConversation = false;

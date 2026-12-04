@@ -1,0 +1,184 @@
+# One record per system the demo connector imitates beyond the original five
+# (a Zendesk ticket among them, from a customer's requester), plus a pull request,
+# a ticket and a document that name people in every role their system has. Small on purpose: the demo connector's coverage tests and
+# the knowledge-graph ground truth are checked against it.
+
+organizations:
+  - id: vandelay
+    name: Vandelay Industries
+    aliases: ["Vandelay"]
+    domain: vandelay.example
+    crm: true
+  - id: initech
+    name: Initech
+    aliases: ["Initech Inc."]
+    domain: initech.example
+    crm: false
+
+people:
+  - id: gina
+    name: Gina Moretti
+    email: gina.moretti@vandelay.example
+    title: Head of Finance Systems, Vandelay
+    kind: external
+    company: vandelay
+    aliases: ["Gina M."]
+
+containers:
+  - id: confluence-eng
+    system: CONFLUENCE
+    kind: space
+    name: ENG — Engineering
+    group: engineering-readers
+    web_url: https://confluence.acme-demo.example/spaces/ENG
+  - id: gmail-e0-omar
+    system: GMAIL
+    kind: mailbox
+    name: Omar Haddad's mailbox
+    owner: omar
+    group: sales-readers
+    web_url: https://mail.acme-demo.example/omar
+  - id: sf-vandelay
+    system: SALESFORCE
+    kind: account
+    name: Vandelay Industries
+    organization: vandelay
+    group: sales-readers
+    web_url: https://salesforce.acme-demo.example/accounts/vandelay
+  - id: kb-eng
+    system: KB
+    kind: collection
+    name: Engineering notes
+    group: engineering-readers
+    web_url: https://kb.acme-demo.example/engineering-notes
+
+records:
+  - id: confluence-e0-ledger-adr
+    container: confluence-eng
+    type: PAGE
+    title: "ADR-014: Ledger exports move to the batch queue"
+    author: dana
+    last_modified_by: priya
+    created: 2026-04-08T10:00:00Z
+    updated: 2026-04-21T15:30:00Z
+    mentions_orgs: [initech]
+    body: |
+      ## Decision
+      Ledger exports leave the request path and run on the batch export queue.
+
+      ## Context
+      Initech's reconciliation tool polls the export endpoint every minute, which
+      is the load the queue was built to absorb.
+
+  - id: gmail-e0-vandelay-renewal
+    container: gmail-e0-omar
+    type: MAIL
+    title: "Vandelay renewal: revised order form"
+    from: omar
+    to: [gina]
+    cc: [lena]
+    created: 2026-04-14T09:20:00Z
+    mentions_orgs: [vandelay]
+    body: |
+      Hi Gina,
+
+      Attached is the revised order form for the Vandelay renewal: 400 seats on
+      the annual plan, with the ledger export add-on included.
+
+      Omar
+
+  - id: sf-e0-vandelay-renewal
+    container: sf-vandelay
+    type: DEAL
+    title: "Vandelay — 2026 renewal"
+    owner: omar
+    created: 2026-03-30T12:00:00Z
+    updated: 2026-04-14T09:30:00Z
+    body: |
+      **Stage:** Negotiation · **Amount:** $96,000 · **Close date:** 2026-05-15
+
+  - id: sf-e0-vandelay-case
+    container: sf-vandelay
+    type: CASE
+    title: "Case 00981: Ledger export times out for Vandelay"
+    author: omar
+    owner: sam
+    reporter: gina
+    created: 2026-04-16T08:45:00Z
+    updated: 2026-04-17T11:00:00Z
+    body: |
+      **Status:** Closed
+
+      The nightly ledger export for Vandelay timed out twice; rerun after the
+      batch queue rollout completed in four minutes.
+
+  - id: kb-e0-export-faq
+    container: kb-eng
+    type: KB_FILE
+    title: "Ledger export FAQ"
+    author: priya
+    created: 2026-04-22T14:00:00Z
+    body: |
+      Exports of more than 10,000 rows run on the batch queue and arrive by
+      email within fifteen minutes.
+
+  - id: gh-pr-e0-export-batch
+    container: gh-svc-export
+    type: PULL_REQUEST
+    title: "PR #530: Route ledger exports through the batch queue"
+    author: priya
+    assignees: [priya]
+    reviewers: [dana, marcus]
+    created: 2026-04-09T16:00:00Z
+    updated: 2026-04-11T10:00:00Z
+    body: |
+      Implements ADR-014: ledger exports are enqueued and the endpoint returns a
+      job id.
+
+  - id: jira-e0-sup-140
+    container: jira-sup
+    type: TICKET
+    title: "SUP-140: Vandelay asks for export status emails"
+    author: sam
+    reporter: bob
+    assignee: priya
+    created: 2026-04-18T09:00:00Z
+    body: |
+      Vandelay wants an email when a queued ledger export finishes.
+
+  - id: drive-e0-export-rollout
+    container: drive-engineering
+    type: FILE
+    title: "Ledger export rollout checklist"
+    owners: [dana]
+    last_modified_by: priya
+    created: 2026-04-10T08:00:00Z
+    updated: 2026-04-20T17:00:00Z
+    body: |
+      1. Enable the batch queue for internal accounts.
+      2. Enable it for Vandelay after their sign-off.
+      3. Remove the synchronous export path.
+
+  - id: sn-4488
+    container: zendesk-support
+    type: TICKET
+    title: "Zendesk #4488: SAML logins fail after IdP certificate rotation — Globex"
+    author: chioma
+    reporter: victor
+    assignee: chioma
+    created: 2026-03-12T09:05:00Z
+    updated: 2026-03-13T15:00:00Z
+    web_url: https://zendesk.acme-demo.example/agent/tickets/4488
+    mentions_orgs: [globex]
+    body: |
+      **Customer:** Globex Corporation (Enterprise) · **Status:** Solved · **Priority:** P2
+
+      All SAML logins for Globex fail with "Signature validation failed" since their
+      IdP certificate rotation this morning. 180 users affected.
+
+      Work notes:
+      - Compared the certificate fingerprint in the workspace (expires 2026-03-11)
+        with the one in their IdP metadata: different.
+      - Customer admin uploaded the new metadata under Admin → Security; logins
+        working again at 14:50 UTC on 13 March.
+      - Suggested they add the workspace to their certificate-rotation checklist.

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_ID_FILTER_KEY_CACHE_KEY,
     RECORD_SCOPED_ENTITY_CACHE_KEY,
@@ -28,6 +29,12 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
 )
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
+from app.agents.actions.knowledge_graph.ops.index_pending import (
+    pending_lines,
+    pending_records,
+    targeted_records,
+    with_pending,
+)
 from app.agents.actions.knowledge_graph.ops.outside_dates import (
     OUTSIDE_DATES_SEARCH_LIMIT,
     OutsideDatesRecord,
@@ -44,9 +51,15 @@ from app.agents.actions.knowledge_graph.ops.results import (
     tool_output,
 )
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
+from app.agents.actions.knowledge_graph.ops.search_budget import (
+    response_format_error,
+    run_response_format,
+    search_budget,
+)
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.core.org_context import spawn_in_request
+from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
@@ -60,13 +73,12 @@ from app.modules.retrieval.context.targeted import (
     cap_passages_per_record,
     more_passages_list,
     more_passages_note,
-    passages_per_record,
     remember_shown,
-    search_max_chars,
     targeted_retrieval_enabled,
 )
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.entity_permissions import (
+    RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
     SEARCH_SCOPE_MAX_ENTITIES,
     EntityAccessError,
@@ -110,6 +122,7 @@ from app.utils.pattern_match import (
     run_pattern_match_with_llm_grep,
     split_hint_entries,
 )
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
@@ -131,10 +144,18 @@ NARROWED_SEARCH_EMPTY_MESSAGE = (
 )
 
 UNKNOWN_ENTITY_IDS_MESSAGE = (
-    "None of the entity_ids {ids} came from knowledgegraph__search_entities in this "
-    "turn, so nothing was searched. Entity ids only work in the turn that returned "
-    "them, and record ids cannot scope a search. Call knowledgegraph__search_entities "
-    "again, or search without entity_ids."
+    "None of the entity_ids {ids} can scope a search in this turn, so nothing was searched. "
+    "entity_ids takes the ids knowledgegraph__search_entities returned in this turn, or a record "
+    "group this conversation is limited to or knowledgegraph__navigate showed in this turn. To "
+    "search one connector or knowledge base, pass its id as source_ids instead; a record id scopes "
+    "nothing, so read that record with knowledgegraph__fetch_record. Otherwise call "
+    "knowledgegraph__search_entities, or search without entity_ids."
+)
+
+# The entity_ids named every record group the conversation is limited to.
+SELECTION_IS_THE_SCOPE_NOTE = (
+    "Note: the entity_ids are the record groups this conversation is already limited "
+    "to, so the whole of them was searched; entity_ids is not needed for them."
 )
 
 # A record-group/subcategory scope that stopped at a cap or scan budget.
@@ -382,15 +403,44 @@ def resolve_record_scoped_entities(
     """
     if not entity_ids:
         return []
-    known: dict[str, str] = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
+    known = _record_scoped_known(state)
     return [(entity_id, known[entity_id]) for entity_id in entity_ids if entity_id in known]
 
 
+def _selected_record_groups(state: "ChatState") -> list[str]:
+    filters = state.get("filters") or {}
+    return [group for group in filters.get("recordGroups") or [] if isinstance(group, str) and group]
+
+
+def _record_scoped_known(state: "ChatState") -> dict[str, str]:
+    """Record-scoped entity ids this turn knows: those ``search_entities`` or
+    ``navigate`` returned, and the record groups the conversation is limited
+    to, which the prompt lists by id. ``resolve_entity_virtual_ids`` checks
+    access to every record of each either way."""
+    known = dict.fromkeys(_selected_record_groups(state), RECORD_GROUP_ENTITY_TYPE)
+    known.update(state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {})
+    return known
+
+
+def names_the_whole_selection(state: "ChatState", entity_ids: list[str] | None) -> bool:
+    """Whether ``entity_ids`` are exactly the record groups the conversation is
+    limited to, with nothing else selected. The selection filter then already
+    searches all of them, without the resolver's record cap."""
+    requested = {entity_id for entity_id in entity_ids or [] if entity_id}
+    if not requested or requested != set(_selected_record_groups(state)):
+        return False
+    scope = search_scope(state)
+    return not (
+        scope.app_ids or scope.kb_ids
+        or scope.passthrough.get("records") or scope.passthrough.get("recordsExact")
+    )
+
+
 def unresolved_entity_ids(state: "ChatState", entity_ids: list[str] | None) -> list[str]:
-    """``entity_ids`` that can scope nothing: never returned by
-    ``search_entities`` in this request, or record ids, which have no scope."""
+    """``entity_ids`` that can scope nothing: not returned by ``search_entities``
+    or ``navigate`` in this request nor selected, or record ids, which have no scope."""
     name_filtered: dict[str, Any] = state.get(ENTITY_ID_FILTER_KEY_CACHE_KEY) or {}
-    record_scoped: dict[str, str] = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
+    record_scoped = _record_scoped_known(state)
     return [
         entity_id
         for entity_id in dict.fromkeys(entity_ids or [])
@@ -405,13 +455,13 @@ def _entity_notes(
     record_scope_applied: bool,
     scope_truncated: bool,
     entities_skipped: int = 0,
+    selection_named: bool = False,
 ) -> str:
-    notes: list[str] = []
+    notes: list[str] = [SELECTION_IS_THE_SCOPE_NOTE] if selection_named else []
     if unknown_entity_ids:
         notes.append(
-            f"Note: entity_ids {unknown_entity_ids} were not returned by "
-            "search_entities in this turn and were ignored; the other entity_ids "
-            "still scope these results."
+            f"Note: entity_ids {unknown_entity_ids} can scope nothing in this turn and "
+            "were ignored; the other entity_ids still scope these results."
         )
     if filter_dropped:
         scope_left = (
@@ -438,7 +488,9 @@ def _entity_notes(
 
 TITLE_LOOKUP_GAP_NOTE = (
     "Note: the lookup of records by name did not finish, so a record whose content is not "
-    "indexed yet may exist even though none is listed here."
+    "indexed yet may exist even though none is listed here. That lookup only adds records "
+    "found by name and says nothing about access: do not tell the user a source or "
+    "collection is unavailable, or ask them to restore access, because of it."
 )
 # The entity search keeps its own 4 s deadline; this only stops a lookup that hangs past it.
 _TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + 2.0
@@ -508,6 +560,29 @@ async def _outside_dates_found(
     )
 
 
+def unknown_entity_ids_error(unknown: list[str]) -> str:
+    """None of the ``entity_ids`` can scope a search: an invalid call."""
+    return json.dumps({
+        "status": "error",
+        "message": UNKNOWN_ENTITY_IDS_MESSAGE.format(ids=unknown),
+        "error_code": INVALID_CALL,
+    })
+
+
+def unknown_sources_error(requested: list[str], scope: KnowledgeScope) -> str:
+    """KN-04: none of the ``source_ids`` is one of the scope's sources; the error names the ones it has."""
+    known = [*scope.app_ids, *scope.kb_ids]
+    return json.dumps({
+        "status": "error",
+        "error_code": INVALID_CALL,
+        "message": (
+            f"None of the source_ids {requested} is one of this agent's knowledge sources, so nothing was "
+            f"searched. Use IDs from the Knowledge Sources section ({', '.join(known)}), or omit source_ids "
+            "to search all of them."
+        ),
+    })
+
+
 def normalize_source_ids(value: Any) -> list[str] | None:
     """Normalize source_ids parameter (a string or list of strings)."""
     if value is None:
@@ -533,9 +608,13 @@ async def execute_search(
     entity_ids: list[str] | None = None,
     scope_virtual_record_ids: list[str] | None = None,
     preamble: str = "",
+    response_format: str | None = None,
 ) -> str | list[Part]:
     """Run semantic search over the agent's knowledge scope (see
     `_execute_search`).
+
+    ``response_format`` (``ops/search_budget``): ``concise`` (the default) or
+    ``detailed``; anything else is an actionable error and searches nothing.
 
     ``scope_virtual_record_ids`` is a scope the caller already resolved and
     permission-checked (``search_by_entities``): the search runs inside it, an
@@ -552,6 +631,10 @@ async def execute_search(
     agent's own today or later is not applied
     (``ops/time_range.upper_bounds_before_today``).
     """
+    format_error = response_format_error(response_format)
+    if format_error is not None:
+        return format_error
+    response_format = run_response_format(state, response_format)  # type: ignore[arg-type]
     if state:
         from app.agents.actions.knowledge_graph.ops.time_range import (
             agent_today_start,
@@ -581,6 +664,7 @@ async def execute_search(
         created_after=created_after, created_before=created_before,
         modified_after=modified_after, modified_before=modified_before,
         entity_ids=entity_ids, scope_virtual_record_ids=scope_virtual_record_ids, preamble=preamble,
+        response_format=response_format,
     )
     return with_json_preamble(result, preamble)
 
@@ -611,6 +695,7 @@ async def _execute_search(
     entity_ids: list[str] | None = None,
     scope_virtual_record_ids: list[str] | None = None,
     preamble: str = "",
+    response_format: str | None = None,
 ) -> str | list[Part]:
     """Run semantic search over the agent's knowledge scope.
 
@@ -677,7 +762,7 @@ async def _execute_search(
             return json.dumps({"status": "error", "message": "Retrieval services not available"})
 
         org_id = state.get("org_id", "")
-        user_id = state.get("user_id", "")
+        user_id = knowledge_user_id_of(state)
         is_placeholder_agent = bool(state.get("is_placeholder_agent", False))
 
         source_ids_norm = normalize_source_ids(source_ids)
@@ -691,6 +776,9 @@ async def _execute_search(
             candidate = base_scope.narrow_to(source_ids_norm)
             if candidate is not base_scope:
                 narrowed_scope = candidate
+        if explicit_ids and narrowed_scope is None and not base_scope.has_selection and not base_scope.is_empty():
+            # KN-04: searching the whole scope instead would answer as if the named sources had been searched.
+            return unknown_sources_error(source_ids_norm or [], base_scope)
         resolved_scope = narrowed_scope if narrowed_scope is not None else base_scope
 
         total_sources = len(base_scope.app_ids) + len(base_scope.kb_ids)
@@ -702,15 +790,15 @@ async def _execute_search(
         resolved_apps = list(narrowed_scope.app_ids) if narrowed_scope else []
         resolved_kbs = list(narrowed_scope.kb_ids) if narrowed_scope else []
 
+        selection_named = names_the_whole_selection(state, entity_ids)
+        if selection_named:
+            entity_ids = None
         requested_entity_ids = [e for e in dict.fromkeys(entity_ids or []) if e]
         unknown_entity_ids = unresolved_entity_ids(state, requested_entity_ids)
         if requested_entity_ids and len(unknown_entity_ids) == len(requested_entity_ids):
             # Searching anyway would return unscoped results the model would
             # present as the entity's.
-            return json.dumps({
-                "status": "error",
-                "message": UNKNOWN_ENTITY_IDS_MESSAGE.format(ids=unknown_entity_ids),
-            })
+            return unknown_entity_ids_error(unknown_entity_ids)
 
         entity_filter_groups = resolve_entity_filter_groups(state, entity_ids)
 
@@ -809,6 +897,7 @@ async def _execute_search(
                 message = NARROWED_SEARCH_EMPTY_MESSAGE
             notes = _entity_notes(
                 unknown_entity_ids=unknown_entity_ids,
+                selection_named=selection_named,
                 filter_dropped=False,
                 record_scope_applied=bool(virtual_record_ids_from_tool),
                 scope_truncated=entity_scope_truncated,
@@ -834,25 +923,30 @@ async def _execute_search(
             remember_record_ids(state, [m.record_id for m in shown], names={m.record_id: m.name for m in shown})
             note_retrieved_by(state, "entity", [(m.virtual_record_id, m.record_id, m.name) for m in shown])
 
-        def _no_content_result() -> str:
-            """``_empty_result``, unless records matched by name: those are an answer too."""
-            if not unindexed:
-                return _empty_result()
-            max_chars = search_max_chars() if targeted_retrieval_enabled() else DEFAULT_MAX_RESULT_CHARS
-            head = (
-                preamble
-                + _search_gap_notes(failed_sources=failed_sources, search_incomplete=search_incomplete)
-                + "No content blocks matched, but "
-                + (f"{len(unindexed)} records match" if len(unindexed) != 1 else "1 record matches")
-                + " by name.\n\n"
-            )
-            block, shown = render_title_block(
-                unindexed, max_chars - len(head), get_record_id_shortener_if_enabled(state),
-            )
-            if not shown:
-                return _empty_result()
-            _remember_by_name(shown)
-            return head + block
+        async def _no_content_result() -> str:
+            """Records matched by name are an answer too; otherwise ``_empty_result``, saying which records the
+            search named are still indexing (KN-09): they have no content to find yet."""
+            if unindexed:
+                max_chars = search_budget(
+                    response_format, targeted=targeted_retrieval_enabled(), limit=adjusted_limit,
+                    cap=DEFAULT_MAX_RESULT_CHARS,
+                ).max_chars
+                head = (
+                    preamble
+                    + _search_gap_notes(failed_sources=failed_sources, search_incomplete=search_incomplete)
+                    + "No content blocks matched, but "
+                    + (f"{len(unindexed)} records match" if len(unindexed) != 1 else "1 record matches")
+                    + " by name.\n\n"
+                )
+                block, shown = render_title_block(
+                    unindexed, max_chars - len(head), get_record_id_shortener_if_enabled(state),
+                )
+                if shown:
+                    _remember_by_name(shown)
+                    return head + block
+            targets = targeted_records(agent_filters)
+            pending = await pending_records(state, targets)
+            return with_pending(_empty_result(), pending, every=len(pending) == len(targets))
 
         # Retrieval treats this key as a control flag, not a filter: with it, an
         # empty scope searches nothing instead of everything the user can reach.
@@ -928,6 +1022,8 @@ async def _execute_search(
                 filter_groups=filter_groups_for_call,
                 time_range=bounds,
                 virtual_record_ids_from_tool=vrids,
+                caller_user_id=caller_user_id_of(state.get("user_info")),
+                **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
             )
 
         async def _attempt(
@@ -1120,7 +1216,7 @@ async def _execute_search(
             unindexed = found_by_name or []
 
         if not search_results and not raw_pattern_records:
-            return _no_content_result()
+            return await _no_content_result()
 
         blob_store = BlobStorage(
             logger=logger_instance,
@@ -1190,13 +1286,15 @@ async def _execute_search(
         # Grep hits can all be dropped by the merge (permissions, time range);
         # that is still an empty search and must answer like one.
         if not knowledge.ranked and not pm_record_entries:
-            return _no_content_result()
+            return await _no_content_result()
 
         # TARGETED_RETRIEVAL: a smaller result, a few passages per record, and
         # what an earlier search of this request showed giving way to new text.
         targeted = targeted_retrieval_enabled()
-        result_max_chars = search_max_chars() if targeted else DEFAULT_MAX_RESULT_CHARS
-        per_record = passages_per_record(adjusted_limit) if targeted else 0
+        budget = search_budget(
+            response_format, targeted=targeted, limit=adjusted_limit, cap=DEFAULT_MAX_RESULT_CHARS,
+        )
+        result_max_chars, per_record = budget.max_chars, budget.per_record
         passage_cap: PassageCap | None = None
         if targeted and knowledge.ranked:
             passage_cap = cap_passages_per_record(
@@ -1248,12 +1346,15 @@ async def _execute_search(
 
         pm_shown, pm_hint = keyword_hint(Selection(ranked=knowledge.ranked))
         if not has_semantic_blocks and not pm_shown:
-            return _no_content_result()
+            return await _no_content_result()
+        # WP100-FU-3: results from one picked record must not hide that another picked one is still being indexed.
+        pending = await pending_records(state, targeted_records(agent_filters))
         entity_notes = _search_gap_notes(
             failed_sources=failed_sources, search_incomplete=search_incomplete,
             titles_failed=title_lookup_failed,
         ) + _entity_notes(
             unknown_entity_ids=unknown_entity_ids,
+            selection_named=selection_named,
             filter_dropped=entity_filter_dropped,
             record_scope_applied=bool(virtual_record_ids_from_tool),
             scope_truncated=entity_scope_truncated,
@@ -1272,7 +1373,9 @@ async def _execute_search(
         record_id_shortener = get_record_id_shortener_if_enabled(state)
         ref_mapper = state.get("citation_ref_mapper")
         if not isinstance(ref_mapper, CitationRefMapper):
-            ref_mapper = CitationRefMapper()
+            # Stored at once, not after the render: the image warm-up below awaits, and a read running beside
+            # this search must mint its refs in this same mapper (see `KnowledgeService.fetch`).
+            ref_mapper = state["citation_ref_mapper"] = CitationRefMapper()
         image_budget = state.get("image_budget")
         if not isinstance(image_budget, ImageBudget):
             image_budget = state["image_budget"] = ImageBudget()
@@ -1382,6 +1485,12 @@ async def _execute_search(
             if shown_by_name:
                 text += block
                 _remember_by_name(shown_by_name)
+        if pending:
+            # A record re-indexing still shows its earlier content: only one the result does not show is pending.
+            _, content_record_ids = shown_ids(final_results, shown_records)
+            still_indexing = [record for record in pending if record["recordId"] not in content_record_ids]
+            if still_indexing:
+                text += f"\n\n{pending_lines(still_indexing)}"
         return tool_output(text + outside_dates_text, rendered.images, state)
 
     except Exception as exc:

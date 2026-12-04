@@ -37,6 +37,7 @@ from app.utils.kh_cursor import (
     derive_cursor_secret,
     encode,
 )
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 
 @pytest.fixture
@@ -505,12 +506,72 @@ def test_a_cause_chain_that_loops_through_a_group_ends() -> None:
     assert listing_busy(group) is None
 
 
+class _ConnectionLost(Exception):
+    """What a store client stamps on a lost connection (the PostgreSQL kernel's ``ConnectionLost`` declares the same)."""
+
+    log_error_class = "unavailable"
+
+
 @pytest.mark.asyncio
-async def test_a_batch_check_the_graph_could_not_answer_is_still_a_500(service, provider) -> None:
+async def test_a_batch_check_the_graph_could_not_answer_is_a_503_to_retry(service, provider) -> None:
     provider.get_knowledge_hub_connector_page_v3.side_effect = _check_stopped_by(ConnectionError("graph down"))
     result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app")
 
+    assert (result.success, result.errorCode, result.error, result.items) == (False, 503, DATABASE_UNREACHABLE, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["raised", "wrapped", "in_a_group", "a_group_below_the_wrap", "stamped", "timed_out"])
+async def test_a_graph_store_that_could_not_answer_is_a_503_to_retry(service, provider, shape) -> None:
+    """A lost connection, however it reaches the listing, is the store restarting, not a fault: the web app asks again on a 503."""
+    lost = ConnectionRefusedError("graph restarting")
+    side_effect = {
+        "raised": lost,
+        "wrapped": _check_stopped_by(lost),
+        "in_a_group": ExceptionGroup("pages", [lost, _ConnectionLost()]),
+        "a_group_below_the_wrap": _check_stopped_by(ExceptionGroup("walks", [lost])),
+        "stamped": _ConnectionLost(),
+        "timed_out": TimeoutError(),
+    }[shape]
+    provider.get_knowledge_hub_connector_page_v3.side_effect = side_effect
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app")
+
+    assert (result.success, result.errorCode, result.error, result.items) == (False, 503, DATABASE_UNREACHABLE, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["raised", "wrapped", "beside_an_outage", "raised_while_handling_an_outage", "bare_wrap"])
+async def test_a_bug_is_still_a_500_not_a_retry(service, provider, shape) -> None:
+    """A bug of ours stays a 500, also when it sits beside, or was raised while handling, an outage: retrying would hide it."""
+    bug = TypeError("bad arg")
+    if shape == "raised_while_handling_an_outage":
+        bug.__context__ = ConnectionError("graph down")
+    side_effect = {
+        "raised": bug,
+        "wrapped": _check_stopped_by(bug),
+        "beside_an_outage": ExceptionGroup("pages", [ConnectionError("graph down"), bug]),
+        "raised_while_handling_an_outage": bug,
+        "bare_wrap": PermissionVerificationUnavailableError(),
+    }[shape]
+    provider.get_knowledge_hub_connector_page_v3.side_effect = side_effect
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app")
+
     assert (result.success, result.errorCode, result.items) == (False, 500, [])
+
+
+@pytest.mark.asyncio
+async def test_a_user_lookup_that_finds_the_memory_pool_spent_is_busy_not_an_unknown_user(service, provider) -> None:
+    class PoolSpent(Exception):
+        code = "Neo.TransientError.General.MemoryPoolOutOfMemoryError"
+
+    provider.get_user_by_user_id.side_effect = PoolSpent()
+    result = await service.get_nodes(user_id="u1", org_id="o1")
+
+    assert (result.success, result.errorCode) == (False, 503)
+    assert result.error != "User not found"
+    # The person's record in the request's org (a person in two orgs has one in each).
+    assert provider.get_user_by_user_id.call_args.kwargs == {"raise_on_error": True, "org_id": "o1"}
+    provider.get_knowledge_hub_root_nodes_v2.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1004,7 +1065,7 @@ async def test_collection_rows_carry_the_collection_role(service, provider) -> N
     ]
     provider.get_user_kb_permission.return_value = "WRITER"
     await service._stamp_collection_roles(rows, "uk1")
-    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1")
+    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1", org_id=None)
     assert [r.get("userRole") for r in rows] == ["WRITER", "WRITER", "READER", None]
 
 
@@ -1018,7 +1079,7 @@ async def test_collection_roles_are_looked_up_together(service, provider) -> Non
     ]
     running = most_at_once = 0
 
-    async def role(kb_id: str, user_key: str) -> str:
+    async def role(kb_id: str, user_key: str, **_: object) -> str:
         nonlocal running, most_at_once
         running += 1
         most_at_once = max(most_at_once, running)

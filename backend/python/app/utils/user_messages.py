@@ -40,10 +40,17 @@ EPUB_PREVIEW_UNAVAILABLE = (
 )
 
 
+FILE_PREVIEW_UNAVAILABLE = (
+    "We couldn't make a preview of this file. It may be damaged. "
+    "Download it to open it in the app that made it."
+)
+
+
 def action_failed(action: str) -> str:
     """Why an action failed, in the user's words.
 
-    ``action`` completes "We couldn't …", e.g. ``"delete this folder"``.
+    ``action`` completes "We couldn't …", e.g. ``"delete this folder"``. A 500 raised with it from a store outage leaves
+    as a 503 with the same text (``install_request_logging``'s hand-over).
     """
     return f"We couldn't {action}. {RETRY_HINT}"
 

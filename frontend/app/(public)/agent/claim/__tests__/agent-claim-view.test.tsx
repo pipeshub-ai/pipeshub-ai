@@ -4,6 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import { processedRefusal } from '@/lib/api/__tests__/public-errors';
 
 const replace = vi.fn();
 let attemptToken: string | null = 'att_123';
@@ -26,12 +27,9 @@ vi.mock('@/lib/api', () => ({
   apiClient: { post: (...args: unknown[]) => post(...args) },
 }));
 
-vi.mock('@/lib/api/api-error', () => ({
-  extractApiErrorMessage: () => '',
-  processError: () => ({ message: 'error' }),
-}));
-
 vi.mock('react-i18next', () => ({
+  // lib/i18n (reached through lib/api) registers itself with this plugin.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;
@@ -118,7 +116,7 @@ describe('AgentClaimView', () => {
     await waitFor(() =>
       expect(post).toHaveBeenLastCalledWith(
         '/api/v1/agent/identity/claim/complete',
-        { claim_attempt_token: 'att_123', user_code: '123456', action: 'approve' },
+        { claim_attempt_token: 'att_123', user_code: '123456', action: 'approve', scopes: ['org:read'] },
         { suppressErrorToast: true },
       ),
     );
@@ -132,7 +130,7 @@ describe('AgentClaimView', () => {
     await waitFor(() =>
       expect(post).toHaveBeenLastCalledWith(
         '/api/v1/agent/identity/claim/complete',
-        { claim_attempt_token: 'att_123', user_code: '', action: 'deny' },
+        { claim_attempt_token: 'att_123', user_code: '', action: 'deny', scopes: ['org:read'] },
         { suppressErrorToast: true },
       ),
     );
@@ -140,10 +138,20 @@ describe('AgentClaimView', () => {
   });
 
   it('shows the server\'s reason when the link cannot be used', async () => {
-    post.mockRejectedValue(new Error('This claim link is not valid'));
+    post.mockRejectedValue(
+      processedRefusal(400, { error: 'invalid_request', error_description: 'This claim link is not valid' }),
+    );
     renderView();
     expect(await screen.findByText('This claim link is not valid')).toBeTruthy();
     expect(screen.queryByRole('button', { name: en.agentClaim.approve })).toBeNull();
+  });
+
+  it("shows the server's message for a refusal in the Node error envelope", async () => {
+    post.mockRejectedValue(
+      processedRefusal(409, { error: { code: 'HTTP_CONFLICT', message: 'This agent was already claimed by another account.' } }),
+    );
+    renderView();
+    expect(await screen.findByText('This agent was already claimed by another account.')).toBeTruthy();
   });
 
   it('says so when the link carries no token, and calls nothing', () => {

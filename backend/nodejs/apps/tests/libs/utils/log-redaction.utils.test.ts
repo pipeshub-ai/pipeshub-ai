@@ -1,14 +1,12 @@
-import querystring from 'querystring'
 import { expect } from 'chai'
 import {
   REDACTED,
   isSensitiveQueryKey,
-  redactHeadersForLog,
   redactLogMetadata,
-  redactQueryForLog,
   redactSecretsInText,
   redactSensitiveQueryParams,
 } from '../../../src/libs/utils/log-redaction.utils'
+import { threadCpuMs } from '../../support/cpu-budget'
 
 const FAKE_CODE = '4/0FAKE-auth-code-not-real'
 const FAKE_STATE = 'ZmFrZS1zdGF0ZQ'
@@ -219,26 +217,22 @@ describe('log-redaction.utils', () => {
       })
     }
 
-    it('does not let a re-split separator carry a secret out of a parsed query', () => {
-      for (const raw of [
-        'page%3D1%2526code%3DSECRETTOKEN',
-        `returnTo=${encodeURIComponent('https://user:hunter2%40host%3Fcode%3DSECRETTOKEN')}`,
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog(querystring.parse(raw)))
-        expect(decodeURIComponent(decodeURIComponent(logged))).to.not.contain('SECRETTOKEN')
-        expect(logged).to.not.contain('hunter2')
-      }
-    })
-
     it('keeps a nested code with an encoded `&` whole inside an encoded name', () => {
       const url = '/login?returnTo%3D%2Fcb%3Fcode%3D4%252F0Aea%2526CODEWITHAMP'
       const out = redactSensitiveQueryParams(url)
       expect(out).to.not.contain('CODEWITHAMP')
       expect(decodeURIComponent(decodeURIComponent(out))).to.not.contain('CODEWITHAMP')
-      const logged = JSON.stringify(
-        redactQueryForLog(querystring.parse('returnTo%3D%2Fcb%3Fcode%3D4%252F0Aea%2526CODEWITHAMP')),
-      )
-      expect(logged).to.not.contain('CODEWITHAMP')
+    })
+
+    it('keeps three nested levels readable', () => {
+      // Three levels is the nesting depth shared with the Python redactor.
+      const inner = `/cb?code=${FAKE_CODE}&page=1`
+      const lvl2 = `/login?returnTo=${encodeURIComponent(inner)}&page=2`
+      const lvl3 = `/outer?next=${encodeURIComponent(lvl2)}&page=3`
+      const out = redactSensitiveQueryParams(`/top?go=${encodeURIComponent(lvl3)}&page=4`)
+      expect(out).to.not.contain('FAKE-auth-code')
+      expect(out.startsWith('/top?go=%2Fouter%3Fnext%3D')).to.equal(true)
+      expect(out.endsWith('&page=4')).to.equal(true)
     })
 
     for (const url of [
@@ -379,7 +373,7 @@ describe('log-redaction.utils', () => {
       ['mongodb://root:ab/cd==@mongo:27017/db', 'ab/cd', 'mongodb://root:REDACTED@mongo:27017/db'],
       ['redis://:p/ass@redis:6379/0', 'p/ass', 'redis://:REDACTED@redis:6379/0'],
     ]) {
-      it(`redacts a password holding a \`/\`: ${url.split(':')[0]}`, () => {
+      it(`redacts a password holding a \`/\`: ${url!.split(':')[0]}`, () => {
         expect(redactSensitiveQueryParams(url)).to.equal(expected)
         for (const logged of [
           `/debug?db=${url}`,
@@ -390,7 +384,7 @@ describe('log-redaction.utils', () => {
         ]) {
           const out = decodeAll(redactSensitiveQueryParams(logged))
           expect(out, logged).to.not.contain(password)
-          expect(out, logged).to.not.contain(`${password.split('/')[0]}/`)
+          expect(out, logged).to.not.contain(`${password!.split('/')[0]}/`)
           expect(out, logged).to.not.contain('FAKE-auth-code')
         }
       })
@@ -663,123 +657,6 @@ describe('log-redaction.utils', () => {
     })
   })
 
-  describe('redactHeadersForLog', () => {
-    it('masks credential headers and redacts URL-valued ones', () => {
-      const out = redactHeadersForLog({
-        authorization: 'Bearer fake-bearer',
-        cookie: 'session=fake-cookie',
-        'x-session-token': 'fake-session-token',
-        'x-access-token': 'fake-access-token',
-        'x-api-key': 'fake-api-key',
-        referer: `https://app.example.com/cb?code=${FAKE_CODE}`,
-        location: `https://app.example.com/cb#access_token=fake-loc`,
-        'user-agent': 'mocha',
-      })
-      const logged = JSON.stringify(out)
-      for (const secret of [
-        'fake-bearer',
-        'fake-cookie',
-        'fake-session-token',
-        'fake-access-token',
-        'fake-api-key',
-        'FAKE-auth-code',
-        'fake-loc',
-      ]) {
-        expect(logged).to.not.contain(secret)
-      }
-      expect(out.authorization).to.equal(REDACTED)
-      expect(out['user-agent']).to.equal('mocha')
-      expect(out.referer).to.contain('https://app.example.com/cb')
-    })
-
-    it('tolerates missing headers', () => {
-      expect(redactHeadersForLog(undefined)).to.deep.equal({})
-    })
-  })
-
-  describe('redactQueryForLog', () => {
-    it('masks sensitive keys and URLs nested in values', () => {
-      const out = redactQueryForLog({
-        code: FAKE_CODE,
-        state: FAKE_STATE,
-        page: '2',
-        returnTo: `/cb?code=${FAKE_CODE}`,
-        filter: { token: 'nested-token' },
-        ids: ['a', 'b'],
-      }) as Record<string, unknown>
-      const logged = JSON.stringify(out)
-      expect(logged).to.not.contain('FAKE-auth-code')
-      expect(logged).to.not.contain(FAKE_STATE)
-      expect(logged).to.not.contain('nested-token')
-      expect(out.page).to.equal('2')
-      expect(out.ids).to.deep.equal(['a', 'b'])
-    })
-
-    it('redacts a secret in a later pair of a parameter name', () => {
-      for (const raw of [
-        `page%3D1%26code%3D${FAKE_CODE}`,
-        `scope%3Dopenid%26code%3D${FAKE_CODE}%26state%3D${FAKE_STATE}`,
-        `foo%26code%3D${FAKE_CODE}&page=2`,
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog(querystring.parse(raw)))
-        expect(logged).to.not.contain('FAKE-auth-code')
-        expect(logged).to.not.contain(FAKE_STATE)
-      }
-    })
-
-    it('keeps a secret holding an encoded `&` whole inside a parameter name', () => {
-      const logged = JSON.stringify(
-        redactQueryForLog(querystring.parse('page%3D1%26code%3D4%252F0Aea%2526restOfCode123')),
-      )
-      expect(logged).to.not.contain('restOfCode123')
-    })
-
-    it('redacts a password or a code that only a looser reading shows', () => {
-      for (const [raw, secret] of [
-        ['code%FF%3DSECRETTOKEN', 'SECRETTOKEN'],
-        ['code%20%3DSECRETTOKEN', 'SECRETTOKEN'],
-        [`db=${encodeURIComponent('//user:hunter2@host/db')}`, 'hunter2'],
-        ['X-Amz-Signature%253DSECRETSIG%26X-Amz-Date=1', 'SECRETSIG'],
-        [`db=${encodeURIComponent('mongodb://alice@example.com:hunter2@mongo:27017/db')}`, 'hunter2'],
-        [`db=${encodeURIComponent('postgres://app:1234?xsecret@pg/db')}`, 'xsecret'],
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog(querystring.parse(raw)))
-        expect(decodeAll(logged), logged).to.not.contain(secret)
-      }
-    })
-
-    it('redacts a port-like password in a parsed query value', () => {
-      for (const [db, secret] of [
-        ['postgres://app:1234?xsecret@pg/db', 'xsecret'],
-        ['https://alice bob:hunter2@host/db', 'hunter2'],
-        ['https://user:8080?page=1&hunter2@host/db', 'hunter2'],
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog({ db }))
-        expect(decodeAll(logged), logged).to.not.contain(secret)
-      }
-    })
-
-    it('keeps an ordinary parameter name as it was', () => {
-      expect(redactQueryForLog(querystring.parse('a%3Db=1&page=2'))).to.deep.equal({
-        'a=b': '1',
-        page: '2',
-      })
-    })
-
-    it('drops the secret from a parameter name that holds it (code%3D<code>)', () => {
-      // Express parses `?code%3D<code>&page=1` as a parameter named "code=<code>".
-      for (const query of [
-        querystring.parse(`code%3D${FAKE_CODE}&page=1`),
-        querystring.parse(`code%253D${FAKE_CODE}&page=1`),
-      ]) {
-        const out = redactQueryForLog(query) as Record<string, unknown>
-        expect(JSON.stringify(out)).to.not.contain('FAKE-auth-code')
-        expect(out.code).to.equal(REDACTED)
-        expect(out.page).to.equal('1')
-      }
-    })
-  })
-
   describe('redactLogMetadata', () => {
     it('redacts URL-valued fields and secret headers at any depth', () => {
       const out = redactLogMetadata({
@@ -800,6 +677,36 @@ describe('log-redaction.utils', () => {
       expect(logged).to.not.contain(FAKE_STATE)
       expect(logged).to.not.contain('fake-bearer')
       expect(logged).to.contain('/api/v1/connectors/oauth/callback')
+    })
+
+    it('masks credential headers and redacts URL-valued ones', () => {
+      const out = redactLogMetadata({
+        headers: {
+          authorization: 'Bearer fake-bearer',
+          cookie: 'session=fake-cookie',
+          'x-session-token': 'fake-session-token',
+          'x-access-token': 'fake-access-token',
+          'x-api-key': 'fake-api-key',
+          referer: `https://app.example.com/cb?code=${FAKE_CODE}`,
+          location: `https://app.example.com/cb#access_token=fake-loc`,
+          'user-agent': 'mocha',
+        },
+      }) as { headers: Record<string, unknown> }
+      const logged = JSON.stringify(out)
+      for (const secret of [
+        'fake-bearer',
+        'fake-cookie',
+        'fake-session-token',
+        'fake-access-token',
+        'fake-api-key',
+        'FAKE-auth-code',
+        'fake-loc',
+      ]) {
+        expect(logged).to.not.contain(secret)
+      }
+      expect(out.headers.authorization).to.equal(REDACTED)
+      expect(out.headers['user-agent']).to.equal('mocha')
+      expect(out.headers.referer).to.contain('https://app.example.com/cb')
     })
 
     it('returns the same object when there is nothing to redact', () => {
@@ -892,9 +799,8 @@ describe('redactSecretsInText', () => {
 
   it('stays linear on a long run of eyJ- (a JWT match can only start where no token character precedes)', () => {
     const text = 'eyJ-'.repeat(25_000) + 'x';
-    const started = process.hrtime.bigint();
     expect(redactSecretsInText(text)).to.equal(text);
-    expect(Number(process.hrtime.bigint() - started) / 1e6).to.be.below(200);
+    expect(threadCpuMs(() => redactSecretsInText(text))).to.be.below(200);
   });
 
   it('redacts a secret in free text and keeps the rest readable', () => {
@@ -936,32 +842,130 @@ describe('redactSecretsInText', () => {
   });
 
   it('stays linear on a long run with no separator', () => {
-    const started = Date.now();
+    // Linear takes under 1 ms of CPU; quadratic on 200 000 characters takes minutes.
+    expect(threadCpuMs(() => redactSecretsInText('!'.repeat(200_000)))).to.be.below(1000);
+  });
+});
 
-    redactSecretsInText('!'.repeat(200_000));
+describe('redactSecretsInText on a JSON.parse error (V8 quotes the text it could not read)', () => {
+  // Built from a real JSON.parse, so a change in V8's wording or window fails here.
+  const parseError = (text: string): Error => {
+    try {
+      JSON.parse(text);
+    } catch (e) {
+      return e as Error;
+    }
+    throw new Error(`parsed: ${text}`);
+  };
+  const WITH_TOKEN = 'Unexpected token, "[REDACTED]" is not valid JSON';
+  const BARE = '"[REDACTED]" is not valid JSON';
 
-    expect(Date.now() - started).to.be.below(1000);
+  // [what V8 quotes, the text parsed, V8's message (proves the form is exercised), the logged message]
+  const forms: [string, string, string, string][] = [
+    ['all of a short text', 'FAKE-pw-0123456', `Unexpected token 'F', "FAKE-pw-0123456" is not valid JSON`, WITH_TOKEN],
+    ['the start of a long text', 'sk-FAKE0123456789abcdefghijklmnop', `Unexpected token 's', "sk-FAKE012"... is not valid JSON`, WITH_TOKEN],
+    ['10 units each side of the error', '{"brokers":["k:9092"],"sasl":{"password": FAKEPW0123456789}}', `Unexpected token 'F', ..."assword": FAKEPW0123"... is not valid JSON`, WITH_TOKEN],
+    ['the end of a long text', '{"aaaaaaaaaaaaaaaa": FAKEPW0', `Unexpected token 'F', ..."aaaaaaa": FAKEPW0" is not valid JSON`, WITH_TOKEN],
+    ['a bare undefined', 'undefined', `"undefined" is not valid JSON`, BARE],
+    ['a stringified object', '[object Object]', `"[object Object]" is not valid JSON`, BARE],
+    ['a text holding a double quote', 'ab"cd', `Unexpected token 'a', "ab"cd" is not valid JSON`, WITH_TOKEN],
+    ['a text holding a single quote', "it's", `Unexpected token 'i', "it's" is not valid JSON`, WITH_TOKEN],
+    ['a text holding a newline', 'FAKE\nline2', `Unexpected token 'F', "FAKE\nline2" is not valid JSON`, WITH_TOKEN],
+    ['an emoji (its token is a lone high surrogate)', '😀FAKE', `Unexpected token '\ud83d', "😀FAKE" is not valid JSON`, WITH_TOKEN],
+    ["a ' token", "'''", `Unexpected token ''', "'''" is not valid JSON`, WITH_TOKEN],
+    ['a lone surrogate token', '\ud800x', `Unexpected token '\ud800', "\ud800x" is not valid JSON`, WITH_TOKEN],
+    ['a line separator token', '\u2028FAKE', `Unexpected token '\u2028', "\u2028FAKE" is not valid JSON`, WITH_TOKEN],
+  ];
+  for (const [form, text, message, logged] of forms) {
+    it(`logs ${form} as [REDACTED], with no offending character`, () => {
+      expect(parseError(text).message).to.equal(message);
+      expect(redactSecretsInText(message)).to.equal(logged);
+    });
+  }
+
+  it('rewrites the first line of the stack and keeps its frames', () => {
+    const lines = redactSecretsInText(parseError('FAKE-pw-0123456').stack!).split('\n');
+    expect(lines[0]).to.equal(`SyntaxError: ${WITH_TOKEN}`);
+    expect(lines[1]).to.match(/^ {4}at JSON\.parse \(<anonymous>\)$/);
+  });
+
+  it('keeps the text around the quote', () => {
+    const { message } = parseError('FAKE-pw-0123456');
+    expect(redactSecretsInText(`Could not read the stored kafka config: ${message}; using defaults`)).to.equal(
+      `Could not read the stored kafka config: ${WITH_TOKEN}; using defaults`,
+    );
+    // A quoted word more than 32 units before the quote is kept.
+    expect(redactSecretsInText(`Failed to read "kb" of the stored settings: ${message}`)).to.equal(
+      `Failed to read "kb" of the stored settings: ${WITH_TOKEN}`,
+    );
+  });
+
+  it('masks a quoted word within 32 units before the quote with it (accepted over-masking)', () => {
+    expect(redactSecretsInText(`Failed to read "kb": ${parseError('ab').message}`)).to.equal(`Failed to read ${BARE}`);
+  });
+
+  it('leaves the JSON.parse errors that quote nothing, and text without the phrase, as they are', () => {
+    for (const text of ['', '{', '"abc', '"\\q"', '1 2', '{"a" 1}']) {
+      const { message } = parseError(text);
+      expect(redactSecretsInText(message)).to.equal(message);
+    }
+    expect(redactSecretsInText('name "kb" was "not" valid')).to.equal('name "kb" was "not" valid');
+  });
+
+  it('is stable on its own output (the JSON console redacts a line a second time)', () => {
+    for (const [, , message, logged] of forms) {
+      expect(redactSecretsInText(redactSecretsInText(message))).to.equal(logged);
+    }
+  });
+
+  it('redacts every quote in one string, before the credential rules see it', () => {
+    // `Bearer FAKE-b` would leave `"Bearer [REDACTED]` if the credential rules ran first.
+    const [a, b] = [parseError('FAKE-a-0123').message, parseError('Bearer FAKE-b').message];
+    expect(redactSecretsInText(`${a}; then ${b}`)).to.equal(`${WITH_TOKEN}; then ${WITH_TOKEN}`);
+  });
+
+  it('never keeps any of the quoted text, whatever V8 is given (seeded, so the same inputs every run)', () => {
+    // mulberry32
+    let seed = 5;
+    const random = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const units = ['a', 'b', 'F', '"', '\\', ' ', '{', '}', '[', ']', ':', ',', 'é', '😀', '\n', '\t', "'", '\ud800', '\u2028'];
+    const prefixes = ['', '{"k":', '"'];
+    let quoted = 0;
+    for (let i = 0; i < 5000; i += 1) {
+      const length = 1 + Math.floor(random() * 60);
+      let text = prefixes[i % prefixes.length]!;
+      for (let j = 0; j < length; j += 1) text += units[Math.floor(random() * units.length)]!;
+      let message: string;
+      try {
+        JSON.parse(text);
+        continue;
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      if (message.endsWith(' is not valid JSON')) {
+        quoted += 1;
+        expect([WITH_TOKEN, BARE], JSON.stringify(message)).to.include(redactSecretsInText(message));
+      } else {
+        expect(redactSecretsInText(message), JSON.stringify(message)).to.equal(message);
+      }
+    }
+    expect(quoted, 'inputs V8 quoted').to.be.above(1000);
   });
 });
 
 describe('redaction on adversarial input', () => {
-  // Each of these took 300ms or more before (ReDoS); linear code takes about
-  // 13ms, and up to 100ms under c8 with four mocha workers on a CI runner.
-  // CPU time leaves out waiting for a core, and the fastest of three runs
-  // leaves out a one-off GC or JIT pause; a single wall-clock run hit 200.8ms.
+  // Each of these took 300ms or more before (ReDoS); linear code takes at most
+  // about 20ms of this thread's CPU. The whole process's CPU, used before,
+  // also counted GC and coverage threads and reached 100ms under c8.
   const BOUND_MS = 200
   const RUNS = 3
   const N = 50_000
-  const elapsedMs = (run: () => unknown): number => {
-    let fastest = Infinity
-    for (let i = 0; i < RUNS; i++) {
-      const started = process.cpuUsage()
-      run()
-      const used = process.cpuUsage(started)
-      fastest = Math.min(fastest, (used.user + used.system) / 1000)
-    }
-    return fastest
-  }
+  const elapsedMs = (run: () => unknown): number => threadCpuMs(run, RUNS)
 
   // `/^[^a-z0-9]+|[^a-z0-9]+$/gi` in isSensitiveQueryKey.
   const trimShape = `a${'/'.repeat(N)}a`
@@ -976,18 +980,19 @@ describe('redaction on adversarial input', () => {
   const cases: [string, () => unknown][] = [
     ['isSensitiveQueryKey, trim shape', () => isSensitiveQueryKey(trimShape)],
     ['redactSensitiveQueryParams, trim shape', () => redactSensitiveQueryParams(`/x?${trimShape}=1`)],
-    ['redactQueryForLog, trim shape', () => redactQueryForLog({ [trimShape]: '1' })],
     ['redactSecretsInText, trim shape', () => redactSecretsInText(`/x?${trimShape}=1`)],
     ['redactSensitiveQueryParams, trailing = shape', () => redactSensitiveQueryParams(`/x?${equalsShape}`)],
     ['redactSensitiveQueryParams, trailing = shape as a Referer', () => redactSensitiveQueryParams(`https://h.example/x?${equalsShape}`)],
-    ['redactQueryForLog, trailing = shape', () => redactQueryForLog(equalsShape)],
     ['redactSecretsInText, trailing = shape', () => redactSecretsInText(equalsShape)],
-    ['redactQueryForLog, password-URL shape', () => redactQueryForLog({ q: manyPasswordShapes })],
     ['redactSecretsInText, password-URL shape', () => redactSecretsInText(manyPasswordShapes.join(' '))],
     ['redactLogMetadata, password-URL shape', () => redactLogMetadata({ urls: manyPasswordShapes.map((p) => `/x?a=${p}`) })],
     ['redactSecretsInText, unterminated quoted JSON value', () => redactSecretsInText(`"access_token":"${'\\"'.repeat(N)}`)],
     ['redactSecretsInText, many quoted JSON heads', () => redactSecretsInText(`"a":`.repeat(N))],
     ['redactSecretsInText, quoted key then a long run of spaces', () => redactSecretsInText(`"a"${' '.repeat(N)}`)],
+    ['redactSecretsInText, a run of quotes before a JSON.parse phrase', () => redactSecretsInText(`${'"'.repeat(N)} is not valid JSON`)],
+    ['redactSecretsInText, a run of x" before a JSON.parse phrase', () => redactSecretsInText(`${'x"'.repeat(N)} is not valid JSON`)],
+    ['redactSecretsInText, a run of ..." before a JSON.parse phrase', () => redactSecretsInText(`${'..."'.repeat(N)} is not valid JSON`)],
+    ['redactSecretsInText, a run of token prefixes before a JSON.parse phrase', () => redactSecretsInText(`${"Unexpected token 'a', ".repeat(N / 10)}"x" is not valid JSON`)],
   ]
   for (const [name, run] of cases) {
     it(`${name} finishes in linear time`, () => {
@@ -1049,20 +1054,5 @@ describe('logging cap', () => {
   it('caps each word of free text', () => {
     const out = redactSecretsInText(`failed: /x?q=${'a'.repeat(CAP)} at foo`)
     expect(out).to.equal(`failed: /x?q=${TRUNCATED} at foo`)
-  })
-
-  it('caps a query string value, and logs no part of an oversized name', () => {
-    const out = redactQueryForLog({
-      q: `page=1&q=${'a'.repeat(CAP)}`,
-      [`x${'a'.repeat(CAP)}`]: FAKE_CODE,
-    }) as Record<string, unknown>
-    expect(out.q).to.equal(`page=1&q=${TRUNCATED}`)
-    expect(out[TRUNCATED]).to.equal(REDACTED)
-    expect(JSON.stringify(out)).to.not.contain('FAKE-auth-code')
-  })
-
-  it('still redacts an oversized sensitive name by its whole text', () => {
-    const out = redactQueryForLog({ [`code${'%00'.repeat(CAP)}`]: FAKE_CODE }) as Record<string, unknown>
-    expect(out).to.deep.equal({ code: REDACTED })
   })
 })

@@ -127,6 +127,27 @@ def _narrowed_to(entry: dict[str, Any], source_ids: set[str]) -> dict[str, list[
     return limit if any(limit.values()) else None
 
 
+def source_reach(entries: Iterable[object]) -> dict[str, tuple[tuple[str, ...], ...] | None]:
+    """What each knowledge source lets an agent search, read the way search reads
+    it: ``None`` for a whole source, else its sorted record groups and records.
+    Two spellings of the same reach compare equal, so a save that resends an
+    agent's sources unchanged is not mistaken for a change.
+    """
+    items = [e for e in entries if isinstance(e, dict) and str(e.get("connectorId") or "").strip()]
+    source_ids = {str(e["connectorId"]).strip() for e in items}
+    reach: dict[str, tuple[tuple[str, ...], ...] | None] = {}
+    for entry in items:
+        source = str(entry["connectorId"]).strip()
+        limit = _narrowed_to(entry, source_ids)
+        # As in resolve_agent_filters: a source listed twice is searched with its
+        # last limit, and a whole-source entry does not lift an earlier limit.
+        if limit is None:
+            reach.setdefault(source, None)
+        else:
+            reach[source] = tuple(tuple(sorted(limit[key])) for key in _NARROWING_KEYS)
+    return reach
+
+
 def _clean_ids(values: Iterable[object]) -> list[str]:
     return list(dict.fromkeys(v.strip() for v in values if isinstance(v, str) and v.strip()))
 
@@ -231,7 +252,7 @@ async def admit_caller_project_collections(
     if not candidates or not caller_user_id:
         return []
     try:
-        caller = await get_caller_user(graph_provider, caller_user_id)
+        caller = await get_caller_user(graph_provider, caller_user_id, org_id=org_id)
         caller_key = (caller or {}).get("_key") or (caller or {}).get("id")
         if not caller_key:
             return []
@@ -256,7 +277,7 @@ async def admit_caller_project_collections(
     admitted: list[str] = []
     for kb_id in [k for k in candidates if k in hidden][:MAX_CALLER_COLLECTIONS]:
         try:
-            if await graph_provider.get_user_kb_permission(kb_id, caller_key):
+            if await graph_provider.get_user_kb_permission(kb_id, caller_key, org_id=org_id):
                 admitted.append(kb_id)
         except Exception:
             logger.warning(

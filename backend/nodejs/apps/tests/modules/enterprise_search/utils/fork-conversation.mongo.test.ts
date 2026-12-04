@@ -8,6 +8,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
@@ -18,6 +19,7 @@ import {
   FORK_COPY_BATCH_SIZE,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
 import { forkConversation, forkAgentConversation, deleteConversationById } from '../../../../src/modules/enterprise_search/controller/es_controller'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
 
 const APP_CONFIG = { connectorBackend: 'http://connectors.test' } as never
 const URI = process.env.FORK_TEST_MONGO_URI
@@ -94,7 +96,7 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     const session = await mongoose.startSession()
     try {
       return await session.withTransaction(() =>
-        copySessionUpToMessage(source, messageId, String(owner), String(orgId), fields, session),
+        copySessionUpToMessage(source, messageId, String(owner), String(orgId), fields, new MongoTx(session)),
       ) as Awaited<ReturnType<typeof copySessionUpToMessage>>
     } finally {
       await session.endSession()
@@ -113,7 +115,11 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     expect(copied.map((m) => m.seq)).to.deep.equal(Array.from({ length: total }, (_, i) => i + 1))
     expect(copied.map((m) => m.content)).to.deep.equal(Array.from({ length: total }, (_, i) => `message ${i + 1}`))
     expect(copied.some((m) => (m as { feedback?: unknown[] }).feedback?.length)).to.equal(false)
-    expect(String(copied[1]!.citations![0]!.citationId)).to.equal(String(citationId))
+    // Each conversation's erasure deletes the citation documents its messages name, so the fork has its own (FORKFIX).
+    const forkCitation = copied[1]!.citations![0]!.citationId
+    expect(String(forkCitation)).to.not.equal(String(citationId))
+    expect((await Citation.findById(forkCitation).lean())!.content).to.equal('Q3 sales were 4M.')
+    expect(copied[1]!.citations![0]!.relevanceScore).to.equal(0.9)
     // Attachments are copied as references to the same records, not duplicated. A tool part's own
     // artifactId (a stored tool result, not a chat artifact) is left as it is.
     expect(copied[0]!.attachments).to.have.length(1)
@@ -200,6 +206,11 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
   })
 
   describe('through the controllers', () => {
+    // Each handler runs behind its route's guard, as in es.routes.ts: a denial is the guard's 404.
+    const guards = realGuards()
+    const forkChat = behindGuard(guards, 'fork', forkConversation(APP_CONFIG) as never)
+    const forkAgentChat = behindGuard(guards, 'fork', forkAgentConversation(APP_CONFIG) as never, 'agent')
+    const deleteChat = behindGuard(guards, 'delete', deleteConversationById(APP_CONFIG) as never)
     const run = async (
       handler: (req: never, res: never, next: never) => Promise<unknown>,
       userId: mongoose.Types.ObjectId,
@@ -228,11 +239,11 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
       const { source, messages, citationId } = await seedChat(6)
       const messageId = String(messages[3]!._id)
 
-      const denied = await run(forkConversation(APP_CONFIG) as never, stranger, { conversationId: String(source._id), messageId })
+      const denied = await run(forkChat, stranger, { conversationId: String(source._id), messageId })
       expect(denied.error?.statusCode).to.equal(404)
       expect(denied.status).to.equal(undefined)
 
-      const ok = await run(forkConversation(APP_CONFIG) as never, owner, { conversationId: String(source._id), messageId })
+      const ok = await run(forkChat, owner, { conversationId: String(source._id), messageId })
       expect(ok.error).to.equal(undefined)
       expect(ok.status).to.equal(201)
       expect(ok.body!.messageCount).to.equal(4)
@@ -250,9 +261,11 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
       const populated = await ChatSessionMessage.find({ sessionId: forkId, seq: 2 })
         .populate({ path: 'citations.citationId', model: 'citation' })
         .lean()
-      const cited = populated[0]!.citations![0]!.citationId as unknown as { _id: mongoose.Types.ObjectId; content: string } | null
-      expect(cited && String(cited._id)).to.equal(String(citationId))
+      const cited = populated[0]!.citations![0]!.citationId as unknown as { _id: mongoose.Types.ObjectId; content: string; isDeleted?: boolean } | null
+      // The fork's own citation (FORKFIX): deleting the source's leaves it as it was.
+      expect(cited && String(cited._id)).to.not.equal(String(citationId))
       expect(cited!.content).to.equal('Q3 sales were 4M.')
+      expect(cited!.isDeleted ?? false).to.equal(false)
     })
 
     it('does not let a shared recipient, a project member or another org fork the chat', async () => {
@@ -274,11 +287,11 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
       const params = { conversationId: String(source._id), messageId: String(messages[1]!._id) }
       const before = await ChatSession.countDocuments({})
 
-      const asRecipient = await run(forkConversation(APP_CONFIG) as never, recipient, params)
-      const asMember = await run(forkConversation(APP_CONFIG) as never, projectMember, params)
+      const asRecipient = await run(forkChat, recipient, params)
+      const asMember = await run(forkChat, projectMember, params)
       const asOtherOrg = await (async () => {
         const out: { error?: { statusCode?: number } } = {}
-        await (forkConversation(APP_CONFIG) as never as (...a: unknown[]) => Promise<unknown>)(
+        await (forkChat as (...a: unknown[]) => Promise<unknown>)(
           { params, body: {}, query: {}, headers: {}, user: { userId: String(owner), orgId: String(oid()) }, context: { requestId: 'r' } },
           { status: () => ({ json: () => undefined }) },
           (e: { statusCode?: number }) => { out.error = e },
@@ -324,7 +337,7 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
 
       it('forks an agent chat as an agent chat of the same agent, with its tool calls', async () => {
         const x = await seedAgentChat()
-        const ok = await run(forkAgentConversation(APP_CONFIG) as never, owner, agentParams(x))
+        const ok = await run(forkAgentChat, owner, agentParams(x))
         expect(ok.error).to.equal(undefined)
         expect(ok.status).to.equal(201)
         expect(ok.body!.messageCount).to.equal(2)
@@ -361,13 +374,13 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
         const x = await seedAgentChat({ projectId: project._id, projectVisibility: 'project' })
         const before = await ChatSession.countDocuments({})
 
-        const wrongAgent = await run(forkAgentConversation(APP_CONFIG) as never, owner, agentParams(x, 'agent-OTHER'))
-        const plainRoute = await run(forkConversation(APP_CONFIG) as never, owner, {
+        const wrongAgent = await run(forkAgentChat, owner, agentParams(x, 'agent-OTHER'))
+        const plainRoute = await run(forkChat, owner, {
           conversationId: String(x.source._id),
           messageId: String(x.messages[1]!._id),
         })
-        const asStranger = await run(forkAgentConversation(APP_CONFIG) as never, stranger, agentParams(x))
-        const asMember = await run(forkAgentConversation(APP_CONFIG) as never, projectMember, agentParams(x))
+        const asStranger = await run(forkAgentChat, stranger, agentParams(x))
+        const asMember = await run(forkAgentChat, projectMember, agentParams(x))
 
         for (const out of [wrongAgent, plainRoute, asStranger, asMember]) {
           expect(out.error?.statusCode).to.equal(404)
@@ -377,14 +390,14 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
 
       it('does not fork an assistant chat through the agent route', async () => {
         const x = await seedChat(2)
-        const out = await run(forkAgentConversation(APP_CONFIG) as never, owner, agentParams(x))
+        const out = await run(forkAgentChat, owner, agentParams(x))
         expect(out.error?.statusCode).to.equal(404)
       })
     })
 
     ;(useTransactions ? it.skip : it)('deleting the fork leaves the original chat and its citations alone', async () => {
       const { source, messages, citationId } = await seedChat(4)
-      const forked = await run(forkConversation(APP_CONFIG) as never, owner, {
+      const forked = await run(forkChat, owner, {
         conversationId: String(source._id),
         messageId: String(messages[3]!._id),
       })
@@ -392,7 +405,7 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
       // Deleting a chat first asks the connectors service to delete its artifacts.
       sinon.stub(conversationArtifacts, 'deleteConversationArtifacts').resolves()
 
-      const deleted = await run(deleteConversationById(APP_CONFIG) as never, owner, { conversationId: forkId })
+      const deleted = await run(deleteChat, owner, { conversationId: forkId })
       expect(deleted.error).to.equal(undefined)
       expect(deleted.status).to.equal(200)
 

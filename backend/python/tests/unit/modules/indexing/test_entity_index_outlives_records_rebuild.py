@@ -17,11 +17,11 @@ import pytest
 from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.models.entities import EntityRecord
 from app.modules.indexing.entity_index_rebuild import (
+    ENTITY_INDEX_TAXONOMY_SOURCES,
     ORG_PASS_VERSION,
     EntityIndexState,
     entity_index_marker,
 )
-from app.modules.transformers import entity_vectorstore
 from app.modules.transformers.entity_vectorstore import (
     EMBEDDING_MODEL_FIELD,
     EntityVectorStore,
@@ -177,8 +177,7 @@ class _Deployment:
 
 
 def _default_model() -> Any:  # noqa: ANN401
-    return patch.object(
-        entity_vectorstore, "get_default_embedding_model", return_value=FakeEmbeddingModel(1.0, 4),
+    return patch("app.utils.llm.get_default_embedding_model", return_value=FakeEmbeddingModel(1.0, 4),
     )
 
 
@@ -225,7 +224,7 @@ class TestEmbeddingModelChange:
             assert await d.rebuild() == ["idle"]
 
         fingerprint = "openAI:text-embedding-3-small:6"
-        assert outcomes.count("connector") == 2 and outcomes.count("taxonomy") == 9
+        assert outcomes.count("connector") == 2 and outcomes.count("taxonomy") == len(ENTITY_INDEX_TAXONOMY_SOURCES)
         assert d.entities.dimension == 6 and d.entities.deletions == 1
         assert len(d.entities.entity_points) == 2
         for point in d.entities.entity_points.values():

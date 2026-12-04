@@ -11,10 +11,12 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
   selectActionsEnabled,
+  selectFeatureFlagsKnown,
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
 import { primaryHttpDocumentationUrl } from '@/app/(main)/agents/agent-builder/components/toolset-agent-auth-helpers';
@@ -172,8 +174,8 @@ function TeamActionsPageContent() {
         scope: 'org',
       });
       setCatalogRows(toolsets);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.actions.loadError'));
     } finally {
       setIsLoading(false);
     }
@@ -582,6 +584,8 @@ function TeamActionsAccessGate() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  // A failed read's stand-in never redirects: only an answer that says it is off (UIADOPT1-FU-1).
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
 
   useEffect(() => {
     if (!isProfileInitialized) return;
@@ -589,10 +593,10 @@ function TeamActionsAccessGate() {
       router.replace('/workspace/actions/personal/');
       return;
     }
-    if (flagsLoaded && !actionsEnabled) {
+    if (flagsKnown && !actionsEnabled) {
       router.replace('/workspace/general');
     }
-  }, [isProfileInitialized, isAdmin, flagsLoaded, actionsEnabled, router]);
+  }, [isProfileInitialized, isAdmin, flagsKnown, actionsEnabled, router]);
 
   if (!isProfileInitialized || isAdmin !== true || (flagsLoaded && !actionsEnabled)) {
     return null;

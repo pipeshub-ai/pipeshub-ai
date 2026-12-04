@@ -37,10 +37,12 @@ describe('Storage Routes', () => {
       rollBackToPreviousVersion: sinon.stub().resolves(),
       uploadDirectDocument: sinon.stub().resolves(),
       abortDirectUpload: sinon.stub().resolves(),
+      purgeDocumentById: sinon.stub().resolves(),
       documentDiffChecker: sinon.stub().resolves(),
       moveTree: sinon.stub().resolves(),
       relocateVirtualRecords: sinon.stub().callsFake((_req: any, res: any) => res.status(200).json({ ok: true })),
       listConnectorVirtualRecords: sinon.stub().callsFake((_req: any, res: any) => res.status(200).json({ ok: true })),
+      listConnectorDocuments: sinon.stub().callsFake((_req: any, res: any) => res.status(200).json({ ok: true })),
       findMissingDocuments: sinon.stub().resolves(),
       purgeConversationDocuments: sinon.stub().resolves(),
       watchStorageType: sinon.stub(),
@@ -410,15 +412,27 @@ describe('Storage Routes', () => {
     })
   })
 
+  describe('purge (E7)', () => {
+    it('registers DELETE /internal/:documentId/purge behind the storage service token only', () => {
+      const router = createStorageRouter(container)
+      const route = (router as any).stack.find(
+        (layer: any) =>
+          layer.route?.path === '/internal/:documentId/purge' && layer.route.methods.delete,
+      )
+      expect(route).to.not.be.undefined
+    })
+  })
+
   describe('route count', () => {
     it('should register all expected routes', () => {
       const router = createStorageRouter(container)
       const routes = (router as any).stack.filter((layer: any) => layer.route)
 
-// 38 service-token /internal routes (incl. move-tree, connector delete, its
+// 42 service-token /internal routes (incl. move-tree, connector delete, its
 // handover pair, missing, the three purges, the retire mark, the virtual-record document listing,
-// the flat-layout listing, the six artifact-set routes and the ten paid-result routes, purge-cutoff, purge-batch and delete-if-match among them) + updateAppConfig
-      expect(routes.length).to.equal(40)
+// the flat-layout listing, the connector document listing, the six artifact-set routes and the ten paid-result routes, purge-cutoff, purge-batch and delete-if-match,
+// the uploads page and abandonUnstored among them) + updateAppConfig
+      expect(routes.length).to.equal(43)
     })
   })
 
@@ -806,6 +820,8 @@ describe('Storage Routes', () => {
       } as any)
 
       container.bind('StorageConfig').toConstantValue({})
+      const factory = sinon.stub().returns(mockStorageController)
+      container.bind('StorageControllerFactory').toConstantValue(factory)
       const router = createStorageRouter(container)
       const handler = findRouteHandler(router, '/updateAppConfig', 'post')
       expect(handler).to.not.be.undefined
@@ -819,6 +835,9 @@ describe('Storage Routes', () => {
       expect(mockRes.json.firstCall.args[0]).to.deep.equal({
         message: 'Storage configuration updated successfully',
       })
+      // The controller is rebuilt by the container's factory, so a subclass survives a reload.
+      expect(factory.calledOnce).to.be.true
+      expect(factory.firstCall.args[1].scopedJwtSecret).to.equal('reloaded-scoped-secret')
 
       loadStub.restore()
     })
@@ -922,6 +941,7 @@ describe('Storage Routes', () => {
       for (const [path, method] of [
         ['/internal/records/relocate', 'post'],
         ['/internal/connector/:connectorId/virtual-records', 'get'],
+        ['/internal/connector/:connectorId/documents', 'get'],
       ] as const) {
         const index = (router as any).stack
           .filter((l: any) => l.route)
@@ -962,6 +982,22 @@ describe('Storage Routes', () => {
         expect((await fetch(`${url}?after=nope`, { headers })).status).to.equal(400)
         expect(mockStorageController.listConnectorVirtualRecords.calledOnce).to.be.true
         expect(mockStorageController.getDocumentById.called).to.be.false
+      })
+    })
+
+    it('routes the connector document listing and validates its paging and folder', async () => {
+      await serve(async (port) => {
+        const url = `http://127.0.0.1:${port}/api/v1/document/internal/connector/kb-1/documents`
+        const headers = { authorization: 'Bearer service-token' }
+        const ok = `${url}?limit=200&after=65f000000000000000000001&path=PipesHub/KnowledgeBase/push/kb-1`
+        expect((await fetch(ok, { headers })).status).to.equal(200)
+        for (const bad of ['?limit=0', '?limit=1001', '?after=nope', '?path=/abs', '?path=a/../b']) {
+          expect((await fetch(`${url}${bad}`, { headers })).status, bad).to.equal(400)
+        }
+        expect(mockStorageController.listConnectorDocuments.calledOnce).to.be.true
+        expect(mockStorageController.listConnectorDocuments.firstCall.args[0].query.path).to.equal(
+          'PipesHub/KnowledgeBase/push/kb-1',
+        )
       })
     })
   })

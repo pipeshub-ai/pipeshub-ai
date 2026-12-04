@@ -4,11 +4,17 @@ Combines the built-in rules (``file_role``: dependency, build-output, cache,
 generated and credential paths), the repo's own ``.gitattributes`` linguist
 marks, and the paths a connector's admin excluded. GitHub and GitLab both ask
 this, so a path gets the same answer from either (P-1, P-7, S-2).
+
+The admin's exclude patterns are matched the way git matches them (``path_match``). A stored pattern the matcher
+does not admit (saved before it existed) keeps the meaning ``glob_regex`` gave it, with a warning from the caller;
+one that cannot be compiled at all is listed in ``invalid_patterns`` and the connector refuses to sync until it is
+fixed, because dropping it would index what the admin excluded.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
+from typing import TYPE_CHECKING, NamedTuple
 
 from app.modules.parsers.code_parser.file_role import (
     is_sensitive_path,
@@ -16,8 +22,30 @@ from app.modules.parsers.code_parser.file_role import (
     should_index_code_folder,
 )
 from app.modules.parsers.code_parser.gitattributes import LinguistExclusions, glob_regex
+from app.modules.parsers.code_parser.path_match import PathMatcher, refusal
 
-__all__ = ["PathPolicy"]
+if TYPE_CHECKING:
+    import re
+
+__all__ = ["EXCLUDE_MEANING_VERSION", "PathPolicy", "exclude_meaning_stale"]
+
+# Bump when an Exclude Paths entry that was already saved can select different paths than it did (the matcher's rules changed). A repository
+# whose last sync read the entries under an older version is walked in full once, so the records the new reading excludes are removed: an
+# incremental sync only looks at the files a commit touches and would leave them searchable, frozen at their old content.
+EXCLUDE_MEANING_VERSION = 2
+
+
+def exclude_meaning_stale(exclude_globs: tuple[str, ...], synced_under: object) -> bool:
+    """Whether a repository last synced under another reading of its Exclude entries (one full sync is owed). Without entries nothing changed meaning."""
+    return bool(exclude_globs) and synced_under != EXCLUDE_MEANING_VERSION
+
+
+
+class _Compiled(NamedTuple):
+    matcher: PathMatcher | None
+    legacy: tuple[re.Pattern[str], ...]
+    invalid: tuple[tuple[str, str], ...]
+    legacy_report: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -28,26 +56,56 @@ class PathPolicy:
     exclude_globs: tuple[str, ...] = ()
 
     def keeps_file(self, path: str, name: str | None = None) -> bool:
-        if is_sensitive_path(name or path) or self._excluded(path):
+        if is_sensitive_path(path or name) or self._excluded(path, is_dir=False):
             return False
         if self.linguist.forces_in(path):
             return True
         return should_index_code_file(path, name)[0] and not self.linguist.excludes(path)
 
     def keeps_folder(self, path: str) -> bool:
-        if self._excluded(path):
+        if self._excluded(path, is_dir=True):
             return False
         return should_index_code_folder(path) or self.linguist.may_force_in_under(path)
 
-    def _excluded(self, path: str) -> bool:
-        """The path, or any folder above it, matches an exclude glob (`docs/`, `**/fixtures/**`)."""
-        if not self._regexes:
+    @property
+    def invalid_patterns(self) -> tuple[tuple[str, str], ...]:
+        """``(pattern, why)`` for every exclude pattern that cannot be compiled. A non-empty answer means: do not sync."""
+        return self._compiled.invalid
+
+    @property
+    def legacy_patterns(self) -> tuple[tuple[str, str], ...]:
+        """``(pattern, why)`` for patterns kept with their old (not git-exact) meaning."""
+        return self._compiled.legacy_report
+
+    def _excluded(self, path: str, *, is_dir: bool) -> bool:
+        """The path, or any folder above it, matches an exclude pattern (`docs/`, `**/fixtures/**`)."""
+        matcher, legacy = self._compiled.matcher, self._compiled.legacy
+        if matcher is not None and matcher.matches(path, is_dir=is_dir):
+            return True
+        if not legacy:
             return False
         parts = path.strip("/").split("/")
-        candidates = [path, f"{path.rstrip('/')}/",
-                      *("/".join(parts[:i]) + "/" for i in range(1, len(parts)))]
-        return any(regex.match(c) for regex in self._regexes for c in candidates)
+        candidates = [path, f"{path.rstrip('/')}/", *("/".join(parts[:i]) + "/" for i in range(1, len(parts)))]
+        return any(regex.match(c) for regex in legacy for c in candidates)
 
     @cached_property
-    def _regexes(self) -> tuple:
-        return tuple(glob_regex(g.strip()) for g in self.exclude_globs if g and g.strip())
+    def _compiled(self) -> _Compiled:
+        admitted: list[str] = []
+        legacy = []
+        invalid: list[tuple[str, str]] = []
+        legacy_report: list[tuple[str, str]] = []
+        for raw in self.exclude_globs:
+            pattern = (raw or "").strip()
+            if not pattern:
+                continue
+            why = refusal(pattern)
+            if why is None:
+                admitted.append(pattern)
+                continue
+            try:
+                legacy.append(glob_regex(pattern))
+            except Exception as error:
+                invalid.append((pattern, f"{why}; and it does not compile ({type(error).__name__})"))
+            else:
+                legacy_report.append((pattern, why))
+        return _Compiled(PathMatcher(admitted) if admitted else None, tuple(legacy), tuple(invalid), tuple(legacy_report))

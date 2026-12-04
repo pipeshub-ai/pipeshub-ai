@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import jwt
 import pytest
+from starlette.datastructures import Headers
 
 from app.api.middlewares import caller_role
 from app.api.middlewares.caller_role import (
@@ -17,6 +18,7 @@ from app.api.middlewares.caller_role import (
     CallerRoleStatus,
     fetch_caller_role,
     normalize_auth_role,
+    repeats_a_credential_header,
 )
 from app.config.constants.service import (
     DefaultEndpoints,
@@ -102,7 +104,14 @@ class TestFetchCallerRole:
         assert result.status is CallerRoleStatus.REJECTED
         assert result.is_admin is False
 
-    @pytest.mark.parametrize("status", [400, 403, 404, 500, 503])
+    async def test_403_a_locked_account_is_a_refusal_not_an_unknown(self) -> None:
+        """Node answers 403 for a blocked credential. That is a refusal (401 to the caller), not "could not confirm"."""
+        with _node(lambda _: httpx.Response(403, json={"message": "blocked"})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.status is CallerRoleStatus.REJECTED
+        assert result.is_admin is False
+
+    @pytest.mark.parametrize("status", [400, 404, 500, 503])
     async def test_other_statuses_fail_closed(self, status):
         with _node(lambda _: httpx.Response(status)):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
@@ -132,6 +141,33 @@ class TestFetchCallerRole:
 
     async def test_non_json_body_fails_closed(self):
         with _node(lambda _: httpx.Response(200, text="<html>")):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result == CallerRole(CallerRoleStatus.UNKNOWN)
+
+    async def test_a_personal_access_tokens_current_limit_comes_with_the_role(self) -> None:
+        """Node sends a PAT's stored limit, which its owner may have changed since it was issued."""
+        limit = {"apps": ["app-1"], "recordGroups": ["rg-1"], "records": []}
+        with _node(lambda _: httpx.Response(200, json={"role": "member", "knowledgeLimit": limit})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.status is CallerRoleStatus.VALID
+        assert result.knowledge_limit_given is True
+        assert result.knowledge_limit == limit
+
+    async def test_a_null_limit_means_everything_the_owner_can_see(self) -> None:
+        with _node(lambda _: httpx.Response(200, json={"role": "member", "knowledgeLimit": None})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.knowledge_limit_given is True
+        assert result.knowledge_limit is None
+
+    async def test_no_limit_key_leaves_the_tokens_own_claim_in_force(self) -> None:
+        with _node(lambda _: httpx.Response(200, json={"role": "member"})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.knowledge_limit_given is False
+
+    @pytest.mark.parametrize("bad", ["everything", ["app-1"], 7, True])
+    async def test_an_unreadable_limit_fails_closed(self, bad) -> None:
+        """Taking a malformed limit as "none" would widen the token to everything its owner sees."""
+        with _node(lambda _: httpx.Response(200, json={"role": "member", "knowledgeLimit": bad})):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
         assert result == CallerRole(CallerRoleStatus.UNKNOWN)
 
@@ -173,6 +209,22 @@ class TestFetchCallerRole:
             await fetch_caller_role(_request(headers), _config_service())
 
         assert seen[0].headers["x-pipeshub-mcp-relay"] == "relay-1"
+
+    async def test_a_relay_header_outside_ascii_is_not_sent_on(self) -> None:
+        # The HTTP client cannot encode it; Node judges the call without it (a real relay header is a JWT, so ASCII).
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"role": "member"})
+
+        headers = {"Authorization": "Bearer caller-token", "X-Pipeshub-Mcp-Relay": "caf\xe9"}
+        with _node(handler):
+            result = await fetch_caller_role(_request(headers), _config_service())
+
+        assert result.status is CallerRoleStatus.VALID
+        assert seen[0].headers["authorization"] == "Bearer caller-token"
+        assert "x-pipeshub-mcp-relay" not in seen[0].headers
 
     async def test_carries_a_caller_role_service_token_for_nodes_rate_limiter(self):
         seen: list = []
@@ -365,3 +417,39 @@ class TestFetchOwnIdentity:
         config_service.get_config = AsyncMock(return_value={})
         with _node(lambda _request: pytest.fail("no request expected")), pytest.raises(RuntimeError):
             await caller_role.fetch_own_identity(config_service, "o1", "u1", "/api/v1/org/internal")
+
+
+class TestRepeatsACredentialHeader:
+    """Raw pairs, as a server delivers them: ASGI header names are lower case."""
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [],
+            [("authorization", "Bearer a")],
+            [("x-pipeshub-mcp-relay", "r")],
+            [("authorization", "Bearer a"), ("x-pipeshub-mcp-relay", "r")],
+            [("authorization", "Bearer a"), ("accept", "a/b"), ("accept", "c/d")],
+            [("cookie", "a=1"), ("cookie", "b=2")],
+        ],
+        ids=["none", "one_authorization", "one_relay", "one_of_each", "other_header_repeated", "cookie_repeated"],
+    )
+    def test_each_credential_header_at_most_once_is_not_a_repeat(self, pairs) -> None:
+        assert repeats_a_credential_header(_headers(pairs)) is False
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [("authorization", "Bearer a"), ("authorization", "Bearer b")],
+            [("authorization", "Bearer a"), ("authorization", "Bearer a")],
+            [("authorization", "Bearer a"), ("authorization", "")],
+            [("authorization", "Bearer a"), ("x-pipeshub-mcp-relay", "r1"), ("x-pipeshub-mcp-relay", "r2")],
+        ],
+        ids=["two_values", "same_value_twice", "second_copy_empty", "relay_twice"],
+    )
+    def test_a_credential_header_sent_twice_is_a_repeat(self, pairs) -> None:
+        assert repeats_a_credential_header(_headers(pairs)) is True
+
+
+def _headers(pairs: list[tuple[str, str]]) -> Headers:
+    return Headers(raw=[(name.encode(), value.encode()) for name, value in pairs])

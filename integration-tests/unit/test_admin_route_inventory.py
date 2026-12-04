@@ -34,6 +34,8 @@ from helper.admin_route_table import (
     PYTHON_CONDITIONAL_ADMIN,
 )
 from helper.admin_routes import (
+    NODE_SRC,
+    PYTHON_APP,
     admin_routes_in_file,
     discover_admin_routes,
     discover_python_admin_handlers,
@@ -41,6 +43,7 @@ from helper.admin_routes import (
 )
 from helper.admin_route_conditional_table import (
     ADMIN,
+    AGENT_CREDENTIALS_ADMIN_ONLY,
     CALLERS,
     CONDITIONAL_ROUTES,
     CONNECTOR_SERVICE,
@@ -229,6 +232,18 @@ def test_a_router_mounted_outside_app_ts_is_found(tmp_path: Path) -> None:
     }
 
 
+def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        export const SWITCHED_PREFIX = '/api/v1/switched';
+        this.app.use(
+          SWITCHED_PREFIX,
+          whenHarnessSwitchedOn(createSwitchedRouter(this.container)),
+        );
+        this.app.use('/api/v1/twice', wrap(other(createNestedRouter(container))));
+    """)
+    assert router_mounts(tmp_path) == {"createSwitchedRouter": {"/api/v1/switched"}}
+
+
 def _conditional_rows() -> dict[str, ConditionalRoute]:
     return {route.handler: route for route in CONDITIONAL_ROUTES}
 
@@ -249,14 +264,28 @@ def test_every_conditional_admin_handler_has_live_cases() -> None:
     assert not empty, f"These rows have no cases: {empty}"
 
 
+def test_the_agent_credential_rows_follow_the_edition_config() -> None:
+    """Their creator case turns on the edition's setting; a renamed setting would quietly read as off."""
+    text = (PYTHON_APP / "edition_config.py").read_text(encoding="utf-8")
+    live = re.findall(r"^agent_credentials_admin_only\s*=\s*(True|False)\b", text, re.MULTILINE)
+    assert len(live) == 1, "edition_config.py should set agent_credentials_admin_only once"
+    assert AGENT_CREDENTIALS_ADMIN_ONLY is (live[0] == "True")
+
+
 def test_each_conditional_row_calls_the_route_its_handler_serves() -> None:
-    """The gateway may serve a handler under a longer path; the end of it must match."""
+    """The gateway may serve a handler under a longer path; the end of it must match. A
+    row the gateway serves under another path names the one it forwards to, which the
+    gateway's source must call."""
     served = discover_python_admin_handlers()
+    node_source = "\n".join(path.read_text(encoding="utf-8") for path in NODE_SRC.rglob("*.ts"))
     wrong = []
     for handler, route in _conditional_rows().items():
         method, _, path = served[handler].partition(" ")
         ending = re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(path.removeprefix("/api/v1"))) + "$"
-        called = re.sub(r"\{\w+\}", "x", route.path)
+        called = re.sub(r"\{\w+\}", "x", route.forwards_to or route.path)
+        forwarded = route.forwards_to.split("{", 1)[0].rstrip("/")
+        if forwarded and forwarded not in node_source:
+            wrong.append(f"{handler}: the gateway's source never calls {forwarded}")
         if route.method != method or not re.search(ending, called):
             wrong.append(f"{handler} serves {served[handler]}; its row calls {route.id}")
     assert not wrong, "Rows that call a different route than the handler they name:\n  " + "\n  ".join(wrong)
