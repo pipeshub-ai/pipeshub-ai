@@ -1323,6 +1323,10 @@ export const toggleConnectorInstance =
           headers,
           { timeoutMs: CONNECTOR_TOGGLE_READ_TIMEOUT_MS },
         );
+        // Only a delete refuses here: turning a running sync off must still work.
+        if ((instance.status ?? '').toUpperCase() === 'DELETING') {
+          throw new ConflictError(LOCK_MESSAGES.DELETING!);
+        }
         ownerDeviceName = instance.ownerDeviceName;
         // An off connector asked to stay off is left alone by the service, so
         // only a real enable needs a device that can serve the pull.
