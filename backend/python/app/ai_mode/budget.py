@@ -28,6 +28,8 @@ class EndpointBudget:
     max_output_tokens: int | None
     # Seconds before one model call is abandoned.
     call_timeout_s: float | None
+    # When history passes history_tokens, drop oldest turns down to this, so the prompt prefix breaks rarely.
+    history_low_tokens: int | None = None
 
     def lowered_to(self, other: EndpointBudget) -> EndpointBudget:
         """The stricter of the two for every field; a probe can lower a budget, never raise it."""
@@ -38,6 +40,7 @@ class EndpointBudget:
             history_tokens=_min(self.history_tokens, other.history_tokens),
             max_output_tokens=_min(self.max_output_tokens, other.max_output_tokens),
             call_timeout_s=_min(self.call_timeout_s, other.call_timeout_s),
+            history_low_tokens=_min(self.history_low_tokens, other.history_low_tokens),
         )
 
 
@@ -57,11 +60,11 @@ STARTING_BUDGETS: Final[dict[str, EndpointBudget]] = {
     "cloud": UNCHANGED,
     "cpu": EndpointBudget(
         max_prompt_tokens=4_000, evidence_tokens=1_200, history_tokens=1_200, max_output_tokens=500,
-        call_timeout_s=90.0,
+        call_timeout_s=90.0, history_low_tokens=400,
     ),
     "gpu_small": EndpointBudget(
         max_prompt_tokens=16_000, evidence_tokens=6_000, history_tokens=4_000, max_output_tokens=1_000,
-        call_timeout_s=120.0,
+        call_timeout_s=120.0, history_low_tokens=1_500,
     ),
     "gpu_large": EndpointBudget(
         max_prompt_tokens=None, evidence_tokens=None, history_tokens=None, max_output_tokens=2_000,
