@@ -244,6 +244,48 @@ class TestChunksRunOneSearchEach:
         assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["pf1", "pf2"], "the final search's own order, not a re-sort by score"
 
     @pytest.mark.asyncio
+    async def test_a_flag_an_earlier_chunk_raised_reaches_the_final_answer(self, service) -> None:
+        plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
+
+        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+            if _chunk_sink is not None:
+                _chunk_sink["narrowing"] = plan
+            vals = tuple(_narrowing.values) if _narrowing else ("c1",)
+            if vals == ("c1",):
+                return _answer([_hit("p1", 0.4, "r1")], searchIncomplete=True, accessNotices=["n1"])
+            if vals == ("c2",):
+                return _answer([_hit("p2", 0.8, "r2")], searchDegraded=True)
+            return _answer([_hit("pf", 0.03, "r2")])
+
+        service._search_with_filters_once = once
+        out = await _search(service)
+        assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["pf"]
+        assert out["searchIncomplete"] is True and out["searchDegraded"] is True
+        assert out["accessNotices"] == ["n1"]
+
+    @pytest.mark.asyncio
+    async def test_the_caller_and_the_search_options_reach_every_search_the_chunks_make(self, service) -> None:
+        plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
+        seen = []
+
+        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+            if _chunk_sink is not None:
+                _chunk_sink["narrowing"] = plan
+            seen.append((tuple(_narrowing.values) if _narrowing else ("c1",), a, dict(k)))
+            vals = seen[-1][0]
+            return _answer([_hit(f"p{vals[0]}", 0.5, f"r{vals[0]}")])
+
+        service._search_with_filters_once = once
+        await service.search_with_filters(
+            queries=["q"], user_id="u1", org_id="o1", filter_groups={"projectApps": ["a"]}, limit=7,
+            virtual_record_ids_from_tool=["v9"], knowledge_search=True, time_range={"from": 1}, caller_user_id="creator-1",
+        )
+        assert [v for v, _, _ in seen][:2] == [("c1",), ("c2",)] and len(seen) == 3, "two chunks and the final search"
+        for _, a, k in seen:
+            assert a == (["q"], "u1", "o1", {"projectApps": ["a"]}, 7, ["v9"])
+            assert k == {"knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1"}
+
+    @pytest.mark.asyncio
     async def test_a_final_search_that_finds_nothing_keeps_the_merged_answer(self, service) -> None:
         plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
 
