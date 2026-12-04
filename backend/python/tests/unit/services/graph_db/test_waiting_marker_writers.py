@@ -15,6 +15,7 @@ import pytest
 
 from app.modules.indexing.record_diagnostics import WriteKind, aql_parts, cypher_parts
 from app.services.graph_db.common.utils import WAITING_MARKER_FIELD, waiting_marked
+from tests.support.function_sources import functions_of_file
 
 pytestmark = pytest.mark.timeout(300)         # the first import of a provider module is slow on a loaded host
 
@@ -24,9 +25,7 @@ ARANGO = PROVIDERS / "arango/arango_http_provider.py"
 
 
 def _functions(path: Path) -> dict[str, str]:
-    source = path.read_text()
-    tree = ast.parse(source)
-    return {node.name: ast.get_source_segment(source, node) or "" for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)}
+    return functions_of_file(path)       # parsed once per process (tests/support/function_sources.py)
 
 
 def test_every_neo4j_statement_that_sets_a_records_status_keeps_the_waiting_label() -> None:
