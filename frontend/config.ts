@@ -75,6 +75,7 @@ export { SearchResultsExtras } from '@/app/(main)/chat/components/search-results
 export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-selection-actions';
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
+export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)

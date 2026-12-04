@@ -448,7 +448,9 @@ async def plan_listing(
             use_connector_ids = sorted(bounds[0].connector_ids)
         for bound in bounds:
             use_connector_ids = [sid for sid in use_connector_ids if sid in bound.connector_ids]
-        if not use_connector_ids:
+        # Only row scopes (no selection naming sources): list every source the person reads; each row is checked below.
+        only_row_scopes = row_scoped and not bounds
+        if not use_connector_ids and not only_row_scopes:
             return True, _render_flat_text(KnowledgeHubNodesResponse(success=True, items=[]), query)
         # Sources a bound reaches only through some of its folders or files.
         partial_ids = {sid for sid in use_connector_ids if any(sid not in b.app_ids for b in bounds)}
@@ -467,6 +469,9 @@ async def plan_listing(
         flattened: bool | None = True
     else:
         flattened = _wants_flat_listing(query, matched, wants_contents=wants_contents, single_source=single_source)
+    if flattened is False and row_scoped and not use_connector_ids:
+        # The root names only sources, which a row scope does not admit: list what is inside them.
+        flattened = True
     if flattened is False and wants_contents:
         # The root holds only sources: listed by record type it is empty.
         node_types = record_types = None
