@@ -67,13 +67,14 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-ACL-009 | A deactivated member keeps no private channel [F-DEACTIVATED-MEMBER, strict xfail] | same |
 | TC-SLSIM-ACL-010 | The deactivated multi-channel guest, reactivated, opens their channels only | same |
 | TC-SLSIM-ACL-011 | A file shared into a second channel opens for that channel's readers too | same |
-| TC-SLSIM-SYNC-001 | New messages, a new thread, a late reply to an old thread arrive incrementally | `slack_sim_sync_test.py` |
+| TC-SLSIM-SYNC-001 | New messages, a new thread, a reply to a thread of the last day arrive incrementally; a reply to an older thread on the next full sync | `slack_sim_sync_test.py` |
 | TC-SLSIM-SYNC-002 | The simulator's seeded batch (posts, a join or leave) arrives | same |
 | TC-SLSIM-SYNC-003 | A full sync keeps every record id and picks up a backdated message | same |
 | TC-SLSIM-SYNC-004 | More than one history page (1,100 new messages in a channel) | same |
-| TC-SLSIM-SYNC-005 | An edit to a message of the last day reaches its record incrementally; an older one on a full sync | same |
-| TC-SLSIM-DEL-001 | Deleted message, reply and thread parent with replies (tombstone): gone after an incremental sync, replies kept | same |
-| TC-SLSIM-DEL-002 | A deleted message is gone after a full sync | same |
+| TC-SLSIM-SYNC-005 | Edits to a message of the last day and an older one reach their records on a full sync | same |
+| TC-SLSIM-SYNC-006 | An edit to a message of the last day reaches its record on the next incremental sync | same |
+| TC-SLSIM-DEL-001 | Of the last day: deleted message, reply, burst member and thread parent with replies (tombstone) gone after an incremental sync, replies kept | same |
+| TC-SLSIM-DEL-002 | Older than a day: deleted parent with replies, reply and message gone after a full sync | same |
 | TC-SLSIM-FILT-001 | Channel filter in / not in, and changing it | `slack_sim_filter_test.py` |
 | TC-SLSIM-FILT-002 | Channel types public only, then both | same |
 | TC-SLSIM-FILT-003 | Sync window: 30-day default, widened to 60 days | same |
@@ -87,6 +88,27 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-FAIL-005 | Revoked token: not a success, nothing removed | same |
 | TC-SLSIM-FAIL-006 | An archived private channel's member list unreadable: its members keep access | same |
 | TC-SLSIM-FAIL-007 | A history read failing part way: nothing lost, the next sync complete | same |
+
+## What the product does by design, and the suite follows
+
+* The team connector syncs public and private channels only (`team/connector.py` `_sync_channels`), so DMs and group
+  DMs reach no one in PipesHub; the oracle's DM access is not compared.
+* The PipesHub user who set the connector up holds the bot token, and when the workspace does not list them they get
+  the token's view (`connector_service.py` `authenticator_gets_token_view`): the suite expects that.
+* An incremental sync reads the last day again for new replies and deletions (`THREAD_GROWTH_LOOKBACK_SECONDS`): a
+  reply to an older thread, or a deletion older than that, arrives with the next full sync. The tests plant their
+  incremental changes inside that day and check the older ones after a full sync.
+* A full sync unlinks what it did not see (removes its edges, keeps the node:
+  `IGraphDBProvider.unlink_nodes_missed_by_full_sync`). An unlinked record holds nothing; it fails the test only if
+  someone can still open it.
+
+## Known bugs (strict xfail)
+
+* F-DEACTIVATED-MEMBER (TC-SLSIM-ACL-009): a member deactivated in Slack who has a PipesHub account keeps every
+  private channel they are still listed in. `_sync_users` leaves deactivated members out of
+  `user_id_to_email_cache`, but `_build_user_id_caches` adds them back from the stored users, whose `isActive` is
+  the PipesHub account's, and `_channel_permissions` grants every cached member of a private channel. The other
+  tests log this leak and let it through.
 
 ## Not covered here
 

@@ -66,7 +66,7 @@ SYNC_TIMEOUT_SEC = int(os.getenv("SLACK_SIM_SYNC_TIMEOUT_SEC", "900"))
 SYNC_POLL_SEC = 3
 SETTLE_TIMEOUT_SEC = int(os.getenv("SLACK_SIM_SETTLE_TIMEOUT_SEC", "90"))
 SETTLE_POLL_SEC = 10
-OPEN_CONCURRENCY = 16
+OPEN_CONCURRENCY = 8
 # PipesHub accounts are made only for addresses in these domains (the simulator's own people). Anyone else in the
 # workspace is a person without an account, unless SLACK_SIM_LOGINS names their existing login.
 ACCOUNT_DOMAINS = tuple(d.strip().lower() for d in os.getenv("SLACK_SIM_ACCOUNT_DOMAINS", "simcorp.example.com").split(",")
@@ -84,10 +84,10 @@ OPTIONAL_SUBTYPES = frozenset({
 TOMBSTONE = "tombstone"
 API_TYPES = frozenset({"public_channel", "private_channel"})
 # Known PipesHub bug: a member deactivated in Slack keeps every private channel they are still listed in, when they
-# have a PipesHub account. team/connector.py:1083-1084 leaves deactivated users out of user_id_to_email_cache, but
+# have a PipesHub account. team/connector.py:1084-1085 leaves deactivated users out of user_id_to_email_cache, but
 # _build_user_id_caches (team/connector.py:1160) adds them back, because the AppUser it reads is the PipesHub User
 # (neo4j_provider.py get_app_users), whose isActive is the PipesHub account's, not Slack's; _channel_permissions
-# (team/connector.py:1656-1663) then grants every cached member of a private channel.
+# (team/connector.py:1647-1656) then grants every cached member of a private channel.
 DEACTIVATED_MEMBER = "F-DEACTIVATED-MEMBER"
 
 
@@ -173,8 +173,14 @@ def place_of(record: dict[str, Any]) -> tuple[str, ...]:
 
 def compare(source: Source, expected: dict[str, Any], records: list[dict[str, Any]],
             opened: dict[tuple[str, str], int]) -> list[dict[str, Any]]:
-    """Every difference between the source, the oracle and what PipesHub holds and lets each person open."""
+    """Every difference between the source, the oracle and what PipesHub holds and lets each person open. A record
+    a full sync unlinked holds nothing; it is STALE only if someone still opens it."""
     problems: list[dict[str, Any]] = []
+    for r in records:
+        if not r.get("linked", True) and any(s == 200 for (_, rid), s in opened.items() if rid == r["id"]):
+            problems.append({"type": "STALE", "record": r["recordName"], "id": r["externalRecordId"],
+                             "why": "unlinked by a full sync, yet someone opens it"})
+    records = [r for r in records if r.get("linked", True)]
     by_ext: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     spans: dict[tuple[str, ...], list[tuple[int, int, dict[str, Any]]]] = defaultdict(list)
     for r in records:
@@ -350,11 +356,35 @@ class SlackSim:
 # ---- one test's connector -------------------------------------------------------------------------------------
 
 
+class _Patient:
+    """The PipesHub client, asking again when the API's own rate limit answers 429 (a busy shared stack): a 429 means
+    the call did nothing."""
+
+    def __init__(self, client: PipeshubClient) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._client, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            for _ in range(40):
+                try:
+                    return attr(*args, **kwargs)
+                except PipeshubClientError as exc:
+                    if "HTTP 429" not in str(exc):
+                        raise
+                    time.sleep(5)
+            return attr(*args, **kwargs)
+        return call
+
+
 class SlackWorld:
     def __init__(self, sim: SlackSim, client: PipeshubClient, graph_provider: GraphProviderProtocol,
                  people: dict[str, SecondUser]) -> None:
         self.sim = sim
-        self.client = client
+        self.client = _Patient(client)
         self.graph = graph_provider
         self.people = people
         self.connector_id: str | None = None
@@ -499,22 +529,26 @@ class SlackWorld:
     async def sync(self, *, full: bool = False) -> str | None:
         return await self._run(lambda: self.client.resync_connector(self.connector_id, full_sync=full))
 
-    async def records(self) -> list[dict[str, Any]]:
+    async def records(self, *, linked_only: bool = True) -> list[dict[str, Any]]:
+        """The connector's records. A full sync unlinks what it did not see (removes its edges, keeps the node:
+        IGraphDBProvider.unlink_nodes_missed_by_full_sync); those are left out unless ``linked_only`` is False."""
         params = {"c": self.connector_id}
         if os.getenv("TEST_GRAPH_DB_TYPE", "neo4j").lower() == "arango":
             rows = await self.graph.execute_query(
                 "FOR r IN records FILTER r.connectorId == @c LET m = DOCUMENT(CONCAT('messages/', r._key)) "
                 "RETURN {id: r._key, externalRecordId: r.externalRecordId, externalGroupId: r.externalGroupId, "
                 "recordType: r.recordType, recordName: r.recordName, isDeleted: r.isDeleted, "
-                "indexingStatus: r.indexingStatus, externalRevisionId: r.externalRevisionId, startTs: m.startTs, endTs: m.endTs}", bind_vars=params)
+                "indexingStatus: r.indexingStatus, externalRevisionId: r.externalRevisionId, startTs: m.startTs, "
+                "endTs: m.endTs, linked: LENGTH(FOR e IN belongsTo FILTER e._from == r._id LIMIT 1 RETURN 1) > 0}",
+                bind_vars=params)
         else:
             rows = await self.graph.client.execute_query(
                 "MATCH (r:Record {connectorId: $c}) OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(m:Message) "
                 "RETURN r.id AS id, r.externalRecordId AS externalRecordId, r.externalGroupId AS externalGroupId, "
                 "r.recordType AS recordType, r.recordName AS recordName, r.isDeleted AS isDeleted, "
                 "r.indexingStatus AS indexingStatus, r.externalRevisionId AS externalRevisionId, m.startTs AS startTs, "
-                "m.endTs AS endTs", params)
-        return [r for r in rows or [] if not r.get("isDeleted")]
+                "m.endTs AS endTs, EXISTS { (r)-[:BELONGS_TO]->() } AS linked", params)
+        return [r for r in rows or [] if not r.get("isDeleted") and (r.get("linked") or not linked_only)]
 
     async def opened(self, records: Iterable[dict[str, Any]]) -> dict[tuple[str, str], int]:
         """Every probed person opens every record: (email, record id) -> HTTP status."""
@@ -522,7 +556,12 @@ class SlackWorld:
 
         async def one(email: str, user: SecondUser, record_id: str) -> tuple[tuple[str, str], int]:
             async with gate:
-                return (email, record_id), await asyncio.to_thread(record_access_status, user, record_id)
+                for _ in range(10):  # the API's own rate limit answers 429: wait and ask again
+                    status = await asyncio.to_thread(record_access_status, user, record_id)
+                    if status != 429:
+                        break
+                    await asyncio.sleep(3)
+                return (email, record_id), status
 
         pairs = [(email, user, r["id"]) for r in records for email, user in self.people.items()]
         return dict(await asyncio.gather(*(one(*pair) for pair in pairs)))
@@ -537,9 +576,10 @@ class SlackWorld:
         admin = os.getenv("PIPESHUB_TEST_USER_EMAIL", "").strip().lower()
         if admin and admin not in {u["email"].lower() for u in expected["users"].values()}:
             expected["users"]["authenticator"] = {**expected["bot"], "email": admin, "admin": False}
-        records = await self.records()
+        records = await self.records(linked_only=False)
         opened = await self.opened(records)
-        return compare(source, expected, records, opened), access_table(expected, records, opened)
+        linked = [r for r in records if r.get("linked", True)]
+        return compare(source, expected, records, opened), access_table(expected, linked, opened)
 
     async def assert_matches_source(self, label: str, *, known: bool = False) -> None:
         """Every probed person opens exactly what Slack lets them read, and nothing in scope is missing, stale or
