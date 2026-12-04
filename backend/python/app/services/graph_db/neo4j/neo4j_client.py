@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from neo4j import (
     AsyncGraphDatabase,
     AsyncSession,
+    NotificationClassification,
     NotificationDisabledClassification,
     Query,
 )
@@ -201,6 +202,21 @@ def _driver_seconds(
         return seconds
     logger.warning("Ignoring Neo4j %s=%r; falling back to %r", name, value, default)
     return default
+
+
+# What the server's notifications are reported as. The driver's own ``summary_notifications`` is deprecated, so the GQL status of each notification is
+# read (the status objects carry only notifications beyond the one success or no-data status); the one the provider acts on keeps the code it had.
+_NOTICE_CODES = {"01N31": "Neo.ClientNotification.Schema.HintedIndexNotFound"}
+# A server before 5.23 sends notifications only; the driver gives each the status 01N42 and keeps its category. The statements here hint
+# nothing but an index, so a hint notification is the hinted index's.
+_HINT_NOTICE = "Neo.ClientNotification.Schema.HintedIndexNotFound"
+
+
+def _notice_code(status: Any) -> str:  # noqa: ANN401
+    """The code a notification is reported as: the hinted-index notice whether the server sent it with a GQL status or as a bare hint."""
+    if status.gql_status in _NOTICE_CODES:
+        return _NOTICE_CODES[status.gql_status]
+    return _HINT_NOTICE if status.classification == NotificationClassification.HINT else status.gql_status
 
 
 class Neo4jClient:
@@ -775,12 +791,13 @@ class Neo4jClient:
         timeout: float | None = None,
         bulk: str | None = None,
         size: int = 0,
+        notices: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """``_execute_query``, bounded on a run's tool call by the call's remaining time (ERR-UX); the driver has
         no client-side read timeout, so a server that accepts and never answers would otherwise hold it."""
         return await bounded_read(
             "graph",
-            self._execute_query(query, parameters, txn_id, plain=plain, timeout=timeout, bulk=bulk, size=size),
+            self._execute_query(query, parameters, txn_id, plain=plain, timeout=timeout, bulk=bulk, size=size, notices=notices),
         )
 
     async def _execute_query(
@@ -793,6 +810,7 @@ class Neo4jClient:
         timeout: float | None = None,
         bulk: str | None = None,
         size: int = 0,
+        notices: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Execute a Cypher query with automatic reconnection on transient failures.
@@ -814,6 +832,8 @@ class Neo4jClient:
                 as ``GraphMemoryLimitError`` and is not retried by anything above.
                 Leave it out for a statement a retry can help: the pool is shared,
                 and a small statement that lost it to a big one succeeds once that ends.
+            notices: When a list is given, the codes of the server's notifications on this statement are appended to it
+                (a hinted index that is missing or still building is a notification, not an error).
 
         Returns:
             List[Dict]: Query results as list of dictionaries
@@ -845,7 +865,7 @@ class Neo4jClient:
                 # Serialize access to the session to prevent concurrent operations
                 async with lock or nullcontext():
                     result = await runner.run(statement, parameters)
-                    return await self._rows(result, plain=plain)
+                    return await self._rows(result, plain=plain, notices=notices)
 
             if marked:
                 self._bulk_in_txn[txn_id] = marked
@@ -862,7 +882,7 @@ class Neo4jClient:
             # between check and use) can still occur.
             try:
                 return await self._run_autocommit(
-                    query, parameters, plain=plain, timeout=timeout, bulk=marked
+                    query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                 )
             except (ServiceUnavailable, SessionExpired) as first:
                 # One dead connection is not a dead driver: the pool opens a
@@ -872,30 +892,35 @@ class Neo4jClient:
                           reason="connection_lost", error_type=type(first).__name__)
                 try:
                     return await self._run_autocommit(
-                        query, parameters, plain=plain, timeout=timeout, bulk=marked
+                        query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                     )
                 except (ServiceUnavailable, SessionExpired) as second:
                     await self._rebuild_driver_if_unreachable(second)
                     return await self._run_autocommit(
-                        query, parameters, plain=plain, timeout=timeout, bulk=marked
+                        query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                     )
 
     @staticmethod
-    async def _rows(result: "AsyncResult", *, plain: bool) -> list[dict[str, Any]]:
+    async def _rows(result: "AsyncResult", *, plain: bool, notices: list[str] | None = None) -> list[dict[str, Any]]:
         if not plain:
-            return await result.data()
-        keys = result.keys()
-        return [dict(zip(keys, values)) for values in await result.values()]
+            rows = await result.data()
+        else:
+            keys = result.keys()
+            rows = [dict(zip(keys, values)) for values in await result.values()]
+        if notices is not None:
+            summary = await result.consume()
+            notices.extend(_notice_code(s) for s in summary.gql_status_objects if s.is_notification)
+        return rows
 
     async def _run_autocommit(
         self, query: str, parameters: dict[str, Any], *, plain: bool = False, timeout: float | None = None,
-        bulk: tuple[str, int] | None = None,
+        bulk: tuple[str, int] | None = None, notices: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         async def run() -> list[dict[str, Any]]:
             async with self.driver.session(database=self.database) as session:
                 statement = Query(query, timeout=timeout) if timeout is not None else query
                 result = await session.run(statement, parameters)
-                return await self._rows(result, plain=plain)
+                return await self._rows(result, plain=plain, notices=notices)
 
         try:
             once = COMMITS_IN_BATCHES.search(query)

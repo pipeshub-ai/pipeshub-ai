@@ -17,6 +17,7 @@ import inspect
 import re
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
 # What a statement that keeps the stamps is built with: the state rewrites, the stamps themselves, or a refusal of the inputs.
@@ -33,6 +34,7 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
+    "_backfill_parked_flag": "sets the parkedWhileOff flag of parked records: no name, stub flag or hierarchy edge",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
@@ -81,6 +83,7 @@ UNTOUCHED = {
     "store_page_token": "PageToken nodes",
     "take_back_kept_record_group": "a group's deleted-at-source flags",
     "transition_unsupported": "a record's indexing status and reason",
+    "mark_waiting_records": "a record's waiting label and queue time (the backfill)",
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
@@ -95,9 +98,7 @@ UNTOUCHED = {
 
 
 def _sources() -> dict[str, str]:
-    tree = ast.parse(inspect.getsource(neo4j_provider))
-    source = inspect.getsource(neo4j_provider)
-    return {n.name: ast.get_source_segment(source, n) or "" for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return functions_of_source(inspect.getsource(neo4j_provider))       # parsed once per process (tests/support/function_sources.py)
 
 
 def _keeping(sources: dict[str, str]) -> set[str]:
@@ -225,7 +226,6 @@ NO_DOCUMENT_HANDED_OUT = {
     "soft_delete_records": "returns the marked records' ids and counts",
     "stage_state_get": "StageState nodes",
     "stage_states_for_revision": "StageState nodes",
-    "stage_states_stale": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
     "migrate_person_to_user": "a migration of a person's edges: returns its mode and counts",
     "reap_stale_external_app_relations": "user-app edges: returns counts",
@@ -248,12 +248,13 @@ NO_DOCUMENT_HANDED_OUT = {
 def _readers_handing_out_documents() -> set[str]:
     source = inspect.getsource(neo4j_provider)
     tree = ast.parse(source)
+    lines = split_lines(source)
     provider = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Neo4jProvider")
     out = set()
     for fn in provider.body:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name.startswith("_"):
             continue
-        seg = ast.get_source_segment(source, fn) or ""
+        seg = segment(lines, fn)
         for v in {a or b for a, b in _BOUND.findall(seg)}:
             if re.search(rf"properties\({v}\)|\b{v}\s*\{{\s*\.\*|collect\(\s*(?:DISTINCT\s+)?{v}\s*\)"
                          rf"|RETURN\s+(?:DISTINCT\s+)?{v}\s*(?:,|AS\b|\n|$|LIMIT)|,\s*{v}\s*(?:AS\b|\n)", seg):
