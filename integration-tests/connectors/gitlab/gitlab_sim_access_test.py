@@ -34,6 +34,7 @@ confidential_issue, several_projects_and_visibility.
 import pytest
 
 from connectors.gitlab.sim_instances import (
+    DOMAIN,
     base_instance,
     email_of,
     with_instance_admins,
@@ -153,5 +154,5 @@ class TestGitLabSimAccess:
 
     async def test_tc_glsim_acl_010_strangers_and_external_users(self, gitlab_synced) -> None:
         _, snap, _ = gitlab_synced
-        assert not snap.readable["gl-nobody@example.com"], "a person with no GitLab account reads records"
+        assert not snap.readable[f"gl-nobody@{DOMAIN}"], "a person with no GitLab account reads records"
         assert not snap.readable[email_of("ext")], "an external user who is a member of nothing reads records"

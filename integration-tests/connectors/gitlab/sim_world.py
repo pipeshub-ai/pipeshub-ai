@@ -31,7 +31,8 @@ which GitLab does (``DENIED:project-visibility``). TC-GLSIM-ACL-009 pins exactly
 
 The scope of a sync: the one project the connector is configured for, if the sync account reads it; for each record
 the sync account reads, a record; files the product's code path policy does not keep (dotfiles, binary and generated
-files) and an upload linked only from internal notes have none (the connector makes no record of those).
+files), an upload linked only from internal notes and an image upload (embedded in the text of the issue or merge
+request that links it) have none (the connector makes no record of those).
 """
 
 from __future__ import annotations
@@ -160,6 +161,12 @@ def _keeps_file(path: str) -> bool:
     return not name.startswith(".") and PathPolicy().keeps_file(path, name)
 
 
+def _is_image(filename: str) -> bool:
+    from app.connectors.sources.gitlab.constants import IMAGE_EXTENSIONS
+
+    return filename.rsplit(".", 1)[-1].lower() in IMAGE_EXTENSIONS
+
+
 def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, Want]:
     """External record id -> what a complete and correct sync holds for it."""
     projects = {p["id"]: p for p in expected["projects"] if not p["deleted"] and p["path_with_namespace"] in scope.projects}
@@ -177,6 +184,8 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, Want]:
             continue
         if r["kind"] == "folder" and r["path"].rsplit("/", 1)[-1].startswith("."):
             continue
+        if r["kind"] == "upload" and _is_image(r["filename"]):
+            continue            # embedded in the linking item's text, no record of its own (attachments.py:168)
         wanted[norm(r["id"])] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
                                      r.get("title") or r.get("path") or r.get("filename") or "")
     return wanted

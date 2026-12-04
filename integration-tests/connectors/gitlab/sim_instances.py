@@ -19,11 +19,14 @@ from typing import Any
 # The sync account is the login the suite runs PipesHub as: the connector's creator is that PipesHub user, and a
 # creator whose address is the sync account's own is linked to it (no second, unrelated person).
 SYNC_EMAIL = os.getenv("PIPESHUB_TEST_USER_EMAIL", "pipeshub-it@example.com")
-DOMAIN = "example.com"
+# A stack that sends mail may need the people on a domain of its own; the default is reserved and delivers nowhere.
+DOMAIN = os.getenv("GITLAB_SIM_EMAIL_DOMAIN", "example.com")
 
 USERNAMES = ["admin", "maya", "dev", "rita", "pat", "gus", "olga", "blocked", "nina", "ext"]
 # Two more people only some tests load: an instance administrator and an auditor, neither a member of any project.
 EXTRA_USERNAMES = ["root", "audit"]
+# Two more for the many-people parity test: Minimal Access on the top group, and a deactivated developer.
+PARITY_USERNAMES = ["mini", "gone"]
 
 
 def email_of(username: str) -> str:
@@ -33,7 +36,7 @@ def email_of(username: str) -> str:
 
 # PipesHub accounts, made once per session before any connector: every GitLab person, and one who has no GitLab
 # account (``nobody``), to see that a stranger reads nothing.
-PEOPLE = [email_of(u) for u in USERNAMES + EXTRA_USERNAMES] + [f"gl-nobody@{DOMAIN}", f"gl-late@{DOMAIN}"]
+PEOPLE = [email_of(u) for u in USERNAMES + EXTRA_USERNAMES + PARITY_USERNAMES] + [f"gl-nobody@{DOMAIN}", f"gl-late@{DOMAIN}"]
 
 OAUTH_APP = {"client_id": "app1", "client_secret": "s3cret", "redirect_uris": ["https://pipeshub.test/cb"]}
 

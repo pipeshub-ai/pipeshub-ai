@@ -66,6 +66,25 @@ Each test file's docstring lists its cases (TC-GLSIM-SYNC, -AUTH, -ACL, -INC, -D
 -REIDX, -SEC, -PERS). They are the stories of the live suite's cases and of the audit harness's scenarios
 (connectors-simulator `harness/gitlab/scenarios.py`), told through the deployed product.
 
+`gitlab_sim_parity_test.py` adds sixteen people on one project in one test (TC-GLSIM-ACL-011), an issue and a merge
+request that share an id (TC-GLSIM-SYNC-013, a strict expected failure: the connector keys both by the bare id,
+`issues.py:232`, `merge_requests.py:218`; the case needs a connectors-simulator that takes a scenario's issue and merge
+request `id`), and an image upload, which the connector embeds in the linking item's text instead of making a record
+(TC-GLSIM-SYNC-014; `attachments.py:168`, so the comparison expects no record for an image upload).
+
+## Reading a generated instance's numbers
+
+On a generated instance (`CONNSIM_PRESET`), the oracle's per-person count for a project and the knowledge hub's
+`records` count differ for four reasons, none of them a lost grant:
+
+- the knowledge hub counts folders apart (`folders`), the oracle counts them as records;
+- an upload linked only from internal notes has no record (by design);
+- an image upload has no record: it is embedded in the issue or merge request that links it (by design);
+- an issue and a merge request with the same id are one record (TC-GLSIM-SYNC-013, a defect): the generated instance
+  numbers them in two sequences, as GitLab does, so a few collide.
+
+`GITLAB_SIM_EMAIL_DOMAIN` puts the suite's people on another domain (default `example.com`), for a stack that sends mail.
+
 ## Not covered here
 
 The browser sign-in (the OAuth endpoints of the connector are fixed to gitlab.com), the refresh of an OAuth token (the

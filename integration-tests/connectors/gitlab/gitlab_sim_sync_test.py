@@ -50,7 +50,7 @@ from connectors.gitlab.gitlab_expected import (
     PROCESSOR_ASSIGNED_FIELDS,
     GitLabExpected,
 )
-from connectors.gitlab.sim_instances import base_instance, email_of
+from connectors.gitlab.sim_instances import DOMAIN, base_instance, email_of
 from connectors.gitlab.sim_world import REFUSED, GitLabWorld, norm, succeeded
 from helper.oauth_token_helper import inject_access_token
 from validation.graph_entity_validator import assert_graph_entity_matches
@@ -155,7 +155,7 @@ class TestGitLabSimSync:
             assert found is not None, f"member {name} (GitLab id {members[name]['id']}) is bound to no PipesHub account"
             assert found.email.lower() == email_of(name), (name, found.email)
         for who in ("blocked", "nina", "nobody"):
-            email = email_of(who) if who != "nobody" else "gl-nobody@example.com"
+            email = email_of(who) if who != "nobody" else f"gl-nobody@{DOMAIN}"
             assert not snap.readable[email], f"{who} reads {len(snap.readable[email])} record(s)"
 
     async def test_tc_glsim_sync_009_odd_names_and_empty_files(self, gitlab_synced) -> None:
@@ -207,7 +207,7 @@ class TestGitLabSimSync:
         inst = base_instance()
         for u in inst["users"]:
             if u["username"] == "admin":
-                u["email"] = "gl-svc-account@example.com"
+                u["email"] = f"gl-svc-account@{DOMAIN}"
         assert succeeded(await w.start(inst))
         creator = email_of("admin")
         held = await w.holdings()
