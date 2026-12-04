@@ -1128,6 +1128,16 @@ _SPLIT_BRANCHES = ("at_clock", "after_clock")
 
 _SPLIT_SEEK_HINT = "USING INDEX SEEK r:{label}({props})"
 
+# A property or label name written into a paged read's text: letters, digits and underscores only, so a name from a caller can never carry
+# Cypher. The callers write them as literals; this is the refusal for one that does not.
+_PAGED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _checked_names(*names: str | None) -> None:
+    for name in names:
+        if name is not None and not _PAGED_NAME.fullmatch(name):
+            raise ValueError(f"not a property or label name: {name!r}")
+
 
 def waiting_split_query(kind: str, *, hinted: bool, branch: str = "") -> str:
     label, props, _index, predicate, clock, order = _SPLIT_SEEKS[kind]
@@ -1142,7 +1152,8 @@ def waiting_split_query(kind: str, *, hinted: bool, branch: str = "") -> str:
     return f"""
     MATCH (r:{label})
     {hint}
-    WHERE {predicate} AND r.orgId = $org_id
+    WHERE {predicate  # vocabulary: closed (kind selects a row of _SPLIT_SEEKS and branch one of _SPLIT_BRANCHES, any other raises; the clock in it is that row's constant)
+    } AND r.orgId = $org_id
     WITH r ORDER BY {order} LIMIT $limit
     RETURN r
     """
@@ -2905,6 +2916,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         if after_key is not None and sort_field != "_key":
             raise ValueError("after_key needs sort_field='_key'")
+        _checked_names(collection_to_label(collection), sort_field, *(filters or ()), *(return_fields or ()))      # refused before the read, not answered as an empty page
         try:
             label = collection_to_label(collection)
             order_filters = filters
@@ -2959,7 +2971,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             def statement(hint: str) -> str:
                 return f"""
-            MATCH (n:{label})
+            MATCH (n:{label  # vocabulary: closed (label and every property name in this statement matched _PAGED_NAME above: letters, digits and underscores)
+            })
             {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS)
             }
             {where_cypher  # vocabulary: closed (where_cypher is 'WHERE ' followed by n.<key> = $fv_<key> for each filter key, and n.id > $after_key when after_key is set. The filter keys are property names the callers write as literals; every value is passed as a parameter, none reaches the text.)
