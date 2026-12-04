@@ -23,7 +23,6 @@ import asyncio
 import base64
 import binascii
 import contextlib
-import hashlib
 import json
 import logging
 import re
@@ -66,6 +65,7 @@ from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
 from app.core.org_context import spawn_in_request
 from app.utils import error_class
 from app.utils.logging_fields import log_event
+from harness_core.contracts.canonical_json import canonical_digest
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -567,8 +567,7 @@ def _decode(cursor: str) -> dict[str, Any] | None:
 
 
 def _query_key(mode: str, words: Iterable[str], limit: int, scope: _Scope) -> str:
-    material = json.dumps([mode, list(words), limit, scope.fingerprint()])
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+    return canonical_digest([mode, list(words), limit, scope.fingerprint()]).removeprefix("sha256:")[:16]
 
 
 def _restart(connector: SharePointConnector, reason: str) -> None:
