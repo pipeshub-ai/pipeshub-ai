@@ -748,7 +748,7 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
         ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- status and connector in the order, as records_unsupported_page: under row-level security the planner would sort every waiting record of the org
 
-  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0031: p_kind 'due' (a connector's records with a numeric queue time at or
+  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0032: p_kind 'due' (a connector's records with a numeric queue time at or
   # before p_bound, in (queue time, id) order after (p_after_clock, p_after)), 'deferral' (the records whose rate-limit wait is pending and ends at or before p_bound, by when it
   # ends), 'upload' (a connector's uploads the sweep may re-send, by id after p_after). The cursor is the last row's clock and id; the first page passes p_after_clock 0.
   - name: graph.records_waiting_split
@@ -920,7 +920,8 @@ functions:
 # Of the given virtual record ids, those a record of the org holds: by its virtualRecordId, or by its pendingVirtualRecordId while it is indexing into it
 # (IN_PROGRESS, QUEUED or NOT_STARTED), as get_virtual_record_ids_in_use reads them. p_visibility: 0 any record, 1 live ones, 2 trashed ones (a json
 # compare: an isDeleted that is not true is live). Row-level security keeps both keys out of the index conditions of a plain statement (`->>` is not leakproof), so it
-# read every record of the org per call; here each distinct id is two index probes (nodes_record_vrid, nodes_record_pending_vrid).
+# read every record of the org per call; here each distinct id is two index probes (nodes_record_vrid, nodes_record_pending_vrid). graph_0030 takes the
+# probes' LIMIT 1 away: priced to stop at the first match, a probe lost to a scan of the whole leaf on the planner's default guess of matches.
   - name: graph.virtual_record_ids_in_use
     class: read
     scope: org
@@ -932,11 +933,14 @@ functions:
     reads: [graph.nodes]
     custom_plan: true
     body: |
-      -- A lateral read with a LIMIT per id: as EXISTS the planner may hash an arm instead, reading the whole leaf once per call to save the probes.
-      RETURN QUERY SELECT k.v FROM (SELECT DISTINCT v FROM unnest(p_vrids) v) k
+      -- A lateral read per id: as EXISTS the planner may hash an arm instead, reading the whole leaf once per call to save the probes. Each arm's LIMIT
+      -- keeps it a lateral subquery and is above what the planner expects it to match (the key's only statistics are on a partial index, which it
+      -- does not read, so it guesses half a percent of the org), so each probe is priced whole. A LIMIT 1 priced the probe to stop at the first of
+      -- those guessed matches, where a sequential scan starts cheaper than a bitmap probe, and the planner read the whole leaf once per id.
+      RETURN QUERY SELECT DISTINCT k.v FROM (SELECT DISTINCT v FROM unnest(p_vrids) v) k
         CROSS JOIN LATERAL ((SELECT 1 FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'virtualRecordId' = k.v
-            AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1)
+            AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)
           UNION ALL (SELECT 1 FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc ? 'pendingVirtualRecordId'
             AND n.doc->>'pendingVirtualRecordId' = k.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')
-            AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1) LIMIT 1) m
+            AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)) m
         LIMIT 1000;

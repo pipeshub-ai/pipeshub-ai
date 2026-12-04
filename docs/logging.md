@@ -255,6 +255,7 @@ the auth middleware bound.
   `hide_text`, so that line has no `error_message`: a driver's text can quote what was sent.
 - **Auth refusals** in `app/api/middlewares/auth.py` and `admin_gate.py` raise `AuthRejected` (an `HTTPException`; the client
   gets the same status, detail and headers), whose `reason` this line carries: `missing_header`, `bad_scheme`, `missing_token`,
+  `repeated_header` (a credential header sent more than once),
   `no_scopes`, `expired`, `invalid_token`, `scope_not_accepted`, `missing_org`, `session_ended`, `token_revoked`, `unconfirmed`
   (503: Node could not confirm the session), `unauthenticated`, `service_token_not_allowed`, `service_token_required`,
   `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error` and `auth_config` (both 500). A refusal is INFO because an expired
@@ -584,6 +585,8 @@ Other lines on the path, each once:
 | --- | --- | --- |
 | `index.slow_step` | WARNING | a step ran past `INDEXING_SLOW_STEP_SECONDS`; `step`, `duration_ms`, `threshold_ms`, `detail`, `record_id`; at most three per step per record |
 | `index.parse_fallback` | its class's level: WARNING; ERROR for `misconfigured` (an API mismatch between indexing and Docling, or a refused service token) | Docling could not parse the PDF or could not be asked, and the PdfPlumber path runs next. `parser=docling`, `reason` (Docling's `errorCode` in lower case such as `parse_failed`, `parse_timeout`; `invalid_input`, `too_large`, `unreadable`; `unavailable`), `status` (Docling's HTTP status, when it answered), and the `log_failure` fields without `error_message`. `unavailable` also covers a 5xx or a 429 without `Retry-After` that outlived the retries and a connection lost mid-answer (Docling answers a file it cannot parse with a 422 and its code, never a 5xx); `error_class` then says which. Only a client-side request error (ours, such as a wrong URL scheme) has no `reason` |
+| `service.health_check_failed` | its class's level: WARNING for an outage (refused, dropped or timed out), ERROR for our bug | a BaseServiceClient's recovery probe (Docling, parsing, extraction) failed while its breaker was open; `upstream` (the service name), no text (httpx's can quote the URL) |
+| `service.call_failed` | WARNING (`unavailable`) for a connection dropped mid-answer (`ReadError`, `RemoteProtocolError`); ERROR (`internal`) for any other request error the client does not retry (a wrong URL scheme, a header httpx refuses) | a BaseServiceClient call failed without a retry or a breaker count; `upstream`, `operation`, `error_type`, no text. The caller's own line (`index.parse_fallback`) keeps its level |
 | `index.download_fallback` | WARNING | the signed-URL download failed; the connector stream is tried next (no text: it can carry the URL) |
 | `index.requeue_failed` | WARNING | the re-queue of a failed or handed-back record failed; it stays pending (no text) |
 | `index.ack_failed` | WARNING | Redis: the replacement was sent, but the original's ack failed; it stays pending and is deduped when redelivered (no text) |
@@ -781,6 +784,9 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `entity_index.upsert_failed` | `log_failure` policy | `batch_start`, `count` |
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
+| `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
+| `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
+| `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
 | `title_lookup.failed` | `log_failure` policy | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
 
 ## Credential refresh
@@ -896,7 +902,8 @@ which every Postgres graph provider runs through) write one record per call that
   included: its `exc_info` is None and its `exc_text` holds the stack, and a filter reads the exception with
   `error_class.record_exception(record)`. A message that embeds the error's text is not covered: `traceback.format_exc()`
   (log with `exc_info=True` instead), `%s` of the error, and asyncio's "Task exception was never retrieved", whose message holds
-  the task's `repr` with the exception's text.
+  the task's `repr` with the exception's text. So a provider never copies the cause's text into the message of the error it
+  raises `from` it (`GraphQueryError(f"...: {e}")`): a caller's `f"... {err}"` would print it.
 - **A PostgreSQL connection the pool could not open writes no record**: no statement exists yet. Its error is stamped text-hidden
   all the same. An outage is `ConnectionLost("cannot connect")`, class `unavailable`: an OS error, a connection exception
   (08xxx, PgBouncer's own refusals included, even a permanent one such as its auth misconfiguration), a shutdown or start-up
@@ -1224,6 +1231,12 @@ run. Each says why it failed on the request's lines:
   answer to the error middleware (`handleBackendError`), which logs it.
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
+- **The storage settings save** (`POST /api/v1/configurationManager/storageConfig`) answers a save the S3 settings check
+  refuses itself: 400 with the error middleware's `code` (`HTTP_BAD_REQUEST`), message and `requestId` but no `metadata` (in
+  development the middleware's answer also carried `metadata.s3HealthCheck`), because the message quotes the vendor's text
+  (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
+  line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
+  failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
@@ -1326,6 +1339,8 @@ failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response wa
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
   `provider` in its metadata; never the provider's text, which can quote part of the key. A bulk save whose check fails with
   a 5xx is a 500 whose cause is `{ status }`, never the check's body.
+- **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
+  check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING
   (`Lost connection to embedding server`); the stream tells the browser.
 - **Events.** The config event producers write DEBUG `broker.event.published` with `event_type` and `topic`, and ERROR
@@ -1366,8 +1381,11 @@ DEBUG `mail.send.retry` (`attempt`, `error_class`, `smtp_code`, `next_retry_ms`)
   the recipients and the reply; that is product text, not a log line.
 - **The direct route** (`POST /api/v1/mail/emails/sendEmail`) writes no line of its own: the request's `http.request.error` is
   the one line. A failure the server caused carries a text-free `{ status }` cause, so it is `upstream_5xx`, `unavailable` or
-  `timeout` (WARNING) while the client still gets the same 500; our own failures (an unknown template, our sender refused,
-  email turned off) stay `internal` (ERROR). A refused login or an unreachable server is answered 502 and is `upstream_5xx`.
+  `timeout` (WARNING), and the client gets that status: 502 (a refused message or a server error), 503 (a temporary refusal
+  or a lost connection) or 504 (the deadline passed). Our own failures (an unknown template, our sender refused) stay a 500
+  `internal` (ERROR). A refused login or an unreachable server is answered 502 with the admin sentence and is `upstream_5xx`.
+  SMTP not set up, or email turned off, is stopped before the send with a 400 `smtp_not_configured`; only email turned off
+  while a send is already under way still ends `internal`.
 - The notification consumer logs a skipped or failed message with its `type` and `size_bytes`, never its value (a
   `mail.deliveryFailed` notification quotes the recipients). Producers log each publish at DEBUG (`broker.event.published`,
   `event_type`, `topic`).
@@ -1382,12 +1400,15 @@ misconfigured bucket and a throttle read differently. A read the vendor fails st
 vendor's status and code in the error's `metadata`. The vendor's text is never logged: it can quote the bucket, the object
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
-disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its WARNING lines
-still carry it.
+disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
+carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
-  check's result; a failed check is WARNING (the admin's settings), a passed one DEBUG.
+  check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
+  `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
+  the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
+  so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
 
@@ -1538,7 +1559,7 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`; Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`

@@ -1,5 +1,6 @@
 'use client';
 
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import React, { useState, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -280,7 +281,7 @@ export function InstanceManagementPanel() {
               marginBottom: 16,
             }}
           >
-            <Tabs.List
+            <AnimatedTabsList
               size="2"
               style={{
                 flex: 1,
@@ -296,7 +297,7 @@ export function InstanceManagementPanel() {
               <Tabs.Trigger value="settings">
                 {t('workspace.connectors.instancePanel.settings')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
             <Button
               type="button"
               variant="outline"

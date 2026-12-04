@@ -44,7 +44,10 @@ from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
 from app.modules.record_metadata.schemas import delete_connector_schemas
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.cache.invalidation_hooks import (
+    notify_principals_changed,
+    retire_connector_epoch,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.services.messaging.utils import MessagingUtils
@@ -96,6 +99,13 @@ async def record_pending_storage_release(
 
 async def clear_pending_storage_release(config_service: ConfigurationService, intent: dict[str, Any]) -> bool:
     return await _STORE.clear(config_service, intent)
+
+
+async def read_pending_storage_release(
+    config_service: ConfigurationService, org_id: str, connector_id: str,
+) -> dict[str, Any] | None:
+    """The org's pending release of the connector, or None. Raises when the store cannot answer."""
+    return await _STORE.read(config_service, org_id, connector_id)
 
 
 async def list_pending_storage_releases(config_service: ConfigurationService) -> list[dict[str, Any]]:
@@ -181,6 +191,9 @@ async def release_connector_storage(
             completed = False
     except Exception:
         logger.warning("Metadata schemas not deleted | connector=%s", connector_id, exc_info=True)
+        completed = False
+    # The delete retired it already; again here, so a store that failed then is retried with the intent.
+    if not await retire_connector_epoch(connector_id, org_id):
         completed = False
     try:
         if completed:

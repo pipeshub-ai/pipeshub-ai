@@ -1,4 +1,4 @@
-"""graph_0032: an isOfType edge starts at a record, as a NOT VALID CHECK. A new row that does not is refused, and the migration judged no row already
+"""graph_0033: an isOfType edge starts at a record, as a NOT VALID CHECK. A new row that does not is refused, and the migration judged no row already
 stored. Needs a migrated database with PG_ADMIN_URL (the owner adds and drops the constraint); runs alone, as it changes the table's constraints."""
 from __future__ import annotations
 

@@ -18,6 +18,7 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.validation_errors import input_free_422
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
@@ -40,6 +41,7 @@ from app.utils.request_context import set_service_suffix
 set_service_suffix("-cs")
 from app.agents.mcp.registry import get_mcp_registry
 from app.agents.registry.toolset_registry import get_toolset_registry
+from app.api.middlewares.auth import require_scopes  # noqa: E402
 from app.api.routes.api_toolsets import router as api_toolsets_router  # noqa: E402 - after set_service_suffix, like its neighbours
 from app.api.routes.entity import router as entity_router
 from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit  # noqa: E402
@@ -48,7 +50,7 @@ from app.api.routes.mcp_servers import router as mcp_servers_router
 from app.api.routes.toolsets import router as toolsets_router
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import AccountType, AppStatus, CollectionNames
-from app.config.constants.service import config_node_constants
+from app.config.constants.service import OAuthScopes, config_node_constants
 from app.connectors.api.artifacts_router import artifacts_router
 from app.connectors.api.permission_explain_router import permission_explain_router  # noqa: E402
 from app.connectors.api.user_access_router import user_access_router  # noqa: E402
@@ -1275,6 +1277,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"Could not release queued syncs at startup: {e}")
 
+        # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
+        # when the licence lapses, it limits the connectors that copy access.
+        from app.connectors.core.sync.licence_lift import watch_licence
+
+        app.state.licence_watch_task = spawn_detached(
+            watch_licence(app_container.config_service(), graph_provider, logger, data_store=data_store),
+            name="licence_watch",
+        )
+
         # After the consumers, so the reconciler shares the event service (and
         # its lock client and task manager) the code-graph consumer created.
         async def start_reconciler() -> None:
@@ -1447,7 +1458,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task", "stale_sync_repair_task", "janitor_task",
+        "flat_storage_migration_task", "stale_sync_repair_task", "licence_watch_task", "janitor_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -1531,6 +1542,9 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
+
+
+app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=lambda path: path in EXCLUDE_PATHS)
 
 
 # Trace context and the request line — outside auth, so both see every request.
@@ -1835,15 +1849,15 @@ async def vector_db_health_check(request: Request) -> JSONResponse:
 VECTOR_DB_MEMORY_REPORT_TTL_SEC = 300.0
 
 
-@app.get("/health/vector-db/memory")
+@app.get("/health/vector-db/memory", dependencies=[Depends(require_scopes(OAuthScopes.CONFIG_READ))])
 async def vector_db_memory_check(request: Request) -> JSONResponse:
     """Whether the vector database has the memory to keep search fast.
 
     Advisory only: it never changes the health status. It reports the index's
     total size and Qdrant's memory (the host's RAM when no limit is set), so it
-    is not in EXCLUDE_PATHS and it refuses non-admins itself: the Node.js route
-    checks too, but this port can be reachable directly. Reuses the provider
-    cached by ``/health/vector-db``.
+    is not in EXCLUDE_PATHS. It asks for ``config:read`` and refuses non-admins,
+    as the Node.js route does, because this port can be reachable directly.
+    Reuses the provider cached by ``/health/vector-db``.
     """
     from app.api.middlewares.auth import is_request_admin
     from app.services.vector_db.vector_db_provider_factory import (
