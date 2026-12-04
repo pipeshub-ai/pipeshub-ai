@@ -39,7 +39,9 @@ MARKER_PREFIX = f"/services/janitor/{TASK_NAME}/uploads/"
 # A marker this young may belong to an upload still running (its budget and its late undo end well within it), and a
 # pass that found nothing is trusted only once another this much later finds nothing too.
 SETTLE_MS = 15 * 60 * 1000
-# A marker that never settles (an erase that keeps failing) is dropped, logged, at this age, so markers cannot pile up.
+# A marker that never settles (a commit that keeps landing, a record a client may still send) is dropped, logged, at
+# this age after one more pass that completes, so markers cannot pile up. A pass that fails keeps it: dropped then, it
+# takes with it the only ids that name what is still stored.
 MARKER_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
 # Markers swept per batch.
 PAGE = 50
@@ -308,18 +310,18 @@ class ChatCancelledUploadsTask:
         key: str, marker: dict[str, Any], age: int, unsent_expiry_ms: int,
     ) -> bool:
         """One pass over one marker; True when the marker was dropped."""
-        if age >= MARKER_EXPIRY_MS:
-            # Counts only: the ids name a person's uploads.
-            logger.warning(
-                "chat_attachment.upload_marker_expired uploads=%d age_days=%d",
-                len(_uploads(marker.get("uploads"))), age // _DAY_MS,
-            )
-            await delete_config_or_raise(cast("Any", config), key)
-            return True
         carried = self._carried or NodeCarriedLookup(cast("Any", ctx.raw_config_service))
         sweep = await sweep_upload(
             graph, blobs, carried, org_id, marker, unsent_expired=age >= unsent_expiry_ms,
         )
+        if age >= MARKER_EXPIRY_MS:
+            # Counts only: the ids name a person's uploads.
+            logger.warning(
+                "chat_attachment.upload_marker_expired uploads=%d age_days=%d found=%d pending=%d",
+                len(_uploads(marker.get("uploads"))), age // _DAY_MS, sweep.found, sweep.pending,
+            )
+            await delete_config_or_raise(cast("Any", config), key)
+            return True
         clean_at = marker.get("cleanAt")
         if sweep.found or sweep.pending:
             if clean_at is not None:

@@ -387,15 +387,31 @@ async def test_one_batch_sweeps_at_most_a_page_and_goes_on_past_it_in_the_same_o
     assert await _settle(task, graph, kv, start=NOW + 1) == 2
 
 
-async def test_a_marker_past_its_expiry_is_dropped_and_logged_without_its_ids(
+async def test_a_marker_past_its_expiry_is_swept_once_more_then_dropped_and_logged_without_its_ids(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.WARNING, logger="app.services.chat_attachments.cancelled")
     kv, graph = _Kv(), _Graph()
-    blobs = _Blobs(graph.calls, fail=True)
+    blobs = _Blobs(graph.calls)
     await _upload(kv, graph, blobs, 1, at=NOW - MARKER_EXPIRY_MS)
     results = await _pass(_task(blobs), graph, kv)
     assert kv.values == {} and sum(r.deleted for r in results) == 1
+    assert blobs.documents == set() and graph.nodes[MAPPING] == {}
     [line] = [r for r in caplog.records if "upload_marker_expired" in r.getMessage()]
     assert line.levelno == logging.WARNING
     assert "r1" not in line.getMessage() and "doc1" not in line.getMessage() and "v1" not in line.getMessage()
+
+
+async def test_a_marker_past_its_expiry_whose_erase_fails_is_kept_for_a_later_pass() -> None:
+    """Dropped unswept, the marker takes with it the only ids that name what is still stored."""
+    kv, graph = _Kv(), _Graph()
+    failing = _Blobs(graph.calls, fail=True)
+    await _upload(kv, graph, failing, 1, at=NOW - MARKER_EXPIRY_MS)
+    results = await _pass(_task(failing), graph, kv)
+    assert sum(r.failed for r in results) == 1 and sum(r.deleted for r in results) == 0
+    assert len(kv.values) == 1 and "v1" in graph.nodes[MAPPING]
+
+    healthy = _Blobs(graph.calls)
+    healthy.documents = set(failing.documents)
+    await _pass(_task(healthy), graph, kv, now=NOW + SETTLE_MS)
+    assert kv.values == {} and healthy.documents == set() and graph.nodes[MAPPING] == {}
