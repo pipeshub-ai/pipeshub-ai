@@ -1,24 +1,29 @@
-"""``chatCancelledUploads``: the undo of a cancelled chat upload, finished once no store write it began can still land.
+"""``chatCancelledUploads``: what a chat upload that did not finish left in the stores, erased from its write-ahead marker.
 
-A cancelled upload rolls back its records and purges its documents at once, and again once the store writes it was still
-waiting on settle. A write cancelled at that second wait's bound may still commit in the store it reached: the virtual
-record's stored documents, its mapping node. Those name the upload's ids, but no record names them any more, so the
-records-driven ``chatAbandonedUploads`` never finds them. Before that wait the upload leaves a marker with its ids; once
-the marker is older than any such write can run, this task erases everything under those ids, then drops the marker.
+An upload writes a marker naming the ids it will write under before its first store write, adds each stored file's
+document id as soon as storage answers with it, and deletes the marker once it has answered. So a marker still there
+names an upload that failed, was cancelled, or ended with its process, and everything it may have written.
 
-It ships live, unlike the janitor's discovery sweeps: it only finishes a rollback the upload already decided on, for ids
-the upload itself created.
+A store may commit a write after the upload's own undo (a write already on the wire when it was cancelled), and nothing
+bounds how long that takes. So a marker is not dropped after one erase: it stays until two passes in a row, at least
+``SETTLE_MS`` apart, find nothing left under it. A record a message carries is never erased (an upload that answered
+but whose marker delete failed); one no message carries yet is erased only once a client could no longer send it
+(``abandonedUploadHours``, the window ``chatAbandonedUploads`` keeps too).
+
+It ships live, unlike the janitor's discovery sweeps: it only erases under ids an upload itself chose and wrote down.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from app.config.configuration_service import delete_config_or_raise
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import for_org, org_of
+from app.services.chat_attachments.abandoned import CarriedLookup, NodeCarriedLookup
 from app.services.janitor.task import BatchResult, JanitorContext
 
 if TYPE_CHECKING:
@@ -31,11 +36,18 @@ logger = logging.getLogger(__name__)
 
 TASK_NAME = "chatCancelledUploads"
 MARKER_PREFIX = f"/services/janitor/{TASK_NAME}/uploads/"
-# Longer than any write a cancelled client can leave in a store's hands: the client stopped at the undo's bound, and what
-# the store already received ends within its own request and statement timeouts.
+# A marker this young may belong to an upload still running (its budget and its late undo end well within it), and a
+# pass that found nothing is trusted only once another this much later finds nothing too.
 SETTLE_MS = 15 * 60 * 1000
-# Markers erased per batch; one exists only for an upload whose store write outlasted its cancel.
+# A marker that never settles (an erase that keeps failing) is dropped, logged, at this age, so markers cannot pile up.
+MARKER_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
+# Markers swept per batch.
 PAGE = 50
+_DAY_MS = 24 * 60 * 60 * 1000
+
+
+class UploadMarkerError(Exception):
+    """The marker was not stored: an upload must not write what nothing could later find to erase."""
 
 
 class _Config(Protocol):
@@ -49,80 +61,146 @@ def org_prefix(org_id: str) -> str:
     return f"{MARKER_PREFIX}{org_id}/"
 
 
-async def remember_cancelled_upload(
+async def _save(config: ConfigurationService | _Config, key: str, value: dict[str, Any]) -> None:
+    try:
+        saved = await config.set_config(key, value, keep_in_cache=False, raise_on_error=True)
+    except Exception as exc:
+        logger.warning("chat_attachment.upload_marker_not_saved error=%s", type(exc).__name__)
+        raise UploadMarkerError from exc
+    if not saved:
+        logger.warning("chat_attachment.upload_marker_not_saved error=refused")
+        raise UploadMarkerError
+
+
+@dataclass
+class UploadMarker:
+    """One upload's write-ahead marker."""
+
+    config: ConfigurationService | _Config
+    key: str
+    value: dict[str, Any] = field(default_factory=dict)
+
+    async def stored(self, record_id: str, document_id: str) -> None:
+        """Name the document a file was stored as. Storage chooses the id, so it is known only once the file is
+        stored; a process that ends before this leaves that one document unnamed. Raises ``UploadMarkerError``."""
+        for upload in self.value["uploads"]:
+            if upload[0] == record_id:
+                upload[2] = document_id
+        await _save(self.config, self.key, self.value)
+
+    async def finish(self) -> None:
+        """The upload answered. A failed delete is logged, not raised: the sweep leaves what a message carries."""
+        try:
+            await delete_config_or_raise(cast("Any", self.config), self.key)
+        except Exception as exc:
+            logger.warning("chat_attachment.upload_marker_not_dropped error=%s", type(exc).__name__)
+
+
+async def begin_upload(
     config_service: ConfigurationService | _Config,
     org_id: str,
-    record_ids: Sequence[str],
-    stored: Sequence[tuple[str, str]],
+    uploads: Sequence[tuple[str, str]],
     now_ms: int,
-) -> bool:
-    """Leave the marker this task erases a cancelled upload by. False when the store did not take it (logged)."""
-    key = f"{org_prefix(org_id)}{uuid.uuid4()}"
-    marker = {
-        "orgId": org_id,
-        "recordIds": list(dict.fromkeys(record_ids)),
-        "documents": [[document_id, virtual_record_id] for document_id, virtual_record_id in stored],
-        "createdAt": now_ms,
-    }
-    try:
-        saved = await config_service.set_config(key, marker, keep_in_cache=False)
-    except Exception as exc:
-        saved = False
-        logger.warning("chat_attachment.cancel_marker_failed error=%s", type(exc).__name__)
-    if not saved:
-        logger.warning("chat_attachment.cancel_marker_not_saved records=%d", len(marker["recordIds"]))
-    return bool(saved)
+) -> UploadMarker:
+    """Store the marker of an upload about to write under these (record id, virtual record id) pairs.
+
+    Raises ``UploadMarkerError`` when it was not stored.
+    """
+    marker = UploadMarker(
+        config_service,
+        f"{org_prefix(org_id)}{uuid.uuid4()}",
+        {
+            "orgId": org_id,
+            "uploads": [[record_id, virtual_record_id, ""] for record_id, virtual_record_id in uploads],
+            "createdAt": now_ms,
+        },
+    )
+    await _save(config_service, marker.key, marker.value)
+    return marker
 
 
-def _strings(raw: object) -> list[str]:
-    return [str(item) for item in raw if isinstance(item, str) and item] if isinstance(raw, list) else []
-
-
-def _documents(raw: object) -> list[tuple[str, str]]:
+def _uploads(raw: object) -> list[tuple[str, str, str]]:
     if not isinstance(raw, list):
         return []
     return [
-        (str(pair[0] or ""), str(pair[1] or ""))
-        for pair in raw
-        if isinstance(pair, list) and len(pair) == 2
+        (str(entry[0]), str(entry[1] or ""), str(entry[2] or ""))
+        for entry in raw
+        if isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str) and entry[0]
     ]
 
 
-async def erase_cancelled_upload(
+@dataclass(frozen=True)
+class Sweep:
+    found: int
+    """Stored documents, mapping nodes and graph nodes this sweep removed."""
+    pending: int
+    """Records no message carries yet that a client could still send: left, so the marker is not settled."""
+
+
+async def sweep_upload(
     graph: Any,  # noqa: ANN401 - IGraphDBProvider
     blobs: AttachmentBlobs,
+    carried: CarriedLookup,
     org_id: str,
     marker: dict[str, Any],
-) -> int:
-    """Everything the marker's upload may have left: bytes first, the graph last. Idempotent. Returns blobs purged."""
-    record_ids = _strings(marker.get("recordIds"))
-    for record_id in list(record_ids):
+    *,
+    unsent_expired: bool,
+) -> Sweep:
+    """Erase what the marker's upload left, bytes first and the graph last. Idempotent.
+
+    ``CarriedLookupError`` when Node cannot say which of the upload's live records a message carries: nothing is
+    erased then.
+    """
+    uploads = _uploads(marker.get("uploads"))
+    erasable: list[str] = []
+    live: set[str] = set()
+    for record_id, _virtual_record_id, _document_id in uploads:
         record = await graph.get_document(record_id, CollectionNames.RECORDS.value)
+        if record is None:
+            erasable.append(record_id)
         # The ids are the upload's own; a record of another org or source under one is never this upload's.
-        if record is not None and (
-            org_of(record) != org_id or record.get("connectorName") != Connectors.ATTACHMENTS.value
-        ):
-            logger.warning("chat_attachment.cancel_erase_refused record=%s", record_id)
-            record_ids.remove(record_id)
-    purged = 0
+        elif org_of(record) != org_id or record.get("connectorName") != Connectors.ATTACHMENTS.value:
+            logger.warning("chat_attachment.upload_erase_refused record=%s", record_id)
+        else:
+            live.add(record_id)
+    pending = 0
+    if live:
+        sent = await carried(org_id, sorted(live))
+        unsent = sorted(live - sent)
+        live -= sent
+        if unsent_expired:
+            erasable.extend(unsent)
+        else:
+            pending = len(unsent)
+    found = 0
     mappings: list[str] = []
-    for document_id, virtual_record_id in _documents(marker.get("documents")):
+    for record_id, virtual_record_id, document_id in uploads:
+        if record_id not in erasable:
+            continue
         if document_id:
-            purged += await blobs.purge_document(org_id, document_id)
+            found += await blobs.purge_document(org_id, document_id)
         if not virtual_record_id:
             continue
         sharing = await graph.get_records_by_virtual_record_id(virtual_record_id, raise_on_error=True) or []
         # Content is deduplicated: a record other than the upload's may read these documents since.
-        if any(key not in record_ids for key in sharing):
+        if any(key not in erasable for key in sharing):
             continue
-        purged += await blobs.purge_virtual_record_documents(org_id, virtual_record_id)
-        mappings.append(virtual_record_id)
+        found += await blobs.purge_virtual_record_documents(org_id, virtual_record_id)
+        mapping = await graph.get_document(virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
+        if mapping is not None:
+            mappings.append(virtual_record_id)
     if mappings:
         await graph.delete_nodes_and_edges(mappings, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
-    if record_ids:
-        await graph.delete_nodes_and_edges(record_ids, CollectionNames.FILES.value)
-        await graph.delete_nodes_and_edges(record_ids, CollectionNames.RECORDS.value)
-    return purged
+        found += len(mappings)
+    for record_id in erasable:
+        is_live = record_id in live
+        # The rollback deletes RECORDS first: its FILES node outlives it when the second delete fails.
+        if is_live or await graph.get_document(record_id, CollectionNames.FILES.value) is not None:
+            await graph.delete_nodes_and_edges([record_id], CollectionNames.FILES.value)
+            found += 1
+        if is_live:
+            await graph.delete_nodes_and_edges([record_id], CollectionNames.RECORDS.value)
+    return Sweep(found, pending)
 
 
 def _marker_id(key: str, prefix: str) -> str:
@@ -137,10 +215,11 @@ class ChatCancelledUploadsTask:
     leased = True
     default_enabled = True
     default_dry_run = False
-    setting_keys: tuple[str, ...] = ()
+    setting_keys: tuple[str, ...] = ("abandonedUploadHours",)
 
-    def __init__(self, blobs: AttachmentBlobs | None = None) -> None:
+    def __init__(self, blobs: AttachmentBlobs | None = None, carried: CarriedLookup | None = None) -> None:
         self._blobs = blobs
+        self._carried = carried
 
     def _blob_store(self, ctx: JanitorContext) -> AttachmentBlobs:
         if self._blobs is not None:
@@ -169,58 +248,100 @@ class ChatCancelledUploadsTask:
         org_id = str(orgs[index])
         result = BatchResult()
         with for_org(org_id, job=f"janitor.{self.name}"):
-            full = await self._erase_settled(ctx, graph, org_id, result)
-        if full:
-            result.more, result.cursor = True, {"orgs": orgs, "index": index}
+            last = await self._sweep_org(ctx, graph, org_id, result)
+        if last is not None:
+            result.more, result.cursor = True, {"orgs": orgs, "index": index, "after": last}
         elif index + 1 < len(orgs):
             result.more, result.cursor = True, {"orgs": orgs, "index": index + 1}
         else:
             result.cursor = {}
         return result
 
-    async def _erase_settled(self, ctx: JanitorContext, graph: Any, org_id: str, result: BatchResult) -> bool:  # noqa: ANN401
-        """Erase up to ``PAGE`` of the org's settled markers; True when that many went and more may be left."""
+    async def _sweep_org(self, ctx: JanitorContext, graph: Any, org_id: str, result: BatchResult) -> str | None:  # noqa: ANN401
+        """Sweep up to ``PAGE`` of the org's settled markers after the cursor's; the last key swept when the page
+        filled, since a marker outlives its sweep and the next batch must go on past it."""
         config = cast("_Config", ctx.raw_config_service)
         prefix = org_prefix(org_id)
+        after = ctx.cursor.get("after") if isinstance(ctx.cursor.get("after"), str) else None
+        unsent_expiry_ms = ctx.settings.age_ms("abandonedUploadHours")
         blobs: AttachmentBlobs | None = None
-        erased = 0
+        swept = 0
         for key in sorted(await config.list_keys_in_directory(prefix)):
-            if erased >= PAGE:
-                return True
+            if after is not None and key <= after:
+                continue
+            if swept >= PAGE:
+                return after
             marker = await config.get_config(key, use_cache=False, keep_in_cache=False, raise_on_error=True)
             if not isinstance(marker, dict):
                 continue
             result.processed += 1
-            if ctx.now_ms - int(marker.get("createdAt") or 0) < SETTLE_MS:
+            age = ctx.now_ms - int(marker.get("createdAt") or 0)
+            if age < SETTLE_MS:
                 continue
-            item = f"cancelled:{_marker_id(key, prefix)}"
+            swept += 1
+            after = key
+            item = f"upload:{_marker_id(key, prefix)}"
             if ctx.attempts.blocked(item):
                 result.skipped += 1
                 continue
             if ctx.dry_run:
                 result.deleted += 1
                 continue
-            erased += 1
             try:
                 blobs = blobs or self._blob_store(ctx)
-                await erase_cancelled_upload(graph, blobs, org_id, marker)
-                await delete_config_or_raise(cast("Any", config), key)
+                dropped = await self._settle(ctx, config, graph, blobs, org_id, key, marker, age, unsent_expiry_ms)
             except Exception as exc:  # one upload's failure must not stop the page
                 ctx.attempts.fail(item)
                 result.failed += 1
-                ctx.logger.warning("Janitor %s: cancelled upload %s not erased (%s); retried later", self.name,
-                                   item, type(exc).__name__)
+                ctx.logger.warning("Janitor %s: upload %s not swept (%s); retried later", self.name, item,
+                                   type(exc).__name__)
                 continue
             ctx.attempts.ok(item)
-            result.deleted += 1
-        return False
+            result.deleted += int(dropped)
+        return None
+
+    async def _settle(
+        self, ctx: JanitorContext, config: _Config, graph: Any, blobs: AttachmentBlobs, org_id: str,  # noqa: ANN401
+        key: str, marker: dict[str, Any], age: int, unsent_expiry_ms: int,
+    ) -> bool:
+        """One pass over one marker; True when the marker was dropped."""
+        if age >= MARKER_EXPIRY_MS:
+            # Counts only: the ids name a person's uploads.
+            logger.warning(
+                "chat_attachment.upload_marker_expired uploads=%d age_days=%d",
+                len(_uploads(marker.get("uploads"))), age // _DAY_MS,
+            )
+            await delete_config_or_raise(cast("Any", config), key)
+            return True
+        carried = self._carried or NodeCarriedLookup(cast("Any", ctx.raw_config_service))
+        sweep = await sweep_upload(
+            graph, blobs, carried, org_id, marker, unsent_expired=age >= unsent_expiry_ms,
+        )
+        clean_at = marker.get("cleanAt")
+        if sweep.found or sweep.pending:
+            if clean_at is not None:
+                marker.pop("cleanAt")
+                await _save(config, key, marker)
+            return False
+        if not isinstance(clean_at, int):
+            marker["cleanAt"] = ctx.now_ms
+            await _save(config, key, marker)
+            return False
+        if ctx.now_ms - clean_at < SETTLE_MS:
+            return False
+        await delete_config_or_raise(cast("Any", config), key)
+        return True
 
 
 __all__ = [
+    "MARKER_EXPIRY_MS",
     "MARKER_PREFIX",
     "SETTLE_MS",
     "TASK_NAME",
     "ChatCancelledUploadsTask",
-    "erase_cancelled_upload",
-    "remember_cancelled_upload",
+    "Sweep",
+    "UploadMarker",
+    "UploadMarkerError",
+    "begin_upload",
+    "sweep_upload",
 ]

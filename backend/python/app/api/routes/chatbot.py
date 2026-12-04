@@ -118,7 +118,11 @@ from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
 )
-from app.services.chat_attachments.cancelled import remember_cancelled_upload
+from app.services.chat_attachments.cancelled import (
+    UploadMarker,
+    UploadMarkerError,
+    begin_upload,
+)
 from app.services.chat_attachments.erasure import ERASE_PAGE as ATTACHMENT_ERASE_PAGE
 from app.services.chat_attachments.erasure import (
     AttachmentEraser,
@@ -745,6 +749,20 @@ async def _purge_stored_attachments(
             logger.warning("attachments.upload_purge_failed", exc_info=True)
 
 
+async def _drop_virtual_record_mappings(graph_provider: IGraphDBProvider, stored: list[tuple[str, str]]) -> None:
+    """A failed upload's mapping nodes, which its sink wrote next to the parsed blocks. Each is the upload's own new
+    virtual record. After the purge, so a failed purge leaves the node; best-effort like the purge."""
+    virtual_record_ids = list(dict.fromkeys(vrid for _, vrid in stored if vrid))
+    if not virtual_record_ids:
+        return
+    try:
+        await graph_provider.delete_nodes_and_edges(
+            virtual_record_ids, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+        )
+    except Exception:
+        logger.warning("attachments.upload_mapping_drop_failed", exc_info=True)
+
+
 async def _rollback_attachment_records(
     graph_provider: IGraphDBProvider,
     record_ids: list[str],
@@ -793,17 +811,16 @@ def _undo_after_late_writes(
     blob_storage: BlobStorage,
     org_id: str,
     stored: list[tuple[str, str]],
-    config_service: ConfigurationService,
 ) -> None:
     """Undo a cancelled upload once more, off the request, after the store writes its first undo could not wait for.
 
     Such a write is still in the store's hands, so what it lands comes after the rollback and purge already run;
     nothing else names these records or documents again. It outlives the request yet keeps its context: the deletes
     are scoped to the request's org. A write cancelled at the bound may still commit after this undo, and the process
-    may end first, so the janitor's ``chatCancelledUploads`` finishes it from a marker.
+    may end first: the upload's marker stays, and the janitor's ``chatCancelledUploads`` sweeps it until it settles.
     """
     undo = spawn_in_request(
-        _undo_once_settled(writes, graph_provider, record_ids, blob_storage, org_id, stored, config_service),
+        _undo_once_settled(writes, graph_provider, record_ids, blob_storage, org_id, stored),
         name="chat-attachment-late-undo",
     )
     _late_undos.add(undo)
@@ -817,15 +834,13 @@ async def _undo_once_settled(
     blob_storage: BlobStorage,
     org_id: str,
     stored: list[tuple[str, str]],
-    config_service: ConfigurationService,
 ) -> None:
-    # Before the wait: a process that ends during it takes this undo with it, not the marker.
-    await remember_cancelled_upload(config_service, org_id, record_ids, stored, get_epoch_timestamp_in_ms())
     _, pending = await asyncio.wait(writes, timeout=_LATE_WRITE_UNDO_BOUND_S)
     for write in pending:
         write.cancel()
     await _rollback_attachment_records(graph_provider, record_ids)
     await _purge_stored_attachments(blob_storage, org_id, stored)
+    await _drop_virtual_record_mappings(graph_provider, stored)
     logger.log(
         logging.WARNING if pending else logging.INFO,
         "chat_attachment.late_undo",
@@ -927,6 +942,23 @@ async def _until_disconnected(request: Request, work: Any) -> Any:  # noqa: ANN4
                 task.exception()
 
 
+async def _begin_upload_marker(
+    config_service: ConfigurationService, org_id: str, planned: list[tuple[str, str]],
+) -> UploadMarker:
+    """The upload's write-ahead marker, or a refusal: no store write may happen that nothing could later erase."""
+    try:
+        return await begin_upload(config_service, org_id, planned, get_epoch_timestamp_in_ms())
+    except UploadMarkerError as e:
+        raise HTTPException(status_code=503, detail=action_failed("upload these files")) from e
+
+
+async def _name_stored_document(marker: UploadMarker, record_id: str, document_id: str) -> None:
+    try:
+        await marker.stored(record_id, document_id)
+    except UploadMarkerError as e:
+        raise HTTPException(status_code=503, detail=action_failed("upload these files")) from e
+
+
 async def _upload_chat_attachments(
     request: Request,
     payload: AttachmentUploadRequest,
@@ -989,8 +1021,11 @@ async def _upload_chat_attachments(
     # what it stored, or nothing would ever name those documents again (CLEANUP-G5).
     stored: list[tuple[str, str]] = []
     late_writes: list[asyncio.Task[Any]] = []
+    # Chosen up front so the marker written before the first store write already names every id the upload writes.
+    planned = [(str(uuid4()), str(uuid4())) for _ in payload.attachments]
+    marker: UploadMarker | None = None
     try:
-        for item in payload.attachments:
+        for item, (record_id, virtual_record_id) in zip(payload.attachments, planned, strict=True):
             if not _is_supported_attachment_mime(item.mimeType):
                 raise HTTPException(
                     status_code=400,
@@ -1007,8 +1042,6 @@ async def _upload_chat_attachments(
             if len(item.contentBase64) > (max_bytes * 4) // 3 + 4:
                 raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
 
-            record_id = str(uuid4())
-            virtual_record_id = str(uuid4())
             extension = _attachment_extension(item.fileName, item.mimeType)
             is_image = _is_image_attachment(item.mimeType)
             is_text = _is_text_attachment(item.mimeType)
@@ -1038,6 +1071,8 @@ async def _upload_chat_attachments(
                 except presentations.PresentationAttachmentError as e:
                     raise HTTPException(status_code=e.status, detail=e.message) from e
 
+            if marker is None:
+                marker = await _begin_upload_marker(config_service, org_id, planned)
             saving = spawn_in_request(blob_storage.save_binary_to_storage(
                 org_id=org_id,
                 record_id=record_id,
@@ -1054,8 +1089,13 @@ async def _upload_chat_attachments(
                 with contextlib.suppress(Exception):
                     saved_id, _ = saving.result()
                     stored.append((saved_id or "", virtual_record_id))
+                    if saved_id:
+                        # The purge below may fail: the marker must name what it is to erase.
+                        await marker.stored(record_id, saved_id)
                 raise
             stored.append((storage_doc_id or "", virtual_record_id))
+            if storage_doc_id:
+                await _name_stored_document(marker, record_id, storage_doc_id)
             external_record_id = storage_doc_id if storage_doc_id else record_id
 
             record_doc, file_doc = attachment_documents(
@@ -1271,13 +1311,16 @@ async def _upload_chat_attachments(
 
     except BaseException:
         await _purge_stored_attachments(blob_storage, org_id, stored)
+        await _drop_virtual_record_mappings(graph_provider, stored)
         if late_writes:
             _undo_after_late_writes(
                 late_writes, graph_provider, [rd["_key"] for rd in record_docs], blob_storage, org_id, list(stored),
-                config_service,
             )
+        # The marker stays: the janitor sweeps it until no write this upload began is left to land.
         raise
 
+    if marker is not None:
+        await marker.finish()
     return {
         "conversationId": payload.conversationId,
         "attachments": uploaded_refs,
