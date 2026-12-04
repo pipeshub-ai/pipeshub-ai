@@ -24,6 +24,7 @@ from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     PgBase,
     _arango,
+    _check_type_edge,
     _doc,
     _edge,
     _edge_scope,
@@ -146,6 +147,7 @@ class HierarchyMixin(PgBase):
         rows: dict[tuple, dict] = {}
         for e in edges:
             fc, fi, tc, ti, props = _edge(e)
+            _check_type_edge(collection, fc)
             _VALIDATOR.validate_edge(collection, props)
             key = _ekey(collection, props)
             rows.setdefault((fc, fi, tc, ti, key), {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": key, "doc": props})      # the first of a duplicate wins, as MERGE ... ON CREATE

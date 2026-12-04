@@ -41,7 +41,7 @@ from app.exceptions.graph_db_exceptions import (
 from app.services.graph_db.common.transaction_timeout import limited_transaction_timeout
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class
-from app.utils.db_query_log import query_logged
+from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -907,9 +907,22 @@ class Neo4jClient:
         else:
             keys = result.keys()
             rows = [dict(zip(keys, values)) for values in await result.values()]
-        if notices is not None:
+        # One read of the summary serves both: what the server spent, for the slow-query record (tells a heavy statement from one that
+        # waited for a pooled connection or the event loop), and the notifications a caller asked for. A timing never fails the query;
+        # a caller that asked for notifications does not go without them.
+        try:
             summary = await result.consume()
-            notices.extend(_notice_code(s) for s in summary.gql_status_objects if s.is_notification)
+        except Exception:
+            if notices is not None:
+                raise
+            summary = None
+        if summary is not None:
+            try:
+                note_server_ms((summary.result_available_after or 0) + (summary.result_consumed_after or 0))
+            except Exception:
+                logging.getLogger(__name__).debug("could not record the server time of a statement", exc_info=True)
+            if notices is not None:
+                notices.extend(_notice_code(s) for s in summary.gql_status_objects if s.is_notification)
         return rows
 
     async def _run_autocommit(
