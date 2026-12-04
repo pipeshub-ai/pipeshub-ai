@@ -18,7 +18,7 @@ EXTRA_KEY = "extraScopeIds"
 
 
 @pytest.fixture(autouse=True)
-def _edition_filter_key(monkeypatch):
+def _edition_filter_key(monkeypatch: pytest.MonkeyPatch) -> None:
     # An edition adds its own request filter key; the scope it carries names no source.
     for module in (listing, scope):
         monkeypatch.setattr(module, "SCOPE_CARRIED_FILTER_KEYS", (*module.SCOPE_CARRIED_FILTER_KEYS, EXTRA_KEY))
