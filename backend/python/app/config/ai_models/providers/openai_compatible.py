@@ -30,6 +30,18 @@ _COMPAT_ENDPOINT_EMB = AIModelField(
     placeholder="e.g., https://api.openai.com/v1",
 )
 
+_COMPAT_ASYMMETRIC_INPUT_TYPE = AIModelField(
+    name="asymmetricInputType",
+    display_name="Asymmetric Embedding (input_type)",
+    field_type="BOOLEAN",
+    required=False,
+    default_value=False,
+    description=(
+        "Send input_type ('passage' for documents, 'query' for search queries) in "
+        "the request body, required by asymmetric embedding models such as NVIDIA NIM."
+    ),
+)
+
 
 _COMPAT_VOICE = AIModelField(
     name="voice",
@@ -79,6 +91,7 @@ _COMPAT_FORMAT = AIModelField(
     .add_field(_COMPAT_ENDPOINT_EMB, ModelCapability.EMBEDDING) \
     .add_field(API_KEY, ModelCapability.EMBEDDING) \
     .add_field(model_field("e.g., text-embedding-3-small"), ModelCapability.EMBEDDING) \
+    .add_field(_COMPAT_ASYMMETRIC_INPUT_TYPE, ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[0], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[1], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[2], ModelCapability.EMBEDDING) \
