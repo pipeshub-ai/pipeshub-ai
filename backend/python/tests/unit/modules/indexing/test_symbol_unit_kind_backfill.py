@@ -26,7 +26,8 @@ def _graph(
     orgs: dict[str, list[SimpleNamespace]], *, untyped: dict[str, dict | None] | None = None, inactive: dict[str, list[SimpleNamespace]] | None = None,
     org_order: list[str] | None = None, files: dict[str, dict] | None = None,
 ) -> MagicMock:
-    """``untyped``: ids the typed batch leaves out, each with the base document the graph gives for it (None: not even that).
+    """``untyped``: ids the typed batch leaves out, each with the base document the graph gives for it (None: the record is not there; an
+    exception: the read of it fails).
     ``inactive``: records of deactivated orgs. ``org_order``: the order the graph lists the active orgs in."""
     untyped = untyped or {}
     orgs = {**orgs, **(inactive or {})}
@@ -40,6 +41,8 @@ def _graph(
         if collection == "files":      # the type document of a file record: its extension
             return (files or {}).get(key)
         assert collection == "records"
+        if isinstance(untyped[key], Exception):
+            raise untyped[key]
         return untyped[key]
 
     graph.get_all_orgs = all_orgs
@@ -140,7 +143,7 @@ async def test_a_record_that_cannot_be_read_at_all_stops_the_position_and_ends_t
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
-    graph = _graph({"o": [_rec("a", "va"), _rec("b", "vb"), _rec("c", "vc"), _rec("d", "vd"), _rec("e", "ve")]}, untyped={"c": None})
+    graph = _graph({"o": [_rec("a", "va"), _rec("b", "vb"), _rec("c", "vc"), _rec("d", "vd"), _rec("e", "ve")]}, untyped={"c": RuntimeError("graph read failed")})
     db, (config, store) = _vector_db(), _config()
 
     with pytest.raises(RuntimeError, match="could not read 1 record"):
@@ -149,6 +152,17 @@ async def test_a_record_that_cannot_be_read_at_all_stops_the_position_and_ends_t
     assert sorted(v for c in db.set_payload.call_args_list for v in _vrids_of(c)) == ["va", "vb", "vd", "ve"]      # the rest was marked
     assert store[POSITION_KEY] == {"org": "o", "after": "e", "collections": ["col"], "held": [["o", "c"]]}                              # the walk went past it; it is kept apart
     assert MARKER_KEY not in store
+
+
+async def test_a_record_the_graph_no_longer_has_holds_nothing_back() -> None:
+    """A file deleted while its page was in hand is not there to read now and will not become readable: only a failed read is held."""
+    graph = _graph({"o": [_rec("a", "va"), _rec("gone", "vgone")]}, untyped={"gone": None})
+    db, (config, store) = _vector_db(), _config()
+
+    await _run(graph, db, config, ["col"])
+
+    assert [v for c in db.set_payload.call_args_list for v in _vrids_of(c)] == ["va"]
+    assert store[POSITION_KEY]["held"] == []
 
 
 def test_a_point_with_a_block_type_is_not_marked() -> None:
@@ -533,7 +547,7 @@ async def test_a_store_that_cannot_count_is_not_checked() -> None:
 async def test_a_held_record_is_tried_again_on_its_own_and_the_walk_is_not_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
     records = [_rec("a", "va"), _rec("b", "vb"), _rec("c", "vc"), _rec("d", "vd"), _rec("e", "ve")]
-    untyped: dict[str, dict | None] = {"c": None}
+    untyped: dict[str, dict | Exception | None] = {"c": RuntimeError("graph read failed")}
     graph = _graph({"o": records}, untyped=untyped)
     db, (config, store) = _vector_db(), _config()
     with pytest.raises(RuntimeError, match="could not read 1 record"):
@@ -579,7 +593,7 @@ async def test_more_unreadable_records_than_the_cap_stop_the_position_and_set_no
     monkeypatch.setattr(mod, "_MAX_HELD", 2)
     monkeypatch.setattr(mod, "_PAGE", 10)
     bad = [f"a{i}" for i in range(5)]
-    graph = _graph({"o": [_rec(b, f"vb{i}") for i, b in enumerate(bad)] + [_rec(f"r{i}", f"v{i}") for i in range(3)]}, untyped=dict.fromkeys(bad))
+    graph = _graph({"o": [_rec(b, f"vb{i}") for i, b in enumerate(bad)] + [_rec(f"r{i}", f"v{i}") for i in range(3)]}, untyped=dict.fromkeys(bad, RuntimeError("graph read failed")))
     db, (config, store) = _vector_db(), _config()
 
     async def count(collection: str, flt: object) -> int:

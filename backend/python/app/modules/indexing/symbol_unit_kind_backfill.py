@@ -136,16 +136,20 @@ class LeaseLostError(RuntimeError):
 _UNINFORMATIVE_MIMES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
 
 
+_ABSENT: Any = object()
+
+
 async def _base_record(graph_provider: IGraphDBProvider, record_id: str) -> tuple[Any, str | None, bool] | None:
     """The base record (no type document in the typed batch), the extension of its file document when the graph has one, and whether its way
     of being read could be told (False: no extension to go by and a mime that says nothing; the caller holds the marker back only if the
-    record has points). None when the record cannot be read at all: its virtual record id is unknown, so it is always held."""
+    record has points). ``_ABSENT`` when the graph has no such record (a file deleted while its page was in hand: it will not become readable, and its
+    points cannot be told apart, so nothing is kept for it). None when the read fails: its virtual record id is unknown, so it is held and tried again."""
     from app.models.entities import Record
 
     try:
         doc = await graph_provider.get_document(record_id, "records", raise_on_error=True)
         if not doc:
-            return None
+            return _ABSENT
         record = Record.from_arango_base_record(doc)
         file_doc = await graph_provider.get_document(record_id, "files", raise_on_error=True)
     except Exception:
@@ -212,6 +216,8 @@ async def backfill_symbol_unit_kind(
         for record_id in ids:
             if record_id not in records:      # the graph cannot build it typed (no type document): read the base record instead
                 base = await _base_record(graph_provider, record_id)
+                if base is _ABSENT:
+                    continue      # no record, so no read to retry: held back only on a failed read
                 if base is None:
                     page_skipped.append(record_id)
                     continue
