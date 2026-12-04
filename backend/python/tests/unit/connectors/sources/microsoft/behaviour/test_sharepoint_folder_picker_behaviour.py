@@ -213,6 +213,28 @@ class TestFullScroll:
         assert dict(options) == tenant.reachable()
 
 
+    async def test_a_deep_tree_whose_folders_sit_past_the_first_children_page_ends_and_loses_nothing(
+        self, tenant: Tenant,
+    ) -> None:
+        # Each level's chain folder sorts after eight siblings, on a later children page; levels past the cursor's
+        # depth are found again from their parent, which must not restart that listing at its first page.
+        tenant.add_root()
+        drive = tenant.add_drive(tenant.add_site(2, "deep"), "Documents")
+        parent = "root"
+        for level in range(20):
+            for i in range(8):
+                tenant.add_folder(drive, f"a{level:02d}-{i}", parent)
+            parent = tenant.add_folder(drive, f"z{level:02d}", parent).ident
+        tenant.children_page_cap = 3
+        connector = await connector_for(tenant)
+
+        options, _ = await scroll(connector, limit=5)
+
+        ids = [option_id for option_id, _ in options]
+        assert len(ids) == len(set(ids)), "no folder is offered twice"
+        assert dict(options) == tenant.reachable()
+
+
 class TestBudget:
     async def test_no_page_spends_more_than_its_graph_calls(self, tenant: Tenant) -> None:
         big_tenant(tenant)
@@ -303,6 +325,20 @@ class TestCursor:
 
         assert page.options
         assert all(r.url.host in ("graph.microsoft.com", "login.microsoftonline.com") for r in tenant.requests)
+
+    async def test_a_cursor_page_link_cannot_list_another_path(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        fresh = await connector.get_filter_options("folder_ids", limit=20)
+        other = "/v1.0/drives/elsewhere/items/root/children"
+        stack = [folder_picker._Frame("t", page=f"https://graph.microsoft.com{other}?$skiptoken=1")]
+        key = folder_picker._query_key("b", [], 20, folder_picker._Scope.of(connector, _no_filters()))
+        forged = folder_picker._encode({"v": 2, "m": "b", "k": key, "st": [f.to_json() for f in stack]})
+
+        page = await connector.get_filter_options("folder_ids", limit=20, cursor=forged)
+
+        assert [o.id for o in page.options] == [o.id for o in fresh.options], "the scroll starts again"
+        assert not [r for r in tenant.requests if r.url.path == other]
 
     async def test_the_tenant_changing_between_pages_never_breaks_the_scroll(self, tenant: Tenant) -> None:
         big_tenant(tenant)
@@ -396,6 +432,22 @@ class TestRefusals:
 
         kept = [s for s in tenant.discovered() if s not in (site_id(3), site_id(4))]
         assert dict(options) == tenant.reachable(sites=kept)
+
+    async def test_a_site_whose_subsites_cannot_be_expanded_is_read_without_them(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        path = f"/v1.0/sites/{site_id(2)}"
+
+        def refuse_expanded_subsites(request: httpx.Request) -> httpx.Response:
+            if "sites(" in tenant.query(request).get("$expand", ""):
+                return graph_error(400, "BadRequest")
+            return tenant._answer(request, path)
+
+        tenant.fail[path] = refuse_expanded_subsites
+
+        options, _ = await scroll(connector)
+
+        assert dict(options) == tenant.reachable()
 
     async def test_a_library_or_folder_graph_refuses_is_skipped(self, tenant: Tenant) -> None:
         big_tenant(tenant)
@@ -741,3 +793,18 @@ class TestReadsAtOnce:
         await reads(call)
         with pytest.raises(folder_picker._OutOfCalls):
             await reads(call)
+
+
+
+class TestPickerCache:
+    def test_a_full_cache_drops_the_least_recently_used_entry_first(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(folder_picker, "CACHE_ENTRIES", 3)
+        cache = folder_picker.PickerCache()
+        for key in ("a", "b", "c"):
+            cache.put(key, key)
+        assert cache.get("a") == (True, "a")  # read again: now the most recently used
+
+        cache.put("d", "d")
+
+        assert cache.get("b") == (False, None)
+        assert [cache.get(k) for k in ("a", "c", "d")] == [(True, "a"), (True, "c"), (True, "d")]

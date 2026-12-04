@@ -97,6 +97,7 @@ from app.models.entities import (
     SourcePerson,
 )
 from app.models.permission import EntityType, PermissionType
+from app.utils.user_errors import CONNECTOR_OFF
 
 GROUPS_DELTA = "/v1.0/groups/delta"
 PAGES = f"/v1.0/sites/{SITE_ID}/pages"
@@ -2233,6 +2234,19 @@ class TestIndexingSwitchesReachUnchangedRecords:
         assert saved.external_record_id == "i1" and saved.indexing_status != OFF, "the save decides indexing again"
         assert [r.external_record_id for r, _ in db.permission_updates] == ["i1"], "stored grants are still replaced"
         assert db.content_updates == [] and db.metadata_updates == []
+
+    async def test_an_unchanged_file_parked_while_the_connector_was_off_is_left_to_its_requeue(
+        self, connector, api, db,
+    ) -> None:
+        stored = seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1")
+        stored.indexing_status, stored.reason = OFF, CONNECTOR_OFF
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        assert db.record_batches == [], "turning the connector on queues it; a save beside that would index it twice"
 
     async def test_an_unchanged_file_stays_unsaved_while_manual_indexing_is_on(self, connector, api, db) -> None:
         seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF

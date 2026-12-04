@@ -222,6 +222,7 @@ from app.utils.temp_sweep import (
     remove_owned,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import CONNECTOR_OFF
 
 
 # Constants for SharePoint site ID composite format
@@ -1550,8 +1551,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         """
         return (
             record is not None
-            and not record.is_placeholder
             and record_update.stored_indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+            # Parked when the connector was turned off: turning it on queues those (_requeue_records_parked_while_off),
+            # and a save beside that would send a second indexing event.
+            and record_update.stored_reason != CONNECTOR_OFF
             and record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
         )
 
@@ -2955,6 +2958,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             new_permissions=permissions,
             permissions_known=access is not None,
             stored_indexing_status=existing_record.indexing_status if existing_record else None,
+            stored_reason=existing_record.reason if existing_record else None,
         )
 
     async def _drive_item_access(self, item: DriveItem, drive_id: str, site_id: str) -> tuple[bool, list[Permission]] | None:
@@ -3596,6 +3600,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 new_permissions=permissions,
                 permissions_known=page_access is not None,
                 stored_indexing_status=existing_record.indexing_status if existing_record else None,
+                stored_reason=existing_record.reason if existing_record else None,
             ))
             self.stats['pages_processed'] += 1
             pages_processed_count += 1

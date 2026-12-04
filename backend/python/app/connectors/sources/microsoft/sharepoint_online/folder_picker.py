@@ -29,6 +29,7 @@ import logging
 import re
 import time
 import zlib
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -98,7 +99,7 @@ SEARCH_WORDS = 8
 # A site read with this many libraries or subsites expanded may have more; they are then listed in full.
 EXPANDED_CAP = 200
 CACHE_SECONDS = 120.0
-CACHE_ENTRIES = 4000
+CACHE_ENTRIES = 1000
 
 CURSOR_VERSION = 2
 CURSOR_PREFIX = f"s{CURSOR_VERSION}."
@@ -209,6 +210,11 @@ class _Reads:
         self.gate = asyncio.Semaphore(READS_AT_ONCE)
         self.calls = 0
 
+    async def _limited(self, call: Callable[[RequestConfiguration], Awaitable[T]]) -> T:
+        # The wait for the connector's rate limiter is the page's time too.
+        async with self.connector.rate_limiter:
+            return await call(_NO_SDK_RETRY)
+
     async def __call__(self, call: Callable[[RequestConfiguration], Awaitable[T]]) -> T:
         for attempt in range(1, READ_ATTEMPTS + 1):
             if self.budget.calls_left <= 0:
@@ -220,8 +226,7 @@ class _Reads:
                     left = self.budget.left()
                     if left <= 0:
                         raise _OutOfTime()
-                    async with self.connector.rate_limiter:
-                        return await asyncio.wait_for(call(_NO_SDK_RETRY), left)
+                    return await asyncio.wait_for(self._limited(call), left)
             except TimeoutError as e:  # asyncio.wait_for's: the page's time is spent
                 raise _OutOfTime() from e
             except APIError as e:
@@ -282,20 +287,23 @@ class PickerCache:
     """
 
     def __init__(self) -> None:
-        self._entries: dict[str, tuple[float, object]] = {}
+        self._entries: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
     def get(self, key: str) -> tuple[bool, Any]:
         entry = self._entries.get(key)
-        if entry is None or entry[0] < time.monotonic():
+        if entry is None:
             return False, None
+        if entry[0] < time.monotonic():
+            del self._entries[key]
+            return False, None
+        self._entries.move_to_end(key)
         return True, entry[1]
 
     def put(self, key: str, value: object) -> None:
-        if len(self._entries) >= CACHE_ENTRIES:
-            now = time.monotonic()
-            self._entries = {k: v for k, v in self._entries.items() if v[0] >= now}
-            if len(self._entries) >= CACHE_ENTRIES:
-                self._entries.clear()
+        # Least recently used first out: a full cache of fresh entries keeps the ones a scroll still reads.
+        self._entries.pop(key, None)
+        while len(self._entries) >= CACHE_ENTRIES:
+            self._entries.popitem(last=False)
         self._entries[key] = (time.monotonic() + CACHE_SECONDS, value)
 
 
@@ -384,7 +392,8 @@ async def _read_site(connector: SharePointConnector, reads: _Reads, site_id: str
             answer = await reads(connector.client.sites.by_site_id(site_id).with_url(url).get)
             break
         except APIError as e:
-            if _status(e) not in _SKIPPED:
+            expanded = url != base
+            if _status(e) not in _SKIPPED and not (expanded and _status(e) == HTTPStatus.BAD_REQUEST):
                 raise
             with_subsites = False
             if _status(e) == HTTPStatus.NOT_FOUND:
@@ -834,7 +843,11 @@ class _Walk:
     def _next_page(frame: _Frame, listing: _Listing) -> bool:
         if not listing.next_page or not _graph_link(listing.next_page):
             return False
-        frame.page, frame.after, frame.after_index = listing.next_page, None, -1
+        frame.page, frame.after_index = listing.next_page, -1
+        if not frame.seek:
+            # A frame still seeking keeps what it looks for: clearing it restarted the listing at its first entry
+            # on the next page, so a deep tree whose folder sat past the first page was walked again for ever.
+            frame.after = None
         return True
 
     async def _done(self, frame: _Frame) -> None:
@@ -956,7 +969,22 @@ def _decode_stack(data: dict[str, Any], key: str) -> list[_Frame] | None:
             return None
         if frame.kind == "f" and (not libraries or index < libraries[0]):
             return None
+    drive_id = stack[libraries[0]].ident if libraries else ""
+    if any(frame.page is not None and not _page_of(frame, drive_id) for frame in stack):
+        return None
     return stack
+
+
+def _page_of(frame: _Frame, drive_id: str) -> bool:
+    """Whether a frame's page link continues that frame's own listing (Graph's next links repeat the listing's path,
+    unescaped), so a forged cursor cannot list another library or path."""
+    path = unquote(urlparse(frame.page or "").path)
+    if frame.kind == "t":
+        return path == "/v1.0/sites"
+    if frame.kind == "s":
+        return path == f"/v1.0/sites/{frame.ident}/sites"
+    item = "root" if frame.kind == "d" else frame.ident
+    return path == f"/v1.0/drives/{drive_id}/items/{item}/children"
 
 
 # ---- searching by name -----------------------------------------------------------------------------------------
