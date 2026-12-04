@@ -21,6 +21,11 @@ LEAKY = [
     "https://tok3n:hunter2:443@host.example/v1",
     "https://tok3n:1234?x@host.example/v1",
     "https://tok3n:1234/x@host.example/v1",
+    "https://tok3n?x@host.example/v1",
+    "https://tok3n#@host.example/v1",
+    "https://tok3n?@[fd00::5]/",
+    "https://admin:123456#@host.example/",
+    "https://admin:123456?x@host.example/v1",
     "https://tok3n:1234#x@10.0.0.5/v1",
     "https://tok3n:1234?x@[fd00::5]/v1",
     "https://tok3n:1234/x@localhost",
@@ -31,7 +36,7 @@ LEAKY = [
 @pytest.mark.parametrize("url", LEAKY)
 def test_no_part_of_the_user_info_is_shown(url: str) -> None:
     shown = redact_url(url)
-    assert not any(secret in shown for secret in ("hunter2", "tok3n", "us%2F", "us/", "sk-secret-token", "user", "1234"))
+    assert not any(secret in shown for secret in ("hunter2", "tok3n", "us%2F", "us/", "sk-secret-token", "user", "1234", "123456", "admin"))
 
 
 @pytest.mark.parametrize(
@@ -52,3 +57,24 @@ def test_no_part_of_the_user_info_is_shown(url: str) -> None:
 )
 def test_ordinary_urls_are_unchanged(url: str, kept: str) -> None:
     assert redact_url(url) == kept
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Failed to connect to http://localhost:8080.", "Failed to connect to http://localhost:8080."),
+        ("endpoints: http://10.0.0.5:9200, http://10.0.0.6:9200; retrying", "endpoints: http://10.0.0.5:9200, http://10.0.0.6:9200; retrying"),
+        ("(http://host:8080) and [http://host:8080]", "(http://host:8080) and [http://host:8080]"),
+        ("GET https://host.example:8443/x: 500", "GET https://host.example:8443/x: 500"),
+        ("see https://u:p@host.example:8443/x?token=1.", "see https://host.example:8443/x."),
+    ],
+)
+def test_a_url_in_prose_keeps_its_host_when_punctuation_follows(text: str, kept: str) -> None:
+    from app.utils.url_redaction import redact_urls_in_text
+
+    assert redact_urls_in_text(text) == kept
+
+
+@pytest.mark.parametrize("url", ["http://host:8080.", "http://host:${PORT}/x"])
+def test_a_port_that_is_not_a_number_is_not_shown(url: str) -> None:
+    assert redact_url(url) == "<redacted-url>"
