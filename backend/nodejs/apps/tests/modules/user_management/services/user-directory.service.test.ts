@@ -329,10 +329,10 @@ describe('MongoUserDirectory.searchOrgMembers ranking', () => {
 
   it('puts first-name matches ahead of 30 people who sort first and match only by last name', async () => {
     const lastNameOnly = Array.from({ length: 30 }, (_, i) => person(`Aa${String(i).padStart(2, '0')}`, 'Abbott'))
-    fakeUsers([...lastNameOnly, person('Abhishek', 'Rao'), person('Ab', 'Zed')])
+    fakeUsers([...lastNameOnly, person('Abigail', 'Rao'), person('Ab', 'Zed')])
     const out = await names('ab')
     expect(out).to.have.length(20)
-    expect(out.slice(0, 2)).to.deep.equal(['Ab Zed', 'Abhishek Rao'])
+    expect(out.slice(0, 2)).to.deep.equal(['Ab Zed', 'Abigail Rao'])
     expect(out.slice(2).every((n) => n.endsWith('Abbott'))).to.equal(true)
   })
 

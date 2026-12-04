@@ -15,6 +15,7 @@ No LangChain QdrantVectorStore is imported or used.
 
 import asyncio
 import codecs
+import concurrent.futures
 import contextlib
 import contextvars
 import hashlib
@@ -184,7 +185,7 @@ from app.utils.llm import (
 )
 from app.utils.openai_hosts import is_openai_api_url
 from app.utils.precision_witness import get_precision_witness
-from app.utils.threaded import to_thread_timed_from_start
+from app.utils.threaded import to_thread_in, to_thread_timed_from_start
 
 # A record re-keyed from random block ids reads this many old blocks' points per query and this many points per page.
 _REKEY_BLOCKS_PER_READ = 100
@@ -555,6 +556,12 @@ def _max_row_points_per_table() -> int:
 # Run time only: the wait for a free thread in the shared executor is load, not the record's
 # content, so it is bounded by the record budget instead (to_thread_timed_from_start).
 _TEXT_PROCESSING_TIMEOUT_S = 300  # 5 min for sentence-splitting a full record
+
+# Chunking a record and building its code units is pure-Python CPU work, which holds the GIL. Run
+# in the default executor (up to 32 threads), a burst of large records chunked at once left the worker
+# loop waiting seconds for the GIL. The GIL runs one of them at a time anyway, so two threads take as
+# long in total and leave the loop its turn.
+_RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="record-cpu")
 
 # Local CPU-served models (default/sentence-transformers/HF) are much slower per
 # batch than hosted API embedding providers, so they get a much longer allowance.
@@ -1053,8 +1060,8 @@ def _build_text_documents(
     sentences, each piece led by ``headings[block.index]``.
     ``packed`` counts the blocks packed either way.
 
-    CPU-bound (regex/rule-based sentence segmentation); callers should run
-    this via ``asyncio.to_thread`` to keep the event loop responsive.
+    CPU-bound (regex/rule-based sentence segmentation); callers run it on
+    ``_RECORD_CPU`` to keep the event loop responsive.
     """
     documents: List[Document] = []
     policy = _point_policy()
@@ -1492,7 +1499,7 @@ def _process_text_blocks(
     """Detect language and build embeddable Documents for a record's text blocks.
 
     Combines detection + sentence splitting so both run inside one
-    ``asyncio.to_thread`` call (see call site in ``index_documents``).
+    ``_RECORD_CPU`` call (see call site in ``index_documents``).
     """
     language = _detect_record_language(text_blocks)
     return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed)
@@ -2048,7 +2055,8 @@ class VectorStore(Transformer):
         class_groups = [g for g in container.block_groups if g.sub_type == GroupSubType.CODE_CLASS]
         if not code_blocks and not class_groups:
             return frozenset()
-        documents = await asyncio.to_thread(
+        documents = await to_thread_in(
+            _RECORD_CPU,
             code_documents_for_record, code_blocks, class_groups, record.virtual_record_id, record.org_id,
             _record_context_line(record), member_blocks=container.blocks,
         )
@@ -2326,7 +2334,8 @@ class VectorStore(Transformer):
         """
         groups = [g for g in block_containers.block_groups if g.sub_type == GroupSubType.CODE_CLASS]
         context = _record_context_line(record)
-        documents = await asyncio.to_thread(
+        documents = await to_thread_in(
+            _RECORD_CPU,
             code_documents_for_record,
             [], groups, virtual_record_id, org_id, context, member_blocks=block_containers.blocks,
         )
@@ -2358,7 +2367,8 @@ class VectorStore(Transformer):
         stale = {g.id for g in groups} - {
             g.id for g in (now.block_groups if now else []) if g.sub_type == GroupSubType.CODE_CLASS}
         residue = [d for d in documents if d.metadata.get("unitKind") == RESIDUE_UNIT_KIND]
-        residue_now = await asyncio.to_thread(
+        residue_now = await to_thread_in(
+            _RECORD_CPU,
             code_residue_documents, now.blocks, virtual_record_id, org_id, context) if now else []
         if [d.page_content for d in residue_now] != [d.page_content for d in residue]:
             stale.add(code_residue_block_id(virtual_record_id))
@@ -3392,7 +3402,8 @@ class VectorStore(Transformer):
             return len(batch)
 
         if not use_local_sequential and self._batches_by_tokens():
-            batches = await asyncio.to_thread(
+            batches = await to_thread_in(
+                _RECORD_CPU,
                 _batch_documents_by_tokens,
                 langchain_document_chunks,
                 _TOKEN_BATCH_MAX_DOCUMENTS,
@@ -3850,8 +3861,8 @@ class VectorStore(Transformer):
                         {code_residue_block_id(virtual_record_id)}, virtual_record_id, collection_name, org_id=org_id)
                     if not any(map(_is_code_block, blocks)) and not any(
                             g.sub_type == GroupSubType.CODE_CLASS for g in block_groups):
-                        residue = await asyncio.to_thread(code_residue_documents, code_members, virtual_record_id,
-                                                          org_id, _record_context_line(record))
+                        residue = await to_thread_in(_RECORD_CPU, code_residue_documents, code_members,
+                                                     virtual_record_id, org_id, _record_context_line(record))
                         if residue:
                             await embed_section(residue)
 
@@ -3918,7 +3929,8 @@ class VectorStore(Transformer):
             if code_blocks or class_groups:
                 # Tokenizing every block is CPU work, kept off the loop the consumers share.
                 documents_to_embed.extend(
-                    await asyncio.to_thread(
+                    await to_thread_in(
+                        _RECORD_CPU,
                         code_documents_for_record,
                         code_blocks, class_groups, virtual_record_id, org_id,
                         _record_context_line(record), member_blocks=member_blocks,
@@ -3944,6 +3956,7 @@ class VectorStore(Transformer):
                                 self.model_window, headings, packed,
                             ),
                             _TEXT_PROCESSING_TIMEOUT_S,
+                            _RECORD_CPU,
                         )
                     if progress is not None:
                         progress.note_packed(packed)
@@ -4181,7 +4194,8 @@ class VectorStore(Transformer):
 
             if _point_policy() == "C":
                 # Counting tokens is a blocking request to the embedding server.
-                documents_to_embed = await asyncio.to_thread(
+                documents_to_embed = await to_thread_in(
+                    _RECORD_CPU,
                     _group_table_row_documents, documents_to_embed, self.model_window
                 )
 

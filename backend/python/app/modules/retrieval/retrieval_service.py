@@ -47,6 +47,7 @@ from app.modules.retrieval.entity_filters import (
     EntityFilterResolver,
     EntityFilterUnavailableError,
 )
+from app.modules.retrieval.exact_match import pin_exact_matches
 from app.modules.retrieval.lexical_search import (
     LexicalHit,
     LexicalSearchResult,
@@ -3189,6 +3190,8 @@ class RetrievalService:
             plan.degraded = True
             plan.degraded_reasons.update(degraded)
             SERVING_DEGRADED.inc("scopes" if requests and requests[0].scope_filter is not None and _SHADOW_SCOPE_FILTER.get() is None else "legacy")
+        # Before the record cut, so the cut keeps the pinned hit.
+        search_results = pin_exact_matches(queries, search_results)
         if record_cut is not None:
             search_results = self._cut_batches(record_cut, search_results, limit)
         # Measured after the cut, so "exhausted" still means a query came back

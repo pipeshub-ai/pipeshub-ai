@@ -30,16 +30,25 @@ Covers:
     - non-OWNER gets operation-specific message
 """
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.core.org_context import for_org
 from app.utils.user_messages import action_failed
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request, where the auth middleware binds the caller's org: the service reads users in the bound org and
+    # reads none where no org is bound.
+    with for_org("org-1", job="unit"):
+        yield
+
 
 def _make_service():
     """Return (service, graph_provider mock)."""
