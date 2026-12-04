@@ -75,6 +75,8 @@ ABSENT_ON_PURPOSE: dict[str, str] = {
     "public_email": "older GitLab (UserBasic without public_email); switch members_expose_public_email",
     "size": "repository file payload without size",
     "default_branch": "an empty repository has none",
+    "weight": "GitLab Free leaves weight out of an issue; Premium and Ultimate include it (docs/issues.md)",
+    "iteration": "GitLab Free leaves iteration out of an issue; Premium and Ultimate include it (docs/issues.md)",
 }
 
 _providers: dict[str, Any] = {}
