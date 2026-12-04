@@ -24,7 +24,8 @@ export function useWebSearchConfigured(): boolean | null {
   return typeof configured === 'boolean' ? configured : null;
 }
 
-/** An admin switched web search off. It then also reads as not configured, but its providers are set up. */
+/** An admin switched web search off while a default provider is still stored; with none stored it is simply not set up. */
 export function useWebSearchSwitchedOff(): boolean {
-  return useWebSearchConfig()?.enabled === false;
+  const config = useWebSearchConfig();
+  return config?.enabled === false && Boolean(config.providers?.some((p) => p.isDefault));
 }
