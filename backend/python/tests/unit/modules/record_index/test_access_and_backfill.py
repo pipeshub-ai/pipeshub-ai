@@ -26,9 +26,10 @@ class _Projector:
     """``groups`` are the record groups each container stamp was decided on; by default the one ``_doc`` gives."""
 
     def __init__(self, fields: dict[str, ScopeFields] | None = None, *, refused: set[str] = frozenset(),
-                 skipped: set[str] = frozenset(), fail: bool = False, groups: dict[str, tuple[str, ...]] | None = None) -> None:
+                 skipped: set[str] = frozenset(), fail: bool = False, groups: dict[str, tuple[str, ...]] | None = None,
+                 roots: dict[str, tuple[str, ...]] | None = None) -> None:
         self.fields, self.refused, self.skipped, self.fail = fields or {}, refused, skipped, fail
-        self.groups = groups or {}
+        self.groups, self.roots = groups or {}, roots or {}
 
     async def project(self, org_id: str, app_id: str, record_ids: list[str]) -> dict[str, Projection]:
         if self.fail:
@@ -40,7 +41,8 @@ class _Projector:
             elif rid in self.refused:
                 out[rid] = Projection(rid, ScopeFields.legacy(), refused=True, reason="rule: nope")
             else:
-                out[rid] = Projection(rid, self.fields.get(rid, ScopeFields.container()), groups=self.groups.get(rid, ("g1",)))
+                out[rid] = Projection(rid, self.fields.get(rid, ScopeFields.container()), groups=self.groups.get(rid, ("g1",)),
+                                      roots=self.roots.get(rid, ("g1",)))
         return out
 
 
@@ -143,6 +145,17 @@ def test_a_container_stamp_decided_on_other_groups_than_the_membership_read_is_w
     assert out.payloads["r1"]["scopeStamp"] == "legacy" and "r1" in out.legacy
     assert out.payloads["r1"]["recordGroupIds"] == ["g1"]
     assert out.payloads["r2"]["scopeStamp"] == "container" and "r2" not in out.legacy
+
+
+def test_a_container_stamp_decided_under_another_root_than_the_record_stores_is_written_legacy() -> None:
+    """The thread group g1 moved from the channel c-old to the private c-new between the record read and the projection's:
+    c-old with c-new's container stamp would admit c-old's readers through the root arm."""
+    graph = _Graph([_doc("r1", rootRecordGroupId="c-old"), _doc("r2", rootRecordGroupId="c-new")])
+    projector = _Projector(roots={"r1": ("c-new",), "r2": ("c-new",)})
+    out = _run(resolve_access(graph, ORG, list(graph.docs.values()), projector=projector))
+    assert out.payloads["r1"]["scopeStamp"] == "legacy" and "r1" in out.legacy
+    assert out.payloads["r2"]["scopeStamp"] == "container" and "r2" not in out.legacy
+    assert out.payloads["r2"]["rootRecordGroupIds"] == ["c-new"]
 
 
 def test_a_path_stamp_keeps_its_stamp_whatever_the_groups() -> None:
