@@ -36,6 +36,7 @@ const config = (enabled: boolean) => ({
 });
 
 const NOT_SET_UP = /isn't set up yet/;
+const OFF_NOTICE = /Web search is off/;
 
 async function renderPage() {
   render(
@@ -79,6 +80,16 @@ describe('Web search page: the enable switch', () => {
 
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByText(NOT_SET_UP)).toBeNull();
+    // The page must not look the same as when it is on: it says the providers are saved but unused.
+    expect(screen.getByText(OFF_NOTICE)).toBeTruthy();
+  });
+
+  it('has no off notice while web search is on', async () => {
+    api.getConfig.mockResolvedValue(config(true));
+    const toggle = await renderPage();
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByText(OFF_NOTICE)).toBeNull();
   });
 
   it('turning it on sends only the flag and reads the config again, so the "not set up" notice does not appear', async () => {
@@ -91,6 +102,7 @@ describe('Web search page: the enable switch', () => {
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
     await waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(NOT_SET_UP)).toBeNull();
+    expect(screen.queryByText(OFF_NOTICE)).toBeNull();
     expect(api.updateSettings).not.toHaveBeenCalled();
   });
 

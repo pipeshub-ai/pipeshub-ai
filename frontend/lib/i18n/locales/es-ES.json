@@ -5452,6 +5452,10 @@
         "deleteConfiguration": "Eliminar configuración"
       },
       "duckduckgoWarning": "Puede bloquearse o limitarse en servidores compartidos. No recomendado para equipos.",
+      "disabledNotice": {
+        "title": "La búsqueda web está desactivada.",
+        "description": "Sus proveedores están guardados pero no se usan. Active la búsqueda web para volver a usarlos."
+      },
       "notSetUp": {
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."

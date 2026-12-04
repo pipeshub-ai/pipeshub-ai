@@ -5377,6 +5377,10 @@
         "deleteConfiguration": "Delete configuration"
       },
       "duckduckgoWarning": "It can be blocked or rate-limited on shared servers. Not recommended for teams.",
+      "disabledNotice": {
+        "title": "Web search is off.",
+        "description": "Your providers are saved but not used. Turn on Enable web search to use them again."
+      },
       "notSetUp": {
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."

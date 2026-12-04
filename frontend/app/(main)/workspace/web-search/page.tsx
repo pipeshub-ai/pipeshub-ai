@@ -394,6 +394,18 @@ export default function WebSearchPage() {
           </Flex>
         </Flex>
 
+        {!enabled && (
+          <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
+            <Callout.Icon>
+              <MaterialIcon name="info" size={16} color="var(--amber-11)" />
+            </Callout.Icon>
+            <Callout.Text>
+              <Text weight="medium">{t('workspace.webSearch.disabledNotice.title')}</Text>{' '}
+              {t('workspace.webSearch.disabledNotice.description')}
+            </Callout.Text>
+          </Callout.Root>
+        )}
+
         {enabled && isSetUp === false && (
           <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
             <Callout.Icon>
@@ -414,6 +426,8 @@ export default function WebSearchPage() {
             borderRadius: 'var(--radius-1)',
             background: 'var(--olive-2)',
             marginBottom: 'var(--space-5)',
+            // Off keeps the providers but they are not used: show them as inactive.
+            opacity: enabled ? 1 : 0.55,
           }}
         >
           <Flex

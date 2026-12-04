@@ -5744,6 +5744,10 @@
         "deleteConfiguration": "刪除設定"
       },
       "duckduckgoWarning": "在共用伺服器上可能被封鎖或限速，不建議團隊使用。",
+      "disabledNotice": {
+        "title": "網頁搜尋已關閉。",
+        "description": "您的供應商已儲存但未被使用。開啟「啟用網頁搜尋」即可重新使用。"
+      },
       "notSetUp": {
         "title": "網路搜尋尚未設定。",
         "description": "請在下方選擇一個供應商來開啟。在此之前，組織中的任何人都無法在聊天中搜尋網路。"

@@ -5744,6 +5744,10 @@
         "deleteConfiguration": "删除配置"
       },
       "duckduckgoWarning": "在共享服务器上可能被封锁或限速，不建议团队使用。",
+      "disabledNotice": {
+        "title": "网页搜索已关闭。",
+        "description": "您的提供商已保存但未被使用。开启“启用网页搜索”即可重新使用。"
+      },
       "notSetUp": {
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"

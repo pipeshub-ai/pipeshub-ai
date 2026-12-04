@@ -5391,6 +5391,10 @@
         "deleteConfiguration": "Konfiguration löschen"
       },
       "duckduckgoWarning": "Kann auf gemeinsam genutzten Servern blockiert oder gedrosselt werden. Für Teams nicht empfohlen.",
+      "disabledNotice": {
+        "title": "Die Websuche ist aus.",
+        "description": "Ihre Anbieter sind gespeichert, werden aber nicht verwendet. Aktivieren Sie die Websuche, um sie wieder zu nutzen."
+      },
       "notSetUp": {
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."

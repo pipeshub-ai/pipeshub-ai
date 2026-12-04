@@ -5956,6 +5956,10 @@
         "deleteConfiguration": "Smazat konfiguraci"
       },
       "duckduckgoWarning": "Na sdílených serverech může být blokován nebo omezován. Pro týmy nedoporučujeme.",
+      "disabledNotice": {
+        "title": "Vyhledávání na webu je vypnuto.",
+        "description": "Vaši poskytovatelé jsou uloženi, ale nepoužívají se. Zapněte Povolit vyhledávání na webu, abyste je mohli znovu používat."
+      },
       "notSetUp": {
         "title": "Vyhledávání na webu zatím není nastaveno.",
         "description": "Vyberte níže poskytovatele a zapněte ho. Do té doby nikdo ve vaší organizaci nemůže v chatu vyhledávat na webu."
