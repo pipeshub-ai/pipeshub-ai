@@ -368,8 +368,10 @@ class _StoreThatCommitsLate:
         self.received.set()
         await answered
 
-    async def purge_virtual_record_documents(self, _org_id: str, virtual_record_id: str) -> None:
+    async def purge_virtual_record_documents(self, _org_id: str, virtual_record_id: str) -> int:
+        present = virtual_record_id in self.documents
         self.documents.discard(virtual_record_id)
+        return int(present)
 
 
 @pytest.mark.asyncio
@@ -421,3 +423,112 @@ async def test_a_store_write_that_commits_after_the_deadline_and_the_purge_is_un
     assert store.documents == set(), "the write that landed after the purge was left behind"
     assert rollbacks_before_the_commit == 2
     assert graph.delete_nodes_and_edges.await_count == 4  # undone once more, after the write landed
+
+
+class _Kv:
+    """The key-value store behind ``ConfigurationService``: what a marker is written to and the janitor reads back."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    async def set_config(self, key: str, value: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
+        self.values[key] = value
+        return True
+
+    async def get_config(self, key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
+        return self.values.get(key, default)
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [key for key in self.values if key.startswith(directory)]
+
+    async def delete_config(self, key: str) -> bool:
+        return self.values.pop(key, None) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaves_mapping", [False, True], ids=["blob_only", "blob_and_mapping_node"])
+async def test_a_store_write_that_commits_after_the_undo_bound_is_erased_by_the_next_janitor_pass(
+    monkeypatch: pytest.MonkeyPatch, leaves_mapping: bool,
+) -> None:
+    """The write is cancelled at the late undo's bound, yet the store it reached commits after the second purge."""
+    from app.api.routes import chatbot
+    from app.config.constants.arangodb import CollectionNames
+    from app.models.blocks import BlocksContainer
+    from app.modules.transformers import sink_orchestrator
+    from app.services.janitor import registry
+    from app.services.janitor.settings import RetentionSettings
+    from app.services.janitor.state import AttemptLedger, TaskState
+    from app.services.janitor.task import JanitorContext
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+    monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+    monkeypatch.setattr(chatbot, "_LATE_WRITE_UNDO_BOUND_S", 0.1)
+    store = _StoreThatCommitsLate(commit_after=0.6)
+    nodes: dict[str, set[str]] = {mapping: set()}
+
+    async def index(ctx: SimpleNamespace) -> None:
+        await sink_orchestrator._landed(store.write(ctx.record.virtual_record_id))
+
+    async def read(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+        return BlocksContainer(blocks=[], block_groups=[])
+
+    async def delete_nodes_and_edges(keys: list[str], collection: str) -> None:
+        nodes.setdefault(collection, set()).difference_update(keys)
+
+    blob = AsyncMock(
+        save_binary_to_storage=AsyncMock(return_value=("doc-1", None)),
+        purge_virtual_record_documents=AsyncMock(side_effect=store.purge_virtual_record_documents),
+        purge_document=AsyncMock(return_value=0),
+    )
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    graph.delete_nodes_and_edges = AsyncMock(side_effect=delete_nodes_and_edges)
+    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
+    graph.get_documents_paginated = AsyncMock(return_value=[])
+    graph.get_document = AsyncMock(return_value=None)
+    graph.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+    kv = _Kv()
+    req = _request(decks.text_deck(1), 999)
+    payload = await chatbot._parse_body(req, chatbot.AttachmentUploadRequest, "x")
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()
+    ), patch(
+        "app.services.chat_attachments.presentations.parse_pool.submit_dedicated", read,
+    ), patch("app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock), patch(
+        "app.api.routes.chatbot.SinkOrchestrator", return_value=MagicMock(index=index),
+    ), patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock()), patch(
+        "app.api.routes.chatbot.TransformContext", lambda record, settings: SimpleNamespace(record=record),
+    ):
+        upload = asyncio.ensure_future(chatbot._upload_chat_attachments(req, payload, graph, kv))
+        await asyncio.wait_for(store.received.wait(), 5)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(upload, 5)
+        await asyncio.wait_for(asyncio.gather(*getattr(chatbot, "_late_undos", set())), 5)
+        assert not store.committed.is_set(), "the second undo must have run before the store commits"
+
+        await asyncio.wait_for(store.committed.wait(), 5)
+        [virtual_record_id] = store.documents
+        if leaves_mapping:
+            nodes[mapping].add(virtual_record_id)
+        await _pump()
+
+    assert store.documents, "the write landed after the second purge: this is the orphan the janitor must take"
+
+    def janitor_ctx(task: Any) -> JanitorContext:  # noqa: ANN401
+        return JanitorContext(
+            app_container=None, graph_provider=graph, config_service=kv, raw_config_service=kv,
+            settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=False), cursor={},
+            attempts=AttemptLedger(TaskState(), now_ms=get_epoch_timestamp_in_ms()),
+            now_ms=get_epoch_timestamp_in_ms() + 24 * 3600 * 1000, logger=MagicMock(),
+        )
+
+    with patch("app.modules.transformers.blob_storage.BlobStorage", return_value=blob):
+        for task in registry.default_tasks(MagicMock(), graph):
+            if task.name.startswith("chat"):
+                await task.run_batch(janitor_ctx(task))
+
+    assert store.documents == set(), "one janitor pass left the late write's stored documents behind"
+    assert nodes[mapping] == set(), "one janitor pass left the late write's mapping node behind"
+    assert kv.values == {}, "the marker outlived the erase it stood for"
