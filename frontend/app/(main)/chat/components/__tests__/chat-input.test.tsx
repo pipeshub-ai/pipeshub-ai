@@ -850,7 +850,7 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual([
-      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.',
+      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.',
     ]);
   });
 
@@ -1039,7 +1039,7 @@ describe('ChatInput — attachments', () => {
     expect(screen.getByText('Upload your file')).toBeTruthy();
     expect(screen.getByText('Up to 10 files per message')).toBeTruthy();
     expect(
-      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.'),
+      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.'),
     ).toBeTruthy();
   });
 
