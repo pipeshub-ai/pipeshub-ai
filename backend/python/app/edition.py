@@ -14,6 +14,16 @@ if TYPE_CHECKING:  # annotations only: nothing is imported at run time
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
 TELEMETRY_DEFAULT_ENABLED = True
 
+# The admin's Data Collection switch before an admin has set it.
+METRICS_CONSENT_DEFAULT = True
+
+# Whether recording waits for the admin's Data Collection switch as well as the flag. Off here: telemetry records
+# whenever the flag allows it, and the switch only decides whether the pusher sends. When on, it covers everything
+# recorded through ``METRICS_BACKEND`` and the event buffer, operational counters such as
+# ``pipeshub_org_context_violations_total`` included; the operators' ``/metrics`` (``app.telemetry.ops_exporter``)
+# keeps its own registry and is not affected.
+COLLECTION_NEEDS_CONSENT = False
+
 # The most characters of a tool call's arguments the chat transcript keeps; the live stream sends the
 # same preview as ``argsPreview``, which the chat shows as it is.
 TOOL_ARGS_PREVIEW_CHARS = 2000
