@@ -1,7 +1,8 @@
 """Consumer for ``MESSAGE_BROKER=postgres``: simple (entity, sync, config events) and indexing (record events) in one class.
 
 A claim counts a delivery attempt and hides the row for ``claim_min_idle_ms``; a heartbeat keeps the rows this consumer is still working
-on hidden, so a long record is not handed to a second consumer, while a crashed consumer's rows reappear after the idle time. A
+on hidden, so a long record is not handed to a second consumer, while a crashed consumer's rows reappear after the idle time with the
+attempt counted. A planned stop gives back the attempts of the claims it cut, so restarts do not use up a message's attempts. A
 transient failure makes the row visible again after a backoff; a delivery that reaches ``MAX_DELIVERY_ATTEMPTS`` (or fails
 terminally) is marked dead, after telling the disposition sink so the record it names is left in a terminal status.
 
@@ -38,10 +39,16 @@ from app.core.envelope import (
     refresh_envelope,
     within_lifetime,
 )
-from app.core.org_context import bind_optional, spawn_detached
+from app.core.org_context import bind_optional, spawn_detached, spawn_in_request
 from app.core.org_context import pop as pop_org
 from app.core.org_context import push as push_org
 from app.modules.indexing.embed_resume import stamp_delivery_id
+from app.modules.indexing.record_progress import (
+    RecordProgress,
+    begin_progress,
+    end_progress,
+    new_progress,
+)
 from app.services.messaging import record_budget
 from app.services.messaging.config import (
     IndexingEvent,
@@ -52,8 +59,11 @@ from app.services.messaging.config import (
     messaging_env,
 )
 from app.services.messaging.consumer_concurrency import (
+    RELEASE_TIMEOUT_S,
+    ProgressRequeue,
     RequeueWithoutAttempt,
     backstop_give_up_reason,
+    requeue_after_productive_cut,
     work_key,
 )
 from app.services.messaging.disposition import describe_message, notify_abandoned
@@ -117,6 +127,21 @@ def _handback_base_s() -> float:
 def _handback_limit() -> int:
     """Hand-backs of one message (in this process) after which one that counts toward the backstop is charged as a failed attempt."""
     return int(os.getenv("PG_QUEUE_HANDBACK_LIMIT", "200"))
+
+
+#: Seconds a delivery that ended early (budget, cancel) waits for its handler, on the worker loop, to finish its cleanup, which still
+#: writes the record. The record lease stays held and renewed meanwhile; past it the lease is released, so a stuck cleanup cannot
+#: hold the record for ever.
+_UNWIND_WAIT_S = 300.0
+
+
+class _LeaseState:
+    """What ``requeue_after_productive_cut`` asks of a lease handle: whether the record lease was lost."""
+
+    def __init__(self, *, lost: bool) -> None:
+        self.lost = asyncio.Event()
+        if lost:
+            self.lost.set()
 
 
 class RecordHeld(RequeueWithoutAttempt):
@@ -201,6 +226,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         self._worker = worker  # the loop the indexing handler runs on; claims, heartbeats and settling stay on this one
         self.stage_admission = stage_admission  # a pipeline-stage consumer: its own permits and lease pool, no record lease
         self.priority_lane = priority_lane  # the consumer of the priority topic: its own handler cap and lease pool
+        self.governor = None  # no resource governor (see the module docstring); consumer_concurrency reads it and falls back to MAX_CONCURRENT_INDEXING
         self.concurrency_manager = concurrency_manager  # cluster-wide cap on records indexing at once, across worker processes
         self._leases: set[tuple[str, str]] = set()
         # A delivery's record lease -> the task driving it, and the record leases the manager reported lost: the driver is cancelled
@@ -225,6 +251,9 @@ class PgMessagingConsumer(IMessagingConsumer):
         self._loop_task: asyncio.Task | None = None
         self._beat_task: asyncio.Task | None = None
         self._held: dict[tuple[str, int], Delivery] = {}
+        # Deliveries that sent a refunding nack: from then on their row may be another consumer's claim at the same attempt count,
+        # so a stop must not give it back.
+        self._refunding: set[tuple[str, int]] = set()
         self._wake: asyncio.Event | None = None
         self._beat_wake = asyncio.Event()
         self._ordered = False
@@ -308,17 +337,16 @@ class PgMessagingConsumer(IMessagingConsumer):
     @override
     async def stop(self, message_handler: MessageHandler | None = None) -> None:
         self.running = False
-        for t in (self._loop_task, self._beat_task, *self._tasks):
-            if t is not None:
-                t.cancel()
-        await asyncio.gather(
-            *[
-                t
-                for t in (self._loop_task, self._beat_task, *self._tasks)
-                if t is not None
-            ],
-            return_exceptions=True,
-        )
+        deliveries = [t for t in (self._loop_task, *self._tasks) if t is not None]
+        for t in deliveries:
+            t.cancel()
+        # The heartbeat outlives them: a cancelled delivery keeps its lease and claim renewed while its handler cleans up.
+        await asyncio.gather(*deliveries, return_exceptions=True)
+        await self._give_back(list(self._held.values()))
+        self._held.clear()
+        if self._beat_task is not None:
+            self._beat_task.cancel()
+            await asyncio.gather(self._beat_task, return_exceptions=True)
         self._tasks.clear()
         await self.cleanup()
 
@@ -431,7 +459,7 @@ class PgMessagingConsumer(IMessagingConsumer):
 
     async def _heartbeat_loop(self) -> None:
         """Keep the claims being worked on hidden, keep an ephemeral group alive, and sweep (whether or not the consumer is idle)."""
-        while self.running:
+        while self.running or self._leases:  # stopping: until the cancelled deliveries have let their leases go
             # an idle consumer with nothing held wakes only for the sweep; claiming something wakes it at once
             busy = bool(self._held) or self.config.broadcast
             self._beat_wake.clear()
@@ -452,9 +480,11 @@ class PgMessagingConsumer(IMessagingConsumer):
                         self.config.group_id, held, self._visibility_s
                     )
                 await self._renew_leases()
-                if self.config.broadcast:
+                sweep_due = time.monotonic() - self._last_sweep > _SWEEP_EVERY_S
+                # a durable group is refreshed too, less often: the janitor drops one nobody has read for weeks
+                if self.config.broadcast or sweep_due:
                     await self.queue.touch(self.config.group_id, self.config.topics)
-                if time.monotonic() - self._last_sweep > _SWEEP_EVERY_S:
+                if sweep_due:
                     self._last_sweep = time.monotonic()
                     await self.queue.sweep()
                     if self._handback_log:
@@ -470,10 +500,14 @@ class PgMessagingConsumer(IMessagingConsumer):
 
     # -- one delivery --------------------------------------------------------------------------------------------
     async def _run_one(self, d: Delivery) -> None:
+        key = (d.topic, d.message_id)
+        cut = False
         try:
             await self._settle(d)
         except asyncio.CancelledError:
-            raise  # left claimed: it is handed out again when the claim expires
+            # Our stop: stop() gives the claim back. A crash runs none of this, so its claim stays counted.
+            cut = not self.running and key not in self._refunding
+            raise
         except Exception as e:
             self.logger.error(
                 "Unexpected error settling message %s: %s",
@@ -482,7 +516,9 @@ class PgMessagingConsumer(IMessagingConsumer):
                 exc_info=True,
             )
         finally:
-            self._held.pop((d.topic, d.message_id), None)
+            self._refunding.discard(key)
+            if not cut:
+                self._held.pop(key, None)
             # A hand-back or a retry sets a due time and sends no notification: an idle loop must re-read the next due time, or it
             # sleeps until the claim it was waiting on would have expired.
             if self._wake is not None:
@@ -511,7 +547,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             timing.note(reason="claim_lost")
             outcome = "requeued"
         except asyncio.CancelledError:
-            timing.note(reason="cancelled")  # shutdown: left claimed and handed out again, as Redis and Kafka say it
+            timing.note(reason="cancelled")  # shutdown: its claim is given back by stop() and handed out again, as Redis and Kafka say it
             raise
         finally:
             timeline.mark(timing.RELEASED)
@@ -552,7 +588,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             timing.note(code=reason, pool=getattr(e, "pool", None), end_level=e.log_level)
             self._handback_log[reason] = self._handback_log.get(reason, 0) + 1
             self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, e)
-            if self.stage_admission is not None and e.pauses_consumer:
+            if self.stage_admission is not None and e.pauses_consumer and not isinstance(e, ProgressRequeue):
                 self._paused_until = max(self._paused_until, time.monotonic() + delay)     # stop claiming until the stage can run
             if e.counts_toward_backstop and n > _handback_limit():
                 if e.give_up_label:
@@ -743,7 +779,33 @@ class PgMessagingConsumer(IMessagingConsumer):
             stamp = await new_admission(d.topic, self.config.group_id, d.message_id, message)
             if stamp is not None:
                 kwargs["admission"] = stamp
+        if refund:
+            self._refunding.add((d.topic, d.message_id))  # kept even if it raises: the write may have committed
         return await self.queue.nack(self.config.group_id, d, delay, error, refund=refund, **kwargs)
+
+    async def _give_back(self, cut: list[Delivery]) -> None:
+        """Give back the attempts of the claims a planned stop cut (the deliveries it cancelled and those it claimed and never started),
+        visible again at once. Each nack applies only while the claim is still this one, so a row that settled first is left as it is.
+        Bounded by ``RELEASE_TIMEOUT_S``: a database that is going away leaves them counted, as after a crash."""
+        if not cut:
+            return
+        group = self.config.group_id
+        try:
+            async with asyncio.timeout(RELEASE_TIMEOUT_S):
+                results = await asyncio.gather(
+                    *(self.queue.nack(group, d, 0.0, "stopped before it finished", refund=True) for d in cut), return_exceptions=True
+                )
+            failed = [r for r in results if isinstance(r, BaseException)]
+            cause = type(failed[0]).__name__ if failed else ""
+        except TimeoutError:
+            failed, cause = cut, "TimeoutError"  # a nack cut by the timeout may have committed: "may stay counted"
+        if failed:
+            self.logger.warning(
+                "Could not give back %d of the %d claim(s) the stop cut short (%s); their attempts may stay counted",
+                len(failed),
+                len(cut),
+                cause,
+            )
 
     async def _open[T](self, d: Delivery, raw: dict, opener: "Callable[[bool], Coroutine[Any, Any, T]]", *, record: bool = True) -> T:
         """Open a delivery's message, judging its age only if no admission covers it, and record the admission before anything runs.
@@ -956,12 +1018,45 @@ class PgMessagingConsumer(IMessagingConsumer):
         org_token = push_org(ctx_of(parsed))
         # The record's lease first, tried once: a record held by a stage must not occupy a cluster slot while it waits.
         record_slot = slot = None
+        claim_loop = asyncio.get_running_loop()
+        # The record's progress is made on the worker loop, in the task that runs the handler (a context variable set on this
+        # loop would not reach it), and handed out through this cell before the first await. It is read here only after
+        # ``drain`` has ended (``drained``), so the cut is settled on this loop with a finished object.
+        progress_cell: list[RecordProgress] = []
+        drained = asyncio.Event()
+        armed_budget: list[record_budget.RecordBudget] = []
+        let_go: list[tuple[str, str]] = []
+
+        async def release(held: tuple[str, str] | None) -> None:
+            """Stop renewing a lease and release it, once. A cancel meanwhile is raised only after the release has finished."""
+            if held is None or held in let_go:
+                return
+            let_go.append(held)
+            self._leases.discard(held)
+            self._lease_tasks.pop(held, None)
+            job = spawn_in_request(self.concurrency_manager.release(*held))  # type: ignore[union-attr]  # the delivery's child: keeps its context
+            interrupted = False
+            while not job.done():
+                try:
+                    with contextlib.suppress(Exception):  # best effort: a lease not released expires with its lease time
+                        await asyncio.shield(job)
+                except asyncio.CancelledError:
+                    interrupted = True
+            if interrupted:
+                raise asyncio.CancelledError
+
         try:
             record_slot = await self._take_record_lease(parsed, fallback_key)
             slot = await self._take_slot(parsed)
             if (timeline := timing.current_timeline()) is not None:
                 timeline.mark(timing.ADMITTED)  # the wait for the slot is wait_slot_ms, not held_ms
+
             async def drain() -> bool:
+                progress = new_progress()
+                progress_cell.append(progress)
+                if armed_budget:
+                    progress.attach(armed_budget[0])  # moves the deadline only through the owner loop's method
+                begin_progress(progress)
                 gen = self.message_handler(parsed)  # type: ignore[misc]
                 complete = False
                 try:
@@ -969,34 +1064,99 @@ class PgMessagingConsumer(IMessagingConsumer):
                         if event.event == IndexingEvent.INDEXING_COMPLETE:
                             complete = True
                 finally:
-                    await gen.aclose()
+                    try:
+                        await gen.aclose()
+                    finally:
+                        end_progress()
+                        if asyncio.get_running_loop() is claim_loop:
+                            # No worker loop: the caller's finally runs before a posted callback would, and would keep the leases.
+                            drained.set()
+                        else:
+                            with contextlib.suppress(RuntimeError):  # the claim loop closed: nothing waits for it
+                                claim_loop.call_soon_threadsafe(drained.set)
                 return complete
 
+            unwind_until: list[float] = []  # the one deadline for every wait on the unwind, however many cancels interrupt it
+
+            async def wait_drained(when: float) -> bool:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(drained.wait(), max(0.0, when - claim_loop.time()))
+                return drained.is_set()
+
+            async def wait_unwound() -> bool:
+                """True once the handler's cleanup (``aclose``), which may still write the record after the attempt ended early, has
+                finished. The record lease stays held and renewed until then; the slot, a capacity permit and not the write lock, is
+                released at once. A handler stuck in a synchronous call keeps the record too: once the call returns, the rest of its body
+                and its cleanup still write the record."""
+                if drained.is_set() or not progress_cell:  # never started: nothing can write
+                    return True
+                await release(slot)
+                if not unwind_until:
+                    unwind_until.append(claim_loop.time() + _UNWIND_WAIT_S)
+                if not await wait_drained(unwind_until[0]):
+                    # Said once, on the record's index.end line, which also writes the outcome it re-raises.
+                    timing.note(unwind_timeout_s=_UNWIND_WAIT_S)
+                    return False
+                return True
+
             try:
-                # On the claim loop, beside the lease renewal: the handler on the worker loop grows it by posting the move here.
-                async with asyncio.timeout(timeout) as budget, record_budget.armed(budget, timeout):
-                    complete = await self._on_worker(drain)
+                try:
+                    # On the claim loop, beside the lease renewal: the handler on the worker loop grows it by posting the move here.
+                    async with asyncio.timeout(timeout) as budget, record_budget.armed(budget, timeout) as armed:
+                        armed_budget.append(armed)
+                        complete = await self._on_worker(drain)
+                except TimeoutError:
+                    # Not unwound: its progress is not read while the handler may still change it, so the cut stays a counted attempt.
+                    if await wait_unwound() and progress_cell and budget.expired():  # a cancel in the wait reaches the hand-back below
+                        # The budget ended the attempt. After progress it resumes without a counted attempt, as on the other brokers.
+                        await requeue_after_productive_cut(
+                            self,
+                            progress_cell[0],
+                            _LeaseState(lost=record_slot is not None and record_slot in self._lost_leases),
+                            fallback_key,
+                        )
+                    raise
             except asyncio.CancelledError:
-                if record_slot is not None and record_slot in self._lost_leases:
-                    # Our own cancel, sent because the record lease was not renewed: another delivery may own the record now.
+                lost = False
+
+                def take_loss() -> None:
+                    """Our own cancel, sent because the record lease was not renewed: another delivery may own the record now."""
+                    nonlocal lost
+                    if record_slot is None or record_slot not in self._lost_leases:
+                        return
+                    lost = True
                     self._lost_leases.discard(record_slot)
+                    self._leases.discard(record_slot)  # not renewed again, so it cannot cancel the delivery again
+                    self._lease_tasks.pop(record_slot, None)
                     task = asyncio.current_task()
                     if task is not None:
                         _ = task.uncancel()
-                    raise RecordHeld(f"{record_slot[0]} was lost while the delivery ran; it is redone") from None
+
+                take_loss()
+                while True:  # the handler's cleanup may still write the record: a later cancel (stop, a lost lease) waits on, to the same bounds
+                    try:
+                        await wait_unwound()
+                        break
+                    except asyncio.CancelledError:
+                        take_loss()
+                take_loss()
+                if lost:
+                    raise RecordHeld(f"{record_slot[0]} was lost while the delivery ran; it is redone") from None  # type: ignore[index]
                 raise
             if not complete:
                 raise RuntimeError("handler ended without INDEXING_COMPLETE")
         finally:
             pop_org(org_token)
+            cancelled: asyncio.CancelledError | None = None
             for held in (record_slot, slot):
-                if held is not None:
-                    self._leases.discard(held)
-                    self._lease_tasks.pop(held, None)
-                    with contextlib.suppress(Exception):
-                        await self.concurrency_manager.release(*held)  # type: ignore[union-attr]
+                try:
+                    await release(held)
+                except asyncio.CancelledError as e:  # the other lease is released too before the cancel goes on
+                    cancelled = e
             if (timeline := timing.current_timeline()) is not None:
                 timeline.mark(timing.RELEASED)  # held_ms ends with the leases, not after the queue write that settles the row
+            if cancelled is not None:
+                raise cancelled
 
     async def _take_slot(self, parsed: StreamMessage) -> tuple[str, str] | None:
         """Wait for one of the ``MAX_CONCURRENT_INDEXING`` cluster-wide indexing slots (a lease row in PostgreSQL). The slot is renewed
@@ -1014,7 +1174,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 self._leases.add(slot)
                 return slot
             await asyncio.sleep(0.5)
-        raise asyncio.CancelledError  # stopping: leave the message claimed, it is handed out again
+        raise asyncio.CancelledError  # stopping: stop() gives the claim back, it is handed out again
 
     async def _take_record_lease(self, parsed: StreamMessage, fallback_key: str) -> tuple[str, str] | None:
         """``record:<id>`` (a stage job: ``record:job:<id>``, which the stage sweeper reads as proof the job is running). A stage that rewrites

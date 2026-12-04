@@ -6,10 +6,12 @@ so the stack gets a TLS front that answers those names; nothing in the product i
 
 ## Run it
 
+The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
+
 ```bash
-deployment/docker-compose/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
-docker compose -f deployment/docker-compose/docker-compose.integration.neo4j.yml \
-               -f deployment/docker-compose/docker-compose.integration.zendesk-sim.yml up -d
+deployment/docker-compose/integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
+docker compose -f deployment/docker-compose/integration/docker-compose.integration.neo4j.yml \
+               -f deployment/docker-compose/integration/docker-compose.integration.zendesk-sim.yml up -d
 cd integration-tests && set -a && . connectors/zendesk_sim.env && set +a
 pytest -m zendesk_sim connectors/zendesk
 ```

@@ -4,11 +4,13 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Code, Flex, Link, Text } from '@radix-ui/themes';
 import { buildChatHref } from '@/chat/build-chat-url';
+import { selectAgentHarnessOn, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { ConfirmationDialog } from '../../components/confirmation-dialog';
 import { formatDateTime } from '../../harness-ui/format';
 import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
 import { SchedulesApi } from '../api';
-import { firingReasonKey, isSystemStatus, SCHEDULE_REFUSALS } from '../copy';
+import { firingReasonKey, isSystemStatus, ranOnce, SCHEDULE_REFUSALS } from '../copy';
+import { onceWords } from '../schedule-words';
 import type { AgentVersionPin, Firing, Schedule } from '../types';
 import { ScheduleVersion } from './schedule-version';
 
@@ -32,8 +34,15 @@ export const caughtUp = (firing: Firing): boolean => {
 };
 
 function TriggerSummary({ schedule }: { schedule: Schedule }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const trigger = schedule.trigger;
+  if (trigger.kind === 'once') {
+    return (
+      <Text size="1" style={{ color: 'var(--slate-11)' }} data-testid="schedule-once">
+        {onceWords(t, trigger.at, trigger.timeZone, i18n.language)}
+      </Text>
+    );
+  }
   if (trigger.kind === 'cron') {
     return (
       <Text size="1" style={{ color: 'var(--slate-11)' }}>
@@ -49,8 +58,20 @@ function TriggerSummary({ schedule }: { schedule: Schedule }) {
   );
 }
 
+/**
+ * How a run ran, where it matters (ADR-SCH-02 D2, D6): a classic run of a schedule with a cost cap says the cap did
+ * not apply; on an org that runs on the harness now, a classic run says it ran on classic chat. Otherwise nothing.
+ */
+export function runnerWords(firing: Pick<Firing, 'runner' | 'costCapIgnored'>, harnessOn: boolean): string | null {
+  if (firing.runner !== 'classic') return null;
+  if (firing.costCapIgnored) return 'schedules.firing.classicCapIgnored';
+  return harnessOn ? 'schedules.firing.classic' : null;
+}
+
 function FiringLine({ firing, agentKey }: { firing: Firing; agentKey: string | null }) {
   const { t, i18n } = useTranslation();
+  const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
+  const ranOn = runnerWords(firing, harnessOn);
   const when = formatDateTime(firing.slotAt, i18n.language);
   const kind = t(caughtUp(firing) ? 'schedules.firing.kind.cronCaughtUp' : `schedules.firing.kind.${firing.kind}`);
   let detail: React.ReactNode;
@@ -84,6 +105,11 @@ function FiringLine({ firing, agentKey }: { firing: Firing; agentKey: string | n
         {kind}
       </Badge>
       <Text size="1">{detail}</Text>
+      {ranOn !== null && (
+        <Text size="1" data-testid="firing-runner" style={{ color: 'var(--slate-11)' }}>
+          {t(ranOn)}
+        </Text>
+      )}
     </Flex>
   );
 }
@@ -100,6 +126,7 @@ export function ScheduleRow({
   orgView,
   onAction,
   onPin,
+  onEdit,
 }: {
   schedule: Schedule;
   agentName: string;
@@ -109,6 +136,8 @@ export function ScheduleRow({
   onAction: (action: 'pause' | 'resume' | 'remove') => Promise<void>;
   /** OWD-14: move the schedule to another agent version. Rejects with a `HarnessError`. */
   onPin?: (pin: AgentVersionPin) => Promise<void>;
+  /** ADR-SCH-03 D4: open the schedule drawer on this schedule. Its owner's own list only. */
+  onEdit?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -117,6 +146,8 @@ export function ScheduleRow({
   const [ran, setRan] = useState<Firing | null>(null);
   const [firings, setFirings] = useState<Firing[] | null>(null);
   const [firingsError, setFiringsError] = useState<string | null>(null);
+  // ADR-SCH-02 D6: a cost cap holds only where the org's runs are durable; elsewhere a kept one is said not to apply.
+  const costCap = useFeatureFlagsStore(selectAgentHarnessOn);
 
   const say = (failure: unknown) =>
     setError(refusalText(t, SCHEDULE_REFUSALS, isHarnessError(failure) ? failure : toHarnessError(failure, true)));
@@ -147,6 +178,7 @@ export function ScheduleRow({
   };
 
   const systemStatus = isSystemStatus(schedule.status, schedule.statusReason);
+  const fired = ranOnce(schedule);
 
   return (
     <Flex
@@ -164,7 +196,7 @@ export function ScheduleRow({
               {schedule.name}
             </Text>
             <Badge variant="soft" color={STATUS_COLOR[schedule.status]}>
-              {t(`schedules.status.${schedule.status}`)}
+              {t(fired ? 'schedules.status.ranOnce' : `schedules.status.${schedule.status}`)}
             </Badge>
           </Flex>
           <Text size="1" style={{ color: 'var(--slate-11)' }}>
@@ -181,12 +213,34 @@ export function ScheduleRow({
           <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {schedule.nextFireAt
               ? t('schedules.nextRun', { date: formatDateTime(schedule.nextFireAt, i18n.language) })
-              : t('schedules.noNextRun')}
-            {' · '}
-            {schedule.maxCostUsd !== null
-              ? t('schedules.budget', { amount: schedule.maxCostUsd })
-              : t('schedules.budgetDefault')}
+              : t(fired ? 'schedules.ranOnce' : 'schedules.noNextRun')}
+            {costCap ? ` · ${schedule.maxCostUsd !== null ? t('schedules.budget', { amount: schedule.maxCostUsd }) : t('schedules.budgetDefault')}` : null}
           </Text>
+          {schedule.skipNextAt !== null && !fired && (
+            <Text size="1" role="status" data-testid="schedule-skip-next" style={{ color: 'var(--amber-11)' }}>
+              {t('schedules.skippedNextAt', { date: formatDateTime(schedule.skipNextAt, i18n.language) })}
+            </Text>
+          )}
+          {schedule.lastChangedFrom !== null && !orgView && (
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Link
+                size="1"
+                data-testid="schedule-last-changed-from"
+                href={buildChatHref({
+                  agentId: schedule.lastChangedFrom.agentKey,
+                  conversationId: schedule.lastChangedFrom.conversationId,
+                })}
+              >
+                {t('schedules.lastChangedFrom')}
+              </Link>
+              {schedule.lastChangedFrom.at ? ` · ${formatDateTime(schedule.lastChangedFrom.at, i18n.language)}` : null}
+            </Text>
+          )}
+          {!costCap && schedule.maxCostUsd !== null && (
+            <Text size="1" role="note" data-testid="schedule-cap-not-applied" style={{ color: 'var(--slate-11)' }}>
+              {t('schedules.budgetNotApplied', { amount: schedule.maxCostUsd })}
+            </Text>
+          )}
           {systemStatus && (
             <Text size="1" role="status" style={{ color: 'var(--amber-11)' }}>
               {t(schedule.status === 'disabled' ? 'schedules.disabledBecause' : 'schedules.pausedBecause', {
@@ -196,17 +250,22 @@ export function ScheduleRow({
           )}
         </Flex>
         <Flex gap="2" wrap="wrap">
+          {onEdit && !orgView && !fired && (
+            <Button type="button" variant="soft" disabled={busy} onClick={onEdit} aria-label={t('schedules.actions.editNamed', { name: schedule.name })}>
+              {t('schedules.actions.edit')}
+            </Button>
+          )}
           {schedule.status === 'active' && (
             <Button type="button" variant="soft" disabled={busy} onClick={() => void run(() => onAction('pause'))}>
               {t('schedules.actions.pause')}
             </Button>
           )}
-          {schedule.status === 'paused' && (
+          {schedule.status === 'paused' && !fired && (
             <Button type="button" variant="soft" disabled={busy} onClick={() => void run(() => onAction('resume'))}>
               {t('schedules.actions.resume')}
             </Button>
           )}
-          {!orgView && schedule.status !== 'disabled' && (
+          {!orgView && schedule.status !== 'disabled' && !fired && (
             <Button
               type="button"
               variant="soft"

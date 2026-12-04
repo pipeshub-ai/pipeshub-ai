@@ -35,7 +35,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ARANGO_LIVE = "{v}.isDeleted != true"
-NEO4J_LIVE = "({v}.isDeleted IS NULL OR {v}.isDeleted = false)"
+NEO4J_LIVE = "({v}.isDeleted IS NULL OR {v}.isDeleted = false OR NOT {v}.isDeleted IN [true, false])"
 
 
 def _arango() -> ArangoHTTPProvider:
@@ -104,8 +104,9 @@ class TestPredicate:
         assert cypher_record_visibility("r", RecordVisibility.ALL) == "true"
 
     def test_neo4j_form_is_null_safe(self) -> None:
-        """`<> true` is null for a node without the property, and WHERE drops null."""
-        assert "<> true" not in cypher_live_record("r")
+        """`<> true` alone is null for a node without the property, and WHERE drops null: the value is coalesced first,
+        and a stored value that is not a boolean is live, as in AQL and SQL."""
+        assert cypher_live_record("r") == "(r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])"
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +300,36 @@ class TestDedup:
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
         assert live in queries[1]
 
+    async def test_update_queued_duplicates_status_ignores_deleted_ref(self, backend) -> None:
+        """A reference in the trash is losing its vectors: its copies are not promoted onto them."""
+        provider = _arango() if backend == "arango" else _neo4j()
+
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+
+        queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
+        live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
+        assert len(queries) == 1, "no copy is looked up for a reference that is not live"
+        assert live in queries[0]
+
+
+async def test_postgres_update_queued_duplicates_status_ignores_deleted_ref() -> None:
+    from app.core.org_context import for_org
+    from app.services.graph_db.common.record_visibility import sql_live_record
+    from app.services.graph_db.postgres.sync_state import SyncStateMixin
+
+    provider = object.__new__(SyncStateMixin)
+    provider.logger = logging.getLogger("t")
+    provider._one = AsyncMock(return_value=None)
+    provider._q = AsyncMock()
+
+    with for_org("o1", job="t"):
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+
+    sql = provider._one.await_args.args[0]
+    assert sql_live_record("n") in sql
+    assert sql.startswith("/* pipeshub:graph.queued_duplicates_ref */")
+    provider._q.assert_not_awaited()
+
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 class TestFailedRecords:
@@ -321,7 +352,7 @@ async def test_weburl_lookup_is_live_only(backend) -> None:
     provider = _arango() if backend == "arango" else _neo4j()
     await provider.get_record_by_weburl("https://x", "o1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-    live = aql_live_record("record") if backend == "arango" else "(r.isDeleted IS NULL OR r.isDeleted = false)"
+    live = aql_live_record("record") if backend == "arango" else "(r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])"
     assert live in queries[0]
 
 
@@ -420,7 +451,7 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
                                       "role_keys": [], "group_keys": [], "virtual_record_ids": [],
                                       "all_node_ids": []}}]
         )
-    await provider._collect_connector_entities("c1")
+    await provider.collect_connector_entities("c1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
     assert queries
     assert not any("isDeleted" in q for q in queries)

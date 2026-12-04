@@ -25,16 +25,29 @@ UNENCRYPTED_KEYS = (
     config_node_constants.STORAGE.value,
     config_node_constants.MIGRATIONS.value,
     config_node_constants.DEPLOYMENT.value,
+    # Read by the Node health route without decryption; holds no secret.
+    config_node_constants.PRECISION_VERDICT.value,
 )
 # Directories whose keys are all plaintext: Node reads them without the Python encryption
-# (the artifact-rollout membership entries, which hold no secret).
-UNENCRYPTED_PREFIXES = ("/services/platform/artifactRollout/membership/",)
+# (the artifact-rollout membership entries and the janitor's task states, which hold no secret).
+# The sign-out times Node records (see `SESSION_ENDED_PREFIX` in the Node API): a timestamp, no secret.
+UNENCRYPTED_PREFIXES = (
+    "/services/platform/artifactRollout/membership/",
+    "/services/platform/sessionEnded/",
+    "/services/janitor/",
+)
 
 
 def is_unencrypted_key(key: str) -> bool:
     return key in UNENCRYPTED_KEYS or key.startswith(UNENCRYPTED_PREFIXES)
 
 T = TypeVar("T")
+
+
+class _Ciphertext(str):
+    """An encrypted value: kept in the store as its own text (``iv:ciphertext:tag``), not JSON-encoded, which is how Node keeps
+    the values it encrypts. Every reader takes that text: this store's reader falls back to the text when it is not JSON, and
+    Node's decrypts it as it reads it."""
 
 
 class _DatetimeSafeEncoder(json.JSONEncoder):
@@ -81,6 +94,15 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.debug("KeyValueStore initialized successfully")
 
     @property
+    def cipher(self) -> object:
+        """The edition's cipher of the values (app.edition_services.kv_cipher), made on first use from the platform cipher."""
+        if (cipher := self.__dict__.get("_cipher")) is None:
+            from app import edition_services
+
+            cipher = self._cipher = edition_services.kv_cipher(lambda: self.encryption_service)
+        return cipher
+
+    @property
     def client(self) -> object:
         """Expose the underlying client for watchers and diagnostics."""
         return self.store.client
@@ -89,6 +111,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         """Create the appropriate key-value store based on configuration."""
 
         def serialize(value: Union[str, int, float, bool, Dict, list, None]) -> bytes:
+            if isinstance(value, _Ciphertext):
+                return value.encode("utf-8")
             if value is None:
                 return b""
             if isinstance(value, (str, int, float, bool)):
@@ -191,7 +215,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
         if encrypt_value:
             # Encrypt the value
-            store_value = self.encryption_service.encrypt(value_json)
+            store_value = _Ciphertext(self.cipher.encrypt(key, value_json))
         else:
             # The underlying store serializes what it is given (Redis and
             # PostgreSQL json.dumps it, etcd writes a str as-is and json.dumps
@@ -219,9 +243,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             encrypted_stored_value = await self.store.get_key(key)
             if encrypted_stored_value:
                 if encrypt_value:
-                    decrypted_value = self.encryption_service.decrypt(
-                        encrypted_stored_value
-                    )
+                    decrypted_value = self.cipher.decrypt(key, encrypted_stored_value)
                     stored_value = json.loads(decrypted_value)
                 else:
                     stored_value = encrypted_stored_value
@@ -232,9 +254,13 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     return False
 
             return True
-        else:
-            self.logger.error("Failed to store key: %s", key)
+        if not overwrite:
+            # Another writer created it between the read above and this write; a
+            # create-if-absent caller expects that and handles the False.
+            self.logger.debug("Key already exists, not overwritten: %s", key)
             return False
+        self.logger.error("Failed to store key: %s", key)
+        return False
 
     async def update_value(
         self, key: str, value: T, ttl: Optional[int] = None
@@ -280,7 +306,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
         needs_decryption = not is_unencrypted_key(key)
         value = (
-            self.encryption_service.decrypt(stored)
+            self.cipher.decrypt(key, stored)
             if needs_decryption
             else stored
         )

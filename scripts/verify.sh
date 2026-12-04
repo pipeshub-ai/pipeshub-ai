@@ -133,6 +133,10 @@ run shell "installer sandbox-plane tests" \
   'exists deployment/docker-compose/tests/sandbox_plane_test.sh' \
   bash deployment/docker-compose/tests/sandbox_plane_test.sh
 
+run shell "installer coding-engine tests" \
+  'exists deployment/docker-compose/tests/engines_installer_test.sh' \
+  bash deployment/docker-compose/tests/engines_installer_test.sh
+
 run shell "installer offline bundle tests" \
   'exists deployment/docker-compose/tests/offline_bundle_test.sh' \
   bash deployment/docker-compose/tests/offline_bundle_test.sh

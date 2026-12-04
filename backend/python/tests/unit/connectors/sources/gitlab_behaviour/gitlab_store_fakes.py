@@ -50,14 +50,47 @@ class FakeRecordsDb:
         self.reindexed: list[Record] = []
         self.fail_lookup_for: set[str] = set()
         self.fail_writes_for: set[str] = set()
+        # (creator, source email, source user id) of the creator's link to the token's account, if any.
+        self.authenticated_as: tuple[str | None, str, str] | None = None
         # External ids per collection that the full sync in progress wrote or noted as kept.
         self.full_sync_seen: dict[str, set[str]] | None = None
 
     # ------------------------------------------------------------------ reads
 
-    async def get_user_by_user_id(self, user_id: str) -> SimpleNamespace | None:
+    async def get_user_by_user_id(self, user_id: str, **_: object) -> SimpleNamespace | None:
         email = self.creators.get(user_id)
         return SimpleNamespace(id=user_id, email=email) if email else None
+
+    async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict[str, Any]:
+        """No instance here records authenticatedBy, so the creator authenticated it."""
+        email = self.creators.get(created_by or "")
+        return {"_key": created_by, "email": email} if email else {}
+
+    async def link_authenticator_to_source_user(
+        self, connector_id: str, created_by: str | None, email: str | None, source_user_id: str | None,
+        app_name: object, *, presence: object, listing: object = None,
+    ) -> object:
+        """The processor's link decision, reduced to what these tests read: a creator the listing shows has no
+        link; any other is linked to the account the token signs in as, when its email and id are known."""
+        from app.connectors.core.base.connector.source_user_listing import Presence
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            AuthenticatorLink,
+            AuthenticatorLinkResult,
+        )
+
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.creators.get(created_by or ""))
+        before = self.authenticated_as
+        if presence is Presence.PRESENT:
+            self.authenticated_as = None
+        elif email and source_user_id and email != self.creators.get(created_by or ""):
+            self.authenticated_as = (created_by, email, source_user_id)
+        if self.authenticated_as == before:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        if self.authenticated_as is None:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED)
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, created_by, email)
 
     async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
         """A base Record, as both graph stores rebuild it: no subclass fields."""
@@ -78,13 +111,17 @@ class FakeRecordsDb:
         record = self.record_by_id(record_id)
         return getattr(record, "file_path", None) if record else None
 
-    async def get_user_by_source_id(self, source_user_id: str, connector_id: str) -> SimpleNamespace | None:
+    async def get_user_by_source_id(
+        self, source_user_id: str, connector_id: str, **_: object,
+    ) -> SimpleNamespace | None:
         user = self.app_users.get(source_user_id)
         if user is None or (self.org_user_emails is not None and user.email not in self.org_user_emails):
             return None
         return SimpleNamespace(id=user.id, email=user.email)
 
-    async def get_user_group_by_external_id(self, connector_id: str, external_id: str) -> AppUserGroup | None:
+    async def get_user_group_by_external_id(
+        self, connector_id: str, external_id: str, **_: object,
+    ) -> AppUserGroup | None:
         return self.user_groups.get(external_id)
 
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> RecordGroup | None:
@@ -331,6 +368,15 @@ class FakeConfigService:
     async def get_config(self, path: str, *_: object, **__: object) -> dict[str, Any] | None:
         config = self.configs.get(path)
         return copy.deepcopy(config)
+
+    async def create_config_if_absent(self, path: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        if path in self.configs:
+            return False
+        self.configs[path] = copy.deepcopy(value)
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.configs if k.startswith(directory)]
 
 
 class FakeTokenRefresher:

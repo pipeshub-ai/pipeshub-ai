@@ -162,8 +162,8 @@ describe('crawling manager logging', function () {
     };
     const named = (m: string) => mine().filter((r) => r.message === m);
 
-    it('a refused change (nothing paused, a 400): one WARNING failure line and the access line, both naming the connector', async () => {
-      expect(await send('POST', '/resume')).to.equal(400);
+    it('a refused change (nothing paused, a 409): one WARNING failure line and the access line, both naming the connector', async () => {
+      expect(await send('POST', '/resume')).to.equal(409);
       expect(loud().map((r) => r.message)).to.deep.equal(['http.request.error', 'http.request.end']);
       expect(loud().map(level)).to.deep.equal(['warn', 'info']);
       for (const line of loud()) {
@@ -171,11 +171,10 @@ describe('crawling manager logging', function () {
       }
     });
 
-    it('a disabled schedule (a 400): one WARNING failure line and the access line, nothing from the scheduler', async () => {
+    it('a disabled schedule (turned off, a 200): the scheduler’s one removal line and the access line', async () => {
       const disabled = { scheduleConfig: { ...daily.scheduleConfig, isEnabled: false } };
-      expect(await send('POST', '/schedule', disabled)).to.equal(400);
-      expect(loud().map((r) => r.message)).to.deep.equal(['http.request.error', 'http.request.end']);
-      expect(loud().map(level)).to.deep.equal(['warn', 'info']);
+      expect(await send('POST', '/schedule', disabled)).to.equal(200);
+      expect(loud().map((r) => r.message)).to.deep.equal(['Successfully removed crawling job', 'http.request.end']);
     });
 
     it('a schedule: the scheduler’s one INFO line and the access line, both naming the connector', async () => {
