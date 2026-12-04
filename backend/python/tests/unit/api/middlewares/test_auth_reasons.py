@@ -50,10 +50,13 @@ class _Config:
         return self.keys
 
 
-def _request(authorization: str | None, *, keys: object = None, path: str = "/api/v1/x") -> Request:
+def _request(
+    authorization: str | None, *, keys: object = None, path: str = "/api/v1/x", more: tuple[tuple[str, str], ...] = (),
+) -> Request:
     config = _Config({"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET} if keys is None else keys)
     app = SimpleNamespace(container=SimpleNamespace(logger=lambda: logging.getLogger(LOGGER), config_service=lambda: config))
     headers = [(b"authorization", authorization.encode())] if authorization is not None else []
+    headers += [(name.encode(), value.encode()) for name, value in more]
     return Request({"type": "http", "method": "GET", "path": path, "headers": headers, "query_string": b"", "app": app})
 
 
@@ -107,6 +110,30 @@ async def test_expired_with_only_the_session_secret_is_still_expired() -> None:
     exc = await _refusal(expired, keys={"jwtSecret": JWT_SECRET})
 
     _same_as_main(exc, 401, "Could not validate credentials", BEARER, "expired")
+
+
+@pytest.mark.parametrize(
+    ("first", "more"),
+    [
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}x"),)),
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}"),)),
+        (lambda: "junk", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}"),)),
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("x-pipeshub-mcp-relay", "a"), ("x-pipeshub-mcp-relay", "b"))),
+    ],
+    ids=["two_different_values", "two_identical_values", "malformed_first_copy", "repeated_relay_header"],
+)
+async def test_a_request_that_repeats_a_credential_header_is_repeated_header(first, more) -> None:
+    exc = await _refusal(first(), more=more())
+
+    _same_as_main(exc, 401, "Send each credential header only once.", BEARER, "repeated_header")
+
+
+async def test_a_secret_read_failure_is_still_auth_config_when_a_credential_header_repeats() -> None:
+    token = f"Bearer {_token(USER_CLAIMS)}"
+
+    exc = await _refusal(token, keys={}, more=(("authorization", token),))
+
+    _same_as_main(exc, 500, "Authentication configuration error", None, "auth_config")
 
 
 @pytest.mark.parametrize(
