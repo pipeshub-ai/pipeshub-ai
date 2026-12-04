@@ -35,6 +35,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import MAX_CONCURRENT_INDEXING_LLM_CALLS
 
 if TYPE_CHECKING:
+    from app.modules.pipeline.ai_mode import IndexingModeGate
     from app.modules.transformers.document_extraction import DocumentExtraction
     from app.modules.transformers.sink_orchestrator import SinkOrchestrator
     from app.services.extraction.client import ExtractionClient
@@ -107,9 +108,11 @@ def build_pipeline_runtime(
     extraction_client: "ExtractionClient | None",
     record_from_document: RecordFromDocument,
     classifier: Classifier | None = None,
+    ai_mode_gate: "IndexingModeGate | None" = None,
 ) -> PipelineRuntime:
     """``classifier`` replaces the default (the Extraction service with ``USE_PARSING_SERVICE``,
-    else ``document_extraction`` in process)."""
+    else ``document_extraction`` in process). ``ai_mode_gate`` applies the org's AI mode: stages it turns off are
+    dispatched as SKIPPED, and every job reads the mode again before it runs; without one every stage runs."""
     use_service = _use_extraction_service() and extraction_client is not None
 
     async def default_classifier(
@@ -140,7 +143,9 @@ def build_pipeline_runtime(
     # The pause budget lives in the fleet Redis the indexing service binds at start-up (lazily read).
     pause_store = PauseStore()
     coordinator = Coordinator(
-        registry, states, headlines, publisher, policy_for=lambda _org: DEFAULT_POLICY, logger=logger,
+        registry, states, headlines, publisher,
+        policy_for=ai_mode_gate.dispatch_policy if ai_mode_gate is not None else lambda _org: DEFAULT_POLICY,
+        logger=logger,
         pause_store=pause_store,
     )
 
@@ -190,6 +195,7 @@ def build_pipeline_runtime(
         handler=StageJobHandler(
             registry, states, headlines, coordinator, io_for, logger=logger, on_headline_settled=on_headline_settled,
             pause_judge=PauseJudge(pause_store, logger=logger, limits_source=spend_limits_source(config_service)),
+            policy_for=ai_mode_gate.pipeline_policy if ai_mode_gate is not None else None,
         ),
         publisher=publisher,
         # Both are bounded by the LLM, so each shares the existing indexing LLM cap rather

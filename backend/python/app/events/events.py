@@ -124,6 +124,7 @@ from app.modules.parsers.text.source_text import (
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
@@ -1279,6 +1280,9 @@ class EventProcessor:
         provider = ParserProvider(os.getenv("PARSER_BACKEND") or ParserProvider.DEFAULT.value)
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
+        # An org whose AI mode turns table summaries off gets plain tables from the parsing service; any other request
+        # stays exactly as it was.
+        plain_tables = not await indexing_allows(TABLE_LLM, org_id)
         try:
             parse_result = await self.parsing_client.parse(
                 file_content=file_content,
@@ -1288,6 +1292,7 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                **({"skip_table_enrichment": True} if plain_tables else {}),
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late

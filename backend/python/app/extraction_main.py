@@ -96,6 +96,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(config_service, app_logger, "extraction")
+    from app.modules.pipeline.ai_mode import install_indexing_gate
+
+    # Classification and its taxonomy merge follow the org's AI mode.
+    install_indexing_gate(config_service)
 
     # DocumentExtraction is constructed with a no-op graph provider because
     # the extraction service API accepts pre-fetched departments directly.

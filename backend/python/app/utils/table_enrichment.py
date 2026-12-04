@@ -656,10 +656,15 @@ def _header_context(known_headers: Optional[list[str]]) -> str:
 
 
 async def indexing_llm_or_none(config_service: Any, logger: Logger) -> Optional[BaseChatModel]:  # noqa: ANN401
-    """The indexing-role model, or None when no model is set up.
+    """The indexing-role model, or None when no model is set up or the org's AI mode turns table summaries off.
 
-    A model that is set up but cannot be built still raises, so the record retries.
+    A model that is set up but cannot be built still raises, so the record retries, and so does an AI mode that
+    cannot be read.
     """
+    from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+    if not await indexing_allows(TABLE_LLM):
+        return None
     try:
         llm, _ = await get_llm_for_role(
             config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
@@ -1414,6 +1419,28 @@ async def get_rows_text(
         else:
             texts.extend(a if _usable(a) else fallback[start + i] for i, a in enumerate(answer))
     return texts, table_rows
+
+
+async def tables_without_model(config: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a parse builds its tables with no model call: the caller asked (``skip_table_enrichment``, which
+    indexing sends when the org's AI mode turns table summaries off), or the org bound to the work runs such a mode."""
+    if (config or {}).get("skip_table_enrichment"):
+        return True
+    from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+    return not await indexing_allows(TABLE_LLM)
+
+
+def with_plain_table_summaries(container: Any) -> Any:  # noqa: ANN401 - a BlocksContainer
+    """``container`` with a summary written without the model on every table that has none."""
+    from app.models.blocks import GroupType
+
+    for group in container.block_groups:
+        if group.type != GroupType.TABLE or not isinstance(group.data, dict) or group.data.get("table_summary"):
+            continue
+        rows = group.table_metadata.num_of_rows if group.table_metadata is not None else 0
+        group.data["table_summary"] = fallback_table_summary(group.data.get("column_headers") or [], rows or 0)
+    return container
 
 
 def fallback_table_summary(headers: "Sequence[object]", row_count: int) -> str:

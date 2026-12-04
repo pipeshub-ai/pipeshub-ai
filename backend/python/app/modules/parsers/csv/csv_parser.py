@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar, Union
@@ -56,6 +57,8 @@ from app.utils.table_enrichment import (
     fallback_table_summary,
     gather_or_cancel,
     stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -176,9 +179,12 @@ class CSVParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(content, record_name)
@@ -200,7 +206,10 @@ class CSVParser:
                     },
                 )
 
-            block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            if llm is None:
+                block_containers = self.build_plain_blocks(tables)
+            else:
+                block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             return ParseResult(
                 block_container=block_containers,
@@ -208,6 +217,11 @@ class CSVParser:
                     "record_name": record_name,
                 },
             )
+
+    def build_plain_blocks(self, tables: list[dict[str, Any]]) -> BlocksContainer:
+        """Every row of ``tables`` as plain text with its headers (the first row of each table), with no model call
+        and a table summary written without the model: for an org whose AI mode turns table summaries off."""
+        return with_plain_table_summaries(self._build_basic_block_container_from_tables(tables, max_rows=sys.maxsize))
 
     async def parse_to_blocks_lightweight(
         self,

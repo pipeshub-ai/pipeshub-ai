@@ -342,11 +342,13 @@ class ContainerUtils:
         """The pipeline stage runtime. Its publisher is bound to a producer when the consumers
         start, and its duplicate release to the vector-membership sync with the event processor."""
         from app.models.record_convert import convert_record_dict_to_record
+        from app.modules.pipeline.ai_mode import install_indexing_gate
         from app.modules.pipeline.runtime import build_pipeline_runtime
 
         return build_pipeline_runtime(
             logger=logger,
             config_service=config_service,
+            ai_mode_gate=install_indexing_gate(config_service),
             graph=graph_provider,
             sink=sink_orchestrator,
             document_extraction=document_extractor,

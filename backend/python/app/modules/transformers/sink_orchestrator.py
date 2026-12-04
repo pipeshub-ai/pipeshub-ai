@@ -38,6 +38,7 @@ from app.modules.indexing.parse_now_marker import (
 )
 from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -1031,6 +1032,8 @@ class SinkOrchestrator(Transformer):
         images = [b for b in containers.blocks if b.type == BlockType.IMAGE]
         if not images:
             return
+        if not await self._descriptions_allowed(record):
+            return
         dropped = await asyncio.to_thread(_fit_images, images)
         if dropped:
             self.logger.info(
@@ -1047,6 +1050,17 @@ class SinkOrchestrator(Transformer):
             inherited=inherited,
             budget_s=ctx.settings.get(IMAGE_DESCRIPTION_BUDGET_S),
         )
+
+    async def _descriptions_allowed(self, record: Record) -> bool:
+        """Whether the org's AI mode lets indexing describe images. A mode that cannot be decided describes nothing:
+        no vision call on a guess, and the record still indexes, as when a description fails."""
+        try:
+            return await indexing_allows(IMAGE_DESCRIPTION, record.org_id)
+        except Exception as exc:
+            self.logger.warning(
+                "ai_mode.image_descriptions_skipped", extra={"record_id": record.id, "error_type": type(exc).__name__}
+            )
+            return False
 
     async def _previous_descriptions(self, record: Record) -> dict[str, str]:
         """The stored previous version's image descriptions, by image content.

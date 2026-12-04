@@ -94,6 +94,7 @@ from app.modules.parsers.text.source_text import (
     packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -1558,9 +1559,12 @@ class Processor:
 
         try:
             self.logger.debug("Processing Excel content")
-            llm, _ = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            # An org whose AI mode turns table summaries off indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM, orgId):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
             if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
@@ -1584,7 +1588,10 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for summaries)
-            blocks_containers = await document_parser.create_blocks(llm)
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain()
+            else:
+                blocks_containers = await document_parser.create_blocks(llm)
             document_parser = None
 
             record = await self.graph_provider.get_document(
@@ -1666,9 +1673,13 @@ class Processor:
             else:
                 parser = cast(CSVParser, self.parsers[extension])
 
-            llm, _ = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            # The org bound to the work (this path has no org argument): an AI mode that turns table summaries off
+            # indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             # A large file is read, and its tables found, in a parse worker
             # process: both steps hold the GIL, so a thread would not free the loop.
@@ -1720,7 +1731,10 @@ class Processor:
 
             # Process all tables using unified multi-table logic
             self.logger.debug(f"Processing {len(tables)} table(s)")
-            block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            if llm is None:
+                block_containers = parser.build_plain_blocks(tables)
+            else:
+                block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             record.block_containers = block_containers
 

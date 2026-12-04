@@ -84,6 +84,8 @@ from app.utils.table_enrichment import (
     describe_row_dicts,
     fallback_table_summary,
     stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
 from app.utils.table_row_memory import with_row_digest
 from app.utils.user_errors import EXCEL_TOO_LARGE, UNREADABLE_FILE
@@ -545,13 +547,19 @@ class ExcelParser:
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
             document_parser = self.new_document_parser()
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
-            blocks_containers = await document_parser.create_blocks(llm)
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain()
+            else:
+                blocks_containers = await document_parser.create_blocks(llm)
 
             return ParseResult(
                 block_container=blocks_containers,
@@ -654,6 +662,11 @@ class ExcelParser:
         finally:
             if self.workbook:
                 self.workbook.close()
+
+    async def create_blocks_plain(self) -> BlocksContainer:
+        """Blocks with no model call, for an org whose AI mode turns table summaries off: each sheet one table,
+        every row as plain text with its headers, and a table summary written without the model."""
+        return with_plain_table_summaries(await self.create_blocks_lightweight())
 
     async def create_blocks_lightweight(self, max_rows: int | None = None) -> BlocksContainer:
         """Create blocks from a loaded workbook without LLM enrichment.

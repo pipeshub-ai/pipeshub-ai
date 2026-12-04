@@ -48,6 +48,7 @@ from app.utils.table_enrichment import (
     enrich_table_grid,
     enrich_tables,
     normalize_grid,
+    tables_without_model,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -294,6 +295,10 @@ class PDFPlumberOpenCVProcessor:
                 for region in pd.regions:
                     if region.type == LayoutRegionType.TABLE and region.table_grid:
                         table_regions.append(region)
+        if table_regions and await tables_without_model(None):
+            # The org's AI mode turns table summaries off: plain rows, no model built.
+            skip_llm_enrichment = True
+            table_regions = []
 
         table_enrichments: dict[int, TableEnrichmentResult] = {}
         if table_regions:
