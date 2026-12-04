@@ -6,7 +6,7 @@ import logging
 import random
 import re
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
@@ -6056,6 +6056,12 @@ class JiraConnector(BaseConnector):
                 # Read as no fields, this would delete every attribute the catalog holds for the connector.
                 self.logger.warning("Jira custom fields not read (a %s, not a list): issues sync without attributes",
                                     type(payload).__name__)
+                return
+            malformed = sum(1 for field in payload if not isinstance(field, Mapping))
+            if malformed:
+                # Skipped one by one, they would drop from the catalog fields Jira still has.
+                self.logger.warning("Jira custom fields not read (%d of %d items are not objects): issues sync "
+                                    "without attributes", malformed, len(payload))
                 return
             # The one field list read of the run also names the sprint and story point fields.
             self._note_work_field_ids(payload)

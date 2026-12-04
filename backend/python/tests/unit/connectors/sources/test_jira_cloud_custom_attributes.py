@@ -119,8 +119,11 @@ async def test_a_field_list_that_cannot_be_read_or_saved_leaves_the_sync_without
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("values_written")
-@pytest.mark.parametrize("payload", [{"errorMessages": ["rate limited"]}, None, "fields"])
-async def test_a_field_list_that_is_not_a_list_keeps_the_stored_catalog(payload: object) -> None:
+@pytest.mark.parametrize("payload", [
+    {"errorMessages": ["rate limited"]}, None, "fields",
+    [None], [1, "x"], [*FIELD_LIST[:1], None], [FIELD_LIST[0], ["customfield_10050"]],
+])
+async def test_a_field_list_that_is_not_a_list_of_objects_keeps_the_stored_catalog(payload: object) -> None:
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     stored = dict(connector.saved)
@@ -130,3 +133,18 @@ async def test_a_field_list_that_is_not_a_list_keeps_the_stored_catalog(payload:
     await connector._load_attribute_fields()
     assert connector.saved == stored
     assert connector._attribute_fields == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [[], [{"id": "summary", "name": "Summary", "custom": False}]])
+async def test_a_field_list_of_objects_with_no_custom_field_empties_the_catalog(payload: list[object]) -> None:
+    # A well-formed answer with no custom field is a site with none left: the stored pages go.
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    assert connector.saved[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
+
+    response = _make_mock_response(200)
+    response.json = MagicMock(return_value=payload)
+    connector.data_source.get_fields = AsyncMock(return_value=response)
+    await connector._load_attribute_fields()
+    assert not [k for k in connector.saved if k.startswith(f"{CATALOG_ROOT}/")]
