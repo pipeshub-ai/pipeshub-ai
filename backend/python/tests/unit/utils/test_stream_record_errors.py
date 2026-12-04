@@ -707,3 +707,26 @@ class TestIsSourceOutage:
         assert not is_source_outage(ConnectorInitError("Check the site URL."))
         assert not is_source_outage(HTTPException(503, "x"))
         assert not is_source_outage(KeyError("token-abc"))
+
+
+class TestStreamResponseContentType:
+    """The response header never carries a source's raw, possibly folded, MIME type."""
+
+    async def _chunks(self) -> AsyncGenerator[bytes, None]:
+        yield b"x"
+
+    def test_folded_mime_type_becomes_a_legal_header(self) -> None:
+        from app.utils.streaming import create_stream_record_response
+
+        response = create_stream_record_response(
+            self._chunks(), "sample.lic", mime_type="text/plain;\r\n name=sample.lic; charset=utf-8"
+        )
+        content_type = response.headers["content-type"]
+        assert "\r" not in content_type and "\n" not in content_type
+        assert content_type.startswith("text/plain")
+
+    def test_unusable_mime_type_falls_back_to_octet_stream(self) -> None:
+        from app.utils.streaming import create_stream_record_response
+
+        response = create_stream_record_response(self._chunks(), "f", mime_type="\r\n")
+        assert response.headers["content-type"] == "application/octet-stream"
