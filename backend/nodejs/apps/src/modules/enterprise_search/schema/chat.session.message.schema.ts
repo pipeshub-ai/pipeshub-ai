@@ -376,6 +376,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     labelVer: { type: String },
     // Its run was given what earlier turns' tools returned: shown to its asker alone (`givesEarlierResults`).
     earlierResults: { type: Boolean },
+    // The records its run's tools read, cited or not: another person reads the answer only when each is readable to them.
+    sourcesRead: { type: Schema.Types.Mixed, default: undefined },
     // What the model calls behind the answer were given, stored whole. A read gets it only by asking for it, so a
     // read that forgets it gets no label, and a row without a label is shown only to its asker.
     provenance: { type: Schema.Types.Mixed, select: false },

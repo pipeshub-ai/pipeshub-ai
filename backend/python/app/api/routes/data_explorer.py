@@ -1,7 +1,8 @@
 """The data explorer's routes: an org admin's read-only, time-boxed view of the org's raw graph.
 
 Mounted only while ``DATA_EXPLORER_ENABLED`` is on. Every route refuses service tokens and callers the edition does not let in (``check_data_explorer_access``: here any org admin), and accepts an
-OAuth or personal token only with the ``data_explorer:read`` scope. Every read also needs an explorer session (``X-Data-Explorer-Session``)
+OAuth or personal token only with the ``data_explorer:read`` scope, and refuses a token limited to some connections (the explorer
+shows the whole org). Every read also needs an explorer session (``X-Data-Explorer-Session``)
 that the same admin asked for, with a reason, in the last minutes; without one a read answers 412 (not 401: the
 login itself is fine, and a 401 would send the browser to renew it). One audit line per request; no value or search text is logged.
 """
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from app.api.connection_limit import refuse_any_connection_limit
 from app.api.middlewares.admin_gate import require_data_explorer_caller
 from app.api.middlewares.auth import deny_service_tokens, require_scopes
 from app.config.constants.service import OAuthScopes, config_node_constants
@@ -57,7 +59,7 @@ SECRET_FIELD = "This field holds secrets and cannot be searched."
 router = APIRouter(
     prefix="/data-explorer",
     dependencies=[Depends(deny_service_tokens), Depends(require_scopes(OAuthScopes.DATA_EXPLORER_READ)),
-                  Depends(require_data_explorer_caller)],
+                  Depends(require_data_explorer_caller), Depends(refuse_any_connection_limit)],
 )
 
 

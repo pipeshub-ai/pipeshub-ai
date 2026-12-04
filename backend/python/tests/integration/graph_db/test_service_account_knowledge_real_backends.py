@@ -39,6 +39,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 ARANGO_DB = "service_account_knowledge_it"
 APPS = CollectionNames.APPS.value
 ORGS = CollectionNames.ORGS.value
+USERS = CollectionNames.USERS.value
 AGENTS = CollectionNames.AGENT_INSTANCES.value
 KNOWLEDGE = CollectionNames.AGENT_KNOWLEDGE.value
 logger = logging.getLogger("service-account-knowledge-it")
@@ -82,6 +83,12 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                 }], collection=CollectionNames.ORG_APP_RELATION.value)
 
         with for_org(org, job="test"):
+            # The agent's creator and the user who lists it are users of the org: an agent
+            # belongs to its creator's org, and the listing is a user's.
+            await graph.batch_upsert_nodes([{
+                "_key": u, "userId": u, "orgId": org, "email": f"{u}@example.com", "isActive": True,
+                "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+            } for u in (creator, f"user-{run}")], USERS)
             # An agent whose knowledge names one of its org's apps and one of another org's.
             await graph.batch_upsert_nodes([{
                 "_key": agent_key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p",
@@ -149,6 +156,7 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                 await graph.delete_nodes_and_edges([s[0] for s in apps.values() if s[3] == o], APPS)
                 if o == org:
                     await graph.delete_nodes_and_edges([agent_key], AGENTS)
+                    await graph.delete_nodes_and_edges([creator, f"user-{run}"], USERS)
                     await graph.delete_nodes([f"k-{name}-{run}" for name in linked], KNOWLEDGE)
                 await graph.delete_nodes([o], ORGS)
 
