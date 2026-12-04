@@ -388,3 +388,24 @@ class TestTheRecordMustStillShowARememberedCompletion:
 
         assert not replay_set.not_older_than_the_record("u1", entries, 2)
         assert replay_set.not_older_than_the_record("u2", entries, 2)
+
+
+class TestForgetRecords:
+    async def test_both_keys_of_every_listed_record_go_across_chunks(self, redis, monkeypatch) -> None:
+        monkeypatch.setattr(replay_set, "FORGET_CHUNK", 2)
+        for record_id in ("r1", "r2", "r3", "keep"):
+            await _record(redis, record_id, 1)
+
+        assert await replay_set.forget_records(redis, ["r1", "r2", "r3", "never-indexed"]) == 6
+
+        assert sorted(await redis.keys("messaging:indexed:*")) == [
+            replay_set.hash_key("keep"), replay_set.order_key("keep"),
+        ]
+
+    async def test_nothing_to_forget(self, redis) -> None:
+        assert await replay_set.forget_records(redis, []) == 0
+
+    async def test_a_redis_failure_raises_for_the_caller_to_count(self) -> None:
+        pipe = MagicMock(execute=AsyncMock(side_effect=ConnectionError("down")))
+        with pytest.raises(ConnectionError):
+            await replay_set.forget_records(MagicMock(pipeline=MagicMock(return_value=pipe)), ["r1"])

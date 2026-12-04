@@ -1404,7 +1404,9 @@ class KnowledgeBaseService:
                 if restore_status is not _KEEP_STATUS:
                     await self._restore_status(kb_id, restore_status)
                 return refused
-            paid_result_record_ids = await connector_record_ids(self.graph_provider, self.logger, org_id, kb_id)
+            paid_result_record_ids = await connector_record_ids(
+                self.graph_provider, self.config_service, self.logger, org_id, kb_id,
+            )
 
             # From here the cascade may have removed part of the KB, so the status stays DELETING.
             try:
