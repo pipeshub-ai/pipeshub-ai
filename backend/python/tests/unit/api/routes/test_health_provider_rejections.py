@@ -231,3 +231,25 @@ async def test_set_default_embedding_other_failures_stay_a_500_without_their_tex
 
     assert resp.status_code == 500
     assert "secret-host" not in resp.body.decode()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_private_endpoint_says_so_instead_of_unreachable() -> None:
+    """The deployment refused to dial a private address: re-checking the network would not help."""
+    from app.api.routes.health import _model_setup_failed_response
+    from app.utils.model_egress import EndpointRefused
+
+    refused = EndpointRefused(
+        "Model endpoint '127.0.0.1' resolves to a private or internal address, which this "
+        "deployment does not allow (PIPESHUB_BLOCK_PRIVATE_ADDRESSES)."
+    )
+    wrapped = openai.APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:11434"))
+    wrapped.__cause__ = refused
+    response = await _model_setup_failed_response(
+        "llm", {"provider": "ollama", "configuration": {"endpoint": "http://127.0.0.1:11434"}}, "m", wrapped,
+    )
+    body = json.loads(response.body)
+    assert response.status_code == 400
+    assert body["details"]["error_code"] == "endpoint_not_allowed"
+    assert "private or internal address" in body["message"]
+    assert "Couldn't reach" not in body["message"]

@@ -93,6 +93,7 @@ from app.config.constants.arangodb import (
     MimeTypes,
     OriginTypes,
     ProgressStatus,
+    normalize_media_type,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
@@ -423,8 +424,9 @@ def get_mime_type_from_record(record: Record) -> str:
         str: The MIME type
     """
     # Try to get mime_type from record
-    if hasattr(record, 'mime_type') and record.mime_type:
-        return record.mime_type
+    stored = normalize_media_type(getattr(record, 'mime_type', None))
+    if stored:
+        return stored
 
     # Try to guess from record_name or name attribute
     record_name = getattr(record, 'record_name', None) or getattr(record, 'name', None)
@@ -5651,7 +5653,8 @@ async def create_connector_instance(
                 raise_on_error=True,
             )
         except ValueError as e:
-            logger.error("create_connector_instance rejected: %s", e, exc_info=True)
+            # The admin's input (a taken name, an unknown type): answered with a 400, not a fault.
+            logger.warning("create_connector_instance rejected: %s", e)
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=_setup_failure_message(e)

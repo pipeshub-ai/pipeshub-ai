@@ -1,3 +1,4 @@
+import re
 from enum import Enum
 
 from app.config import file_types
@@ -551,19 +552,39 @@ def normalize_file_extension(extension: str | None) -> str:
     return extension.lower().lstrip(".")
 
 
+_MEDIA_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*")
+
+
+def normalize_media_type(value: str | None) -> str | None:
+    """The bare ``type/subtype`` of a MIME type a source reported, or None.
+
+    Sources hand back what an email client wrote, such as
+    ``'text/plain;\\r\\n name=a.lic; charset=utf-8'``: a folded header whose line break
+    makes it an illegal HTTP header value, so a response carrying it is dropped
+    after it has started. Parameters are not kept; nothing downstream reads them.
+    Case is kept: stored types are compared exactly (``macroEnabled.12``).
+    """
+    if not value:
+        return None
+    match = _MEDIA_TYPE.match(value.split(";", 1)[0].strip())
+    return match.group(0) if match else None
+
+
 def get_mime_type_for_extension(
     extension: str | None,
     *,
     fallback: str | None = None,
 ) -> str | None:
-    """Resolve a MIME type string from a file extension using ``FILE_MIME_TYPES``."""
+    """Resolve a MIME type string from a file extension using ``FILE_MIME_TYPES``.
+
+    The ``fallback`` is usually the source's own MIME type, so it is normalized
+    (see ``normalize_media_type``); a value that is not one at all is returned as given.
+    """
     normalized = normalize_file_extension(extension)
-    if not normalized:
-        return fallback
-    mapped = FILE_MIME_TYPES.get(f".{normalized}")
-    if mapped is None:
-        return fallback
-    return mapped.value
+    mapped = FILE_MIME_TYPES.get(f".{normalized}") if normalized else None
+    if mapped is not None:
+        return mapped.value
+    return normalize_media_type(fallback) or fallback
 
 
 RECONCILIATION_ENABLED_MIME_TYPES = file_types.RECONCILED_MIMES

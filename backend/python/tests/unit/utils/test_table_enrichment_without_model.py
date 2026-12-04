@@ -130,10 +130,34 @@ async def test_a_configured_model_that_fails_every_table_still_fails_the_record(
     failing = AsyncMock(side_effect=RuntimeError("provider down"))
 
     with patch.object(table_enrichment, "invoke_with_structured_output_and_reflection", failing):
-        with pytest.raises(RuntimeError, match="All 1 tables failed"):
+        with pytest.raises(RuntimeError, match="All 1 tables failed") as raised:
             await enhance_tables_with_llm(
                 container, _unconfigured_config_service(), MagicMock(), llm=MagicMock()
             )
+    # The model's own error is kept, so the record's reason can name it.
+    assert str(raised.value.__cause__) == "provider down"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_only_answers_badly_indexes_tables_as_plain_text() -> None:
+    from pydantic import BaseModel
+    from pydantic import ValidationError as _VE
+
+    class _Shape(BaseModel):
+        a: int
+
+    try:
+        _Shape.model_validate_json("not json")
+    except _VE as e:
+        bad = e
+    container = HtmlToBlocksConverter().convert(_TABLE_HTML)
+    failing = AsyncMock(side_effect=bad)
+
+    with patch.object(table_enrichment, "invoke_with_structured_output_and_reflection", failing):
+        stats = await enhance_tables_with_llm(
+            container, _unconfigured_config_service(), MagicMock(), llm=MagicMock()
+        )
+    assert stats.attempted == stats.failed == 1
 
 
 @pytest.mark.asyncio
