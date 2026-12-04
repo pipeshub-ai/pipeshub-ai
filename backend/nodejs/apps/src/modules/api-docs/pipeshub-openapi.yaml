@@ -30,7 +30,9 @@ info:
 
     **No such route.** A method and path that no route handles get Express's own `404` page, `text/html`, reading `Cannot <METHOD> <path>`. Such pairs are not listed as operations.
 
-    **Relayed failures.** A route that calls another PipesHub service answers that service's failure with the service's status. A `4xx` keeps its status, the service's own message and, when the service sent one, `error.reasonCode`; a `4xx` about the gateway's own request or its hop to the service (`405`, `406`, `407`, `411`, `414`, `417`, `421`, `426`, `431`) is a `500`, and a `408` (the gateway's call timed out) is a `504`. A `5xx` is a `502 HTTP_BAD_GATEWAY` with a generic sentence, while the service's own words stay in its log under the same request id. A `501 HTTP_NOT_IMPLEMENTED` stays `501`, and a `503` or `504` (a `408` included) is transient and keeps the service's `Retry-After`. Of the `5xx` answered `502`, only a `502` from the service carries `error.reasonCode`; a `503` or `504` (and a `408`) carry it too. An error answer that is not JSON (a proxy's HTML page, a plain-text error) goes through the same status mapping; where the mapping keeps the service's words, the message is the status text, or the standard reason phrase. The local-repositories routes (`/local-repos`) are the exception: a `4xx` whose body is a JSON object is passed on with its status and body unchanged, so quota details reach the client. An operation lists these codes only where it is known to answer them (see `UpstreamFailure`).
+    **Relayed failures.** A route that calls another PipesHub service answers that service's failure with the service's status. A `4xx` keeps its status, the service's own message and, when the service sent one, `error.reasonCode`; a `4xx` about the gateway's own request or its hop to the service (`405`, `406`, `407`, `411`, `414`, `417`, `421`, `426`, `431`) is a `500`, and a `408` (the gateway's call timed out) is a `504`. A `5xx` is a `502 HTTP_BAD_GATEWAY` with a generic sentence, while the service's own words stay in its log under the same request id. A `501 HTTP_NOT_IMPLEMENTED` stays `501`, and a `503` or `504` (a `408` included) is transient and keeps the service's `Retry-After`. Of the `5xx` answered `502`, only a `502` from the service carries `error.reasonCode`; a `503` or `504` (and a `408`) carry it too. An error answer that is not JSON (a proxy's HTML page, a plain-text error) goes through the same status mapping; where the mapping keeps the service's words, the message is the status text, or the standard reason phrase. The local-repositories routes (`/local-repos`) are the exception: a `4xx` whose body is a JSON object is passed on with its status and body unchanged, so quota details reach the client. An operation lists these codes only where it is known to answer them (see `UpstreamFailure`). A service that does not answer at all is a `503 HTTP_SERVICE_UNAVAILABLE` when it could not be reached (connection refused or reset, host not found) and a `504 HTTP_GATEWAY_TIMEOUT` when the call timed out, on any route that calls one, whether or not the operation lists them. Nothing is wrong with the request; after a write, check whether it took effect before sending it again.
+
+    **Rate limits.** Every route except `/mcp` (which counts per account, see `POST /mcp`) and calls between PipesHub services is counted by the app-wide limiter: `MAX_REQUESTS_PER_MINUTE` a minute per address, since it runs before authentication. Past it, any operation answers `429` with a `Retry-After` header and the `RateLimitErrorResponse` body (`error.code` `HTTP_TOO_MANY_REQUESTS`, `error.retryAfter` in seconds), whether or not the operation lists a `429` (see `RateLimited`). A route's own stricter limiter answers the same body. An operation that can also refuse with a `429` of its own, such as a quota or a limit another service or source reported, lists both bodies: that refusal is an `ErrorResponse`.
 
     ## Base URLs
     All endpoints use the `/api/v1` prefix unless otherwise noted.
@@ -802,6 +804,10 @@ components:
         type: string
         enum: [turn]
   headers:
+    Retry-After:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
     X-Conversation-Id:
       description: |
         Id of the conversation this turn wrote to. Sent on success and on
@@ -6461,38 +6467,6 @@ components:
                   enum: [converter_unavailable, conversion_failed, conversion_timed_out]
                 message:
                   type: string
-    AuthError:
-      type: object
-      description: |
-        Authentication error response with details for debugging and user feedback.
-
-        **Common Error Codes:**
-
-        - `INVALID_CREDENTIALS` - Wrong password or OTP
-        - `ACCOUNT_BLOCKED` - Account locked after 10 failed attempts
-        - `SESSION_EXPIRED` - Session token has expired
-        - `OTP_EXPIRED` - OTP code has expired (10 min validity)
-        - `USER_NOT_FOUND` - Email not registered
-        - `INVALID_TOKEN` - JWT token is invalid or malformed
-        - `METHOD_NOT_ALLOWED` - Auth method not enabled for org
-      properties:
-        error:
-          type: string
-          description: Error type identifier
-          example: "INVALID_CREDENTIALS"
-        message:
-          type: string
-          description: Human-readable error message
-          example: "The password you entered is incorrect"
-        code:
-          type: string
-          description: Error code for programmatic handling
-          example: "AUTH_001"
-        statusCode:
-          type: integer
-          description: HTTP status code
-          example: 401
-
     # ==================== OAUTH PROVIDER SCHEMAS ====================
     KnowledgeLimit:
       type: object
@@ -7724,28 +7698,10 @@ components:
               $ref: '#/components/schemas/OAuthScopeInfo'
       required:
         - scopes
+    # The OAuth client limiter sends the same body as every other limiter. Kept only for the /oauth2 token, revoke,
+    # introspect, register and device_authorization 429s; delete it once they move to the OAuth error body.
     OAuthClientManagementRateLimitError:
-      type: object
-      description: JSON body when OAuth client management routes exceed the per-minute rate limit (same limiter as other `/oauth-clients/*` routes).
-      required:
-        - error
-      properties:
-        error:
-          type: object
-          required:
-            - code
-            - message
-          properties:
-            code:
-              type: string
-              example: TOO_MANY_REQUESTS
-            message:
-              type: string
-              example: Too many OAuth client requests. Please try again later.
-            retryAfter:
-              type: integer
-              nullable: true
-              description: Seconds until the limit window resets (when `Retry-After` is present); may be null.
+      $ref: '#/components/schemas/RateLimitErrorResponse'
     ApplicationJsonErrorResponse:
       type: object
       description: |
@@ -7776,20 +7732,31 @@ components:
               additionalProperties: true
     RateLimitErrorResponse:
       type: object
-      description: Rate-limit error payload (shape differs from standard error responses).
+      description: >-
+        The body every limiter in `rate-limit.middleware.ts` sends (the app-wide one and a route's own). It is not
+        the `ErrorResponse` envelope: it carries `retryAfter` and no `requestId`.
       properties:
         error:
           type: object
+          required:
+            - code
+            - message
           properties:
             code:
               type: string
-              description: Error code.
+              description: Always `HTTP_TOO_MANY_REQUESTS`.
+              example: HTTP_TOO_MANY_REQUESTS
             message:
               type: string
+              description: Names the limit that was reached.
+              example: Too many requests. Please try again later.
             retryAfter:
               type: integer
               nullable: true
-              description: Suggested seconds to wait before retrying.
+              description: >-
+                Seconds to wait before retrying, the same value as the `Retry-After` header (which CORS does not expose
+                to a browser on another origin); null when the limiter sent no header.
+              example: 42
       required:
         - error
     OAuthTokenListItem:
@@ -30935,11 +30902,27 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     DataExplorerRateLimited:
-      description: More than 240 explorer reads in a minute from this user.
+      description: More than 240 explorer reads in a minute from this user. Retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ErrorResponse'
+            $ref: '#/components/schemas/RateLimitErrorResponse'
+    RateLimited:
+      description: >-
+        Too many requests in the current window (`HTTP_TOO_MANY_REQUESTS`): the app-wide limiter
+        (`MAX_REQUESTS_PER_MINUTE`, counted per address because it runs before authentication) or the route's own
+        stricter limiter, where it has one (counted per signed-in user, else per address). Nothing was done. Retry
+        after `Retry-After` seconds, also sent as `error.retryAfter`. See Rate limits in the introduction.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RateLimitErrorResponse'
     DataExplorerUnavailable:
       description: The store did not answer. Never sent as an empty graph.
       content:
@@ -31245,11 +31228,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -33036,11 +33015,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33098,11 +33073,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33155,11 +33126,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33227,11 +33194,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33299,11 +33262,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33373,11 +33332,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33447,11 +33402,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -33521,11 +33472,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationMessageResponse'
         '429':
-          description: Rate limit exceeded — global per-user/IP limiter
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error (e.g. MongoDB unavailable).
@@ -34878,11 +34825,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The guide
           content:
@@ -34919,11 +34862,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The guide
           content:
@@ -35028,11 +34967,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
     post:
       tags:
         - OAuth Apps
@@ -35108,11 +35043,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/scopes:
     get:
       tags:
@@ -35177,16 +35108,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded for OAuth client management routes
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
-              example:
-                error:
-                  code: TOO_MANY_REQUESTS
-                  message: Too many OAuth client requests. Please try again later.
-                  retryAfter: 45
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}:
     get:
       tags:
@@ -35252,11 +35174,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
     put:
       tags:
         - OAuth Apps
@@ -35360,11 +35278,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
     delete:
       tags:
         - OAuth Apps
@@ -35433,11 +35347,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/regenerate-secret:
     post:
       tags:
@@ -35505,11 +35415,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/suspend:
     post:
       tags:
@@ -35584,11 +35490,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/activate:
     post:
       tags:
@@ -35664,11 +35566,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/tokens:
     get:
       tags:
@@ -35736,11 +35634,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth-clients/{appId}/revoke-all-tokens:
     post:
       tags:
@@ -35813,11 +35707,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   # ==================== PERSONAL ACCESS TOKEN ENDPOINTS ====================
   /personal-access-tokens:
@@ -35869,11 +35759,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
     post:
       tags:
@@ -35954,11 +35840,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/scopes:
     get:
       tags:
@@ -36006,11 +35888,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/{tokenId}:
     patch:
       tags:
@@ -36088,11 +35966,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many token management requests from this user
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -36179,11 +36053,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/admin:
     get:
       tags:
@@ -36264,11 +36134,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/admin/{tokenId}:
     delete:
       tags:
@@ -36346,11 +36212,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   # ==================== AUTHENTICATION ENDPOINTS ====================
   /userAccount/initAuth:
@@ -37169,11 +37031,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
   /userAccount/password/reset:
     post:
       tags:
@@ -41194,11 +41052,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /service-accounts:
     get:
       tags:
@@ -50477,7 +50331,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Failed to verify knowledge base or folder access.
@@ -52934,6 +52790,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -55539,6 +55401,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -63246,6 +63114,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -64583,6 +64457,12 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             The answer failed (the AI service returned no answer, or it could
@@ -66149,7 +66029,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '503':
           description: The access check could not answer. Try again.
           content:
@@ -66919,11 +66799,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/user-access/link/authorize:
@@ -66965,11 +66841,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/user-access/link/complete:
@@ -67014,11 +66886,7 @@ paths:
                   error_message:
                     type: string
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
   /connectors/user-access/link/opt-out:
     post:
       tags:
@@ -67051,11 +66919,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/permissions/filter:
@@ -68839,7 +68703,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '502':
@@ -69492,7 +69358,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '502':
@@ -88624,7 +88492,14 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
-        '429': { description: "Two uploads of the caller's are still being received" }
+        '429':
+          description: Two uploads of the caller's are still being received
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:chat }
@@ -88800,7 +88675,14 @@ paths:
                   admission: { type: object }
         '400': { description: "Invalid command, timeout or field" }
         '409': { description: "A run is active in this conversation (AGENT_HARNESS_RUN_ACTIVE), or the conversation is on the classic path" }
-        '429': { description: "Too many /run commands, or the admission quota (Retry-After)" }
+        '429':
+          description: Too many /run commands, or the admission quota (Retry-After)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:chat }
         '404': { description: "Session was not found, or the caller is not its owner" }
@@ -90011,7 +89893,14 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
-        '429': { description: "Two uploads of the caller's are still being received" }
+        '429':
+          description: Two uploads of the caller's are still being received
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '422': { description: "A path that is not canonical, traverses, repeats, or is engine configuration (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:execute }
@@ -90192,7 +90081,14 @@ paths:
                   admission: { type: object }
         '400': { description: "Invalid command, timeout or field" }
         '409': { description: "A run is active in this conversation (AGENT_HARNESS_RUN_ACTIVE), or the conversation is on the classic path" }
-        '429': { description: "Too many /run commands, or the admission quota (Retry-After)" }
+        '429':
+          description: Too many /run commands, or the admission quota (Retry-After)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks agent:execute }
         '404': { description: "Session was not found, or the caller is not its owner" }
@@ -92423,7 +92319,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run may not change memories, or memory is off" }
         '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
         '409': { description: The attempt is not the run's current attempt }
-        '429': { description: "More than 30 forget requests for this run in a minute" }
+        '429':
+          description: More than 30 forget requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forget:
@@ -92474,7 +92375,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_FORGET_NOT_APPROVED`, or `HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`" }
         '404': { description: "Run not found, or `HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not a memory this run may forget" }
         '409': { description: The attempt is not the run's current attempt }
-        '429': { description: "More than 30 forget requests for this run in a minute" }
+        '429':
+          description: More than 30 forget requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '503': { description: Forgetting is not available on this deployment }
 
   /agent-harness/internal/runs/{runId}/memories:
@@ -92586,7 +92492,12 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run's spec grants no write to that scope" }
         '404': { description: Run not found in the token tenant }
-        '429': { description: "`HTTP_AGENT_HARNESS_MEMORY_LIMIT`: the run already proposed 10" }
+        '429':
+          description: '`HTTP_AGENT_HARNESS_MEMORY_LIMIT`: the run already proposed 10'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /control-plane/bindings:
     get:
       tags: [Connections]
@@ -93248,7 +93159,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person in its journal, a denial, another call or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: the person can no longer make schedules" }
         '404': { description: "Run not found in the token tenant; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`; `HTTP_AGENT_HARNESS_SCHEDULE_APPROVAL_USED`: this approval already made its schedule and its person deleted it (its tombstone holds the id), so nothing is made again" }
-        '429': { description: "More than 30 schedule requests for this run in a minute" }
+        '429':
+          description: More than 30 schedule requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
     get:
       tags: [Agent Harness Internal]
       summary: Find the run's person's schedules
@@ -93280,7 +93196,12 @@ paths:
         '400': { description: Malformed query }
         '401': { description: "Missing, invalid, expired or superseded attempt token" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
-        '429': { description: "More than 30 schedule reads for this run in a minute" }
+        '429':
+          description: More than 30 schedule reads for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules/{scheduleId}:
     get:
       tags: [Agent Harness Internal]
@@ -93303,7 +93224,12 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '401': { description: "Missing, invalid, expired or superseded attempt token" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND`; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
-        '429': { description: "More than 30 schedule reads for this run in a minute" }
+        '429':
+          description: More than 30 schedule reads for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules/{scheduleId}/update:
     post:
       tags: [Agent Harness Internal]
@@ -93357,7 +93283,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person, a denial, another call, another schedule or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` (not the person's); `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
-        '429': { description: "More than 30 schedule changes for this run in a minute" }
+        '429':
+          description: More than 30 schedule changes for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules/{scheduleId}/delete:
     post:
       tags: [Agent Harness Internal]
@@ -93406,7 +93337,12 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_APPROVED`: no approval of this call by the run's person, a denial, another call, another schedule or other arguments; `HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`" }
         '404': { description: "Run not found; `HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` (not the person's); `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
-        '429': { description: "More than 30 schedule changes for this run in a minute" }
+        '429':
+          description: More than 30 schedule changes for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/gateway-token:
     post:
       tags: [Agent Harness Internal]
@@ -94654,7 +94590,14 @@ paths:
         '401': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_TRIGGER_TOKEN_INVALID`: no credential, a wrong one, or a signature whose timestamp is more than 2 minutes from the server's clock" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '413': { description: "`HTTP_AGENT_HARNESS_TRIGGER_PAYLOAD_TOO_LARGE`" }
-        '429': { description: "`HTTP_AGENT_HARNESS_TRIGGER_RATE_LIMITED`, with `Retry-After`" }
+        '429':
+          description: '`HTTP_AGENT_HARNESS_TRIGGER_RATE_LIMITED`, with `Retry-After`'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
 
   # ── Data explorer ─────────────────────────────────────────────────
   # Mounted only when the server runs with DATA_EXPLORER_ENABLED=true; otherwise every path below answers 404.
@@ -96013,11 +95956,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /oauth2/device/consent:
     post:
       tags:
@@ -96097,11 +96036,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   /agent/identity:
     post:
@@ -96144,11 +96079,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/identity/claim:
     post:
       tags:
@@ -96187,11 +96118,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/identity/claim/verify:
     post:
       tags:
@@ -96246,11 +96173,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/identity/claim/complete:
     post:
       tags:
@@ -96309,11 +96232,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AgentAuthError'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/registrations:
     get:
       tags:
@@ -96347,11 +96266,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
   /agent/registrations/{id}:
     delete:
       tags:
@@ -96412,11 +96327,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OAuthClientManagementRateLimitError'
+          $ref: '#/components/responses/RateLimited'
 
   # ==================== OPENID CONNECT DISCOVERY ENDPOINTS ====================
   /users/email/exists:
@@ -98760,11 +98671,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -98810,11 +98717,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -98845,11 +98748,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -98886,11 +98785,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Either the documentation could not be built, which this route reports in its own
@@ -98945,11 +98840,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiDocsSpecUnavailableResponse'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
@@ -99408,11 +99299,7 @@ paths:
         '400':
           $ref: '#/components/responses/XssRejected'
         '429':
-          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitErrorResponse'
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error.
