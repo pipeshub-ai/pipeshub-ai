@@ -295,7 +295,7 @@ class LookupsMixin(PgBase):
                   JOIN LATERAL (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.from_id = n.id
                     AND EXISTS (SELECT 1 FROM graph.nodes t WHERE t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id) LIMIT 1) typed ON true
                   WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'orgId' = $2 AND n.doc->>'connectorId' = $3
-                    AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$10::text = ANY($4::text[])) AND ($11::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($11::int = 2))
+                    AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$10::text = ANY($4::text[])) AND ($11::int = 0 OR (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($11::int = 1))
                     AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
                     AND ($6::boolean IS NULL OR coalesce((n.doc->>'isPlaceholder')::boolean, false) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[]))
