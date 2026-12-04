@@ -77,6 +77,7 @@ class Fault:
     headers: dict[str, str]
     as_user: str | None = None
     query: dict[str, str] | None = None
+    code: str = "staged failure"
 
 
 def in_other_group(record: Any, parent: Any) -> bool:  # noqa: ANN401
@@ -149,6 +150,10 @@ class FakeBoxApi(BaseAdapter):
         self.refuse_as_user: set[str] = set()
         # The status GET /users shows for an account, when it differs from the account's own: a list read before a change.
         self.listed_as: dict[str, str] = {}
+        # Users outside the enterprise (collaborators from elsewhere): not in a ``user_type=managed`` listing.
+        self.external_users: set[str] = set()
+        # Shared links: url -> (item id, who may open it: "open" for anyone, "collaborators" for those who see it).
+        self.shared_links: dict[str, tuple[str, str]] = {}
         # Whether a group's collaboration counts for its members (their root, what they can see, their paths), as in Box.
         # Off unless a test turns it on: older tests read group shares through the group grant alone.
         self.resolves_groups = False
@@ -163,6 +168,13 @@ class FakeBoxApi(BaseAdapter):
         self.peak_in_flight = 0
         # Stream positions Box no longer holds (older than its retention): a read from one is refused.
         self.rejected_positions: set[str] = set()
+        # Whether the app may search the whole enterprise (``scope=enterprise_content``); Box answers 403 otherwise.
+        self.enterprise_search = True
+        # True: an enterprise search counts the matches but lists none of them (what Box answers an app whose service
+        # account cannot read them).
+        self.enterprise_search_hidden = False
+        # True: an enterprise search answers no match at all (what Box often answers an app that is not an admin).
+        self.enterprise_search_empty = False
 
     # ---- building the enterprise -------------------------------------------------
 
@@ -262,10 +274,10 @@ class FakeBoxApi(BaseAdapter):
 
     def fail(
         self, method: str, path: str, status: int, times: int = 1, headers: dict[str, str] | None = None,
-        as_user: str | None = None, query: dict[str, str] | None = None,
+        as_user: str | None = None, query: dict[str, str] | None = None, code: str = "staged failure",
     ) -> None:
-        """Answer the next ``times`` matching requests with ``status`` (then behave normally)."""
-        self.faults.append(Fault(method.upper(), path, status, times, headers or {}, as_user, query))
+        """Answer the next ``times`` matching requests with ``status`` and Box error ``code`` (then behave normally)."""
+        self.faults.append(Fault(method.upper(), path, status, times, headers or {}, as_user, query, code))
 
     def hold(self, method: str, path: str, query: dict[str, str] | None = None) -> tuple[threading.Event, threading.Event]:
         """Stall the next matching request until ``release`` is set; ``reached`` is set when it arrives."""
@@ -407,7 +419,7 @@ class FakeBoxApi(BaseAdapter):
                     and all(query.get(k) == v for k, v in (fault.query or {}).items())
                 ):
                     fault.remaining -= 1
-                    return self._error(request, fault.status, "staged failure", fault.headers)
+                    return self._error(request, fault.status, fault.code, fault.headers)
             if url.path == "/oauth2/token":
                 return self._issue_token(request)
             if as_user and (as_user in self.refuse_as_user or self.users.get(as_user, {}).get("status") == "inactive"):
@@ -435,6 +447,14 @@ class FakeBoxApi(BaseAdapter):
                 return self._json(request, {"type": "user", "id": self.service_account, "login": "svc@boxdevedition.com", "name": "PipesHub"})
             case ["users"]:
                 return self._users(request, q)
+            case ["shared_items"]:
+                said = request.headers.get("BoxApi") or request.headers.get("boxapi") or ""
+                link = said.removeprefix("shared_link=") if said.startswith("shared_link=") else ""
+                item_id, access = self.shared_links.get(link, ("", ""))
+                item = self.items.get(item_id)
+                if item is None or (access != "open" and not self._visible(item_id, viewer)):
+                    return self._error(request, 404, "not_found")
+                return self._json(request, self._only(self._render(item, viewer), q))
             case ["users", user_id]:
                 user = self.users.get(user_id)
                 return self._json(request, self._user_fields(user, q)) if user else self._error(request, 404, "not_found")
@@ -467,6 +487,8 @@ class FakeBoxApi(BaseAdapter):
                     ]
                 else:
                     children = [self._render(i, viewer) for i in self.items.values() if i["parent"] == folder_id]
+                # Box lists a folder's items by type first: folders, then files, then web links.
+                children.sort(key=lambda c: {"folder": 0, "file": 1}.get(c.get("type"), 2))
                 listed = [self._only(c, q) for c in children]
                 if q.get("usemarker", "").lower() == "true":
                     return self._json(request, self._marker_page(listed, q))
@@ -497,6 +519,8 @@ class FakeBoxApi(BaseAdapter):
                         if c["id"] == collab_id:
                             return self._json(request, {**c, "item": {"type": self.items[item_id]["type"], "id": item_id}})
                 return self._error(request, 404, "not_found")
+            case ["search"]:
+                return self._search(request, q, viewer)
             case ["events"]:
                 if q.get("stream_type") == "admin_logs_streaming" and q.get("stream_position") in self.rejected_positions:
                     # As the simulator answers a position Box no longer holds (connectors-simulator routes.events).
@@ -506,20 +530,59 @@ class FakeBoxApi(BaseAdapter):
 
     # ---- Box semantics -----------------------------------------------------------
 
+    def _search(self, request: requests.PreparedRequest, q: dict[str, str], viewer: str) -> requests.Response:
+        """GET /search: items whose name holds every word of ``query`` (any case), of ``type`` when given; the whole
+        enterprise for ``scope=enterprise_content`` (403 unless ``enterprise_search``), else what the caller can see.
+        Pages by offset; ``fields`` as elsewhere."""
+        words = (q.get("query") or "").lower().split()
+        if not words:
+            return self._error(request, 400, "bad_request")
+        if (q.get("query") or "").lstrip().startswith("NOT "):
+            # Box: a query that only excludes ("NOT x") is refused.
+            return self._error(request, 400, "bad_request")
+        limit = int(q.get("limit", self.default_page))
+        if int(q.get("offset", 0)) % max(limit, 1):
+            # Box: a search's offset must be a multiple of its limit.
+            return self._error(request, 400, "bad_request")
+        everyone = q.get("scope") == "enterprise_content"
+        if everyone and not self.enterprise_search:
+            return self._error(request, 403, "access_denied_insufficient_permissions")
+        hits = [
+            self._only(self._render(i, None if everyone else viewer), q) for i in sorted(self.items.values(), key=lambda i: i["id"])
+            if (not q.get("type") or i["type"] == q["type"]) and all(w in i["name"].lower() for w in words)
+            and i["id"] not in self.trash_bin and (everyone or self._visible(i["id"], viewer))
+        ]
+        if everyone and self.enterprise_search_empty:
+            return self._json(request, {**self._offset_page([], q)})
+        if everyone and self.enterprise_search_hidden:
+            return self._json(request, {**self._offset_page(hits, q), "entries": []})
+        return self._json(request, self._offset_page(hits, q))
+
     def _users(self, request: requests.PreparedRequest, q: dict[str, str]) -> requests.Response:
         """GET /users: offsets up to 10,000, or markers with ``usemarker``; ``user_type=managed`` is every user here.
         ``fields`` answers the mini fields plus those asked for; without it, the standard set, which has no User--Full
         field such as the keep-available setting."""
-        users = [] if q.get("user_type") == "external" else [
+        users = [
             {**u, "status": self.listed_as.get(u["id"], u["status"])} for u in self.users.values()
+            if (u["id"] in self.external_users) == (q.get("user_type") == "external")
         ]
+        if term := q.get("filter_term", "").lower():
+            # Box matches the start of the name or the login.
+            users = [u for u in users if str(u.get("name") or "").lower().startswith(term)
+                     or str(u.get("login") or "").lower().startswith(term)]
         entries = [self._user_fields(u, q) for u in users]
+        if q.get("usemarker", "").lower() == "true" and term:
+            # What Box does: with ``filter_term`` set, every page is the first one and names the same marker.
+            limit = min(int(q.get("limit", self.default_page)), self._cap)
+            return self._json(request, {"entries": [self._user_fields(u, q) for u in users][:limit], "limit": limit,
+                                        "next_marker": "same-marker"})
         if q.get("usemarker", "").lower() == "true":
             limit = min(int(q.get("limit", self.default_page)), self._cap)
             start = int(q.get("marker") or 0)
             end = start + limit
+            # Like Box, the last page names a marker too (it leads to an empty page).
             return self._json(request, {"entries": entries[start:end], "limit": limit,
-                                        "next_marker": str(end) if end < len(entries) else None})
+                                        "next_marker": str(end) if end <= len(entries) else None})
         if int(q.get("offset", 0)) > MAX_USERS_OFFSET:
             return self._error(request, 400, "bad_request")
         return self._json(request, self._offset_page(entries, q))
@@ -727,6 +790,8 @@ class FakeBoxRecordsDb:
         self.withdrawn: list[tuple[str, bool]] = []
         self.seen: FullSyncSeen | None = None
         self.app_users: dict[str, Any] = {}
+        # The PipesHub user who set up the connector (get_app_creator_user), with an ``email``; None when unknown.
+        self.creator: Any = None
         self.active_emails: set[str] = set()
         self.user_groups: dict[str, Any] = {}
         self.group_members: dict[str, list[str]] = {}
@@ -1123,8 +1188,13 @@ class FakeBoxRecordsDb:
             self.app_users[email] = user.model_copy(update={"id": user_id})
             self.user_ids.setdefault(email, user_id)
 
-    async def get_all_app_users(self, connector_id: str) -> list[Any]:
+    async def get_all_app_users(self, connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
+        if raise_on_error and "get_all_app_users" in self.failing:
+            raise RuntimeError("database unavailable (get_all_app_users)")
         return list(self.app_users.values())
+
+    async def get_app_creator_user(self, connector_id: str) -> Any:  # noqa: ANN401
+        return self.creator
 
     async def get_user_by_source_id(
         self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
@@ -1291,6 +1361,10 @@ class FakeCheckpointStore:
         return self.sync_points.get(key)
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
+        # As Neo4j stores a sync point (SET sp += $data): a property is a plain value or a list of them, never a map.
+        for name, value in data.items():
+            if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value)):
+                raise TypeError(f"sync point property {name!r} holds a map; Neo4j refuses it")
         self.sync_points.setdefault(key, {}).update(data)
 
     async def delete_sync_point(self, key: str) -> None:

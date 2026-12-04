@@ -315,6 +315,35 @@ async def test_a_mark_that_cannot_be_saved_leaves_the_removal_to_run_again() -> 
     assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval()
 
 
+async def test_a_forgotten_mark_makes_the_next_pass_remove_what_was_written_meanwhile() -> None:
+    """A sync that holds its filter writes without applying it: the mark it clears lets the next pass remove that."""
+    world, config = tree_world(), config_service()
+    s = scope("not_in", "z")
+    await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG)
+    world.records.update({r.id: r for r in (record("z", "top", folder=True), record("z1", "z"))})
+
+    await folder_id_scope.forget_applied_scope(config, CONNECTOR_ID)
+
+    assert config.stored[APPLIED_PATH] == {"applied": None}
+    assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval(removed=2)
+
+
+async def test_forgetting_no_mark_writes_nothing() -> None:
+    config = config_service()
+    await folder_id_scope.forget_applied_scope(config, CONNECTOR_ID)
+    await folder_id_scope.forget_applied_scope(config_service({APPLIED_PATH: {"applied": None}}), CONNECTOR_ID)
+    assert config.set_config.await_count == 0 and APPLIED_PATH not in config.stored
+
+
+@pytest.mark.parametrize("config", [
+    pytest.param(lambda: config_service(unreadable=True), id="unreadable"),
+    pytest.param(lambda: config_service({APPLIED_PATH: {"applied": "{}"}}, refuse_writes=True), id="not-cleared"),
+])
+async def test_a_mark_that_cannot_be_forgotten_stops_the_sync(config) -> None:
+    with pytest.raises(FilterSettingsUnavailableError):
+        await folder_id_scope.forget_applied_scope(config(), CONNECTOR_ID)
+
+
 async def test_a_connector_plugs_in_with_its_placement_alone() -> None:
     """FolderIdScoped gives the reindex check and the removal from ``folder_ancestry`` and the filters."""
     world, config = tree_world(), config_service()
@@ -434,7 +463,8 @@ def test_nothing_but_the_removal_deletes() -> None:
         return {name for name in dir(cls) if not name.startswith("_")}
 
     assert public(FolderIdScope) == {
-        "exclude", "folder_ids", "from_filters", "is_everything", "key", "locate", "located", "missing", "outcome",
+        "exclude", "folder_ids", "from_filters", "is_everything", "key", "locate", "located", "located_parent",
+        "missing", "outcome",
     }
     assert public(FolderIdScoped) == {
         "folder_ancestry", "folder_scope", "folder_scope_filter", "records_outside_sync_filters",
@@ -652,6 +682,24 @@ async def test_a_chosen_folder_moved_with_its_parent_stays_and_keeps_that_parent
 
     assert removal == ScopeRemoval(removed=1, failed=1)
     assert world.stored() == {"top", "f", "c", "c1"}
+
+
+async def test_what_is_under_a_folder_found_above_a_chosen_one_without_its_whole_chain_is_unsure() -> None:
+    """Under In the folder p, above the chosen c, is found where not every folder above it could be read: what else p
+    holds cannot be placed. It is kept and counted, so the removal is not complete and runs again."""
+    world = World(
+        record("top", folder=True), record("p", "top", folder=True), record("c", "p", folder=True),
+        record("c1", "c"), record("p1", "p"),
+    )
+    connector = ScopedConnector(world, config_service())
+    s = connector.folder_scope(_in("c")).locate({"c": Ancestry("c", ("p", "top"))})
+
+    removal = await connector.remove_records_found_outside(
+        s, [(world.records["rec-p"], Ancestry("p", ("gone",), complete=False))],
+    )
+
+    assert removal == ScopeRemoval(unknown=1) and not removal.complete
+    assert world.deleted == []
 
 
 async def test_what_cannot_be_placed_under_a_moved_folder_is_kept_and_so_is_the_folder() -> None:
@@ -996,3 +1044,116 @@ async def test_a_whole_pass_that_only_could_not_place_warns(caplog: pytest.LogCa
 
     [line] = _lines(caplog, "folder_scope.removal")
     assert line.levelno == logging.WARNING and line.unknown == 1
+
+
+# Under In, a moved folder that stays in scope because it holds a chosen folder (PASS_THROUGH) is looked under too.
+
+
+def _nested_world(*, soft_delete: bool = False) -> World:
+    """In [b, c]: c is in f, f in b. f1, g and g1 are in scope only through b."""
+    return World(
+        record("top", folder=True), record("b", "top", folder=True), record("f", "b", folder=True),
+        record("c", "f", folder=True), record("c1", "c"), record("f1", "f"),
+        record("g", "f", folder=True), record("g1", "g"), soft_delete=soft_delete,
+    )
+
+
+def _nested_scope(connector: ScopedConnector, *above_c: str) -> FolderIdScope:
+    return connector.folder_scope(_in("b", "c")).locate(
+        {"b": Ancestry("b", ("top",)), "c": Ancestry("c", above_c)})
+
+
+@pytest.mark.parametrize("soft_delete", [False, True], ids=["hard-delete", "soft-delete"])
+async def test_a_moved_folder_still_in_scope_leaves_nothing_it_holds_out_of_scope(soft_delete: bool) -> None:
+    """In [b, c], c inside f inside b. f moves out of b into z, c with it: f stays (it is above c), and what it holds
+    that only b kept in scope goes, contents first; c and what is in it stay."""
+    world = _nested_world(soft_delete=soft_delete)
+    connector = ScopedConnector(world, config_service())
+    assert await connector.remove_records_outside_folder_scope(_nested_scope(connector, "f", "b", "top")) == ScopeRemoval()
+    moved = _nested_scope(connector, "f", "z", "top")
+    place_now = Ancestry("f", ("z", "top"))
+    assert moved.outcome(place_now) is PASS_THROUGH
+
+    removal = await connector.remove_records_found_outside(moved, [(world.external("f"), place_now)])
+
+    assert removal == ScopeRemoval(removed=3)
+    assert world.stored() == {"top", "b", "f", "c", "c1"}
+    assert world.deleted.index("g1") < world.deleted.index("g")
+
+
+@pytest.mark.parametrize("z_stored", [True, False], ids=["new-parent-stored", "new-parent-not-stored"])
+async def test_a_moved_folder_written_first_still_has_what_it_holds_out_of_scope_removed(z_stored: bool) -> None:
+    """The feed writes f's move first (its new parent stored or not). The found-outside
+    call alone now removes f1; before, only a reindex with z stored, or a full sync, took it."""
+    world = World(
+        record("top", folder=True), record("b", "top", folder=True), record("f", "b", folder=True),
+        record("c", "f", folder=True), record("c1", "c"), record("f1", "f"),
+    )
+    connector = ScopedConnector(world, config_service())
+    assert await connector.remove_records_outside_folder_scope(_nested_scope(connector, "f", "b", "top")) == ScopeRemoval()
+    world.external("f").parent_external_record_id = "z"
+    if z_stored:
+        world.records["rec-z"] = record("z", "top", folder=True)
+
+    removal = await connector.remove_records_found_outside(
+        _nested_scope(connector, "f", "z", "top"), [(world.external("f"), Ancestry("f", ("z", "top")))],
+    )
+
+    assert removal == ScopeRemoval(removed=1)
+    assert "f1" not in world.stored() and {"f", "c", "c1"} <= world.stored()
+
+
+async def test_a_found_folder_above_a_chosen_one_is_never_deleted_nor_counted() -> None:
+    world = World(record("top", folder=True), record("f", "top", folder=True), record("c", "f", folder=True))
+    connector = ScopedConnector(world, config_service())
+    s = connector.folder_scope(_in("c")).locate({"c": Ancestry("c", ("f", "z"))})
+
+    removal = await connector.remove_records_found_outside(s, [(world.external("f"), Ancestry("f", ("z",)))])
+
+    assert removal == ScopeRemoval() and world.deleted == []
+
+
+async def test_what_is_below_a_kept_folder_is_not_read() -> None:
+    """Under In everything below a kept folder is kept: the walk under a moved folder reads none of it."""
+    world = World(
+        record("top", folder=True), record("f", "top", folder=True), record("c", "f", folder=True),
+        record("cs", "c", folder=True), record("cs1", "cs"), record("f1", "f"),
+    )
+    connector = ScopedConnector(world, config_service())
+    s = connector.folder_scope(_in("c")).locate({"c": Ancestry("c", ("f", "z"))})
+
+    removal = await connector.remove_records_found_outside(s, [(world.external("f"), Ancestry("f", ("z",)))])
+
+    assert removal == ScopeRemoval(removed=1) and world.stored() == {"top", "f", "c", "cs", "cs1"}
+    read = [c.args[1] if len(c.args) > 1 else c.kwargs.get("parent_external_record_id")
+            for c in world.processor.get_records_by_parent.await_args_list]
+    assert read.count("f") >= 1 and "c" not in read and "cs" not in read
+
+
+@pytest.mark.parametrize("soft_delete", [False, True], ids=["hard-delete", "soft-delete"])
+async def test_nested_chosen_folders_keep_both_and_the_inner_one_moved_out_stays(soft_delete: bool) -> None:
+    """In [b, c] with c inside b: the whole pass keeps both subtrees. c moved out of b on its own stays, with
+    what is in it, wherever it goes."""
+    world = _nested_world(soft_delete=soft_delete)
+    world.records["rec-o"] = record("o", "top")
+    connector = ScopedConnector(world, config_service())
+
+    assert await connector.remove_records_outside_folder_scope(_nested_scope(connector, "f", "b", "top")) == ScopeRemoval(
+        removed=1,
+    )
+    assert world.stored() == {"top", "b", "f", "c", "c1", "f1", "g", "g1"}
+
+    removal = await connector.remove_records_found_outside(
+        _nested_scope(connector, "z", "top"), [(world.external("c"), Ancestry("c", ("z", "top")))],
+    )
+
+    assert removal == ScopeRemoval() and world.stored() == {"top", "b", "f", "c", "c1", "f1", "g", "g1"}
+
+
+@pytest.mark.parametrize("operator", ["in", "not_in"])
+def test_an_item_no_folder_holds_is_outside_the_filter_whatever_its_operator(operator: str) -> None:
+    """A SharePoint page: neither In nor Not in names a folder that holds it, so the filter leaves it alone."""
+    s = located(scope(operator, "a"))
+    page = Ancestry(None, (), True, outside_folders=True)
+    assert s.outcome(page) is KEEP
+    assert s.outcome(Ancestry(None, (), True)) is (SKIP if operator == "in" else KEEP)
