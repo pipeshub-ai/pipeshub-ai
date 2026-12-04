@@ -55,6 +55,8 @@ ALLOWED: dict[str, dict[str, int]] = {
     "app/utils/indexing_timing.py": {},
     "app/services/messaging/postgres/consumer.py": {},
     "app/modules/pipeline/worker.py": {"_handle_job:stage.run_failed": 1},
+    "app/services/docling/client.py": {},
+    "app/services/docling/docling_service.py": {},
 }
 
 

@@ -438,8 +438,8 @@ class TestProcessBoxEntry:
 # get_filter_options
 # ===========================================================================
 class TestGetFilterOptions:
-    async def test_raises_not_implemented(self, box_connector):
-        with pytest.raises(NotImplementedError):
+    async def test_a_key_with_no_picker_is_refused(self, box_connector):
+        with pytest.raises(ValueError):
             await box_connector.get_filter_options("some_key")
 
 

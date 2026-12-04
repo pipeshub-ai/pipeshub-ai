@@ -163,6 +163,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row!._id).to.match(HEX);
     });
 
+    it('hides temporary chats from lists', async () => {
+      const org = fx.newId(), user = fx.newId();
+      await open(org, user, { title: 'kept' });
+      await open(org, user, {
+        title: 'hidden',
+        isTemporary: true,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      const page = await repo.listSessions(q(org, user));
+      expect(page.rows.map((r) => r.title)).to.deep.equal(['kept']);
+      expect(page.total).to.equal(1);
+    });
+
     it('hides other orgs and soft-deleted rows', async () => {
       const org = fx.newId(), other = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1212,6 +1225,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.listAnswerClosures(org, [doc('one')._id, 'nothing@here'])).get(doc('one')._id)).to.deep.equal(doc('one'));
       await repo.saveAnswerClosures(org, [doc('two')]);
       expect((await repo.listAnswerClosures(org, [doc('two')._id])).get(doc('two')._id)?.digest).to.equal('two');
+      // a batch that names one key twice keeps one closure under it (the other entries of the batch are written too)
+      const otherKey = { ...doc('three'), _id: `${fx.newId()}@${ver}` };
+      await repo.saveAnswerClosures(org, [doc('three'), otherKey, doc('four')]);
+      const twice = await repo.listAnswerClosures(org, [doc('four')._id, otherKey._id]);
+      expect(twice.size).to.equal(2);
+      expect(['three', 'four']).to.include(twice.get(doc('four')._id)?.digest);
+      await repo.saveAnswerClosures(org, [doc('two')]);
       expect((await repo.listAnswerClosures(other, [doc('two')._id])).size, 'another org').to.equal(0);
       await repo.saveAnswerClosures(other, [doc('theirs')]);
       expect((await repo.listAnswerClosures(org, [doc('two')._id])).get(doc('two')._id)?.digest, 'a closure of another org is not written').to.equal('two');
@@ -1388,6 +1408,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.getCitations([id], org)).map((x) => x._id)).to.deep.equal([id]);
     });
 
+    it('createCitations refuses a citation without a record id, or with a named id that is not an id', async () => {
+      const org = fx.newId();
+      const meta = { orgId: org, mimeType: 'm', recordName: 'n', origin: 'o' };
+      const refused = async (work: () => Promise<unknown>): Promise<boolean> => {
+        try {
+          await work();
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      expect(await refused(() => repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: meta }])), 'no record id').to.equal(true);
+      expect(
+        await refused(() => repo.createCitations([{ id: 'not-an-id', content: 'c', chunkIndex: 0, citationType: 't', metadata: { ...meta, recordId: 'r1' } }])),
+        'a named id that is not an id',
+      ).to.equal(true);
+    });
+
     it('createCitations keeps a live source\'s kind and id, an explicit null box, and drops unknown metadata', async () => {
       const org = fx.newId(), id = fx.newId();
       const meta = { orgId: org, recordId: 'r1', mimeType: 'm', recordName: 'n', origin: 'o', sourceKind: 'live', externalRecordId: 'file-1', bounding_box: null, virtualRecordId: 'vr' };
@@ -1403,6 +1441,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
     const list = async (org: string, user: string, part: ConversationListPart, over: { skip?: number; limit?: number; countCap?: number } = {}) =>
       repo.listConversations({ ...part, orgId: org, userId: user, sort: { lastActivityAt: -1, _id: -1 }, skip: 0, limit: 50, countCap: 0, ...over });
     const titles = (rows: Array<{ title?: string }>) => rows.map((r) => r.title).sort();
+
+    it('listConversations: a temporary chat is in no list, though its owner and its project would otherwise see it', async () => {
+      const org = fx.newId(), user = fx.newId(), project = fx.newId();
+      await open(org, user, { title: 'kept' });
+      await open(org, user, { title: 'hidden', isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+      await open(org, user, { title: 'hidden in project', isTemporary: true, expiresAt: new Date(Date.now() + 60_000), projectId: project, projectVisibility: 'project' });
+      const scope = { access: access({ kind: 'any', projectIds: [project] }) };
+      const page = await list(org, user, { scope, archived: 'no' });
+      expect(titles(page.rows)).to.deep.equal(['kept']);
+    });
 
     it('listConversations: the default rule (own, share rows, project), the archive states and the request constraints', async () => {
       const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();

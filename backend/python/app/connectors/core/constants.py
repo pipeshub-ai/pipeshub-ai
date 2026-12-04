@@ -159,6 +159,17 @@ CONNECTOR_EMAIL_IDENTITY_INFO = (
 )
 
 
+# GitLab hides a member's email from most tokens, and a member it cannot match by email gets no
+# access, so the GitLab connector says when it can see one.
+CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO = (
+    CONNECTOR_EMAIL_IDENTITY_INFO + " GitLab shares a member's email address only when the "
+    "token belongs to an instance administrator (self-managed GitLab), when the member is an "
+    "enterprise user of your GitLab.com top-level group and the token has the Owner role on that "
+    "group, or when the member has set a public email on their GitLab profile. Members whose "
+    "address GitLab does not share are skipped and cannot see content from this connector."
+)
+
+
 # Notion's API exposes no per-page sharing, so CONNECTOR_EMAIL_IDENTITY_INFO's
 # promise of per-user access rules cannot hold for it.
 CONNECTOR_NOTION_TEAM_ACCESS_INFO = (

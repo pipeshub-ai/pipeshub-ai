@@ -951,6 +951,7 @@
     "clearSearch": "清除搜索",
     "rowActions": {
       "open": "打开",
+      "details": "Details",
       "preview": "预览",
       "goToParent": "转到上级",
       "goToNamed": "转到 {{name}}",
@@ -1216,6 +1217,14 @@
     "failedToLoad": "加载失败",
     "generatingTitle": "正在生成聊天…",
     "newChat": "新建聊天",
+    "temporaryChat": "临时聊天",
+    "temporaryChatToggleAria": "开始临时或隐身聊天",
+    "temporaryChatTooltip": "开始临时聊天。不会保存到历史记录或搜索中。",
+    "temporaryChatClose": "关闭临时聊天",
+    "temporaryChatDeleted": "临时聊天已删除",
+    "temporaryChatNoticeSaved": "它不会出现在聊天历史或搜索中，也无法分享、置顶或分叉。",
+    "temporaryChatNoticeDeleted": "关闭后即删除，最迟 24 小时后删除。刷新页面会保留它。",
+    "temporaryChatPlaceholder": "随便问点什么。此聊天不会被保存",
     "startChat": "开始聊天",
     "backToAgents": "所有智能体",
     "agentSidebarLabel": "智能体",
@@ -1245,6 +1254,7 @@
     "sidebarRunning": "后台处理中",
     "sidebarRunningOpen": "处理中",
     "pinFailed": "无法置顶聊天",
+    "answerInProgressSidebar": "请等待回答完成，或先点击停止。",
     "unpinFailed": "无法取消置顶聊天",
     "export": {
       "menuItem": "导出",
@@ -2598,6 +2608,15 @@
           "alerts": "设置提醒，并导出日志用于合规审查"
         }
       },
+      "agentActivity": {
+        "heading": "智能体活动功能仅在企业版中提供",
+        "message": "查看智能体和集成使用工作区访问令牌发出的每次调用。",
+        "benefits": {
+          "everyCall": "每次调用的用户、令牌、路由或 MCP 工具、状态和耗时",
+          "filters": "按令牌类型和状态筛选，找出因缺少权限范围而被拒绝的调用",
+          "retention": "成功的读取按分钟合并，记录保留 30 天"
+        }
+      },
       "usage": {
         "heading": "用量和账单功能仅在企业版中提供",
         "message": "查看并控制 AI 支出。按用户、智能体、连接器和模型跟踪，设置每个用户可用的额度，并管理额度和发票。",
@@ -2731,6 +2750,10 @@
           "auditLogs": {
             "name": "审计日志",
             "description": "按执行者、时间、IP 地址和结果跟踪每项操作。可筛选、提醒和导出。"
+          },
+          "agentActivity": {
+            "name": "智能体活动",
+            "description": "查看智能体使用个人访问令牌、OAuth 应用令牌和服务令牌发出的调用。"
           },
           "usage": {
             "name": "用量和账单",
@@ -4001,8 +4024,11 @@
       "refreshAllInstances": "全部刷新",
       "refreshInstance": "刷新实例详情",
       "saveConfig": "保存配置",
-      "continueToConfiguration": "继续进行配置 →",
+      "continueToConfiguration": "继续进行配置",
+      "createConnector": "Create connector",
       "oauthSigningIn": "请完成您的提供商登录…",
+      "oauthNotConfirmed": "无法确认登录。如果您关闭了窗口，请选择“登录”重试。如果您已完成登录，请关闭此面板并重新打开，查看是否显示“已连接”。",
+      "oauthTimedOut": "登录在 5 分钟后超时。请选择“登录”重试。",
       "authRequiredBeforeConfig": "请先完成 OAuth 授权，再配置同步和筛选条件",
       "backToCredentials": "返回凭证",
       "backFromConfigure": "返回",
@@ -4420,7 +4446,9 @@
         "title": "索引与同步筛选条件",
         "description": "索引筛选条件始终生效——可按需切换布尔值或调整取值。同步筛选条件只需添加所需的项；列表和日期筛选条件使用运算符和取值，不需要某项约束时可以清除该同步筛选条件。",
         "syncTitle": "同步筛选条件",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "索引筛选条件",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "添加筛选条件",
         "incomplete": "请为下方每个筛选条件填写运算符和取值，此处才会显示摘要。",
         "empty": "尚无筛选条件。请使用「添加筛选条件」从支持的筛选条件中选择一个。",
@@ -4458,6 +4486,7 @@
         "loadingOptions": "正在加载选项…",
         "noResults": "未找到结果",
         "optionsLoadFailed": "无法加载此筛选条件的选项。请关闭此列表后重新打开以重试。",
+        "savedValueNotFound": "{{value}}（未找到）",
         "loadingMore": "正在加载更多…",
         "folderPaths": {
           "help": "路径从顶层开始。* 匹配单个文件夹名称中的任意字符，** 匹配任意数量的文件夹，? 匹配一个字符。匹配的文件夹中的所有内容都会包含在内。未匹配任何内容的模式会在连接器卡片上标出。",
@@ -5627,6 +5656,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "无法加载已保存的提示词"
+      },
       "label": "系统提示词",
       "labelDescription": "定义 AI 助手的行为和个性",
       "title": "自定义系统提示词",
@@ -6428,29 +6460,6 @@
         "write": "先询问用户",
         "destructive": "除非智能体的操作规则允许，否则会被阻止"
       }
-    },
-    "agentActivity": {
-      "title": "智能体活动",
-      "subtitle": "此工作区中使用个人访问 token、OAuth 应用 token 和服务 token 发起的调用，按时间从新到旧排列。成功的读取调用按分钟合并。已登录的控制台发起的调用不会被记录，条目保留 30 天。",
-      "filterKind": "token 类型",
-      "filterStatus": "状态",
-      "allKinds": "所有 token 类型",
-      "allStatuses": "所有状态",
-      "kindPat": "个人访问 token",
-      "kindOauth": "OAuth 应用",
-      "kindDelegated": "服务 token",
-      "columnUser": "用户",
-      "columnToken": "token",
-      "columnRequest": "请求",
-      "columnStatus": "状态",
-      "columnTime": "时间",
-      "scopeDenied": "缺少权限范围",
-      "rolledUp": "{{calls}} 次调用",
-      "loadMore": "加载更多",
-      "retry": "重试",
-      "loadError": "无法加载智能体活动。",
-      "emptyTitle": "暂无调用",
-      "emptyDescription": "使用访问 token 发起的调用会显示在这里。"
     }
   },
   "filePreview": {
@@ -7018,6 +7027,7 @@
     "chatLabelNoName": "智能体版本 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "您的浏览器不允许全屏。",
     "sections": {
       "documentSummary": "摘要",
       "documentFields": "文档",
@@ -7291,7 +7301,9 @@
       "showPassword": "显示密码",
       "hidePassword": "隐藏密码",
       "accountDisabled": "您的账号已被停用。",
-      "tooManyIncorrectCredentials": "您输入错误凭据的次数过多"
+      "tooManyIncorrectCredentials": "您输入错误凭据的次数过多",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "登录已发送到 PipesHub",
@@ -7883,27 +7895,26 @@
       "unexpected": "出了点问题。",
       "ambiguous": "有多个仓库同名。请在搜索框中选择仓库。",
       "full": "此视图已满。打开一个节点以开始新的视图。",
-      "revoked": "你正在查看的项目已不可用。"
+      "revoked": "你正在查看的项目已不可用。",
+      "partial": "部分链接组无法加载。请重试。"
     },
     "title": "代码图谱",
     "ui": {
       "back": "后退",
       "forward": "前进",
       "fit": "适应视图",
-      "showTable": "以表格显示",
+      "showTable": "以列表显示",
       "showGraph": "以图谱显示",
       "direction": {
-        "any": "两者",
-        "inbound": "调用方",
-        "outbound": "被调用方"
+        "any": "全部",
+        "inbound": "被谁使用",
+        "outbound": "使用了"
       },
       "includeTests": "包含测试",
-      "showMore": "显示更多",
-      "expand": "展开",
-      "open": "打开",
+      "expand": "显示其链接",
+      "open": "以此为中心",
       "nothingSelected": "选择一个节点以查看详情。",
       "details": "详情",
-      "links": "链接：{{n}}",
       "table": {
         "caption": "此视图中的节点",
         "name": "名称",
@@ -7911,13 +7922,12 @@
         "file": "文件",
         "actions": "操作",
         "moreRows": "显示更多行",
-        "callersShown": "已显示的调用方",
-        "calleesShown": "已显示的被调用方",
-        "focus": "中心"
+        "focus": "中心",
+        "relationship": "关系"
       },
       "emptyPrompt": "在上方搜索函数、方法或类，查看谁调用了它以及它调用了谁。",
       "disclosure": "仅显示你有权访问的内容。",
-      "legendInferred": "虚线表示按名称推断的链接。",
+      "legendInferred": "虚线：推断的链接",
       "disabled": "代码图谱未启用。",
       "search": {
         "repo": "仓库",
@@ -7927,6 +7937,7 @@
         "results": "搜索结果",
         "noRepos": "没有你可以读取的代码仓库。",
         "noMatches": "没有匹配项。",
+        "noneShown": "在最先搜索到的匹配项中，没有你可以打开的。请输入更多名称来缩小搜索范围。",
         "chooseFirst": "请先选择仓库",
         "minChars": "请至少输入 2 个字符。",
         "more": "仅显示前几个匹配项。请输入更多内容以缩小搜索范围。"
@@ -7938,20 +7949,27 @@
       "loading": "正在加载…",
       "legend": {
         "functions": "函数和方法",
-        "classes": "类和接口",
-        "focus": "此视图的中心"
+        "classes": "类和接口"
       },
-      "openHint": "打开：将其设为新视图的中心。",
-      "expandHint": "展开：在此显示其相邻项，并保留当前内容。",
+      "openHint": "以此为中心：将其设为新视图的中心。",
+      "expandHint": "在此显示其链接，保留屏幕上已有的内容。",
       "announce": {
         "opened": "正在显示 {{n}} 项。",
         "added": "已添加 {{n}} 项。"
       },
-      "canvasHint": "图谱图像无法供屏幕阅读器使用。请使用“以表格显示”按钮来阅读和操作每个节点。",
+      "canvasHint": "图谱图像无法供屏幕阅读器使用。请使用“以列表显示”按钮来阅读和操作每个节点。",
       "selectionGone": "你选择的项目已不可用。",
       "viewGraph": "查看图谱",
       "viewGraphOf": "查看图谱：{{repo}}",
-      "fillerNode": "{{file}} 中的 {{kind}}"
+      "fillerNode": "{{file}} 中的 {{kind}}",
+      "topLevelNode": "{{file}} · 顶层",
+      "line": "第 {{n}} 行",
+      "relationships": "关系",
+      "relationshipsHint": "点击一项，仅显示这些链接。",
+      "familiesLabel": "显示的链接",
+      "moreRow": "显示更多",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "图中只显示此视图的一部分，表格列出全部内容。",
     "crowded": "此视图越来越拥挤。请用筛选器缩小范围。",
@@ -7959,7 +7977,107 @@
       "testsOff": "测试文件已隐藏。如果该项目在测试代码中，请打开“包含测试”。"
     },
     "nothingNew": "此节点没有更多内容可显示。",
-    "tableOnly": "为保持流畅，仅显示表格。"
+    "tableOnly": "为保持流畅，仅显示表格。",
+    "edge": {
+      "title": "链接",
+      "found": "来源",
+      "where": "位置",
+      "inferredNote": "推断的链接是按类型或名称匹配的，而不是通过已解析的引用。它们通常是正确的；如需确认，请查看代码。"
+    },
+    "confidence": {
+      "EXTRACTED": "从代码中读取",
+      "INFERRED": "根据类型或名称推断",
+      "none": "来自文件结构"
+    },
+    "family": {
+      "calls": "调用",
+      "types": "继承",
+      "imports": "导入",
+      "members": "成员"
+    },
+    "group": {
+      "in": {
+        "calls": "被调用于",
+        "types": "子类型和重写",
+        "imports": "被导入于",
+        "members": "所属"
+      },
+      "out": {
+        "calls": "调用",
+        "types": "扩展、实现、重写",
+        "imports": "导入",
+        "members": "成员"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "调用",
+        "in": "被调用"
+      },
+      "INDIRECT_CALL": {
+        "out": "间接调用",
+        "in": "被间接调用"
+      },
+      "INHERITS": {
+        "out": "继承",
+        "in": "被继承"
+      },
+      "IMPLEMENTS": {
+        "out": "实现",
+        "in": "被实现"
+      },
+      "OVERRIDES": {
+        "out": "重写",
+        "in": "被重写"
+      },
+      "IMPORTS": {
+        "out": "导入",
+        "in": "被导入"
+      },
+      "IMPORTS_FROM": {
+        "out": "从中导入",
+        "in": "被导入"
+      },
+      "EXPORTS": {
+        "out": "导出",
+        "in": "被导出"
+      },
+      "RE_EXPORTS": {
+        "out": "重新导出",
+        "in": "被重新导出"
+      },
+      "METHOD": {
+        "out": "包含方法",
+        "in": "方法所属"
+      },
+      "DEFINES": {
+        "out": "定义",
+        "in": "定义于"
+      },
+      "CONTAINS": {
+        "out": "包含",
+        "in": "位于"
+      }
+    },
+    "code": {
+      "title": "代码",
+      "loading": "正在加载代码…",
+      "failed": "无法加载代码。",
+      "open": "在代码库中打开",
+      "atLine": "第 {{n}} 行的代码"
+    },
+    "path": {
+      "start": "查找连接方式",
+      "startHint": "查找此符号如何到达另一个符号。",
+      "picking": "正在查找 {{name}} 的连接方式。请在上方搜索另一个符号，或在图中选择它。",
+      "cancel": "取消",
+      "toHere": "查找到此处的路径",
+      "title": "{{from}} 如何到达 {{to}}",
+      "reversed": "{{to}} 无法到达 {{from}}，因此此路径方向相反。",
+      "none": "在你可以看到的代码中，没有 6 步以内的路径连接这两者。",
+      "limited": "搜索在检查完所有链接之前就停止了，在已检查的范围内没有找到路径。两者仍可能在更远处相连。",
+      "back": "返回图"
+    }
   },
   "accessNotice": {
     "permissions_updating": "部分来源正在更新权限，因此几分钟内可能缺少一些结果。",

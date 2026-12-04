@@ -64,17 +64,18 @@ export function MobileBottomSheet({
             Themes' own Dialog does. */}
         <Theme asChild>
           <DialogPrimitive.Overlay
+            className="mobile-sheet-backdrop"
             style={{
               position: 'fixed',
               inset: 0,
               backgroundColor: 'var(--black-a8)',
               zIndex: 9990,
-              animation: 'mobileSheetBackdropIn 0.2s ease-out',
             }}
           />
         </Theme>
         <Theme asChild>
           <DialogPrimitive.Content
+            className="mobile-sheet"
             aria-modal="true"
             aria-describedby={undefined}
             onCloseAutoFocus={(e) => {
@@ -100,7 +101,6 @@ export function MobileBottomSheet({
               maxHeight,
               overflow: 'hidden',
               outline: 'none',
-              animation: 'mobileSheetSlideUp 0.25s ease-out',
             }}
           >
         {/* Header: [← title]  [×] */}
