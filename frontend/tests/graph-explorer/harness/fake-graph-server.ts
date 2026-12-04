@@ -73,6 +73,8 @@ export const fake = {
   /** Every expand returns `limit` brand-new neighbours per anchor, to grow a view past the node caps quickly. */
   dense: init.dense ?? false,
   latencyMs: init.latencyMs ?? 0,
+  /** The most name matches a search reads, as the server's row cap: past it the answer says `truncated`. */
+  searchReadCap: Infinity,
   /** The most-called blocks: good places to start. */
   hubs: [...blocks.slice(0, HUBS)].map((b) => b.id),
   fileOf: (id: string) => byId.get(id)?.file,
@@ -217,11 +219,15 @@ function search(body: { repo: string; pattern: string; include_tests?: boolean; 
   // Everything lives in acme/shop; other repos are empty. Identifier search: a name contains the pattern.
   if (body.repo !== 'acme/shop') return { matches: [] };
   const wanted = body.pattern.toLowerCase();
-  const matches = blocks
-    .filter((b) => b.label.toLowerCase().includes(wanted) && canSee(b, !!body.include_tests))
-    .slice(0, Math.min(50, body.limit ?? 20))
+  const limit = Math.min(50, body.limit ?? 20);
+  const named = blocks.filter((b) => b.label.toLowerCase().includes(wanted));
+  // As the server does: read up to its cap, drop what the caller cannot see, then cut the page.
+  const read = named.slice(0, fake.searchReadCap);
+  const visible = read.filter((b) => canSee(b, !!body.include_tests));
+  const matches = visible
+    .slice(0, limit)
     .map((b) => ({ file_path: `src/mod_${b.file}/file_${b.file}.py`, qualified_name: `${b.kind}:${b.label}`, kind: b.kind, repo: 'acme/shop', start_line: b.line }));
-  return { matches };
+  return { matches, truncated: visible.length > limit || named.length > read.length };
 }
 
 function resolve(body: { recordId?: string; repo?: string; filePath?: string; qualifiedName?: string; includeTests?: boolean }) {

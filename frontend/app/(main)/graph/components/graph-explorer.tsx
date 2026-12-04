@@ -359,9 +359,11 @@ export function GraphExplorer() {
   );
   const pathTo = useCallback(
     (id: NodeId) => {
-      const from = useGraphStore.getState().pathFrom;
+      const { pathFrom: from, pathFromName } = useGraphStore.getState();
       useGraphStore.getState().setPathFrom(null);
-      if (from) void controller.findPath(from, id);
+      // The names as they read now, for a result that keeps a view without one of the ends.
+      const labels = displayLabels(controller.getSnapshot().model.nodes);
+      if (from) void controller.findPath(from, id, { from: labels[from] ?? pathFromName ?? undefined, to: labels[id] });
     },
     [controller],
   );
@@ -410,8 +412,9 @@ export function GraphExplorer() {
           // While a path is being looked for, the symbol picked is its other end.
           if (store.pathFrom) {
             const from = store.pathFrom;
+            const fromName = names[from] ?? store.pathFromName ?? undefined;
             store.setPathFrom(null);
-            void controller.findPathToAddress(from, address);
+            void controller.findPathToAddress(from, address, { from: fromName });
           } else void controller.openAddress(address);
         }}
       />

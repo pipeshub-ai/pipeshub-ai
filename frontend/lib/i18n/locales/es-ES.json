@@ -8075,6 +8075,7 @@
         "results": "Resultados de búsqueda",
         "noRepos": "No hay repositorios de código que puedas leer.",
         "noMatches": "Sin coincidencias.",
+        "noneShown": "Ninguna de las primeras coincidencias buscadas se puede abrir. Escribe más del nombre para acotar la búsqueda.",
         "chooseFirst": "Elige primero un repositorio",
         "minChars": "Escribe al menos 2 caracteres.",
         "more": "Se muestran las primeras coincidencias. Escribe más para acotar la búsqueda."

@@ -7971,6 +7971,7 @@
         "results": "Search results",
         "noRepos": "No code repositories you can read.",
         "noMatches": "No matches.",
+        "noneShown": "No match you can open among the first ones searched. Type more of the name to narrow the search.",
         "chooseFirst": "Choose a repository first",
         "minChars": "Type at least 2 characters.",
         "more": "Showing the first matches. Type more to narrow the search."

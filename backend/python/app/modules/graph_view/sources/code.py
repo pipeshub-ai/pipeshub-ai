@@ -17,7 +17,7 @@ from app.agents.actions.code_graph.ops import (
     _readable_blocks,
     _unwrap,
 )
-from app.agents.actions.code_graph.path import _bfs_edges
+from app.agents.actions.code_graph.path import _bfs_edges, constructor_target
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
 from app.modules.code_graph.build_state import BuildStateStore, graph_status
@@ -151,13 +151,23 @@ class CodeSource:
         ends = await _readable_blocks(self._graph, self._org_id, access, keys)
         if start not in ends or end not in ends:
             return None, False, False
+        if start == end:
+            # A symbol reaches itself in no hops: the answer is the symbol alone, as the tool gives it.
+            return Candidates(nodes=[_node(ends[start])], edges=[], anchors=[node_id(BLOCK, start)]), False, False
 
         def implementations(found: list[str]):  # noqa: ANN202 -- the search's own callback shape
             return _override_closure(self._graph, self._org_id, access, found, "inbound")
 
         reversed_ = False
-        edges, limited = await _bfs_edges(self._graph, start, end, max_depth=req.maxDepth, org_id=self._org_id,
-                                          access=access, implementations=implementations)
+        # As the tool does: a path to a constructor is a path to its class, then the step down into it.
+        target, constructor_hop = await constructor_target(self._graph, self._org_id, access, ends[end])
+        if start == target:
+            edges, limited = [], False
+        else:
+            edges, limited = await _bfs_edges(self._graph, start, target, max_depth=req.maxDepth,
+                                              org_id=self._org_id, access=access, implementations=implementations)
+        if edges is not None and constructor_hop:
+            edges = [*edges, constructor_hop]
         if edges is None:
             edges, back_limited = await _bfs_edges(self._graph, end, start, max_depth=req.maxDepth,
                                                    org_id=self._org_id, access=access, implementations=implementations)

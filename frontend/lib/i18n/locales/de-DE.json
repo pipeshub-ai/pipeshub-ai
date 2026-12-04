@@ -7971,6 +7971,7 @@
         "results": "Suchergebnisse",
         "noRepos": "Keine Code-Repositories, die Sie lesen können.",
         "noMatches": "Keine Treffer.",
+        "noneShown": "Unter den ersten durchsuchten Treffern ist keiner, den Sie öffnen können. Geben Sie mehr vom Namen ein, um die Suche einzugrenzen.",
         "chooseFirst": "Wählen Sie zuerst ein Repository",
         "minChars": "Geben Sie mindestens 2 Zeichen ein.",
         "more": "Es werden die ersten Treffer angezeigt. Geben Sie mehr ein, um die Suche einzugrenzen."

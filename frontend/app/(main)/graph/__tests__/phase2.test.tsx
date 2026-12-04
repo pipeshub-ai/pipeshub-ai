@@ -46,7 +46,7 @@ const counted = (expand: ExplorerApi['expand'], cap = 1000) => async (req: Expan
 };
 
 describe('counted groups', () => {
-  it('asks for a count on a group\'s first page only, and shows the true number', async () => {
+  it("asks for a count on a group\'s first page only, and shows the true number", async () => {
     const real = fakeExpand([...callers('block:hub', 25), { from: 'block:hub', to: 'block:dep' }]);
     const api = { expand: vi.fn(counted(real)), resolve: vi.fn(), revalidate: vi.fn() } as unknown as ExplorerApi & { expand: ReturnType<typeof vi.fn> };
     const controller = new ExplorerController(api);
@@ -80,7 +80,7 @@ describe('counted groups', () => {
 });
 
 describe('owner-qualified names', () => {
-  it('names a member by its owner, and keeps a placeholder\'s label', () => {
+  it("names a member by its owner, and keeps a placeholder\'s label", () => {
     const names = displayLabels({
       a: { id: 'a', label: 'fire', kind: 'method', qualifiedName: 'method:Emitter.fire' },
       b: { id: 'b', label: 'fire', kind: 'method', qualifiedName: 'method:PauseableEmitter.fire' },
@@ -110,7 +110,7 @@ describe('the path between two symbols', () => {
     await controller.open('block:a');
     expect(await controller.findPath('block:a', 'block:c')).toBe(true);
     const snap = controller.getSnapshot();
-    expect(snap.path).toEqual({ from: 'block:a', to: 'block:c', found: true, reversed: false });
+    expect(snap.path).toMatchObject({ from: 'block:a', to: 'block:c', found: true, reversed: false, hops: ['e1', 'e2'] });
     expect(Object.keys(snap.model.nodes).sort()).toEqual(['block:a', 'block:b', 'block:c']);
     expect(['block:a', 'block:b', 'block:c'].map((id) => snap.model.positions[id].c)).toEqual([0, 1, 2]);
     expect(useGraphStore.getState().trail).toEqual(['block:a']);
@@ -165,7 +165,7 @@ describe('the details panel', () => {
   };
   const actions = () => ({ onOpen: vi.fn(), onExpand: vi.fn(), onShowMore: vi.fn() });
 
-  it('shows a symbol\'s code with a link to it in the repository, and the line a link was found on', async () => {
+  it("shows a symbol\'s code with a link to it in the repository, and the line a link was found on", async () => {
     const read = vi.fn(async (_r: string, from: number) => ({ startLine: from, code: 'one\ntwo\nthree', webUrl: 'https://github.com/o/r/blob/x/src/a.ts#L10-L12' }));
     ui(<DetailPanel model={model} selection="block:a" readLines={read} {...actions()} />);
     await act(async () => undefined);
@@ -335,6 +335,79 @@ describe('paths, third review', () => {
   });
 });
 
+describe('paths, fourth review', () => {
+  const found: PathResponse = {
+    found: true,
+    nodes: [{ id: 'block:a', label: 'a' }, { id: 'block:b', label: 'b' }, { id: 'block:c', label: 'c' }],
+    edges: [{ id: 'e1', from: 'block:a', to: 'block:b', type: 'CALLS' }, { id: 'e2', from: 'block:b', to: 'block:c', type: 'CALLS' }],
+  };
+  const panel = (model: ReturnType<typeof emptyModel>, path: NonNullable<Parameters<typeof DetailPanel>[0]['path']>) =>
+    ui(<DetailPanel model={model} selection={null} path={path} onClosePath={vi.fn()} onOpen={vi.fn()} onExpand={vi.fn()} onShowMore={vi.fn()} />);
+
+  it('names both ends of a search that found nothing, though the picture holds only one', () => {
+    const model = { ...emptyModel(), nodes: { 'block:a': { id: 'block:a', label: 'a' } } };
+    panel(model, { from: 'block:a', to: 'block:z', found: false, reversed: false, names: { from: 'a', to: 'Zed' } });
+    expect(screen.getByRole('heading', { name: 'How a reaches Zed' })).toBeTruthy();
+  });
+
+  it("lists only the path's own hops, not links an Expand added to the path view", () => {
+    const model = {
+      ...emptyModel(),
+      nodes: Object.fromEntries([...found.nodes, { id: 'block:d', label: 'd' }].map((n) => [n.id, n])),
+      edges: { ...Object.fromEntries(found.edges.map((e) => [e.id, e])), e3: { id: 'e3', from: 'block:c', to: 'block:d', type: 'CALLS' } },
+    };
+    panel(model, { from: 'block:a', to: 'block:c', found: true, reversed: false, hops: ['e1', 'e2'] });
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['a calls b', 'b calls c']);
+  });
+
+  it('stops calling it a path when an access re-check takes one of its hops, and Back still re-reads the focus', async () => {
+    const api = { expand: vi.fn(fakeExpand([{ from: 'block:a', to: 'block:x' }])), resolve: vi.fn(), revalidate: vi.fn(), path: vi.fn(async () => found) } as unknown as ExplorerApi;
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    await controller.findPath('block:a', 'block:c');
+    controller.revoke(['block:b'], []);
+    expect(controller.getSnapshot().path).toMatchObject({ found: false });
+    await controller.closePath();
+    expect(Object.keys(controller.getSnapshot().model.nodes)).toContain('block:x');
+  });
+
+  it("keeps the view's partial warning, and its filters, when a path search overtakes them and finds nothing", async () => {
+    let down = true;
+    const real = fakeExpand([{ from: 'block:a', to: 'block:x' }, { from: 'block:s', to: 'block:a', type: 'INHERITS' }]);
+    const api = {
+      expand: vi.fn(async (req: ExpandRequest) => {
+        if (down && req.edgeTypes?.includes('INHERITS')) throw { type: 'UNKNOWN_ERROR', message: 'x', statusCode: 503 };
+        return real(req);
+      }),
+      resolve: vi.fn(),
+      revalidate: vi.fn(),
+      path: vi.fn(async () => ({ found: false, nodes: [], edges: [] })),
+    } as unknown as ExplorerApi;
+    const controller = new ExplorerController(api);
+    await controller.open('block:a');
+    expect(controller.getSnapshot().failure).toBe('partial');
+    useGraphStore.getState().setFilters({ direction: 'inbound' });
+    await controller.findPath('block:a', 'block:z');
+    expect(controller.getSnapshot().failure).toBe('partial');
+    expect(useGraphStore.getState().direction).toBe('any');
+    down = false;
+    await controller.retry();
+    expect(Object.keys(controller.getSnapshot().model.nodes)).toContain('block:s');
+  });
+
+  it("keeps the matching repositories when the searched symbol's name is ambiguous", async () => {
+    const api = {
+      expand: vi.fn(fakeExpand([])),
+      resolve: vi.fn(async () => { throw { type: 'UNKNOWN_ERROR', message: 'Matching repositories: a/shop, b/shop.', statusCode: 409 }; }),
+      revalidate: vi.fn(),
+      path: vi.fn(),
+    } as unknown as ExplorerApi;
+    const controller = new ExplorerController(api);
+    await controller.findPathToAddress('block:a', { source: 'code', repo: 'shop', filePath: 'f.ts' });
+    expect(controller.getSnapshot()).toMatchObject({ failure: 'ambiguous', failureDetail: 'Matching repositories: a/shop, b/shop.' });
+  });
+});
+
 describe('counts after an access re-check', () => {
   it("takes a revoked link out of its group's count, and drops a group left with nothing", () => {
     let model = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['block:a'], count: true }, {
@@ -362,6 +435,12 @@ describe('the path banner', () => {
 });
 
 describe('search ranking', () => {
+  it('ranks a qualified query by the name the server searched for', () => {
+    const hit = (qualified_name: string, kind: string) => ({ file_path: 'f.ts', qualified_name, kind });
+    const ranked = rankHits([hit('class:Target', 'class'), hit('function:target', 'function')], 'function:target');
+    expect(ranked.map((h) => h.qualified_name)).toEqual(['function:target', 'class:Target']);
+  });
+
   it('puts the name typed exactly first, then types, then what runs, then fields', () => {
     const hit = (qualified_name: string, kind: string) => ({ file_path: 'f.ts', qualified_name, kind });
     const ranked = rankHits(

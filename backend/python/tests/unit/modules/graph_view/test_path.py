@@ -64,3 +64,26 @@ def test_a_search_that_stopped_at_its_cap_says_so_rather_than_that_there_is_no_p
     monkeypatch.setattr(code, "_bfs_edges", capped)
     res = path(World(personas()), "alice", "secret", "main")
     assert res.status_code == 200 and res.json() == {"found": False, "limited": True, "nodes": [], "edges": []}
+
+
+def test_a_symbol_reaches_itself_with_no_hops() -> None:
+    spec = Spec(records={"r_a": CONN}, blocks={"a": "r_a"}, edges=[])
+    spec.acl = {"alice": {"r_a"}}
+    body = path(World(spec), "alice", "a", "a").json()
+    assert body["found"] is True and body["edges"] == []
+    assert [n["id"] for n in body["nodes"]] == ["block:a"]
+
+
+def test_a_call_into_a_class_reaches_its_constructor() -> None:
+    # `Foo()` is an edge to the class; the path then steps down into __init__, as the code-graph tool's does.
+    spec = Spec(
+        records={"r_c": CONN, "r_k": CONN},
+        blocks={"caller": "r_c", "Foo": "r_k", "__init__": "r_k"},
+        edges=[("caller", "Foo", "CALLS"), ("Foo", "__init__", "METHOD")],
+    )
+    spec.acl = {"alice": {"r_c", "r_k"}}
+    world = World(spec)
+    world.blocks["__init__"]["parentBlockId"] = "Foo"
+    res = path(world, "alice", "caller", "__init__")
+    assert res.json()["found"] is True and res.json()["reversed"] is False
+    assert hops(res) == [("caller", "Foo", "CALLS"), ("Foo", "__init__", "METHOD")]

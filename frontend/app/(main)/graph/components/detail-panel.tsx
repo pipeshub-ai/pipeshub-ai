@@ -61,17 +61,20 @@ export function DetailPanel(props: DetailPanelProps) {
   const { t } = useTranslation();
   const names = displayLabels(model.nodes);
   if (!path) return <Details {...props} />;
-  const name = (id: NodeId) => names[id] ?? '';
+  // An end the picture does not hold (a searched symbol with no path to it) keeps the name it had when picked.
+  const name = (id: NodeId) => names[id] ?? (id === path.from ? path.names?.from : id === path.to ? path.names?.to : undefined) ?? '';
   // A reversed path was walked from the other end: name it, and its steps, in the order it was walked.
   const ends = path.reversed ? { from: name(path.to), to: name(path.from) } : { from: name(path.from), to: name(path.to) };
   let at = path.reversed ? path.to : path.from;
+  // Only the answer's own links, in its order: an Expand on the path view adds links to the picture, not to the path.
+  const hops = (path.hops ?? Object.keys(model.edges)).map((id) => model.edges[id]).filter((e): e is NonNullable<typeof e> => Boolean(e));
   // The walk climbs from a symbol to its container against the link, so a step reads from the side it was reached.
-  const steps = Object.values(model.edges).map((e) => {
+  const steps: { id: string; type: string; here: NodeId; there: NodeId; side: Side }[] = [];
+  for (const e of hops) {
     const forward = e.from === at;
-    const step = { id: e.id, type: e.type, here: forward ? e.from : e.to, there: forward ? e.to : e.from, side: (forward ? 'out' : 'in') as Side };
-    at = step.there;
-    return step;
-  });
+    steps.push({ id: e.id, type: e.type, here: forward ? e.from : e.to, there: forward ? e.to : e.from, side: forward ? 'out' : 'in' });
+    at = forward ? e.to : e.from;
+  }
   return (
     <Flex direction="column" gap="4">
       <Flex direction="column" gap="2" role="region" aria-label={t('graph.path.title', ends)}>

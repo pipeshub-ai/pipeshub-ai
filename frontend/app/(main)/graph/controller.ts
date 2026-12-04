@@ -34,6 +34,10 @@ export interface PathView {
   reversed: boolean;
   /** Not found, and the search stopped at its cap: none within what was searched, not proof there is none. */
   limited?: boolean;
+  /** The path's links in the order walked: the answer, kept apart from links an Expand adds to the picture later. */
+  hops?: string[];
+  /** The ends' names when the search began, for an end the picture does not hold (a searched symbol, no path). */
+  names?: { from?: string; to?: string };
 }
 
 export interface ExplorerSnapshot {
@@ -149,8 +153,8 @@ export class ExplorerController {
    * Show how `from` reaches `to` as a view of its own: the hops in a row. No path is an answer, said in the
    * panel, and the view it was asked from stays. The trail does not move: Back to the graph re-opens the focus.
    */
-  async findPath(from: NodeId, to: NodeId): Promise<boolean> {
-    this.last = () => this.findPath(from, to);
+  async findPath(from: NodeId, to: NodeId, names?: PathView['names']): Promise<boolean> {
+    this.last = () => this.findPath(from, to, names);
     if (!this.api.path) return false;
     this.generation += 1;
     const generation = this.generation;
@@ -165,32 +169,45 @@ export class ExplorerController {
       const answer = await this.api.path({ source: 'code', fromId: from, toId: to, includeTests });
       if (generation !== this.generation) return false;
       if (!answer.found) {
-        this.set({ path: { from, to, found: false, reversed: false, limited: Boolean(answer.limited) } });
+        this.keepView({ from, to, found: false, reversed: false, limited: Boolean(answer.limited), names });
         return true;
       }
       const model = pathModel(answer, answer.reversed ? to : from);
       // A node an access re-check took while the answer was on its way breaks the path: no hop of it may come back.
       if ([...this.revoked].some(([id, at]) => at > startEpoch && model.nodes[id])) {
-        this.set({ path: { from, to, found: false, reversed: false } });
+        this.keepView({ from, to, found: false, reversed: false, names });
         return true;
       }
       model.view = ++this.views;
       // The path replaces the view: groups the old one could not load are not this one's to retry.
       this.unresolved.clear();
       this.onPath = true;
-      this.set({ model, path: { from, to, found: true, reversed: Boolean(answer.reversed) }, lastAdded: null, selectionGone: false });
+      const path = { from, to, found: true, reversed: Boolean(answer.reversed), hops: answer.edges.map((e) => e.id), names };
+      this.set({ model, path, lastAdded: null, selectionGone: false });
       return true;
     } catch (error) {
-      if (generation === this.generation) this.set({ failure: classifyGraphFailure(error as ProcessedError) });
+      if (generation === this.generation) {
+        this.keepView();
+        this.fail(error, classifyGraphFailure(error as ProcessedError));
+      }
       return false;
     } finally {
       this.end();
     }
   }
 
+  /**
+   * A path search that leaves the view on screen (no path, or it failed): that view's partial warning comes back,
+   * and the controls go back to the filters it was read with, whatever change the search overtook.
+   */
+  private keepView(path?: PathView): void {
+    this.set({ ...(path ? { path } : {}), failure: this.unresolved.size && !this.onPath ? 'partial' : null });
+    if (!this.onPath && this.drawnFilters) useGraphStore.getState().setFilters(this.drawnFilters);
+  }
+
   /** The same, when the second symbol is an address (a search hit) rather than a node on screen. */
-  async findPathToAddress(from: NodeId, request: ResolveRequest): Promise<boolean> {
-    this.last = () => this.findPathToAddress(from, request);
+  async findPathToAddress(from: NodeId, request: ResolveRequest, names?: PathView['names']): Promise<boolean> {
+    this.last = () => this.findPathToAddress(from, request, names);
     // Taken before the wait, so a navigation that starts meanwhile wins and this answer is dropped; and, as open
     // does, the guards of reads this abandons go, even if the lookup then fails and no path search follows.
     this.generation += 1;
@@ -201,13 +218,15 @@ export class ExplorerController {
     try {
       ({ nodeId } = await this.api.resolve(request));
     } catch (error) {
-      if (generation === this.generation) this.set({ failure: classifyGraphFailure(error as ProcessedError) });
+      // As openAddress does: an ambiguous name keeps the server's list of the repositories that match.
+      if (generation === this.generation) this.fail(error, classifyGraphFailure(error as ProcessedError));
       return false;
     } finally {
       this.end();
     }
     if (generation !== this.generation) return false;
-    return this.findPath(from, nodeId);
+    const to = request.qualifiedName?.replace(/^[a-z_]+:/, '') ?? request.filePath;
+    return this.findPath(from, nodeId, { ...names, to: names?.to ?? to });
   }
 
   /** Leave the path: back to the focus's neighbours. */
@@ -371,7 +390,16 @@ export class ExplorerController {
     this.epoch += 1;
     for (const id of revoked) this.revoked.set(id, this.epoch);
     const selectionRevoked = store.selection !== null && revoked.includes(store.selection);
-    this.set({ model, lastAdded: null, selectionGone: selectionRevoked || this.snapshot.selectionGone });
+    // A found path that lost a hop is no longer a path the caller can see; Back to the graph still re-reads the focus.
+    const { path } = this.snapshot;
+    const hopNodes = path?.found ? (path.hops ?? []).flatMap((id) => { const e = this.snapshot.model.edges[id]; return e ? [e.from, e.to] : []; }) : [];
+    const pathBroken = hopNodes.some((id) => revoked.includes(id));
+    this.set({
+      model,
+      lastAdded: null,
+      selectionGone: selectionRevoked || this.snapshot.selectionGone,
+      ...(pathBroken && path ? { path: { ...path, found: false, reversed: false, hops: [] } } : {}),
+    });
     const focusLeft = store.node !== null && revoked.includes(store.node);
     // Only what the check took away is forgotten. A node that merely lost its only link to it is still readable:
     // it leaves the picture with the rest of the view, but stays on the trail.

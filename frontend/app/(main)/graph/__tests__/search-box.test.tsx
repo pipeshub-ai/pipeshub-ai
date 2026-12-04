@@ -110,6 +110,20 @@ describe('SearchBox', () => {
     await act(async () => undefined);
     await type('parse');
     expect(screen.queryByText(en.graph.ui.search.more)).toBeNull();
+    // The hint sits in the results popover, under the list, not behind it.
+    cleanup();
+    setup({ search: vi.fn(async () => Object.assign([hit], { truncated: true })) });
+    await act(async () => undefined);
+    await type('parse');
+    expect(screen.getByRole('listbox').parentElement!.contains(screen.getByText(en.graph.ui.search.more))).toBe(true);
+  });
+
+  it('does not say "no matches" when the server held some back and none can be shown', async () => {
+    setup({ search: vi.fn(async () => Object.assign([], { truncated: true })) });
+    await act(async () => undefined);
+    await type('parse');
+    expect(screen.getByText(en.graph.ui.search.noneShown)).toBeTruthy();
+    expect(screen.queryByText(en.graph.ui.search.noMatches)).toBeNull();
   });
 
   it('drops the answer to an older query', async () => {
