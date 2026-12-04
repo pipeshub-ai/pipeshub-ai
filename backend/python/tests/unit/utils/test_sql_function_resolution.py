@@ -197,7 +197,8 @@ async def test_a_connector_with_no_limits_runs_exactly_as_before() -> None:
     client = _client()
     result = await _run(client, limited=False, query="SELECT strpos(name, 1) || 'x' FROM t")
     assert result["ok"] is True
-    assert _LIMITED_CALLS == [] and len(client.execute_read_only_query.await_args_list) == 1
+    assert _LIMITED_CALLS == []
+    _query_call(client)  # the plain path of this edition, exactly once
 
 
 async def test_an_installed_guard_does_not_turn_the_check_on_by_itself() -> None:

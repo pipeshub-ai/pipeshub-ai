@@ -7,7 +7,11 @@ from unittest.mock import patch
 import pytest
 
 from app.utils.sql_table_guard import TableName, fold_name
-from app.utils.sql_tables import parse_query_tables, query_relations, unqualified_table_spans
+from app.utils.sql_tables import (
+    parse_query_tables,
+    query_relations,
+    unqualified_table_spans,
+)
 
 KELVIN = "\N{KELVIN SIGN}"
 
@@ -27,7 +31,7 @@ KELVIN = "\N{KELVIN SIGN}"
     ],
 )
 def test_a_name_is_folded_the_way_the_database_folds_it(name: str, quoted: bool, source: str, expected: str | None) -> None:
-    assert fold_name(name, quoted, source) == expected
+    assert fold_name(name, quoted=quoted, source_type=source) == expected
 
 
 def test_a_table_name_resolves_each_part_on_its_own() -> None:

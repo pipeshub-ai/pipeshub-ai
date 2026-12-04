@@ -24,8 +24,8 @@ The connection comes from the clients' own pool; nothing here changes how a conn
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+import contextlib
+from typing import TYPE_CHECKING, Any
 
 from app.utils.sql_call_check import (
     MARIADB_RELATION_CHECK,
@@ -34,6 +34,9 @@ from app.utils.sql_call_check import (
     POSTGRES_RELATION_CHECK,
     POSTGRES_SEARCH_PATH,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 Relation = tuple["str | None", str]
 
@@ -126,7 +129,7 @@ async def run_limited_mariadb(
     one of the connection's own database. Raises ``RelationsRefused`` before the query runs, or the server's error."""
     if not client.is_connected():
         await client.connect()
-    pool = client._pool  # noqa: SLF001 - the one connection the checks and the query must share
+    pool = client._pool  # the one connection the checks and the query must share
     if pool is None:
         raise RuntimeError("MariaDB pool not initialized")
     wanted = sorted({(schema, name) for schema, name in relations}, key=lambda r: (r[0] or "", r[1]))
@@ -158,7 +161,7 @@ async def run_limited_mariadb(
             statement = f"SET STATEMENT max_statement_time={int(timeout_s)} FOR {query}"
             await cursor.close()
             cursor = conn.cursor(buffered=not max_rows)
-            async with client._deadline(conn.connection_id, timeout_s):  # noqa: SLF001
+            async with client._deadline(conn.connection_id, timeout_s):
                 await cursor.execute(statement)
                 if not cursor.description:
                     raise ValueError("Only statements that return rows can be run here.")
@@ -167,12 +170,8 @@ async def run_limited_mariadb(
                 await cursor.close()
             return columns, rows
         finally:
-            try:
+            with contextlib.suppress(Exception):  # the connection is returned to the pool either way
                 await conn.rollback()
-            except Exception:  # noqa: BLE001 - the connection is returned to the pool either way
-                pass
             if cursor is not None:
-                try:
+                with contextlib.suppress(Exception):
                     await cursor.close()
-                except Exception:  # noqa: BLE001
-                    pass

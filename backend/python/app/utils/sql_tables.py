@@ -436,7 +436,7 @@ def parse_query_tables(query: str, source_type: str) -> ParsedQuery | None:
     the exception (whose text may quote the query) goes nowhere."""
     try:
         return _parse_query_tables(query, source_type)
-    except Exception:  # noqa: BLE001 - fail closed, whatever the parser raises on an odd text
+    except Exception:  # fail closed, whatever the parser raises on an odd text
         return None
 
 
@@ -444,7 +444,7 @@ def unqualified_table_spans(query: str, source_type: str) -> list[tuple[TableNam
     """See ``_unqualified_table_spans``; ``None`` also when the parser raises."""
     try:
         return _unqualified_table_spans(query, source_type)
-    except Exception:  # noqa: BLE001 - fail closed
+    except Exception:  # fail closed
         return None
 
 

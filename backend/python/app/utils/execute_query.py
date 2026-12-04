@@ -383,7 +383,7 @@ async def _run_limited(client: Any, query: str, source_type: str) -> tuple[list[
     return await runner(client, query, relations, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1)
 
 
-def _limited_failure(label: str, error: BaseException, source_type: str) -> Dict[str, Any]:
+def _limited_failure(label: str, error: BaseException, source_type: str) -> dict[str, Any]:
     """The answer to a failed query on a connector that limits tables: the error class is logged, not its text, and the
     person is shown a fixed text of ours for that class, never the database's text."""
     from app.utils.sql_call_check import (
