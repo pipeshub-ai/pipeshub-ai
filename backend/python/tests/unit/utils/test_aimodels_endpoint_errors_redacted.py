@@ -52,7 +52,7 @@ def test_metadata_address_error_is_clean(endpoint: str) -> None:
     _assert_clean(ei.value)
 
 
-@pytest.mark.parametrize("endpoint", _carriers("10.0.0.5")[:3])
+@pytest.mark.parametrize("endpoint", [*_carriers("10.0.0.5")[:3], "https://user:hunter2#x@10.0.0.5/v1", "https://user:hunter2?x@10.0.0.5/v1"])
 def test_private_address_error_is_clean(endpoint: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "1")
     with pytest.raises(ValueError, match="private or internal") as ei:
@@ -61,6 +61,12 @@ def test_private_address_error_is_clean(endpoint: str, monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("endpoint", ["ftp://user:hunter2@host/x?api_key=sk-secret-token", "http://[::1:bad@host/?api_key=sk-secret-token",
+     "ftp://user:hunter2/secret@169.254.169.254/v1?api_key=sk-secret-token",
+     "ftp://user:hunter2#x@host.example/v1",
+     "ftp://user:hunter2?x@host.example/v1",
+     "ftp://user:hunter2@x@host.example/v1",
+     "ftp://user:hunter2%40x@host.example/v1",
+     "ftp://user:hunter2%2Fx@host.example/v1",
      "https://user:hunter2@exa\uff0fmple.com/v1?api_key=sk-secret-token"])
 def test_non_http_error_is_clean(endpoint: str) -> None:
     with pytest.raises(ValueError, match="http\\(s\\)") as ei:

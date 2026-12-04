@@ -114,15 +114,21 @@ def is_sensitive_query_key(key: str) -> bool:
 
 def redact_url(url: str) -> str:
     """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens."""
+    # `urlparse` ends the authority at the first `/`, `?` or `#`, so a password holding
+    # one would be left in the kept netloc or path: replace it on the text first.
+    text = _redact_userinfo(url)
     try:
-        parsed = urlparse(url)
+        parsed = urlparse(text)
     except ValueError:
-        return "<unparseable-url>"
+        # The marker that replaced an ambiguous password can itself fail to parse.
+        return _redact_wholly(url) if text != url else "<unparseable-url>"
     if not parsed.scheme or not parsed.netloc:
         return "<redacted-url>"
     # Drop userinfo (`user:pass@`) while keeping host/port, including bracketed IPv6.
     netloc = parsed.netloc.rsplit("@", 1)[-1]
-    return urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
+    kept = urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
+    # What is kept must show no password whichever way it is read; if it does, keep nothing of it.
+    return _redact_wholly(url) if _has_residual_secret(kept) else kept
 
 
 # Encoded `=`, `?`, `#`, `&`, `@`, `://`, or a further layer of encoding (`%25`).
