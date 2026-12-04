@@ -12,6 +12,8 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The Node epoch tests (doc-store-epochs.test.ts) read the migration files.
+      - 'backend/db/versions/**'
       - 'backend/python/app/**'
       - 'backend/python/harness_core/**'
       - 'backend/python/harness_engines/**'
