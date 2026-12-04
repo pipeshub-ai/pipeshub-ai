@@ -83,6 +83,24 @@ describe('ServiceAccountKindBackfillMigration', () => {
     (EncryptionService as any).instance = undefined;
   });
 
+  it('reads nothing and stages nothing on PostgreSQL, where no MongoDB exists to read', async () => {
+    const saved = process.env.DOC_STORE;
+    process.env.DOC_STORE = 'postgres';
+    try {
+      const find = sinon.stub(Users, 'find');
+      const kvStore = makeKvStore();
+
+      const result = await run(kvStore);
+
+      expect(result).to.deep.equal({ accountsFound: 0, accountsStaged: 0, disabledStaged: 0, skipped: true });
+      expect(find.called).to.equal(false);
+      expect(kvStore.set.called).to.equal(false);
+    } finally {
+      if (saved === undefined) delete process.env.DOC_STORE;
+      else process.env.DOC_STORE = saved;
+    }
+  });
+
   it('stages the id of every live service account', async () => {
     stubCursor(accounts);
     const kvStore = makeKvStore();

@@ -4,6 +4,7 @@ import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { storedCiphertext } from '../../../../libs/vault/versioned-secret-documents';
 import { configPaths } from '../../paths/paths';
 import { Users } from '../../../user_management/schema/users.schema';
+import { docStore } from '../../../../libs/repositories/store-select';
 
 /** How many accounts are read from Mongo before the next page. */
 const BATCH_SIZE = 100;
@@ -103,6 +104,10 @@ export class ServiceAccountKindBackfillMigration {
   ) {}
 
   async run(): Promise<ServiceAccountKindBackfillResult> {
+    // The accounts are read from MongoDB. A PostgreSQL install has no MongoDB to read: its cursor would wait forever and
+    // hold up every boot migration after this one.
+    if (docStore() === 'postgres')
+      return { accountsFound: 0, accountsStaged: 0, disabledStaged: 0, skipped: true };
     const state = await this.readState();
 
     // Read even when the last pass reported done. `done` says the accounts
