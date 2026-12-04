@@ -155,7 +155,8 @@ async def sweep_upload(
     erasable: list[str] = []
     live: set[str] = set()
     for record_id, _virtual_record_id, _document_id in uploads:
-        record = await graph.get_document(record_id, CollectionNames.RECORDS.value)
+        # A failed read must raise: read as None it is a record that is gone, and its stored file is purged.
+        record = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
         if record is None:
             erasable.append(record_id)
         # The ids are the upload's own; a record of another org or source under one is never this upload's.
@@ -186,7 +187,9 @@ async def sweep_upload(
         if any(key not in erasable for key in sharing):
             continue
         found += await blobs.purge_virtual_record_documents(org_id, virtual_record_id)
-        mapping = await graph.get_document(virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
+        mapping = await graph.get_document(
+            virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True,
+        )
         if mapping is not None:
             mappings.append(virtual_record_id)
     if mappings:
@@ -195,7 +198,7 @@ async def sweep_upload(
     for record_id in erasable:
         is_live = record_id in live
         # The rollback deletes RECORDS first: its FILES node outlives it when the second delete fails.
-        if is_live or await graph.get_document(record_id, CollectionNames.FILES.value) is not None:
+        if is_live or await graph.get_document(record_id, CollectionNames.FILES.value, raise_on_error=True) is not None:
             await graph.delete_nodes_and_edges([record_id], CollectionNames.FILES.value)
             found += 1
         if is_live:

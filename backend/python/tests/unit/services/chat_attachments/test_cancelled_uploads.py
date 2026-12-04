@@ -70,11 +70,17 @@ class _Graph:
         self.orgs = orgs
         self.nodes: dict[str, dict[str, dict[str, Any]]] = {RECORDS: {}, FILES: {}, MAPPING: {}}
         self.calls: list[tuple[str, str, tuple[str, ...]]] = []
+        self.reads_fail = False
 
     async def get_all_orgs(self, *, active: bool = True, raise_on_error: bool = False) -> list[dict[str, Any]]:
         return [{"_key": o} for o in self.orgs]
 
-    async def get_document(self, key: str, collection: str) -> dict[str, Any] | None:
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        # As the ArangoDB and PostgreSQL providers do: a failed read answers None unless the caller asks it to raise.
+        if self.reads_fail:
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return None
         return self.nodes[collection].get(key)
 
     async def get_records_by_virtual_record_id(self, vrid: str, *, raise_on_error: bool = False) -> list[str]:
@@ -297,6 +303,22 @@ async def test_nothing_is_erased_while_node_cannot_say_what_a_message_carries() 
     graph.attachment(1)
     results = await _pass(_task(blobs, _Carried(down=True)), graph, kv, now=SETTLED + 24 * HOUR_MS)
     assert sum(r.failed for r in results) == 1 and graph.calls == [] and len(kv.values) == 1
+
+
+async def test_a_failed_graph_read_erases_nothing_and_keeps_the_marker() -> None:
+    """A read that failed is not a record that is gone: the stored file of a message that still carries it stays."""
+    kv, graph = _Kv(), _Graph()
+    blobs = _Blobs(graph.calls)
+    await _upload(kv, graph, blobs, 1)
+    graph.attachment(1)
+    graph.reads_fail = True
+    carried = _Carried({"r1"})
+
+    results = await _pass(_task(blobs, carried), graph, kv, now=SETTLED + 24 * HOUR_MS)
+
+    assert sum(r.failed for r in results) == 1 and len(kv.values) == 1
+    assert graph.calls == [] and blobs.documents == {"doc1", "v1"}
+    assert "r1" in graph.nodes[RECORDS] and "v1" in graph.nodes[MAPPING]
 
 
 async def test_a_record_of_another_org_or_source_under_a_marked_id_is_left() -> None:
