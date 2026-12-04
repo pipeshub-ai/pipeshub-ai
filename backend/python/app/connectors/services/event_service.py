@@ -2036,7 +2036,11 @@ class EventService:
                 f"Storage release intent recorded | org={org_id} connector={connector_id}"
             )
 
-            paid_result_record_ids = await connector_record_ids(self.graph_provider, self.logger, org_id, connector_id)
+            # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
+            # during the graph delete; that handful of keys lives out its 7-day TTL.
+            paid_result_record_ids = await connector_record_ids(
+                self.graph_provider, config_service, self.logger, org_id, connector_id,
+            )
 
             # Delete from graph DB
             try:

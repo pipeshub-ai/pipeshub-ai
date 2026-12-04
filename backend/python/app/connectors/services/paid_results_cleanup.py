@@ -3,20 +3,29 @@
 A record delete purges its own paid results (``deleteRecord``), but a connector or knowledge base delete removes its
 records in the graph and sends connector-scoped events that name no record, and the storage release does not cover
 ``paid-results/``. So the ids are read before the graph delete and purged after it. Results are only stored while
-``PAID_CACHE_WRITE`` is on; with it off nothing is read. The org purge removes whatever this misses.
+``PAID_CACHE_WRITE`` is on; with it off no id is kept. The org purge removes whatever this misses.
+
+The same listing removes each record's replay set from Redis (``replay_set.forget_records``), which the graph delete
+does not reach either. It runs before the graph delete, since nothing can list the records after it; a delete that
+crashes before the graph delete is redelivered and lists them again.
 """
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
+from app.modules.indexing import replay_set
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache.cache import writes_enabled
+from app.services.vector_db.rebuild_state import redis_from_config_service
 
 if TYPE_CHECKING:
     from logging import Logger
+
+    from redis.asyncio import Redis
 
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -24,24 +33,59 @@ if TYPE_CHECKING:
 PAGE_SIZE = 1000
 
 
-async def connector_record_ids(graph: IGraphDBProvider, logger: Logger, org_id: str, connector_id: str) -> list[str]:
-    """Every record id of the connector, trashed ones included; empty while paid-result writes are off. Never raises."""
-    if not writes_enabled():
-        return []
+async def connector_record_ids(
+    graph: IGraphDBProvider, config_service: ConfigurationService, logger: Logger, org_id: str, connector_id: str,
+) -> list[str]:
+    """Every record id of the connector, trashed ones included; empty while paid-result writes are off. Removes the
+    listed records' replay sets on the way, whether or not ids are kept. Never raises."""
+    keep = writes_enabled()
     ids: list[str] = []
     after: str | None = None
+    redis = await _replay_redis(config_service, logger)
+    forgotten = 0
     try:
         while True:
             page = await graph.get_records_by_status(
                 org_id, connector_id, None, limit=PAGE_SIZE, after_key=after, visibility=RecordVisibility.ALL,
             )
-            ids.extend(r.id for r in page if getattr(r, "id", None))
+            page_ids = [r.id for r in page if getattr(r, "id", None)]
+            if keep:
+                ids.extend(page_ids)
+            if redis is not None and page_ids:
+                try:
+                    forgotten += await replay_set.forget_records(redis, page_ids)
+                except Exception as exc:
+                    # shortcut: the rest of the keys live out their TTL; one failure stops the forgetting so an
+                    # outage costs one line, not one per page.
+                    replay_set.REPLAY_SET_ERRORS.inc("forget")
+                    logger.warning("replay_set.forget_failed", extra={"connector_id": connector_id, "error_type": type(exc).__name__})
+                    await _close(redis)
+                    redis = None
             if len(page) < PAGE_SIZE:
                 return ids
             after = page[-1].id
     except Exception as exc:
-        logger.warning("Paid results of connector %s not listed; the org purge removes them: %s", connector_id, exc)
+        # The org purge removes the stored results; the replay sets live out their TTL.
+        logger.warning("connector_delete.records_not_listed", extra={"connector_id": connector_id, "error_type": type(exc).__name__})
         return ids
+    finally:
+        await _close(redis)
+        logger.info("replay_set.forgotten", extra={"connector_id": connector_id, "removed_keys": forgotten})
+
+
+async def _replay_redis(config_service: ConfigurationService, logger: Logger) -> Redis | None:
+    try:
+        return await redis_from_config_service(config_service)
+    except Exception as exc:
+        replay_set.REPLAY_SET_ERRORS.inc("forget")
+        logger.warning("replay_set.forget_failed", extra={"error_type": type(exc).__name__})
+        return None
+
+
+async def _close(redis: Redis | None) -> None:
+    if redis is not None:
+        with contextlib.suppress(Exception):
+            await redis.aclose()
 
 
 async def purge_paid_results(config_service: ConfigurationService, logger: Logger, org_id: str, record_ids: list[str]) -> None:
