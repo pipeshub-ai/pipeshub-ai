@@ -7739,6 +7739,8 @@
     "loadingOptions": "विकल्प लोड हो रहे हैं…",
     "refreshingOptions": "विकल्प ताज़ा हो रहे हैं…",
     "loadingMore": "और लोड हो रहा है…",
+    "loadMore": "और लोड करें",
+    "nothingYet": "अभी तक कोई मिलान नहीं मिला। देखने के लिए और भी है।",
     "clear": "{{label}} फ़िल्टर हटाएँ"
   },
   "moveFolder": {

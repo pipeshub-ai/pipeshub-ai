@@ -310,6 +310,46 @@ describe('FiltersSection — dynamic options', () => {
     expect(getFilterFieldOptions).toHaveBeenCalledTimes(2);
   });
 
+  it('offers "Load more" when every page it followed was empty but more remain, and loads them on click', async () => {
+    let calls = 0;
+    getFilterFieldOptions.mockImplementation(async () => {
+      calls += 1;
+      return calls <= 60
+        ? page([], { hasMore: true, cursor: `c${calls}` })
+        : page([{ id: 'far', label: 'acme/far-away' }], { hasMore: false });
+    });
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+
+    const more = await screen.findByRole('button', { name: 'Load more' });
+    expect(screen.getByText('No matches so far. There is more to look through.')).toBeTruthy();
+    expect(getFilterFieldOptions).toHaveBeenCalledTimes(51);
+    fireEvent.click(more);
+    expect(await screen.findByText('acme/far-away')).toBeTruthy();
+    expect(getFilterFieldOptions.mock.calls[51][2]).toEqual({ limit: 20, cursor: 'c51' });
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
+  it('offers "Load more" in the single-choice picker too', async () => {
+    const project: FilterSchemaField = {
+      name: 'project_id', displayName: 'Project', filterType: 'select', optionSourceType: 'dynamic', required: true,
+    };
+    let calls = 0;
+    getFilterFieldOptions.mockImplementation(async () => {
+      calls += 1;
+      return calls <= 51
+        ? page([], { hasMore: true, cursor: `p${calls}` })
+        : page([{ id: 'p9', label: 'Apollo' }], { hasMore: false });
+    });
+    setup({ sync: [project], syncValues: { project_id: { operator: 'is', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select project' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+
+    expect(await screen.findByRole('option', { name: 'Apollo' })).toBeTruthy();
+  });
+
   it("shows the server's message when there are no options", async () => {
     getFilterFieldOptions.mockResolvedValue(page([], { message: 'This account has no repositories yet.' }));
     setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });

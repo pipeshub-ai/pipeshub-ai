@@ -7841,6 +7841,8 @@
     "loadingOptions": "Cargando opciones…",
     "refreshingOptions": "Actualizando opciones…",
     "loadingMore": "Cargando más…",
+    "loadMore": "Cargar más",
+    "nothingYet": "Aún no hay coincidencias. Queda más por revisar.",
     "clear": "Borrar filtro {{label}}"
   },
   "moveFolder": {

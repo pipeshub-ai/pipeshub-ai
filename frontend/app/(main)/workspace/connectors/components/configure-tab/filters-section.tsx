@@ -569,9 +569,13 @@ function useDynamicFilterOptions(
 
         setOptions((prev) => {
           const merged = append ? dedupeAppend(prev, rows) : dedupeAppend([], rows);
-          const noNewRows = append && merged.length === prev.length;
+          // A cursor answered back unchanged ends the list. A page that adds nothing ends it only when it has no
+          // cursor: a connector that bounds each request can answer empty pages for a while and still have matches
+          // further on.
+          const stuck = Boolean(res.cursor) && res.cursor === sentCursor;
+          const noNewRows = append && merged.length === prev.length && !res.cursor;
           const canLoadMore = Boolean(
-            res.hasMore && merged.length < MAX_OPTIONS_IN_MEMORY && !noNewRows
+            res.hasMore && merged.length < MAX_OPTIONS_IN_MEMORY && !noNewRows && !stuck
           );
           setHasMore(canLoadMore);
           return merged;
@@ -973,6 +977,20 @@ function ConnectorFilterSelect({
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
                 {t('workspace.connectors.filters.loadingOptions')}
               </Text>
+            </Flex>
+          ) : visibleOptions.length === 0 && dyn.hasMore ? (
+            // An empty list does not scroll, so the scroll handler can never ask for the pages still to come.
+            <Flex direction="column" align="center" gap="2" style={{ padding: '8px 12px' }}>
+              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                {t('filterDropdown.nothingYet')}
+              </Text>
+              {dyn.loadingMore ? (
+                <Spinner size={12} />
+              ) : (
+                <Button size="1" variant="soft" onClick={dyn.loadMore}>
+                  {t('filterDropdown.loadMore')}
+                </Button>
+              )}
             </Flex>
           ) : visibleOptions.length === 0 ? (
             <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', padding: '8px 12px' }}>
