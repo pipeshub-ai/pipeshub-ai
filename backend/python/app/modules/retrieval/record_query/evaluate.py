@@ -205,8 +205,9 @@ def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_perso
     if any(p["id"] in ids for p in in_role):
         return Verdict(True)
     # Someone else in a role that holds one person contradicts it; in a role that holds several, or with no
-    # role asked, someone else says nothing about an edge of this person that was missed.
-    if not recall or (one_person_role and in_role):
+    # role asked, someone else says nothing about an edge of this person that was missed. Two people in a
+    # one-person role (edges written before the writer held it to one) break that contract: no contradiction.
+    if not recall or (one_person_role and len({p["id"] for p in in_role}) == 1):
         return Verdict(False)
     carried = row.get(ROLE_CARRIERS)
     if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
