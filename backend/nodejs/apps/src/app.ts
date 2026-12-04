@@ -14,6 +14,7 @@ import http from 'http';
 import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
+import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
@@ -208,7 +209,6 @@ import {
 import { ProjectsContainer } from './modules/projects/container/project.container';
 import { createProjectsRouter } from './modules/projects/routes/project.routes';
 import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.routes';
-import { createAgentActivityRouter } from './modules/agent_activity/agent-activity.routes';
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
@@ -488,6 +488,7 @@ export class Application {
         const cache =
           this.tokenManagerContainer.get<ICacheService>('RedisService');
         useRateLimitCache(cache);
+        useClientAssertionReplayStore(cache);
       }
 
       this.configurationManagerContainer =
@@ -1233,11 +1234,6 @@ export class Application {
     this.app.use(
       '/api/v1/service-account-delegations',
       createDelegationRouter(this.oauthProviderContainer),
-    );
-
-    this.app.use(
-      '/api/v1/agent-activity',
-      createAgentActivityRouter(this.oauthProviderContainer),
     );
 
     this.app.use(
