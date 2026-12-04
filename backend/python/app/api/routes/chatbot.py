@@ -1490,27 +1490,65 @@ async def readable_for_reader(
     return readable
 
 
-async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str]) -> set[str]:
+def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    """The organization a stored node names (its orgId field), not the caller's."""
+    return node.get("orgId")
+
+
+async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id: str) -> set[str]:
     """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
     no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
-    answer whose only missing source was deleted stays with its asker. A lookup that fails says none."""
-    if not ids:
+    answer whose only missing source was deleted stays with its asker. A lookup that fails says none.
+
+    Only ``org_id``'s nodes are considered: an id that names a node of another organization is answered
+    as one that names nothing, whatever the store returns for it. A record or group stored without an
+    orgId (a group a sync creates from a record carries none) is the organization's whose app its
+    ``connectorId`` names; an app is the organization's by its orgAppRelation edge, unless its orgId names
+    another organization. With no organization, nothing is said apart."""
+    if not ids or not org_id:
         return set()
+
+    def split(rows: list[dict] | None) -> tuple[dict[str, dict], dict[str, dict]]:
+        """The rows of ``org_id``, and those with no orgId, by id."""
+        mine: dict[str, dict] = {}
+        orgless: dict[str, dict] = {}
+        for r in rows or []:
+            node_id = r.get("id")
+            if not node_id:
+                continue
+            owner = _stored_org(r)
+            if owner == org_id:
+                mine[str(node_id)] = r
+            elif not owner:
+                orgless[str(node_id)] = r
+        return mine, orgless
+
     try:
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted"], raise_on_error=True,
-        )
-        found = {str(r.get("id")): r for r in rows or [] if r.get("id")}
-        deleted = {i for i, r in found.items() if r.get("isDeleted") is True}
-        rest = [i for i in ids if i not in found]
-        for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value):
-            if not rest:
-                break
-            named = await graph_provider.get_nodes_by_field_in(
-                collection, "id", rest, return_fields=["id"], raise_on_error=True,
+        records, orgless_records = split(await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "orgId", "connectorId", "isDeleted"],
+            raise_on_error=True,
+        ))
+        pending = [i for i in ids if i not in records]
+        groups: dict[str, dict] = {}
+        orgless_groups: dict[str, dict] = {}
+        if pending:
+            groups, orgless_groups = split(await graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORD_GROUPS.value, "id", pending, return_fields=["id", "orgId", "connectorId"],
+                raise_on_error=True,
+            ))
+        connectors = {str(r["connectorId"]) for r in (*orgless_records.values(), *orgless_groups.values()) if r.get("connectorId")}
+        candidates = [i for i in pending if i not in groups]
+        apps: set[str] = set()
+        if candidates or connectors:
+            # One org-scoped read answers both: the asked ids that are the caller's apps, and the orgless nodes' connectors.
+            rows = await graph_provider.get_org_apps(
+                org_id, active_only=False, app_ids=sorted(set(candidates) | connectors), raise_on_error=True,
             )
-            have = {str(r.get("id")) for r in named or [] if r.get("id")}
-            rest = [i for i in rest if i not in have]
+            apps = {str(a.get("_key") or a.get("id")) for a in rows or [] if _stored_org(a) in (None, "", org_id)}
+        records |= {i: r for i, r in orgless_records.items() if str(r.get("connectorId")) in apps}
+        groups |= {i: r for i, r in orgless_groups.items() if str(r.get("connectorId")) in apps}
+        deleted = {i for i, r in records.items() if r.get("isDeleted") is True}
+        rest = [i for i in ids if i not in records and i not in groups and i not in apps]
     except Exception:
         logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
         return set()
@@ -1564,7 +1602,7 @@ async def check_viewer_record_access(
                     if any(limit.values()) else set(readable)
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
-            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable])
+            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
