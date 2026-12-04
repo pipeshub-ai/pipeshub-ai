@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
+import pytest
 from qdrant_client.http.models import Filter, NestedCondition
 
+from app.services.vector_db import scope_expr as sx
 from app.services.vector_db.filters import ScopeFilter
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.qdrant import record_index as qri
@@ -88,6 +91,54 @@ def test_a_scope_that_trusts_nothing_admits_nothing() -> None:
     flt = _dump(qri.query_filter(RecordIndexQuery("org", ScopeFilter(generation=-1))))
     assert flt["must"][2] == {"key": "metadata.orgId", "match": {"any": []}}
 
+
+
+def _scope_tree_admits(query: RecordIndexQuery, payload: dict[str, Any]) -> bool:
+    """Whether the scope clause of the query's Qdrant filter admits ``payload``, read back from the filter sent."""
+    return _evaluate(_dump(qri.query_filter(query))["must"][2], payload)
+
+
+def _evaluate(cond: dict[str, Any], payload: dict[str, Any]) -> bool:
+    if "key" in cond:
+        got = payload.get(cond["key"])
+        values = set(map(str, got if isinstance(got, list) else [] if got is None else [got]))
+        match = cond["match"]
+        if "value" in match:
+            return str(match["value"]) in values
+        if "any" in match:
+            return bool(values & set(map(str, match["any"])))
+        return bool(values - set(map(str, match["except"])))
+    return (all(_evaluate(c, payload) for c in cond.get("must") or [])
+            and (not cond.get("should") or any(_evaluate(c, payload) for c in cond["should"]))
+            and not any(_evaluate(c, payload) for c in cond.get("must_not") or []))
+
+
+_TRUSTED = {"scopeFieldsVersion": 5, "scopeGeneration": 0}
+
+
+@pytest.mark.parametrize("payload", [
+    {"connectorIds": ["jira-1"], "recordGroupIds": ["g2"], "scopeStamp": "legacy", **_TRUSTED},
+    {"connectorIds": ["jira-1"], "recordGroupIds": ["g2"]},
+    {"connectorIds": ["slack-9"], "recordGroupIds": ["g2"], "scopeStamp": "container", **_TRUSTED},
+    {"connectorIds": ["jira-1"], "recordGroupIds": ["g2"], "scopeStamp": "container", "scopeFieldsVersion": 4, "scopeGeneration": 0},
+], ids=["legacy-stamp", "never-stamped", "connector-not-current", "old-version"])
+def test_a_deferring_scope_does_not_admit_a_point_its_stamps_do_not_decide(payload: dict[str, Any]) -> None:
+    # The search path builds its scope with defer=True; this index has no other permission arm to fall back on.
+    deferring = replace(SCOPE, defer=True)
+    assert _scope_tree_admits(RecordIndexQuery("org", deferring), payload) is False
+    assert _evaluate(_dump(qri.QdrantUtils.scope_node(sx.admits(deferring))), payload) is True  # the trap a search relies on
+
+
+def test_a_deferring_scope_still_admits_what_its_stamps_grant() -> None:
+    readable = {"connectorIds": ["jira-1"], "recordGroupIds": ["g1"], "scopeStamp": "container", **_TRUSTED}
+    assert _scope_tree_admits(RecordIndexQuery("org", replace(SCOPE, defer=True)), readable) is True
+    assert _scope_tree_admits(RecordIndexQuery("org", SCOPE), {**readable, "recordGroupIds": ["g2"]}) is False
+
+
+def test_a_deferring_scope_that_trusts_nothing_admits_nothing() -> None:
+    query = RecordIndexQuery("org", ScopeFilter(generation=-1, defer=True))
+    assert query.scope.defer is False
+    assert _dump(qri.query_filter(query))["must"][2] == {"key": "metadata.orgId", "match": {"any": []}}
 
 class _Http:
     def __init__(self, status: str, version: str = "1.20.0") -> None:
