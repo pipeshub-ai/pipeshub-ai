@@ -525,13 +525,10 @@ class IndexingPipeline:
             batch = list(virtual_record_ids)[
                 start:start + QDRANT_BULK_DELETE_BATCH_SIZE
             ]
-            filter_dict = await self.vector_db_service.filter_collection(
-                must={"orgId": org_id, "virtualRecordId": batch}
-            )
             for name in collections:
                 try:
                     await self._mark_surviving_vrids(
-                        name, filter_dict, batch, survivors
+                        name, org_id, batch, survivors
                     )
                 except Exception as e:
                     # Unreadable means unproven, and an unproven row must be
@@ -579,33 +576,42 @@ class IndexingPipeline:
     async def _mark_surviving_vrids(
         self,
         collection_name: str,
-        scroll_filter: Any,
+        org_id: str,
         batch: Sequence[str],
         survivors: set,
     ) -> None:
         """Add every VRID from *batch* that still holds a point here.
 
-        Walks the whole matched set. One page sized to the batch does not do it:
-        the filter matches *points*, and a record holds many chunks, so a single
-        page can be filled by a handful of VRIDs while the rest go unseen — and
-        unseen reads as "no points left", which drops the mapping row of a
-        record that is still searchable.
+        The filter matches *points*, and a record can hold thousands of chunks,
+        so a page can be filled by a handful of VRIDs while the rest go unseen —
+        and unseen must never read as "no points left", which would drop the
+        mapping row of a record that is still searchable.
 
-        Paging stops early once every VRID in the batch is accounted for. Any
-        other early exit — the bound, or a cursor that stops advancing — leaves
-        the rest *unproven*, and unproven is kept: the sweeper can always
-        reclaim a row later, but nothing can put one back.
+        So after every page that finds a VRID, the filter narrows to the VRIDs
+        still unseen and the walk restarts from the top. Each page then either
+        finds a new VRID or proves the rest absent, so the walk takes at most
+        ``len(batch) + 1`` pages however many points the found ones hold.
 
         Only two endings prove absence: a page that comes back empty, and a
         page that reports no next offset. Both mean the matched set is
-        exhausted, so a VRID not seen in it genuinely has no points here.
+        exhausted, so a VRID not seen in it genuinely has no points here. Any
+        other early exit — the bound on pages that find nothing new, or a
+        cursor that stops advancing — leaves the rest *unproven*, and unproven
+        is kept: the sweeper can always reclaim a row later, but nothing can put
+        one back.
         """
         remaining = {v for v in batch if v not in survivors}
+        scroll_filter = None
         offset = None
         scanned = 0
         exhausted = False
 
         while remaining and scanned < PURGE_SCAN_MAX_POINTS:
+            if scroll_filter is None:
+                scroll_filter = await self.vector_db_service.filter_collection(
+                    must={"orgId": org_id, "virtualRecordId": sorted(remaining)}
+                )
+                offset = None
             page = await self.vector_db_service.scroll(
                 collection_name=collection_name,
                 scroll_filter=scroll_filter,
@@ -617,17 +623,24 @@ class IndexingPipeline:
             if not points:
                 exhausted = True
                 break
+            found = False
             for point in points:
                 parsed = VectorChunkPayload.from_dict(point.payload or {})
                 vrid = parsed.metadata.virtualRecordId
                 if vrid and vrid in remaining:
                     remaining.discard(vrid)
                     survivors.add(vrid)
-            scanned += len(points)
+                    found = True
             next_offset = getattr(page, "next_offset", None)
             if next_offset is None:
                 exhausted = True
                 break
+            if found:
+                # Narrow to the unseen and start over: the found ones' other
+                # points are what used to run this walk into its bound.
+                scroll_filter = None
+                continue
+            scanned += len(points)
             if next_offset == offset:
                 # The cursor is not advancing. That is a stalled walk, not a
                 # finished one, so nothing below may be treated as absent.
