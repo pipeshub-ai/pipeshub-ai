@@ -204,6 +204,8 @@ ENGINES_BUILT=""
 ENGINES_PULLED=""
 CLI_VERSION=""
 CLI_AI_MODE=""
+CLI_MODEL_URL=""
+CLI_MODEL_KEY_FILE=""
 
 # ── CLI argument parsing ──────────────────────────────────────────────────────
 usage() {
@@ -268,6 +270,12 @@ Options:
                        (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
                        Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
                        local. gpu_small and gpu_large expect your own GPU model server on this network
+      --model-url URL  With --ai-mode: the model server on another machine of this private network
+                       (deployment/model-server), e.g. http://10.0.0.5:8080/v1. A public address or name is refused.
+                       No local model server is started on this host
+      --model-key-file PATH
+                       With --model-url: the file holding that server's key (written by install-model-server.sh;
+                       absolute, or relative to this directory)
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -336,6 +344,8 @@ while [[ $# -gt 0 ]]; do
       fi ;;
     --doctor)            FLAG_DOCTOR=true ;;
     --ai-mode)           [[ $# -lt 2 ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
+    --model-url)         [[ $# -lt 2 ]] && die "--model-url requires the model server's URL"; CLI_MODEL_URL="$2"; shift ;;
+    --model-key-file)    [[ $# -lt 2 ]] && die "--model-key-file requires a file"; CLI_MODEL_KEY_FILE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -739,6 +749,63 @@ optional_env_line() {
   fi
 }
 
+# Whether an address may serve a Private AI mode's model from another machine: RFC 1918, carrier-grade NAT (100.64/10)
+# or IPv6 unique-local. Loopback is the app container itself, and anything public would leave the network.
+is_private_model_address() {
+  local ip="$1" a b c d
+  if [[ "$ip" == *:* ]]; then
+    case "$(printf '%s' "$ip" | tr 'A-F' 'a-f')" in fc*:*|fd*:*) return 0 ;; *) return 1 ;; esac
+  fi
+  IFS=. read -r a b c d <<<"$ip"
+  for _o in "${a:-x}" "${b:-x}" "${c:-x}" "${d:-x}"; do
+    [[ "$_o" =~ ^[0-9]{1,3}$ ]] && (( 10#$_o <= 255 )) || return 1
+  done
+  [[ "$ip" == "$a.$b.$c.$d" ]] || return 1
+  a=$((10#$a)) b=$((10#$b))
+  (( a == 10 )) && return 0
+  (( a == 172 && b >= 16 && b <= 31 )) && return 0
+  (( a == 192 && b == 168 )) && return 0
+  (( a == 100 && b >= 64 && b <= 127 )) && return 0
+  return 1
+}
+
+# Every address a host name resolves to here, one per line (nothing when it does not resolve).
+resolve_model_host() {
+  if command -v getent >/dev/null 2>&1; then getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket,sys
+try: print("\n".join(sorted({a[4][0] for a in socket.getaddrinfo(sys.argv[1], None)})))
+except OSError: pass' "$1"
+  fi
+}
+
+# Why the model server URL is refused (printed), or nothing (status 0). The app checks the address again whenever
+# it connects; this catches a wrong URL before anything is written.
+model_url_refusal() {
+  local url="$1" rest host addrs a
+  case "$url" in http://*|https://*) ;; *) echo "it must start with http:// or https://"; return 1 ;; esac
+  rest="${url#*://}"; rest="${rest%%/*}"; rest="${rest##*@}"
+  if [[ "$rest" == \[* ]]; then host="${rest#[}"; host="${host%%]*}"; else host="${rest%%:*}"; fi
+  [[ -n "$host" ]] || { echo "it names no host"; return 1; }
+  if [[ "$host" =~ ^[0-9.]+$ || "$host" == *:* ]]; then
+    addrs="$host"
+  else
+    addrs="$(resolve_model_host "$host")"
+    [[ -n "$addrs" ]] || { echo "${host} does not resolve on this host, so its address cannot be checked; use its private IP"; return 1; }
+  fi
+  for a in $addrs; do
+    is_private_model_address "$a" || { echo "${host} is not on a private network (${a}); the model server must be reached on a private address"; return 1; }
+  done
+  return 0
+}
+
+# Whether this install runs its own model server (profile local-ai) rather than one on another machine.
+ai_mode_uses_bundled_server() {
+  local url="$CLI_MODEL_URL"
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
+}
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
@@ -750,7 +817,7 @@ opt_in_profiles() {
     fi
   done
   # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
-  if [[ "$(ai_mode_floor)" == cpu ]]; then echo "local-ai"; fi
+  if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
@@ -769,6 +836,16 @@ ai_mode_floor() {
   esac
 }
 
+# --model-url is checked before anything is written.
+if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
+  case "$CLI_AI_MODE" in cpu|gpu_small|gpu_large) ;; *) die "--model-url needs --ai-mode cpu, gpu_small or gpu_large" ;; esac
+  [[ -n "$CLI_MODEL_URL" ]] || die "--model-key-file needs --model-url"
+  [[ -n "$CLI_MODEL_KEY_FILE" ]] || die "--model-url needs --model-key-file (the key install-model-server.sh wrote)"
+  [[ -r "$CLI_MODEL_KEY_FILE" && -s "$CLI_MODEL_KEY_FILE" ]] || die "cannot read the model key file ${CLI_MODEL_KEY_FILE}"
+  CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
+  _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
+fi
+
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
 # the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
 apply_ai_mode() {
@@ -782,6 +859,19 @@ apply_ai_mode() {
     return 0
   fi
   persist_env_var PIPESHUB_PRIVATE_AI_MODES true
+  if [[ -n "$CLI_MODEL_URL" ]]; then
+    # The app sends this key to that URL alone; .env is 0600.
+    persist_env_var PIPESHUB_LOCAL_LLM_URL "$CLI_MODEL_URL"
+    persist_env_var LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+    local root="${CLI_MODEL_URL%/}"; root="${root%/v1}"
+    if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
+      success "The model server at ${CLI_MODEL_URL} answers its health check"
+    else
+      warn "The model server at ${CLI_MODEL_URL} does not answer yet (firewall, or still loading); the app retries."
+    fi
+    success "AI mode: ${CLI_AI_MODE}, with the model server at ${CLI_MODEL_URL} (add it in Workspace -> AI Models as an OpenAI-compatible model at that URL, declared local)"
+    return 0
+  fi
   if [[ "$CLI_AI_MODE" != cpu ]]; then
     persist_env_var PIPESHUB_LOCAL_LLM_URL ""
     success "AI mode: ${CLI_AI_MODE}. Add your GPU model server in Workspace -> AI Models, declared local."

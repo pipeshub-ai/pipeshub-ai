@@ -1,0 +1,98 @@
+# Model server on its own machine
+
+A Private AI mode can run its chat model on a machine of its own, so the model gets every core and all the memory of
+that machine. PipesHub (the app, its stores, the embedder, the reranker and OCR) runs on another host of the same
+private network. A single-box install uses the `local-ai` profile of `deployment/docker-compose` instead
+(`install.sh --ai-mode cpu`).
+
+## Topology
+
+```text
+  PipesHub host                                   Model machine
+  ┌──────────────────────────────┐               ┌──────────────────────────────────┐
+  │ install.sh --ai-mode cpu     │  HTTP + key   │ install-model-server.sh --mode … │
+  │   --model-url http://<ip>:8080/v1 ──────────▶ │ llama.cpp on <private ip>:8080   │
+  │   --model-key-file <key>     │  private LAN  │ (pinned image, key, health check) │
+  └──────────────────────────────┘               └──────────────────────────────────┘
+```
+
+| Port | On | From | What |
+|---|---|---|---|
+| 8080 (`--port`) | the model machine's private address | the PipesHub host only | OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`, `/props`, `/health`) |
+
+Nothing on the model machine is reachable from the internet, and the model machine needs no outbound access after
+the image and the model are downloaded.
+
+## Install
+
+On the model machine, from a checkout of this repository (the package uses `deployment/docker-compose/scripts/local-ai-model.sh` to download and check the model):
+
+```bash
+cd deployment/model-server
+./install-model-server.sh --mode cpu            # or gpu_small, gpu_large; --bind <private ip> --port <n>
+```
+
+| Mode | Model | Slots × context | Notes |
+|---|---|---|---|
+| `cpu` | Gemma 4 E4B, QAT Q4_0 (5.2 GB) | 2 × 8K | llama.cpp on every core of the machine |
+| `gpu_small` | Gemma 4 26B-A4B, QAT Q4_0 (14.4 GB) | 4 × 16K | llama.cpp with CUDA, every layer on the GPU |
+| `gpu_large` | Gemma 4 26B-A4B, QAT Q4_0 | 8 × 32K | as above; needs the VRAM for eight 32K slots |
+
+The script:
+- refuses a `--bind` address that is not private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7): a public,
+  wildcard (`0.0.0.0`), loopback or link-local address is refused. Without `--bind` it takes the machine's first
+  private IPv4 address;
+- generates the API key once into `secrets/api-key` (0600) and keeps it on later runs;
+- writes `.env` (0600) with the mode's settings, downloads the model and checks its pinned SHA-256, starts the server
+  and waits for its health check;
+- prints the URL and the key file's path, never the key.
+
+Copy the key file to the PipesHub host over a private channel (for example `scp`), then on that host:
+
+```bash
+cd deployment/docker-compose
+./install.sh --ai-mode cpu --model-url http://<private ip>:8080/v1 --model-key-file /path/to/api-key
+```
+
+`install.sh` refuses a URL whose host is not private (an address, or a name that resolves to one) before it writes
+anything, and puts the key in `.env` (0600) as `LOCAL_LLM_API_KEY`. The app sends that key to that URL only. It
+checks the address again on every connection: a name that later resolves to a public address is refused when it is
+dialled. Then add the model in Workspace → AI Models as an OpenAI-compatible model at the same URL, declared local (any
+key works in the form: the app sends the real one).
+
+## Firewall
+
+Allow the model port from the PipesHub host's address only, for example with `ufw`:
+
+```bash
+sudo ufw allow from <PipesHub host ip> to any port 8080 proto tcp
+sudo ufw deny 8080/tcp
+```
+
+Docker publishes ports through its own iptables rules, ahead of `ufw`'s; the bind address already limits the port to
+the private interface. On a cloud VM, also restrict the port in its security group to the PipesHub host.
+
+## Key rotation
+
+1. On the model machine: `rm secrets/api-key && ./install-model-server.sh --mode <mode>`. A new key is written and
+   the server restarts with it.
+2. Copy the new key to the PipesHub host and run
+   `./install.sh --ai-mode <mode> --model-url <url> --model-key-file <new key>`, then restart the app
+   (`docker compose up -d`). Calls fail with 401 between the two steps.
+
+## TLS
+
+The server speaks plain HTTP on the private network. To encrypt it, put a reverse proxy on the model machine (for
+example Caddy or nginx) that terminates TLS with a certificate from your internal CA, listens on the private address,
+and forwards to the server on `127.0.0.1`. Then bind the server to loopback behind the proxy by editing
+`docker-compose.yml`'s `ports`, use `https://<private ip or private name>:<port>/v1` as `--model-url`, and add your CA
+to the PipesHub host's trust store. The proxy's address must still be private: the locality rule is the same for
+HTTPS.
+
+## Operating it
+
+- Logs and status: `docker compose ps`, `docker compose logs -f`.
+- Change slots, context or threads: edit `.env` and run `docker compose up -d`. More slots cost memory per slot.
+- The flags in `docker-compose.yml` keep conversations' cached prompts apart (no host-RAM prompt cache, no idle-slot
+  cache, no KV shifting, one KV buffer per slot, no `/slots` endpoint). Do not add `--slot-save-path`, `--props`,
+  `-lv` or `--swa-full`.

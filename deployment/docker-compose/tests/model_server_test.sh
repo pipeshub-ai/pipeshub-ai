@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Tests for the standalone model server (deployment/model-server) — pure bash, no network; Docker only to render
+# the Compose file when it is installed.
+#   - install-model-server.sh: mode settings, the key written once at 0600 and never printed, the private-address
+#     rule for --bind (public, wildcard, loopback and link-local refused), and the printed URL and next step.
+#   - docker-compose.yml: every flag that keeps conversations' caches apart, none that would undo it, images pinned
+#     by digest, the port published on the private address only.
+#   - scripts/local-ai-model.sh: every model a mode uses has a pinned checksum; an unknown one is refused.
+#
+# Run: bash deployment/docker-compose/tests/model_server_test.sh
+# ==============================================================================
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+SERVER_DIR="$(cd "$COMPOSE_DIR/../model-server" && pwd)"
+
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+PASS_FILE="$TMP_ROOT/.pass"; FAIL_FILE="$TMP_ROOT/.fail"
+: >"$PASS_FILE"; : >"$FAIL_FILE"
+pass() { printf "  ok   - %s\n" "$1"; echo x >>"$PASS_FILE"; }
+fail() { printf "  FAIL - %s\n" "$1"; echo "$1" >>"$FAIL_FILE"; }
+check() { # check "desc" actual expected_substring
+  if [[ "$2" == *"$3"* ]]; then pass "$1"; else
+    fail "$1"; printf "         expected to contain: %s\n         got: %s\n" "$3" "$2"; fi
+}
+refute() { # refute "desc" actual unexpected_substring
+  if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "         did not expect: %s\n" "$3"; fi
+}
+
+bash -n "$SERVER_DIR/install-model-server.sh" && pass "install-model-server.sh parses" || fail "install-model-server.sh parses"
+
+# A copy of the package beside a copy of the download script, as a checkout has them.
+copy() {
+  local work="$TMP_ROOT/$1"
+  mkdir -p "$work/model-server" "$work/docker-compose/scripts"
+  cp "$SERVER_DIR/install-model-server.sh" "$SERVER_DIR/docker-compose.yml" "$work/model-server/"
+  cp "$COMPOSE_DIR/scripts/local-ai-model.sh" "$work/docker-compose/scripts/"
+  echo "$work/model-server"
+}
+
+# --mode cpu on a private address: settings, key, output.
+(
+  dir="$(copy cpu)"
+  out="$(bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
+    && pass "--mode cpu --bind 10.0.0.5 exits 0" || fail "--mode cpu --bind 10.0.0.5 exits 0"
+  env_text="$(cat "$dir/.env")"
+  check "cpu runs the cpu profile" "$env_text" "COMPOSE_PROFILES=cpu"
+  check "cpu serves Gemma 4 E4B Q4_0" "$env_text" "MODEL_FILE=gemma-4-E4B_q4_0-it.gguf"
+  check "cpu has two slots" "$env_text" "SLOTS=2"
+  check "cpu has 8K per slot" "$env_text" "CTX=16384"
+  check "cpu turns reasoning off" "$env_text" "REASONING=off"
+  check "the bind address is written" "$env_text" "BIND_ADDRESS=10.0.0.5"
+  key="$(cat "$dir/secrets/api-key")"
+  [[ ${#key} -ge 32 ]] && pass "a key is generated" || fail "a key is generated"
+  mode="$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")"
+  check "the key file is 0600" "$mode" "600"
+  env_mode="$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")"
+  check ".env is 0600" "$env_mode" "600"
+  check "the URL is printed" "$out" "http://10.0.0.5:8080/v1"
+  check "where the key is is printed" "$out" "$dir/secrets/api-key"
+  check "the PipesHub-host command is printed" "$out" "./install.sh --ai-mode cpu --model-url http://10.0.0.5:8080/v1"
+  refute "the key itself is never printed" "$out" "$key"
+  bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1
+  [[ "$(cat "$dir/secrets/api-key")" == "$key" ]] && pass "a second run keeps the key" || fail "a second run keeps the key"
+)
+
+# GPU modes.
+(
+  dir="$(copy gpu)"
+  bash "$dir/install-model-server.sh" --mode gpu_small --bind 192.168.1.20 --port 9090 --print-env-only >/dev/null 2>&1 \
+    && pass "--mode gpu_small exits 0" || fail "--mode gpu_small exits 0"
+  env_text="$(cat "$dir/.env")"
+  check "gpu_small runs the gpu profile" "$env_text" "COMPOSE_PROFILES=gpu"
+  check "gpu_small serves Gemma 4 26B-A4B Q4_0" "$env_text" "MODEL_FILE=gemma-4-26B_q4_0-it.gguf"
+  check "gpu_small has 16K per slot" "$env_text" "$(printf 'SLOTS=4\nCTX=65536')"
+  check "the port is written" "$env_text" "PORT=9090"
+  bash "$dir/install-model-server.sh" --mode gpu_large --bind fd00::5 --print-env-only >/dev/null 2>&1 \
+    && pass "--mode gpu_large on a unique-local IPv6 exits 0" || fail "--mode gpu_large on a unique-local IPv6 exits 0"
+  check "gpu_large has 32K per slot" "$(cat "$dir/.env")" "$(printf 'SLOTS=8\nCTX=262144')"
+)
+
+# The bind address must be private.
+(
+  dir="$(copy bind)"
+  for addr in 8.8.8.8 0.0.0.0 127.0.0.1 169.254.169.254 172.32.0.1 100.128.0.1 10.0.0.256 2001:db8::1 ::; do
+    out="$(bash "$dir/install-model-server.sh" --mode cpu --bind "$addr" --print-env-only 2>&1)" \
+      && fail "--bind $addr is refused" || check "--bind $addr is refused" "$out" "refusing to bind to ${addr}"
+  done
+  [[ ! -f "$dir/.env" ]] && pass "a refused bind writes nothing" || fail "a refused bind writes nothing"
+  for addr in 172.16.0.1 172.31.255.254 100.64.0.1 192.168.0.1; do
+    bash "$dir/install-model-server.sh" --mode cpu --bind "$addr" --print-env-only >/dev/null 2>&1 \
+      && pass "--bind $addr is accepted" || fail "--bind $addr is accepted"
+  done
+  out="$(bash "$dir/install-model-server.sh" --mode turbo --bind 10.0.0.5 --print-env-only 2>&1)"
+  check "an unknown mode is refused" "$out" "--mode must be cpu, gpu_small or gpu_large"
+  out="$(bash "$dir/install-model-server.sh" --bind 10.0.0.5 --print-env-only 2>&1)"
+  check "the mode is required" "$out" "--mode is required"
+)
+
+# The Compose file.
+(
+  file="$(cat "$SERVER_DIR/docker-compose.yml")"
+  check "the cpu image is pinned by digest" "$file" "ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373"
+  check "the gpu image is pinned by digest" "$file" "ghcr.io/ggml-org/llama.cpp@sha256:748b8561f64c23e7314af553d51d072831822e4856c75abac3647e5988fdb366"
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    dir="$(copy compose)"
+    bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1
+    for profile in cpu gpu; do
+      json="$(cd "$dir" && COMPOSE_PROFILES=$profile docker compose config --format json 2>/dev/null)"
+      svc="llama-$profile"
+      cmd="$(printf '%s' "$json" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"][sys.argv[1]]; print(" ".join(s.get("entrypoint") or []), " ".join(s["command"]))' "$svc")"
+      for flag in "--no-kv-unified" "--cache-reuse 0" "--cache-ram 0" "--no-cache-idle-slots" "--no-slots" \
+                  "--api-key-file /run/secrets/api_key" "-lm none" "-np 2" "-c 16384" "--reasoning off"; do
+        check "$svc runs with $flag" "$cmd" "$flag"
+      done
+      for flag in "--slot-save-path" "--props" " -lv" "--swa-full" "--cache-type-k" "-ctk" "--mlock"; do
+        refute "$svc runs without $flag" "$cmd" "$flag"
+      done
+      ports="$(printf '%s' "$json" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"][sys.argv[1]]; print([(p.get("host_ip"), p.get("published")) for p in s["ports"]])' "$svc")"
+      check "$svc publishes its port on the private address only" "$ports" "[('10.0.0.5', '8080')]"
+      health="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["healthcheck"]["test"])' "$svc")"
+      check "$svc has a health check" "$health" "/health"
+    done
+    check "the gpu service puts every layer on the GPU" \
+      "$(cd "$dir" && COMPOSE_PROFILES=gpu docker compose config 2>/dev/null)" "-ngl"
+    out="$(cd "$TMP_ROOT" && mkdir -p bare && cp "$SERVER_DIR/docker-compose.yml" bare/ && cd bare && mkdir -p secrets && : > secrets/api-key \
+      && COMPOSE_PROFILES=cpu MODEL_FILE=m docker compose config 2>&1)"
+    check "without the installer's .env Compose refuses to run" "$out" "BIND_ADDRESS is not set"
+  else
+    pass "the rendered Compose file (skipped: no docker compose here)"
+  fi
+)
+
+# Every model a mode serves has a pinned checksum.
+(
+  script="$(cat "$COMPOSE_DIR/scripts/local-ai-model.sh")"
+  for model in $(sed -n 's/.*\(gemma-4-[A-Za-z0-9_-]*\.gguf\).*/\1/p' "$SERVER_DIR/install-model-server.sh" | sort -u); do
+    block="$(printf '%s\n' "$script" | sed -n "/^  ${model})/,/;;/p")"
+    [[ "$block" =~ MODEL_SHA256=\"[0-9a-f]{64}\" ]] && pass "$model has a pinned sha256" || fail "$model has a pinned sha256"
+  done
+  out="$(bash "$COMPOSE_DIR/scripts/local-ai-model.sh" "$TMP_ROOT/models" some-other.gguf 2>&1)"
+  check "an unknown model is refused" "$out" "no pinned checksum"
+)
+
+PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
+FAIL="$(wc -l <"$FAIL_FILE" | tr -d ' ')"
+printf "Results: %s passed, %s failed\n" "$PASS" "$FAIL"
+if [[ "$FAIL" -ne 0 ]]; then
+  echo "Failed checks:"; sed 's/^/  - /' "$FAIL_FILE"
+fi
+[[ "$FAIL" -eq 0 ]]

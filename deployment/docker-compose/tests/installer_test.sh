@@ -2519,6 +2519,52 @@ echo "== The Qdrant walk runs after image verification and before anything start
   check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
 )
 
+# The model server on another machine (--model-url): only a private address is accepted, before anything is
+# written; the key comes from its file and is never printed; this host then starts no model server of its own.
+(
+  fns="$(extract_fn is_private_model_address "$INNER_INSTALLER"; extract_fn model_url_refusal "$INNER_INSTALLER")"
+  eval "$fns"
+  resolve_model_host() { case "$1" in model.internal) echo 10.2.3.4 ;; mixed.example) printf '10.2.3.4\n34.1.2.3\n' ;; public.example) echo 34.1.2.3 ;; esac; }
+  for url in http://10.1.2.3:8080/v1 http://172.20.0.9:8080/v1 http://192.168.7.7/v1 https://100.70.0.1:8443/v1 \
+             "http://[fd12::9]:8080/v1" http://model.internal:8080/v1; do
+    model_url_refusal "$url" >/dev/null && pass "--model-url $url is accepted" || fail "--model-url $url is accepted"
+  done
+  for url in http://8.8.8.8:8080/v1 https://public.example/v1 http://mixed.example:8080/v1 http://unresolved.example/v1 \
+             http://127.0.0.1:8080/v1 http://localhost:8080/v1 http://169.254.169.254/v1 "http://[2001:db8::1]/v1" \
+             ftp://10.1.2.3/v1 http://user@8.8.8.8/v1; do
+    model_url_refusal "$url" >/dev/null && fail "--model-url $url is refused" || pass "--model-url $url is refused"
+  done
+)
+(
+  work="$TMP_ROOT/model-url"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  base_env='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  printf "$base_env" >"$work/.env"
+  secret="remote-key-$(printf '%s' "$RANDOM$RANDOM")"
+  printf '%s\n' "$secret" >"$work/model.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key \
+    --yes --print-env-only 2>&1)" && pass "--ai-mode cpu --model-url exits 0" || fail "--ai-mode cpu --model-url exits 0"
+  env_text="$(cat "$work/.env")"
+  check "--model-url points the app at the remote server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  check "--model-key-file's key is what the app sends" "$env_text" "LOCAL_LLM_API_KEY=${secret}"
+  check "the floor is still cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
+  [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
+    && pass "a remote model server starts no local one" || fail "a remote model server starts no local one"
+  [[ ! -f "$work/model.log" ]] && pass "a remote model server downloads no model here" || fail "a remote model server downloads no model here"
+  [[ "$out" != *"$secret"* ]] && pass "the key is never printed" || fail "the key is never printed"
+  printf "$base_env" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://8.8.8.8:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)" \
+    && fail "a public --model-url is refused" || check "a public --model-url is refused" "$out" "refusing --model-url http://8.8.8.8:8080/v1"
+  [[ "$(cat "$work/.env")" != *"8.8.8.8"* ]] && pass "a refused --model-url writes nothing" || fail "a refused --model-url writes nothing"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:8080/v1 --yes --print-env-only 2>&1)"
+  check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"
+  out="$(cd "$work" && bash ./install.sh --model-url http://10.1.2.3:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)"
+  check "--model-url needs a Private --ai-mode" "$out" "--model-url needs --ai-mode cpu, gpu_small or gpu_large"
+)
+
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
 FAIL="$(wc -l <"$FAIL_FILE" | tr -d ' ')"
 printf "Results: %s passed, %s failed\n" "$PASS" "$FAIL"

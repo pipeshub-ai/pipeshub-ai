@@ -107,3 +107,13 @@ async def test_the_budget_probe_reads_stored_answers_and_refreshes_a_missing_one
 async def test_a_cloud_model_gets_no_budget_from_a_probe() -> None:
     config = ModeConfig(ai_models={"llm": [{"provider": "openAI", "modelKey": "c", "configuration": {"model": "g"}}]})
     assert await CapsBudgetProbe(config).probed("cpu", "c") is None
+
+
+async def test_a_remote_model_server_is_probed_with_the_key_the_installer_gave(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``install.sh --model-url --model-key-file``: the model server on another machine of the private network."""
+    monkeypatch.setenv("PIPESHUB_LOCAL_LLM_URL", "http://10.1.2.3:8080/v1")
+    monkeypatch.setenv("PIPESHUB_LOCAL_LLM_API_KEY", "remote-key")
+    server = FakeLlama(total_slots=2, n_ctx=8192, api_key="remote-key")
+    async with httpx.AsyncClient(transport=server.transport()) as client:
+        caps = await probe_endpoint("http://10.1.2.3:8080/v1", None, client=client, now=1.0)
+    assert caps is not None and caps.server_kind == "llama_cpp" and caps.total_slots == 2
