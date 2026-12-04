@@ -8655,6 +8655,12 @@ class DataSourceEntitiesProcessor:
         given -- before the delete, and loudly: once the edge is gone a retry
         finds nothing to delete and could never drop the search cache."""
 
+        if connector_id is None:
+            # Read before the write transaction: the licence check below may have to limit the connector, which it
+            # cannot do inside a store transaction (``AccessLimitOwed``).
+            async with self.data_store_provider.transaction() as tx_store:
+                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
+            connector_id = (stored or {}).get("connectorId")
         await self.limit_if_licence_lapsed([connector_id])
         async with self.data_store_provider.transaction() as tx_store:
             # A user who could not be read is not a user who is not there: returning
@@ -8664,9 +8670,6 @@ class DataSourceEntitiesProcessor:
                 self.logger.warning(f"User with email {user_email} not found in database")
                 return
 
-            if connector_id is None:
-                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
-                connector_id = (stored or {}).get("connectorId")
             if await self.skips_permission_writes(connector_id):
                 return
 

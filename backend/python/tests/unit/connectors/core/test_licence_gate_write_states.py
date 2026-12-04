@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -318,6 +318,26 @@ async def test_limited_before_the_transaction_a_skip_inside_it_just_skips() -> N
 
 
 @pytest.mark.asyncio
+async def test_a_withdrawal_that_omits_its_connector_reads_it_and_limits_before_the_transaction() -> None:
+    proc, tx_store = _gate_processor(UNLICENSED, _app())
+    proc.limit_unlicensed = AsyncMock()
+    tx_store.get_record_by_key = AsyncMock(return_value={"connectorId": "conn-1"})
+
+    @contextlib.asynccontextmanager
+    async def transaction():  # as the real store: a skip inside it may not write the limit
+        token = _OPEN_TRANSACTION.set(True)
+        try:
+            yield tx_store
+        finally:
+            _OPEN_TRANSACTION.reset(token)
+
+    proc.data_store_provider.transaction = transaction
+    await proc.delete_permission_from_record("rec-1", "a@x.com")
+    proc.limit_unlicensed.assert_awaited_once()
+    tx_store.batch_delete_edges.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_licensed_the_check_before_a_transaction_writes_nothing() -> None:
     proc, _ = _gate_processor(LICENSED, _app())
     proc.limit_unlicensed = AsyncMock()
@@ -395,12 +415,15 @@ async def test_a_connector_limited_again_after_the_watcher_settled_is_queued_for
     gp = _watched_graph(apps)
     # Counts the watcher's lift passes, not graph reads: other work in the same loop may read the connectors too.
     lift = AsyncMock(wraps=licence_lift.queue_limited_full_syncs)
+    passes = MagicMock(wraps=licence_lift.take_limited)   # each pass starts with it: N+1 starts, N passes ended
     with patch.object(licence_lift, "drain_queued_syncs", AsyncMock(return_value=[])), \
-            patch.object(licence_lift, "queue_limited_full_syncs", lift):
+            patch.object(licence_lift, "queue_limited_full_syncs", lift), \
+            patch.object(licence_lift, "take_limited", passes):
         task = asyncio.create_task(licence_lift.watch_licence(_config(LICENSED), gp, logging.getLogger("t"), 0.01))
         try:
             await _watch_until(lambda: lift.await_count >= 1)
-            await asyncio.sleep(0.05)
+            seen = passes.call_count
+            await _watch_until(lambda: passes.call_count >= seen + 2)   # a whole pass after the scan
             scans = lift.await_count
             assert scans == 1, "settled: nothing limited, no more scans"
 
@@ -423,11 +446,14 @@ async def test_a_connector_limited_again_gets_its_retries_back() -> None:
     apps = [{**_app(limit=AccessLimit.CREATOR.value), "status": AppStatus.IDLE.value, "isActive": True,
              "isAuthenticated": True}]
     gp = _watched_graph(apps)           # the queue write is not applied, so it stays IDLE and limited
-    with patch.object(licence_lift, "drain_queued_syncs", AsyncMock(return_value=[])):
+    passes = MagicMock(wraps=licence_lift.take_limited)   # each pass starts with it: N+1 starts, N passes ended
+    with patch.object(licence_lift, "drain_queued_syncs", AsyncMock(return_value=[])), \
+            patch.object(licence_lift, "take_limited", passes):
         task = asyncio.create_task(licence_lift.watch_licence(_config(LICENSED), gp, logging.getLogger("t"), 0.01))
         try:
             await _watch_until(lambda: _queued(gp) == licence_lift.MAX_QUEUED_FULL_SYNCS)
-            await asyncio.sleep(0.05)
+            seen = passes.call_count
+            await _watch_until(lambda: passes.call_count >= seen + 2)   # a whole pass after the last queue write
             assert _queued(gp) == licence_lift.MAX_QUEUED_FULL_SYNCS, "the cap holds"
             proc, _ = _gate_processor(UNLICENSED, _app())
             await proc.limit_unlicensed("conn-1", _app())

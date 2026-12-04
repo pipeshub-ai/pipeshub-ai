@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AppStatus, CollectionNames, Connectors
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -104,9 +105,11 @@ async def _postgres(pool_max: int | None = None) -> AsyncIterator[tuple[object, 
     org = uuid.uuid4().hex[:24]
     try:
         with bind(OrgContext(org, None, "job", "job:test", "t")):
-            yield PostgresGraphProvider(logger, db), org
-            await db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
-            await db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+            try:
+                yield PostgresGraphProvider(logger, db), org
+            finally:
+                await db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
+                await db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
     finally:
         await db.close()
 
@@ -712,7 +715,7 @@ async def test_on_postgres_concurrent_slices_whose_licence_lapses_limit_without_
             assert await _readable(s, s.alice, ("m1", "m2")) == {"m1", "m2"}
 
 
-# --- 13. inherit edges, source-account links and empty grants written while limited ----------------------------
+# --- 13. inherit edges, source-account links and empty grants while limited ------------------------------------
 
 def _groups(s: _Sync, *, channel_inherits: bool, thread_inherits: bool, readers: tuple[str, ...]):  # noqa: ANN202
     """The channel (top level, under the app) and a thread under it, with whether each inherits from above."""
@@ -723,12 +726,13 @@ def _groups(s: _Sync, *, channel_inherits: bool, thread_inherits: bool, readers:
     return [(channel, grants), (thread, [s.grant(s.alice)])]
 
 
-async def test_inherit_edges_written_while_limited_admit_nobody_after_the_lift_once_the_source_breaks_them(
+async def test_inherit_edges_kept_while_limited_admit_nobody_after_the_lift_once_the_source_breaks_them(
     sync: _Sync,
 ) -> None:
-    """Group inherit edges are structure, not grants, so they are written while unlicensed: the channel comes to
-    inherit from the app (everyone linked to it) and the thread from the channel. Licensed again, the source has
-    broken both: after the lift bob reads nothing, the edges written while limited included."""
+    """Group inherit edges are the source's access, so while unlicensed they stay as stored. Licensed, the channel
+    inherits from the app (everyone linked to it) and the thread from the channel. Unlicensed, the source breaks both:
+    the edges are kept and the limit hides what they reach. Licensed again, the full sync removes them: after the lift
+    bob reads nothing."""
     def source(channel_inherits: bool, thread_inherits: bool):  # noqa: ANN202
         async def script(s: _Sync) -> None:
             await s.processor.on_new_record_groups(_groups(
@@ -740,22 +744,24 @@ async def test_inherit_edges_written_while_limited_admit_nobody_after_the_lift_o
             ])
         return script
 
-    await source(False, False)(sync)
-    assert await _readable(sync, sync.bob, ("mc", "mt")) == set()
+    await source(True, True)(sync)
+    channel_id = (await sync.graph.get_record_group_by_external_id(sync.connector_id, f"C-{sync.connector_id}")).id
+    thread_id = await sync.group_id("t")
+    assert (await sync.links(RECORD_GROUPS, channel_id))["inherits"] == 1, "the channel's edge to the app"
+    assert (await sync.links(RECORD_GROUPS, thread_id))["inherits"] == 1
 
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, source(True, True))
-    channel_id = (await sync.graph.get_record_group_by_external_id(sync.connector_id, f"C-{sync.connector_id}")).id
-    assert (await sync.links(RECORD_GROUPS, channel_id))["inherits"] == 1, "the channel's edge to the app, written"
-    assert (await sync.links(RECORD_GROUPS, await sync.group_id("t")))["inherits"] == 1
+    await _run(sync, source(False, False))
+    assert (await sync.links(RECORD_GROUPS, channel_id))["inherits"] == 1, "kept as stored while unlicensed"
+    assert (await sync.links(RECORD_GROUPS, thread_id))["inherits"] == 1
     assert await _readable(sync, sync.bob, ("mc", "mt")) == set(), "the limit holds"
 
     _licence(sync.processor, LICENSED)
     await _run(sync, source(False, False))
     assert await _limit(sync) is None
     assert (await sync.links(RECORD_GROUPS, channel_id))["inherits"] == 0
-    assert (await sync.links(RECORD_GROUPS, await sync.group_id("t")))["inherits"] == 0
-    assert await _readable(sync, sync.bob, ("mc", "mt")) == set(), "no inherit edge from the limited time admits bob"
+    assert (await sync.links(RECORD_GROUPS, thread_id))["inherits"] == 0
+    assert await _readable(sync, sync.bob, ("mc", "mt")) == set(), "no inherit edge kept while limited admits bob"
     assert await _readable(sync, sync.alice, ("mc", "mt")) == {"mc", "mt"}
 
 
@@ -766,6 +772,9 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
     the source says he is now authenticated as himself (the link should go) and later as another account: neither
     write happens, and the limit hides m1. The licensed full sync removes the link: after the lift bob reads nothing."""
     svc = f"svc-{sync.connector_id}"
+    await sync.graph.batch_upsert_nodes([{"id": sync.org_id, "isActive": True, "accountType": "enterprise",   # the link
+                                          "createdAtTimestamp": sync.now, "updatedAtTimestamp": sync.now}],  # adds an app user
+                                        collection=CollectionNames.ORGS.value)
     await sync.graph.batch_upsert_nodes(
         [{"id": svc, "userId": svc, "orgId": sync.org_id, "email": f"{svc}@example.com", "isActive": True,
           "createdAtTimestamp": sync.now, "updatedAtTimestamp": sync.now}],
@@ -780,10 +789,13 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
         async def script(s: _Sync) -> None:
             await s.processor.link_authenticator_to_source_user(
                 s.connector_id, s.bob, f"{authenticated_as}@example.com", authenticated_as, Connectors.SLACK_WORKSPACE,
+                presence=Presence.UNKNOWN,
             )
             await _source({n: (s.alice, svc) for n in NAMES})(s)
         return script
 
+    _licence(sync.processor, LICENSED)
+    sync.processor.config_service.list_keys_in_directory = AsyncMock(return_value=[])   # no one listed: bob may be linked
     await source(svc)(sync)
     assert await stored_links() == 1
     assert await _readable(sync, sync.bob) == set(NAMES), "through the source account's grants"
@@ -794,6 +806,7 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
     assert await _readable(sync, sync.bob) == set(), "and the limit hides what it reaches"
     await sync.processor.link_authenticator_to_source_user(
         sync.connector_id, sync.bob, f"{sync.alice}@example.com", sync.alice, Connectors.SLACK_WORKSPACE,
+        presence=Presence.UNKNOWN,
     )
     assert await stored_links() == 1, "no new link while unlicensed"
 
@@ -803,6 +816,7 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
     assert await stored_links() == 0
     assert await _readable(sync, sync.bob) == set(), "the stale link admits nobody after the lift"
     await sync.graph.delete_nodes_and_edges([svc], CollectionNames.USERS.value)
+    await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
 
 
 async def test_a_gated_connectors_empty_grants_keep_the_stored_ones_and_the_limit_still_hides_them(sync: _Sync) -> None:
@@ -852,13 +866,19 @@ async def test_an_old_runs_finalizer_that_limits_over_a_licensed_new_owner_is_li
         return (await _app_doc(sync)).get("status")
 
     drain = AsyncMock(return_value=[])
+    passes = MagicMock(wraps=licence_lift.take_limited)          # each pass starts with it: two starts, one pass ended
+
+    async def first_pass_ended() -> bool:
+        return passes.call_count >= 2
+
     try:
-        with await _only_this_org(sync), patch.object(licence_lift, "drain_queued_syncs", drain):
+        with await _only_this_org(sync), patch.object(licence_lift, "drain_queued_syncs", drain), \
+                patch.object(licence_lift, "take_limited", passes):
             watcher = asyncio.create_task(licence_lift.watch_licence(
                 MagicMock(get_config=AsyncMock(return_value=LICENSED)), sync.graph, logger, 0.05,
             ))
             try:
-                await asyncio.sleep(0.5)
+                await _until(first_pass_ended, True)
                 drain.assert_not_awaited()                       # settled: nothing limited
 
                 old = sync.processor
