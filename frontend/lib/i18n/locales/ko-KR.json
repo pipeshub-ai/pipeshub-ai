@@ -4152,7 +4152,7 @@
         "alreadyRemovingTitle": "이미 제거 진행 중",
         "alreadyRemovingDescription": "이 커넥터는 이미 제거되는 중입니다.",
         "startedTitle": "{{name}} 제거 중",
-        "startedDescription": "레코드를 삭제하는 중입니다. 큰 커넥터는 몇 분 걸릴 수 있으며, 더 오래 걸리면 알림을 보내 드립니다.",
+        "startedDescription": "레코드를 삭제하는 중입니다. 큰 커넥터는 몇 분 걸릴 수 있습니다.",
         "removedTitle": "{{name}}이(가) 제거되었습니다",
         "revertedTitle": "{{name}}을(를) 제거하지 못했습니다",
         "revertedDescription": "원래 상태로 복원되었습니다. 다시 제거해 보세요.",

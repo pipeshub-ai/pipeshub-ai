@@ -23,6 +23,7 @@ import type { Connector, ConnectorScope, InstancePanelTab } from '../../types';
 import { OverviewTab } from './overview-tab';
 import { SettingsTab } from './settings-tab';
 import { DisableFirstDialog } from '../disable-first-dialog';
+import { removalsStartedHere } from '../instance-card/deletion-progress';
 import { PermissionLockIcon, useUserPermission } from '@/config';
 
 // ========================================
@@ -108,6 +109,7 @@ export function InstanceManagementPanel() {
       setPendingDeleteId(null);
       closeInstancePanel();
       // The card stays, marked DELETING, and follows the removal until the connector is gone.
+      removalsStartedHere.add(id);
       upsertConnectorInstance({ _key: id, status: removing.status } as Connector);
       addToast({
         variant: 'success',

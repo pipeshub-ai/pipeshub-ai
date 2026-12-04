@@ -4050,7 +4050,7 @@
         "alreadyRemovingTitle": "Ya se está eliminando",
         "alreadyRemovingDescription": "Este conector ya está siendo eliminado.",
         "startedTitle": "Quitando {{name}}",
-        "startedDescription": "Se están eliminando sus registros. Un conector grande puede tardar varios minutos; recibirás una notificación si tarda más.",
+        "startedDescription": "Se están eliminando sus registros. Un conector grande puede tardar varios minutos.",
         "removedTitle": "{{name}} eliminado",
         "revertedTitle": "No se pudo quitar {{name}}",
         "revertedDescription": "Se ha restaurado tal como estaba. Intenta quitarlo de nuevo.",

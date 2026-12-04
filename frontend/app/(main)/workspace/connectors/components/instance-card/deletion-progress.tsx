@@ -14,11 +14,15 @@ import type { Connector, ConnectorInstance } from '../../types';
 
 export const DELETION_POLL_MS = 10_000;
 
+/** Connectors whose removal this tab started (the panel adds one on a 202): a 404 for them means gone, whatever came before. */
+export const removalsStartedHere = new Set<string>();
+
 /**
  * Shown on a card whose connector is being removed: records left, when it started, and the next retry when a step
  * keeps failing. When the connector is gone the card goes with a "removed" toast; when its status leaves DELETING the
- * removal failed and it was put back, which is said too. A 404 before any answer means this person may not follow the
- * removal (only an admin or the creator may), so the card stays as it is and polling stops.
+ * removal failed and it was put back, which is said too. A 404 before any answer means the connector is gone when this
+ * tab started its removal; otherwise this person may not follow the removal (only an admin or the creator may), so the
+ * card stays as it is and polling stops.
  */
 export function DeletionProgress({ instance }: { instance: ConnectorInstance }) {
   const { t } = useTranslation();
@@ -35,14 +39,17 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
     () => ConnectorsApi.getDeletionStatus(id as string),
     { refreshInterval: DELETION_POLL_MS, shouldRetryOnError: false, revalidateOnFocus: false }
   );
-  if (data?.status === CONNECTOR_INSTANCE_STATUS.DELETING) followed.current = true;
+  useEffect(() => {
+    if (data?.status === CONNECTOR_INSTANCE_STATUS.DELETING) followed.current = true;
+  }, [data]);
   const notFound = (error as ProcessedError | undefined)?.statusCode === 404;
   const revertedTo = data && data.status !== CONNECTOR_INSTANCE_STATUS.DELETING ? data.status : undefined;
 
   useEffect(() => {
     if (!id || !notFound) return;
     setStopped(true);
-    if (!followed.current) return;
+    if (!followed.current && !removalsStartedHere.has(id)) return;
+    removalsStartedHere.delete(id);
     removeConnectorInstance(id);
     addToast({ variant: 'success', title: t('workspace.connectors.removeInstanceDialog.removedTitle', { name }) });
   }, [id, notFound, name, removeConnectorInstance, addToast, t]);
@@ -50,6 +57,7 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   useEffect(() => {
     if (!id || revertedTo === undefined) return;
     setStopped(true);
+    removalsStartedHere.delete(id);
     upsertConnectorInstance({ _key: id, status: revertedTo } as Connector);
     addToast({
       variant: 'error',

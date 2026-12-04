@@ -9825,13 +9825,13 @@ async def get_connector_deletion_status(
         "connectorId": connector_id, "status": instance.get("status"), "startedAt": None, "recordsLeft": None, "retry": None,
     }
     if instance.get("status") == "DELETING":
-        # Raises when the store cannot answer: an unread intent is not "no retry".
-        intent = await read_pending_storage_release(container.config_service(), org_id, connector_id) or {}
+        # A store that cannot answer is a 503: an unread intent is not "no retry".
+        intent = await await_or_503(read_pending_storage_release(container.config_service(), org_id, connector_id)) or {}
         # The intent is recorded when the delete starts running; until then the DELETING mark's time.
         body["startedAt"] = intent.get("requestedAt") or instance.get("updatedAtTimestamp")
-        body["recordsLeft"] = await graph_provider.count_nodes_by_filters(
+        body["recordsLeft"] = await await_or_503(graph_provider.count_nodes_by_filters(
             CollectionNames.RECORDS.value, filters={"connectorId": connector_id, "orgId": org_id},
-        )
+        ))
         if intent.get("attempts"):
             body["retry"] = {"attempts": int(intent["attempts"]), "nextAttemptAt": intent.get("nextAttemptAt")}
     return JSONResponse(content=body)

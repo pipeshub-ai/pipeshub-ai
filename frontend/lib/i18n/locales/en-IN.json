@@ -3989,7 +3989,7 @@
         "alreadyRemovingTitle": "Already being removed",
         "alreadyRemovingDescription": "This connector is already being removed.",
         "startedTitle": "Removing {{name}}",
-        "startedDescription": "Its records are being deleted. A large connector can take several minutes; you'll get a notification if it takes longer.",
+        "startedDescription": "Its records are being deleted. A large connector can take several minutes.",
         "removedTitle": "{{name}} removed",
         "revertedTitle": "{{name}} could not be removed",
         "revertedDescription": "It was put back as it was. Try removing it again.",

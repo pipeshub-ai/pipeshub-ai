@@ -25,6 +25,7 @@ vi.mock('../settings-tab', () => ({
 import { InstanceManagementPanel } from '..';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
+import { removalsStartedHere } from '../../instance-card/deletion-progress';
 import { installDomShims, makeInstance, renderInTheme } from '../../../__tests__/fixtures';
 
 beforeEach(() => {
@@ -60,5 +61,6 @@ describe('InstanceManagementPanel: remove', () => {
     expect(state.instances[0].status).toBe('DELETING');
     expect(state.deletedInstanceIds).toEqual([]);
     expect(useToastStore.getState().toasts.map((t) => t.title)).toContain('Removing Team Drive');
+    expect(removalsStartedHere.has('c1')).toBe(true);
   });
 });

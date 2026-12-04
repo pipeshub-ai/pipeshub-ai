@@ -3993,7 +3993,7 @@
         "alreadyRemovingTitle": "पहले से हटाया जा रहा है",
         "alreadyRemovingDescription": "यह कनेक्टर पहले से हटाया जा रहा है।",
         "startedTitle": "{{name}} हटाया जा रहा है",
-        "startedDescription": "इसके रिकॉर्ड हटाए जा रहे हैं। बड़े कनेक्टर में कुछ मिनट लग सकते हैं; अधिक समय लगने पर आपको सूचना मिलेगी।",
+        "startedDescription": "इसके रिकॉर्ड हटाए जा रहे हैं। बड़े कनेक्टर में कुछ मिनट लग सकते हैं।",
         "removedTitle": "{{name}} हटाया गया",
         "revertedTitle": "{{name}} हटाया नहीं जा सका",
         "revertedDescription": "इसे पहले जैसा वापस रख दिया गया। फिर से हटाने का प्रयास करें।",

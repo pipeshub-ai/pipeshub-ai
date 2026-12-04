@@ -9,7 +9,7 @@ vi.mock('../../../api', () => ({
   ConnectorsApi: { getDeletionStatus: (...a: unknown[]) => getDeletionStatus(...a) },
 }));
 
-import { DeletionProgress, DELETION_POLL_MS } from '../deletion-progress';
+import { DeletionProgress, DELETION_POLL_MS, removalsStartedHere } from '../deletion-progress';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { installDomShims, renderInTheme, makeInstance } from '../../../__tests__/fixtures';
@@ -38,6 +38,7 @@ const toasts = () => useToastStore.getState().toasts.map((t) => [t.variant, t.ti
 beforeEach(() => {
   installDomShims();
   getDeletionStatus.mockReset();
+  removalsStartedHere.clear();
   useToastStore.setState({ toasts: [] });
   useConnectorsStore.setState({ activeConnectors: [instance], instances: [instance], deletedInstanceIds: [] });
 });
@@ -78,7 +79,16 @@ describe('DeletionProgress', () => {
     expect(useConnectorsStore.getState().instances[0].status).toBeNull();
   });
 
-  it('a 404 before any answer (someone who may not follow the removal) changes nothing', async () => {
+  it('a 404 as the first answer is gone when this tab started the removal', async () => {
+    removalsStartedHere.add('c1');
+    getDeletionStatus.mockRejectedValue(notFound);
+    renderProgress();
+    await waitFor(() => expect(useConnectorsStore.getState().instances).toEqual([]));
+    expect(toasts()).toContainEqual(['success', 'Team Drive removed']);
+    expect(removalsStartedHere.has('c1')).toBe(false);
+  });
+
+  it('a 404 before any answer, for a removal another session started, changes nothing', async () => {
     getDeletionStatus.mockRejectedValue(notFound);
     renderProgress();
     await waitFor(() => expect(getDeletionStatus).toHaveBeenCalled());

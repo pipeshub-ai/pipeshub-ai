@@ -4325,7 +4325,7 @@
         "alreadyRemovingTitle": "Odebírání již probíhá",
         "alreadyRemovingDescription": "Tento konektor se již odebírá.",
         "startedTitle": "Odebírá se {{name}}",
-        "startedDescription": "Jeho záznamy se mažou. U velkého konektoru to může trvat několik minut; pokud to potrvá déle, dostanete oznámení.",
+        "startedDescription": "Jeho záznamy se mažou. U velkého konektoru to může trvat několik minut.",
         "removedTitle": "{{name}} byl odebrán",
         "revertedTitle": "{{name}} se nepodařilo odebrat",
         "revertedDescription": "Byl vrácen do původního stavu. Zkuste ho odebrat znovu.",

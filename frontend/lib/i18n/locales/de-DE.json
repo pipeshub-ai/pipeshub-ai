@@ -4003,7 +4003,7 @@
         "alreadyRemovingTitle": "Wird bereits entfernt",
         "alreadyRemovingDescription": "Dieser Konnektor wird bereits entfernt.",
         "startedTitle": "{{name}} wird entfernt",
-        "startedDescription": "Die Datensätze werden gelöscht. Bei einem großen Konnektor kann das einige Minuten dauern; dauert es länger, erhalten Sie eine Benachrichtigung.",
+        "startedDescription": "Die Datensätze werden gelöscht. Bei einem großen Konnektor kann das einige Minuten dauern.",
         "removedTitle": "{{name}} entfernt",
         "revertedTitle": "{{name}} konnte nicht entfernt werden",
         "revertedDescription": "Der Konnektor wurde wiederhergestellt. Versuchen Sie erneut, ihn zu entfernen.",

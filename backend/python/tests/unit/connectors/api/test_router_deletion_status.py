@@ -71,3 +71,10 @@ async def test_a_member_who_did_not_create_it_is_refused() -> None:
     with pytest.raises(HTTPException) as raised:
         await _status(_request({"_key": "c1", "status": "DELETING", "createdBy": "u2", "scope": "team"}, admin=False))
     assert raised.value.status_code in (403, 404)
+
+
+async def test_a_store_that_cannot_answer_is_a_503_not_an_empty_progress() -> None:
+    graph = MagicMock(count_nodes_by_filters=AsyncMock(side_effect=ConnectionError("graph down")))
+    with pytest.raises(HTTPException) as raised:
+        await _status(_request({"_key": "c1", "status": "DELETING", "createdBy": "u1"}), graph)
+    assert raised.value.status_code == 503

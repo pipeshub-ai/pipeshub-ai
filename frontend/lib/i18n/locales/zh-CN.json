@@ -4152,7 +4152,7 @@
         "alreadyRemovingTitle": "正在移除中",
         "alreadyRemovingDescription": "此连接器已在移除中。",
         "startedTitle": "正在移除 {{name}}",
-        "startedDescription": "正在删除其记录。大型连接器可能需要几分钟；如果耗时更长，你会收到通知。",
+        "startedDescription": "正在删除其记录。大型连接器可能需要几分钟。",
         "removedTitle": "已移除 {{name}}",
         "revertedTitle": "无法移除 {{name}}",
         "revertedDescription": "已恢复原状。请重新尝试移除。",
