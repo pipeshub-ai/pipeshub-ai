@@ -118,6 +118,7 @@ from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
 )
+from app.services.chat_attachments.cancelled import remember_cancelled_upload
 from app.services.chat_attachments.erasure import ERASE_PAGE as ATTACHMENT_ERASE_PAGE
 from app.services.chat_attachments.erasure import (
     AttachmentEraser,
@@ -793,15 +794,17 @@ def _undo_after_late_writes(
     blob_storage: BlobStorage,
     org_id: str,
     stored: list[tuple[str, str]],
+    config_service: ConfigurationService,
 ) -> None:
     """Undo a cancelled upload once more, off the request, after the store writes its first undo could not wait for.
 
     Such a write is still in the store's hands, so what it lands comes after the rollback and purge already run;
     nothing else names these records or documents again. It outlives the request yet keeps its context: the deletes
-    are scoped to the request's org.
+    are scoped to the request's org. A write cancelled at the bound may still commit after this undo, and the process
+    may end first, so the janitor's ``chatCancelledUploads`` finishes it from a marker.
     """
     undo = spawn_in_request(
-        _undo_once_settled(writes, graph_provider, record_ids, blob_storage, org_id, stored),
+        _undo_once_settled(writes, graph_provider, record_ids, blob_storage, org_id, stored, config_service),
         name="chat-attachment-late-undo",
     )
     _late_undos.add(undo)
@@ -815,7 +818,10 @@ async def _undo_once_settled(
     blob_storage: BlobStorage,
     org_id: str,
     stored: list[tuple[str, str]],
+    config_service: ConfigurationService,
 ) -> None:
+    # Before the wait: a process that ends during it takes this undo with it, not the marker.
+    await remember_cancelled_upload(config_service, org_id, record_ids, stored, get_epoch_timestamp_in_ms())
     _, pending = await asyncio.wait(writes, timeout=_LATE_WRITE_UNDO_BOUND_S)
     for write in pending:
         write.cancel()
@@ -1269,6 +1275,7 @@ async def _upload_chat_attachments(
         if late_writes:
             _undo_after_late_writes(
                 late_writes, graph_provider, [rd["_key"] for rd in record_docs], blob_storage, org_id, list(stored),
+                config_service,
             )
         raise
 
