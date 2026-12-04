@@ -118,7 +118,7 @@ async def test_stats_rows_an_earlier_delete_left_are_removed_once_and_a_live_app
                                               "VALUES ($1, 'ghost', 'FILE', '', '', '', 0)", org), write=True)
     live = await count(p, org, "SELECT count(*) FROM graph.stats_apps WHERE org_id = $1 AND app_id = ANY($2::text[])", ["app1", "app2"])
     assert live == 2
-    connector_stats._tidied.discard(org)
+    connector_stats._tidied.discard(org)      # the settle above tidied the org already, in this test
     await connector_stats.run(pg_db, org)
     assert await count(p, org, "SELECT count(*) FROM graph.stats_apps WHERE org_id = $1 AND app_id = 'ghost'") == 0
     assert await count(p, org, "SELECT count(*) FROM graph.stats_counts WHERE org_id = $1 AND app_id = 'ghost'") == 0
