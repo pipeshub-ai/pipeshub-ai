@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -56,6 +57,8 @@ def _helper(completed: bool) -> Any:  # noqa: ANN401
 
 async def _recorded(age_ms: int, **fields: Any) -> Config:  # noqa: ANN401
     config = Config()
+    if fields:
+        fields["deleteStartedAt"] = NOW - age_ms
     await record_pending_storage_release(config, org_id=ORG, connector_id=CID, now_ms=NOW - age_ms, **fields)
     return config
 
@@ -127,3 +130,17 @@ async def test_the_reconciler_counts_a_failed_finish_toward_the_stuck_notice(not
         [intent] = await list_pending_storage_releases(config)
         await reconciler._reschedule(intent, NOW)
     assert [n["type"] for n in sent] == ["CONNECTOR_WARNING"]
+
+
+async def test_a_redelivered_delete_keeps_the_first_requests_details(
+    notices: DeleteNotices, sent: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app row is gone when a redelivery records its own entry: the first request's details stay."""
+    ids = itertools.count()
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=f"r{next(ids)}"))
+    config = await _recorded(DONE_AFTER_MS + 1, **intent_fields(APP, USER))
+    await record_pending_storage_release(config, org_id=ORG, connector_id=CID, now_ms=NOW, **intent_fields(None, USER))
+
+    assert await _release(config, notices) is True
+
+    assert [(n["type"], n["title"]) for n in sent] == [("CONNECTOR_SUCCESS", "Team Drive removed")]

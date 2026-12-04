@@ -33,7 +33,7 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
-from app.connectors.services.delete_notices import DeleteNotices
+from app.connectors.services.delete_notices import INTENT_FIELDS, DeleteNotices
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
@@ -88,7 +88,7 @@ class StorageReleaseIntentError(Exception):
     """The intent could not be recorded; the deletion must not go ahead."""
 
 
-_STORE = ConnectorIntentStore(PENDING_DIRECTORY, StorageReleaseIntentError, "storage release")
+_STORE = ConnectorIntentStore(PENDING_DIRECTORY, StorageReleaseIntentError, "storage release", keep_first=INTENT_FIELDS)
 
 
 async def record_pending_storage_release(

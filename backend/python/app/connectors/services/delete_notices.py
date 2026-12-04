@@ -23,6 +23,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -31,16 +32,21 @@ if TYPE_CHECKING:
 
 DONE_AFTER_MS = 2 * 60 * 1000
 STUCK_AT_ATTEMPTS = 3
+#: Kept from the first request through later ones (``ConnectorIntentStore(keep_first=...)``).
+INTENT_FIELDS = ("initiatedBy", "connectorName", "connectorType", "scope", "deleteStartedAt")
 
 
 def intent_fields(app: dict[str, Any] | None, initiated_by: str | None) -> dict[str, Any]:
-    """What the notices need once the app row is gone, recorded on the storage-release intent."""
-    app = app or {}
+    """What the notices need once the app row is gone, recorded on the storage-release intent. Empty for an app that is
+    already gone (a redelivery): the first request's fields are kept."""
+    if not app:
+        return {}
     return {
         "initiatedBy": initiated_by,
         "connectorName": app.get("name"),
         "connectorType": app.get("type"),
         "scope": app.get("scope"),
+        "deleteStartedAt": get_epoch_timestamp_in_ms(),
     }
 
 
@@ -55,13 +61,13 @@ class DeleteNotices:
         user = intent.get("initiatedBy")
         if not user or not intent.get("connectorType"):
             return
-        took_ms = now_ms - int(intent.get("requestedAt") or now_ms)
+        took_ms = now_ms - int(intent.get("deleteStartedAt") or intent.get("requestedAt") or now_ms)
         if not intent.get("attempts") and took_ms <= DONE_AFTER_MS:
             return
         name = _name(intent)
         await self._send(
             intent, NotificationType.CONNECTOR_SUCCESS, NotificationSeverity.SUCCESS,
-            f"{name} removed", f"{name} and its records, search index and stored files are deleted.",
+            f"{name} removed", f"{name}, its records and its stored files are deleted.",
             users=[user],
         )
 
