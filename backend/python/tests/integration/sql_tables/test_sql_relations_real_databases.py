@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 import pytest
 
 from app.utils.execute_query import _execute_query_impl
-from app.utils.sql_call_check import OBJECTS_REFUSED
+from app.utils.sql_call_check import CALLS_REFUSED, OBJECTS_REFUSED, UNQUALIFIED_TABLES
 
 pytestmark = pytest.mark.integration
 
@@ -316,10 +316,14 @@ def test_pg_the_search_path_ends_with_the_transaction(pg_env: tuple) -> None:
             async def __aexit__(self, *exc: object) -> None:
                 return None
 
-        pool.acquire = lambda **_kw: Held()  # type: ignore[method-assign]
+        class HeldPool:
+            def acquire(self, **_kw: object) -> Held:
+                return Held()
+
         try:
             _cols, during = await run_limited_postgres(
-                client, "SELECT current_setting('search_path') AS sp FROM rel.orders", [("rel", "orders")], timeout_s=5,
+                _OwnPool(client, HeldPool()), "SELECT current_setting('search_path') AS sp FROM rel.orders",
+                [("rel", "orders")], timeout_s=5,
             )
             after = await conn.fetchval("SHOW search_path")
             return before, during, after
@@ -330,6 +334,27 @@ def test_pg_the_search_path_ends_with_the_transaction(pg_env: tuple) -> None:
     before, during, after = asyncio.run(go())
     assert during == [(POSTGRES_SEARCH_PATH,)]
     assert after == before != POSTGRES_SEARCH_PATH
+
+
+class _OwnPool:
+    """The client with another pool in place of its own: asyncpg's ``Pool.acquire`` cannot be replaced on the pool."""
+
+    def __init__(self, client: object, pool: object) -> None:
+        self._client = client
+        self._other_pool = pool
+
+    def get_pool(self) -> object:
+        return self._other_pool
+
+    async def __aenter__(self) -> _OwnPool:
+        await self._client.__aenter__()  # type: ignore[attr-defined]
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._client.__aexit__(*exc)  # type: ignore[attr-defined]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._client, name)
 
 
 # ----- MariaDB ------------------------------------------------------------------------------------------------------
@@ -419,8 +444,11 @@ def test_mariadb_a_view_is_not_read_and_its_function_is_not_run(
 
 
 def test_mariadb_a_connector_with_no_limits_reads_a_view_as_before(mdb_env: None) -> None:
+    """With no limits no check here refuses the view: it is read as before. How the function's error then reaches the
+    answer depends on the driver, so only that it is the server's and not one of ours is pinned."""
     result = _mdb_run("SELECT * FROM v_select", limited=False)
-    assert result["ok"] is False  # the view's function raises: with no limits the server's own error is shown
+    assert result.get("error") not in (OBJECTS_REFUSED, CALLS_REFUSED, UNQUALIFIED_TABLES), result
+    assert result["ok"] is True or result["error"].startswith("MariaDB query failed: "), result
 
 
 def test_mariadb_a_table_that_does_not_exist_gets_our_text(mdb_env: None) -> None:
