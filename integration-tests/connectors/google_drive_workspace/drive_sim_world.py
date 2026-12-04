@@ -52,13 +52,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pipeshub_client import PipeshubClient, PipeshubClientError  # type: ignore[import-not-found]
 
 from helper.config import TEST_USER_PASSWORD
-from helper.record_access import record_access_status
 from helper.second_user import (
     NO_ACCESS_STATUSES,
     SecondUser,
     _seed_password,
     _wait_for_graph_user,
-    log_in,
 )
 from helper.source_credentials import source_unavailable
 
@@ -72,7 +70,10 @@ logger = logging.getLogger("google-drive-sim")
 CONNECTOR_TYPE = "Drive Workspace"
 SIM_URL_ENV = "GOOGLE_SIM_URL"
 SYNC_TIMEOUT_SEC = int(os.getenv("GOOGLE_SIM_SYNC_TIMEOUT_SEC", "900"))
-SYNC_POLL_SEC = 3
+SYNC_POLL_SEC = 10
+# PipesHub's rate limit answers 429 on a busy stack: wait this long, this many times, before giving up.
+RATE_WAIT_SEC = 15
+RATE_RETRIES = 20
 SETTLE_TIMEOUT_SEC = int(os.getenv("GOOGLE_SIM_SETTLE_TIMEOUT_SEC", "120"))
 SETTLE_POLL_SEC = 10
 OPEN_CONCURRENCY = 8
@@ -92,11 +93,51 @@ def succeeded(outcome: str | None) -> bool:
     return str(outcome).lower() == "succeeded"
 
 
+def _get(url: str, **kwargs: Any) -> requests.Response:
+    """requests.get, waiting out PipesHub's rate limit."""
+    for _ in range(RATE_RETRIES):
+        resp = requests.get(url, **kwargs)
+        if resp.status_code != 429:
+            return resp
+        time.sleep(RATE_WAIT_SEC)
+    return resp
+
+
+class _Patient:
+    """The PipesHub client, waiting out its rate limit on every call."""
+
+    def __init__(self, client: PipeshubClient) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._client, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            for attempt in range(RATE_RETRIES):
+                try:
+                    return attr(*args, **kwargs)
+                except PipeshubClientError as exc:
+                    if "429" not in str(exc) or attempt == RATE_RETRIES - 1:
+                        raise
+                    time.sleep(RATE_WAIT_SEC)
+            return None
+
+        return call
+
+
+def _open_status(user: SecondUser, record_id: str) -> int:
+    """HTTP status of opening the record as ``user`` (200: they can), past the rate limit."""
+    return _get(f"{user.base_url}/api/v1/knowledgeBase/record/{record_id}", headers=user.headers,
+                timeout=user.timeout).status_code
+
+
 def pipeshub_accounts(client: PipeshubClient) -> set[str]:
     """Every account address of the org (the users list is paged)."""
     out, page = set(), 1
     while True:
-        resp = requests.get(f"{client.base_url}/api/v1/users", headers=client._headers(),
+        resp = _get(f"{client.base_url}/api/v1/users", headers=client._headers(),
                             params={"page": page, "limit": 100}, timeout=client.timeout_seconds)
         resp.raise_for_status()
         body = resp.json()
@@ -238,7 +279,7 @@ class DriveWorld:
     def __init__(self, sim: GoogleSim, client: PipeshubClient, graph: GraphProviderProtocol,
                  people: dict[str, SecondUser]) -> None:
         self.sim = sim
-        self.client = client
+        self.client = _Patient(client)
         self.graph = graph
         self.people = people
         self.connector_id: str | None = None
@@ -338,7 +379,7 @@ class DriveWorld:
         """The record ids (records and folders) the knowledge hub lists for ``user`` in this connector."""
         seen, page = set(), 1
         while True:
-            resp = requests.get(f"{user.base_url}/api/v1/knowledgeBase/knowledge-hub/nodes", headers=user.headers,
+            resp = _get(f"{user.base_url}/api/v1/knowledgeBase/knowledge-hub/nodes", headers=user.headers,
                                 params={"flattened": "true", "connectorIds": self.connector_id, "limit": 200,
                                         "page": page}, timeout=user.timeout)
             if resp.status_code in NO_ACCESS_STATUSES:
@@ -402,7 +443,7 @@ class DriveWorld:
 
         async def one(email: str, record_id: str) -> tuple[tuple[str, str], int]:
             async with gate:
-                return (email, record_id), await asyncio.to_thread(record_access_status, self.people[email], record_id)
+                return (email, record_id), await asyncio.to_thread(_open_status, self.people[email], record_id)
 
         return dict(await asyncio.gather(*(one(*p) for p in pairs)))
 
@@ -512,10 +553,22 @@ def google_sim() -> GoogleSim:
     return sim
 
 
-def _login_existing(client: PipeshubClient, email: str, envs: tuple[str, ...] = EXISTING_PASSWORD_ENVS) -> SecondUser | None:
-    """An account that already exists is logged in as it is, never given a new password."""
+def _log_in(base_url: str, email: str, password: str, timeout: int) -> str:
+    """local_auth.log_in, waiting out the login rate limit (a busy shared stack answers 429)."""
     import local_auth
 
+    for attempt in range(10):
+        try:
+            return local_auth.log_in(base_url, email, password, timeout)
+        except RuntimeError as exc:
+            if "429" not in str(exc) or attempt == 9:
+                raise
+            time.sleep(30)
+    raise AssertionError("unreachable")
+
+
+def _login_existing(client: PipeshubClient, email: str, envs: tuple[str, ...] = EXISTING_PASSWORD_ENVS) -> SecondUser | None:
+    """An account that already exists is logged in as it is, never given a new password."""
     graph_user = _wait_for_graph_user(client, email)
     # The accounts other simulator suites made carry the suite's own password; others' are named by the run.
     passwords = [TEST_USER_PASSWORD] if envs == EXISTING_PASSWORD_ENVS else []
@@ -523,7 +576,7 @@ def _login_existing(client: PipeshubClient, email: str, envs: tuple[str, ...] = 
         if not password:
             continue
         try:
-            token = local_auth.log_in(client.base_url, email, password, client.timeout_seconds)
+            token = _log_in(client.base_url, email, password, client.timeout_seconds)
         except Exception as exc:  # noqa: BLE001 - try the next one
             logger.debug("Login as %s refused: %s", email, exc)
             continue
@@ -534,8 +587,12 @@ def _login_existing(client: PipeshubClient, email: str, envs: tuple[str, ...] = 
 
 
 def _account(client: PipeshubClient, email: str, name: str) -> SecondUser | None:
-    resp = requests.post(f"{client.base_url}/api/v1/users", headers=client._headers(),
-                         json={"fullName": name, "email": email}, timeout=client.timeout_seconds)
+    for _ in range(RATE_RETRIES):
+        resp = requests.post(f"{client.base_url}/api/v1/users", headers=client._headers(),
+                             json={"fullName": name, "email": email}, timeout=client.timeout_seconds)
+        if resp.status_code != 429:
+            break
+        time.sleep(RATE_WAIT_SEC)
     if resp.status_code >= 400:
         return _login_existing(client, email)
     created = resp.json()
@@ -543,7 +600,7 @@ def _account(client: PipeshubClient, email: str, name: str) -> SecondUser | None
     user_id = str(created.get("_id") or created.get("id") or graph_user.get("userId") or "")
     _seed_password(client.org_id, user_id, email)
     return SecondUser(user_id=user_id, graph_id=str(graph_user.get("id") or ""), email=email,
-                      token=log_in(client.base_url, email, client.timeout_seconds),
+                      token=_log_in(client.base_url, email, TEST_USER_PASSWORD, client.timeout_seconds),
                       base_url=client.base_url, timeout=client.timeout_seconds)
 
 

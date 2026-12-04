@@ -19,6 +19,7 @@ compares every probed person with Google (drive_sim_world.DriveWorld.assert_matc
 """
 
 import pytest
+
 from connectors.google_drive_workspace.drive_sim_world import (
     DriveWorld,
     succeeded,
