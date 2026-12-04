@@ -326,6 +326,9 @@ export function FilePreviewMobile({
             ) : (
               <Box
                 style={{
+                  // A definite height, not only a minimum: the PDF viewer fills its parent
+                  // (height: 100%), and with no height to fill it drew no pages at all.
+                  height: '100%',
                   minHeight: '100%',
                   width: '100%',
                   maxWidth: '100%',

@@ -5,6 +5,7 @@ import { Flex, Box, Text, Badge, IconButton, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { SearchResultsExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { withCurrentOrgId } from '@/lib/navigation';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
 import { AccessNotices, readAccessNotices } from '@/app/components/feedback/access-notice';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
@@ -265,6 +266,8 @@ export function SearchResultsView() {
           overflowY: 'auto',
           padding: '0 var(--space-2)',
           paddingBottom: 'var(--space-4)',
+          // The list fades out above the composer, as a chat's transcript does, instead of a hard cut.
+          maskImage: 'linear-gradient(to bottom, black calc(100% - var(--space-7)), transparent)',
         }}
       >
         {!isSearching && !searchError &&
@@ -339,7 +342,8 @@ export function SearchResultsView() {
             {unindexedMatches.map((m) => (
               <a
                 key={m.recordId}
-                href={`/record/${encodeURIComponent(m.recordId)}/`}
+                // In the workspace the search ran in (the tab may open signed in to another).
+                href={withCurrentOrgId(`/record/${encodeURIComponent(m.recordId)}/`)}
                 target="_blank"
                 rel="noreferrer"
                 style={{ textDecoration: 'none' }}
