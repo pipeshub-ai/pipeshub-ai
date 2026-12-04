@@ -39,6 +39,6 @@ async def test_each_store_denies_an_org_app_of_another_org_asked_under_that_org(
     for layer in graph_layers:
         await layer.preload([WORLD])
         ns = await layer._ns(WORLD)
-        with as_org(f"{ns.org}-b"):
+        with as_org(f"{ns.org}-b"):                          # the request of org B binds org B
             found = await layer._provider.check_access(ns.id("u"), f"{ns.org}-b", node_ids=[ns.id(n) for n in ASKED])
         assert set(found.node_ids) == set(), layer.name

@@ -306,8 +306,8 @@ export const UsersApi = {
    * Delete (remove) a user from the workspace.
    * DELETE /api/v1/users/:userId
    */
-  async deleteUser(userId: string): Promise<void> {
-    await apiClient.delete(`${BASE_URL}/${userId}`);
+  async deleteUser(userId: string, opts: { deleteData?: boolean } = {}): Promise<void> {
+    await apiClient.delete(`${BASE_URL}/${userId}`, opts.deleteData ? { params: { deleteData: 'true' } } : undefined);
     revalidateSwrNamespace(SWR_NS.userDirectory);
   },
 

@@ -732,6 +732,54 @@ async def validate_folder_for_upload(
 
 
 @kb_router.post(
+    "/{kb_id}/uploads/abandon",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
+)
+@inject
+async def abandon_uploads(
+    kb_id: str,
+    request: Request,
+    kb_service: KnowledgeBaseService = Depends(get_kb_service),
+) -> dict[str, Any]:
+    """Remove the stored files of uploads whose records may not have been made."""
+    user_id = request.state.user.get("userId")
+    org_id = request.state.user.get("orgId")
+    if not user_id or not org_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="userId and orgId are required")
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request body") from e
+    document_ids = body.get("documentIds") if isinstance(body, dict) else None
+    if not isinstance(document_ids, list) or not all(isinstance(d, str) for d in document_ids):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="documentIds must be a list of ids")
+    try:
+        result = await kb_service.abandon_uploads(
+            kb_id=kb_id, user_id=user_id, org_id=org_id, document_ids=document_ids
+        )
+    except Exception as e:
+        _log.error("abandon_uploads failed: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=action_failed("remove the files of failed uploads"),
+        ) from e
+    if not result or result.get("success") is False:
+        error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
+        raise HTTPException(
+            status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
+            detail=result.get("reason", "Unknown error") if result else "Service error",
+        )
+    return {"scheduled": result.get("count", 0)}
+
+
+@kb_router.post(
     "/{kb_id}/folder",
     response_model=CreateFolderResponse,
     responses={403: {"model": ErrorResponse}, 400: {"model": ErrorResponse}},
@@ -1307,7 +1355,10 @@ async def update_record(
 
             # Get user permission
             user_key = user_id
-            user = await graph_provider.get_user_by_user_id(user_id)
+            # The person's record in this org (a person in two orgs has one in each); no org reads no record.
+            user = await graph_provider.get_user_by_user_id(
+                user_id, org_id=_bound_org_id() or "", raise_on_error=True,
+            )  # a failed read ends in the fallback below (role unknown), not in "NONE"
             if user:
                 user_key = user.get("_key") or user.get("id") or user_id
 

@@ -68,6 +68,8 @@ export interface AgentCallRepository {
     filter: AgentCallFilter,
     limit: number,
   ): Promise<AgentCallDto[]>;
+  /** A purged person's calls, in their org; returns how many went. */
+  deleteForUser(orgId: string, userId: string): Promise<number>;
 }
 
 export const STATUS_RANGES: Record<StatusClass, [number, number]> = {
