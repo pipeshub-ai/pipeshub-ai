@@ -68,7 +68,7 @@
     "d3-force": "3.0.0",
     "dayjs": "^1.11.23",
     "docx-preview": "^0.4.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "graphology": "0.26.0",
     "graphology-layout-forceatlas2": "0.10.1",
     "i18next": "^26.5.7",
