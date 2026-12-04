@@ -8179,6 +8179,7 @@
         "results": "Výsledky hledání",
         "noRepos": "Žádné repozitáře kódu, které můžete číst.",
         "noMatches": "Žádné shody.",
+        "noneShown": "Mezi prvními prohledanými shodami není žádná, kterou můžete otevřít. Napište víc z názvu a hledání zúžíte.",
         "chooseFirst": "Nejprve vyberte repozitář",
         "minChars": "Zadejte alespoň 2 znaky.",
         "more": "Zobrazují se první shody. Zadejte více, abyste hledání zúžili."
@@ -8299,6 +8300,25 @@
         "out": "obsahuje",
         "in": "uvnitř"
       }
+    },
+    "code": {
+      "title": "Kód",
+      "loading": "Načítání kódu…",
+      "failed": "Kód se nepodařilo načíst.",
+      "open": "Otevřít v repozitáři",
+      "atLine": "Kód na řádku {{n}}"
+    },
+    "path": {
+      "start": "Najít propojení",
+      "startHint": "Najít, jak se tento symbol dostane k jinému.",
+      "picking": "Hledá se propojení {{name}}. Vyhledejte druhý symbol nahoře nebo ho vyberte v grafu.",
+      "cancel": "Zrušit",
+      "toHere": "Najít cestu sem",
+      "title": "Jak se {{from}} dostane k {{to}}",
+      "reversed": "{{to}} se k {{from}} nedostane, proto tato cesta vede opačně.",
+      "none": "V kódu, který vidíte, tyto dva nespojuje žádná cesta do 6 kroků.",
+      "limited": "Hledání skončilo dřív, než prošlo všechna propojení, a v prověřené části cestu nenašlo. Oba symboly mohou být propojeny i dál.",
+      "back": "Zpět na graf"
     }
   },
   "accessNotice": {

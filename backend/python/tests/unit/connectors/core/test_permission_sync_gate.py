@@ -35,6 +35,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
 )
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
+from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.models.entities import AppRole, AppUser, AppUserGroup, RecordGroup
@@ -295,6 +296,15 @@ async def test_licensed_and_limited_an_incremental_start_owes_a_full_sync() -> N
     proc.data_store_provider.graph_provider.update_node.assert_awaited_once_with(
         CONNECTOR, APPS, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
     )
+    proc.set_access_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_sync", [False, True])
+async def test_licensed_and_limited_a_start_that_cannot_lift_owes_nothing(full_sync: bool) -> None:
+    proc, _ = _gate_processor(LICENSED, _app(limit=AccessLimit.CREATOR.value))
+    assert await proc.apply_licence_gate(CONNECTOR, full_sync=full_sync, can_lift=False) is False
+    proc.data_store_provider.graph_provider.update_node.assert_not_awaited()
     proc.set_access_limit.assert_not_awaited()
 
 
@@ -724,9 +734,14 @@ async def test_the_limit_stays_after_a_licensed_incremental_sync_and_lifts_after
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["skipped_during_run", "incomplete", "wrote_nothing", "unlicensed_at_end", "sync_points_not_reset", "access_kept"],
+    [
+        "skipped_during_run", "incomplete", "shares_unsettled", "partial_listing", "wrote_nothing", "unlicensed_at_end",
+        "sync_points_not_reset", "access_kept",
+    ],
 )
-async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limit(case: str) -> None:
+async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limit(
+    case: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     app = _app(limit=AccessLimit.CREATOR.value)
     proc, _ = _gate_processor(LICENSED, app)
     gp = _runner_graph(app)
@@ -734,7 +749,12 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
     connector = _connector(
         proc,
         writes=case != "wrote_nothing",
-        coverage=FullSyncCoverage(complete=False) if case == "incomplete" else None,
+        coverage={
+            "incomplete": FullSyncCoverage(complete=False),
+            "shares_unsettled": FullSyncCoverage(window_start_ms=1_700_000_000_000),
+            # A record the source no longer lists kept grants the run did not rewrite.
+            "partial_listing": FullSyncCoverage(lists_everything=False),
+        }.get(case),
         skip_during_run=case == "skipped_during_run",
     )
     original = connector.run_sync
@@ -749,6 +769,8 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
             connector.kept_unread_access = True   # a user whose access read failed kept their stored grants
 
     connector.run_sync = run
+    # The shares outside the window could not all be confirmed or dropped.
+    monkeypatch.setattr(sync_runner, "settle_shares_outside_window", AsyncMock(return_value=case != "shares_unsettled"))
     await run_sync_task(
         connector, CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value,
         sync_points_reset=case != "sync_points_not_reset",
@@ -756,6 +778,47 @@ async def test_a_full_sync_that_may_not_have_rewritten_everything_keeps_the_limi
 
     assert ran == [True], "the connector's sync ran to its end"
     proc.clear_access_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_partly_listing_limited_connector_is_not_owed_full_syncs_that_cannot_lift_it() -> None:
+    """Each would list the same part and keep the limit, so owing one would make every other sync a full one."""
+    app = _app(limit=AccessLimit.CREATOR.value)
+    proc, _ = _gate_processor(LICENSED, app)
+    gp = _runner_graph(app)
+    _wire(proc, gp)
+    partial = FullSyncCoverage(lists_everything=False)
+
+    await run_sync_task(_connector(proc, coverage=partial), CONNECTOR, gp, _LOG, start_status=AppStatus.SYNCING.value)
+    await run_sync_task(_connector(proc, coverage=partial), CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    assert not any(c.args[2].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in gp.update_node.await_args_list)
+    proc.clear_access_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window_start_ms", [1_700_000_000_000, int(30 * 86_400_000)])
+async def test_a_date_windowed_full_sync_settles_the_shares_outside_its_window_then_lifts(
+    window_start_ms: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Slack always applies a window (30 days without a filter): its full sync must still be able to lift the limit, and
+    is owed like any other. The shares of the records it did not read are settled first."""
+    app = _app(limit=AccessLimit.CREATOR.value)
+    proc, _ = _gate_processor(LICENSED, app)
+    gp = _runner_graph(app)
+    _wire(proc, gp)
+    windowed = FullSyncCoverage(window_start_ms=window_start_ms)
+    settle = AsyncMock(return_value=True)
+    monkeypatch.setattr(sync_runner, "settle_shares_outside_window", settle)
+
+    await run_sync_task(_connector(proc, coverage=windowed), CONNECTOR, gp, _LOG, start_status=AppStatus.SYNCING.value)
+    assert any(c.args[2].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in gp.update_node.await_args_list)
+    proc.clear_access_limit.assert_not_awaited()
+
+    await run_sync_task(_connector(proc, coverage=windowed), CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+    settle.assert_awaited_once()
+    assert settle.await_args.args[4] == windowed
+    proc.clear_access_limit.assert_awaited_once_with(CONNECTOR, PermissionModel.RECORD_GROUP_LEVEL)
 
 
 @pytest.mark.asyncio

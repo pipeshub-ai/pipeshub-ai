@@ -7971,6 +7971,7 @@
         "results": "Suchergebnisse",
         "noRepos": "Keine Code-Repositories, die Sie lesen können.",
         "noMatches": "Keine Treffer.",
+        "noneShown": "Unter den ersten durchsuchten Treffern ist keiner, den Sie öffnen können. Geben Sie mehr vom Namen ein, um die Suche einzugrenzen.",
         "chooseFirst": "Wählen Sie zuerst ein Repository",
         "minChars": "Geben Sie mindestens 2 Zeichen ein.",
         "more": "Es werden die ersten Treffer angezeigt. Geben Sie mehr ein, um die Suche einzugrenzen."
@@ -8091,6 +8092,25 @@
         "out": "enthält",
         "in": "in"
       }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Code wird geladen…",
+      "failed": "Der Code konnte nicht geladen werden.",
+      "open": "Im Repository öffnen",
+      "atLine": "Der Code in Zeile {{n}}"
+    },
+    "path": {
+      "start": "Verbindung finden",
+      "startHint": "Finden, wie dieses Symbol ein anderes erreicht.",
+      "picking": "Verbindung von {{name}} wird gesucht. Suchen Sie oben das andere Symbol oder wählen Sie es im Graphen aus.",
+      "cancel": "Abbrechen",
+      "toHere": "Pfad hierher finden",
+      "title": "Wie {{from}} {{to}} erreicht",
+      "reversed": "{{to}} erreicht {{from}} nicht, deshalb verläuft dieser Pfad andersherum.",
+      "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
+      "limited": "Die Suche hat aufgehört, bevor sie jede Verbindung prüfen konnte, und im geprüften Teil keinen Pfad gefunden. Die beiden können weiter außen trotzdem verbunden sein.",
+      "back": "Zurück zum Graphen"
     }
   },
   "accessNotice": {
