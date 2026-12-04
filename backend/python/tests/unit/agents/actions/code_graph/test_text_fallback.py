@@ -356,8 +356,9 @@ def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[
     module's own and any ``re.compile`` made during the call, through a proxy that charges the subject's ``pos:endpos``),
     ``unicodedata`` and ``operator.contains``; an instrument that watches data, not call sites or opcodes.
 
-    Known blind spots, which read a string in C without going through it: an unbound ``str.method(line)`` call,
-    ``bytes(line, encoding)`` and ``memoryview``."""
+    Known blind spots. Reads in C that skip the string: an unbound ``str.method(line)`` call, ``bytes(line, encoding)`` and
+    ``memoryview``. Patterns this cannot reach: one held in a class attribute, nested more than one level, or closed over
+    by a function; the test guards one parser module, not every route to a scan."""
     import operator
     import re
     import unicodedata
@@ -368,18 +369,38 @@ def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[
     cut = cut or parser._numbered_windows
     compile_pattern = re.compile
 
+    def unwrap(value: object) -> object:
+        return value._pattern if isinstance(value, _PatternProxy) else value
+
     def counting(function: Callable[..., object]) -> Callable[..., object]:
         def call(*args: object, **kwargs: object) -> object:
             _CHARGED[0] += sum(len(a) for a in (*args, *kwargs.values()) if isinstance(a, _Counted))
-            return function(*args, **kwargs)
+            return function(*(unwrap(a) for a in args), **{k: unwrap(v) for k, v in kwargs.items()})
 
         return call
+
+    def proxied(value: object) -> object:
+        """*value* with every compiled pattern in it (itself, or one level inside a dict, list or tuple) behind a proxy."""
+        if isinstance(value, re.Pattern):
+            return _PatternProxy(value)
+        if isinstance(value, dict) and any(isinstance(v, re.Pattern) for v in value.values()):
+            return {k: proxied(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)) and any(isinstance(v, re.Pattern) for v in value):
+            return type(value)(proxied(v) for v in value)
+        return value
 
     targets = [(re, n) for n in _PATTERN_CALLS]
     targets += [(unicodedata, "normalize"), (unicodedata, "is_normalized"), (operator, "contains")]
     patches = [patch.object(module, name, counting(getattr(module, name))) for module, name in targets]
-    patches.append(patch.object(re, "compile", lambda *a, **k: _PatternProxy(compile_pattern(*a, **k))))
-    patches += [patch.object(parser, n, _PatternProxy(v)) for n, v in vars(parser).items() if isinstance(v, re.Pattern)]
+    patches.append(patch.object(re, "compile", lambda pattern, *a, **k: _PatternProxy(compile_pattern(unwrap(pattern), *a, **k))))
+    # The parser's module and the modules it imports from this package: a pattern compiled at import lives in one of them.
+    modules = [parser] + [m for m in vars(parser).values() if getattr(m, "__name__", "").startswith("app.modules.parsers")
+                          and hasattr(m, "__dict__") and type(m).__name__ == "module"]
+    for module in modules:
+        for name, value in list(vars(module).items()):
+            replaced = proxied(value)
+            if replaced is not value:
+                patches.append(patch.object(module, name, replaced))
     for p in patches:
         p.start()
     try:
@@ -433,7 +454,7 @@ def test_the_counter_sees_a_compiled_pattern_that_scans_the_whole_line_per_windo
     for scan in (
         lambda line, start: parser._BLANK.search(line),
         lambda line, start: re.compile(r"\S").search(line),
-        lambda line, start: re.compile(r"\S").match(line, 0, len(line)),
+        lambda line, start: re.compile(r"\s*\S").match(line, 0, len(line)),
     ):
         grown = _growth(lambda text, scan=scan: _each_window(text, scan))
         assert grown[100] > grown[25] * 1.5, grown
@@ -457,6 +478,40 @@ def test_bounded_regex_use_and_prefix_checks_are_not_charged_as_whole_line_scans
     ):
         flat = _growth(lambda text, ok=ok: _each_window(text, ok))
         assert flat[100] <= flat[25] * 1.25 + 0.5, flat
+
+
+def test_patterns_kept_in_a_sibling_module_or_a_module_level_dict_are_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parser's module, the parser-package modules it imports, and a dict or tuple of patterns in them are proxied."""
+    import re
+
+    from app.modules.parsers.text import capped_text
+    from app.modules.parsers.text import plain_text_parser as parser
+
+    monkeypatch.setattr(parser, "_PATS", {"b": re.compile(r"\S")}, raising=False)
+    monkeypatch.setattr(parser, "_TUPLE", (re.compile(r"\S"),), raising=False)
+    monkeypatch.setattr(parser, "capped_text", capped_text, raising=False)
+    for scan in (
+        lambda line, start: parser._PATS["b"].search(line),
+        lambda line, start: parser._TUPLE[0].search(line),
+        lambda line, start: parser.capped_text._CONTROL_CHARS.sub("", line),
+    ):
+        grown = _growth(lambda text, scan=scan: _each_window(text, scan))
+        assert grown[100] > grown[25] * 1.5, grown
+
+
+def test_module_functions_accept_a_compiled_pattern_made_under_the_counter() -> None:
+    import re
+
+    from app.modules.parsers.text import plain_text_parser as parser
+
+    def cut(text: str) -> list[int]:
+        pattern = re.compile(r"\S")
+        assert re.search(pattern, "  x") is not None  # a proxy handed to a module function is unwrapped
+        assert re.compile(pattern) is not None
+        return _each_window(text, lambda line, start: None)
+
+    assert _chars_read(" " * 10 + "x", cut)[0] >= 1
+    assert parser is not None
 
 
 def test_an_f_string_copy_of_the_line_per_window_is_caught() -> None:
