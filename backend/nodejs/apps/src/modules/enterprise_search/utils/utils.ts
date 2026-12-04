@@ -871,14 +871,40 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
   viewer: { userId: string; orgId: string },
   conversation: C,
   opts?: Parameters<typeof redactConversationFor>[3],
-): Promise<C> =>
-  withViewerSources(
-    await redactConversationFor(appConfig, viewer, conversation, opts),
+): Promise<C> => {
+  const judged = await redactConversationFor(
+    appConfig,
+    viewer,
+    conversation,
+    opts,
+  );
+  // As a fetch does after its reader check (the edition's own lines, such as a draft's): the frame's rows were shaped
+  // for the viewer as the detail's are.
+  // Row for row: the check left out the rows the viewer is given none of, so each shown row is paired with its own by id.
+  const handed = Array.isArray(conversation.messages)
+    ? (conversation.messages as Array<{ _id?: unknown }>)
+    : undefined;
+  const byId = new Map((handed ?? []).map((m) => [String(m._id), m] as const));
+  const shown =
+    handed && Array.isArray(judged.messages)
+      ? {
+          ...judged,
+          messages: conversationExtensions().details.afterReaderCheck(
+            (judged.messages as Array<{ _id?: unknown }>).map(
+              (m) => byId.get(String(m._id)) ?? m,
+            ),
+            judged.messages as object[],
+          ),
+        }
+      : judged;
+  return withViewerSources(
+    shown,
     viewer,
     Array.isArray(conversation.messages)
       ? (conversation.messages as object[])
       : undefined,
   );
+};
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
 export const turnViewerId = (

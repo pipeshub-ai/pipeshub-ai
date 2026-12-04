@@ -149,6 +149,7 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterOptionsResponse,
     SyncFilterKey,
     sync_filter_selection_problems,
 )
@@ -8554,6 +8555,11 @@ async def get_connector_instance_filters(
             detail=action_failed("load what this connector syncs")
         ) from e
 
+
+# Saved values one filter options call may look up (``ids``).
+MAX_FILTER_LABEL_IDS = 100
+
+
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
 async def get_filter_field_options(
     connector_id: str,
@@ -8581,6 +8587,15 @@ async def get_filter_field_options(
                 "Repeat for each GitLab group namespace path to exclude. When set, "
                 "project_ids options omit repositories under these groups (GitLab only). "
                 "Mutually exclusive with `contextGroupPath`."
+            ),
+        ),
+    ] = None,
+    ids: Annotated[
+        list[str] | None,
+        Query(
+            description=(
+                "Repeat for each saved value to look up instead of listing options: the answer holds one option "
+                f"per value that still names something, and `missing` lists the rest (at most {MAX_FILTER_LABEL_IDS})."
             ),
         ),
     ] = None,
@@ -8707,15 +8722,23 @@ async def get_filter_field_options(
                 "_request_filter_context_exclude_group_paths",
                 exclude_paths,
             )
-        try:
-            # Call get_filter_options method on initialized connector
-            response = await connector.get_filter_options(
-                filter_key=filter_key,
-                page=page,
-                limit=limit,
-                search=search,
-                cursor=cursor,
+        wanted = list(dict.fromkeys(v for v in (ids or []) if v and v.strip()))
+        if len(wanted) > MAX_FILTER_LABEL_IDS:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail=f"Look up at most {MAX_FILTER_LABEL_IDS} values at once.",
             )
+        try:
+            if wanted:
+                response = await _filter_option_labels(connector, filter_key, wanted, limit)
+            else:
+                response = await connector.get_filter_options(
+                    filter_key=filter_key,
+                    page=page,
+                    limit=limit,
+                    search=search,
+                    cursor=cursor,
+                )
         except HTTPException:
             raise
         except Exception as e:
@@ -8764,6 +8787,20 @@ def _get_connector_from_container(container: ConnectorAppContainer, connector_id
         return container.connectors_map.get(connector_id)
 
     return None
+
+
+async def _filter_option_labels(
+    connector: BaseConnector, filter_key: str, values: list[str], limit: int,
+) -> FilterOptionsResponse:
+    """The saved values' labels; ``missing`` is None when the connector cannot look them up."""
+    found = await connector.get_filter_option_labels(filter_key, values)
+    if found is None:
+        return FilterOptionsResponse(success=True, options=[], page=1, limit=limit, has_more=False)
+    named = {option.id for option in found}
+    return FilterOptionsResponse(
+        success=True, options=found, page=1, limit=limit, has_more=False,
+        missing=[value for value in values if value not in named],
+    )
 
 
 def _find_filter_field_config(
