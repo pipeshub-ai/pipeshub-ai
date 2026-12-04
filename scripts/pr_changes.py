@@ -186,6 +186,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/rewrite_kit.py",
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
+    f"{PYTHON}/tests/permissions/linked_readers.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
