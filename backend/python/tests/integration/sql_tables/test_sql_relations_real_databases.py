@@ -441,7 +441,7 @@ def test_mariadb_a_table_replaced_by_a_view_while_the_query_runs_is_never_read_a
                 cur.execute("CREATE SQL SECURITY INVOKER VIEW swap AS SELECT rel9.leak(name) AS name, n FROM swap_old")
                 cur.execute("DROP VIEW swap")
                 cur.execute("RENAME TABLE swap_old TO swap")
-            except Exception:  # noqa: BLE001 - a flip that loses to the reader's lock is the point
+            except Exception:  # a flip that loses to the reader's lock is the point
                 pass
 
     import threading
@@ -467,7 +467,7 @@ def test_mariadb_a_table_replaced_by_a_view_while_the_query_runs_is_never_read_a
         try:
             cur.execute("DROP VIEW IF EXISTS swap")
             cur.execute("RENAME TABLE swap_old TO swap")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         owner.close()
     assert runs >= 20 and leaks == 0, (runs, leaks)

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 __all__ = ["ParsedQuery", "SqlTableGuard", "TableName", "fold_name", "default_sql_table_guard", "get_sql_table_guard"]
 
 
-def fold_name(name: str, quoted: bool, source_type: str) -> str | None:
+def fold_name(name: str, *, quoted: bool, source_type: str) -> str | None:
     """A name as the database compares it. PostgreSQL folds an unquoted name to lower case and Snowflake to upper case
     (ASCII letters only: a multibyte encoding folds no others), and both compare a quoted name exactly. MariaDB compares
     names as they are written (``lower_case_table_names`` can make the server read more of them as one: a reference
@@ -49,9 +49,9 @@ class TableName:
     def resolved(self, source_type: str) -> tuple[str, str | None, str | None] | None:
         """``(name, schema, catalog)`` as the database of ``source_type`` compares them, or ``None`` when a part cannot
         be resolved (the caller must then not treat the reference as any table)."""
-        name = fold_name(self.name, self.name_quoted, source_type)
-        schema = None if self.schema is None else fold_name(self.schema, self.schema_quoted, source_type)
-        catalog = None if self.catalog is None else fold_name(self.catalog, self.catalog_quoted, source_type)
+        name = fold_name(self.name, quoted=self.name_quoted, source_type=source_type)
+        schema = None if self.schema is None else fold_name(self.schema, quoted=self.schema_quoted, source_type=source_type)
+        catalog = None if self.catalog is None else fold_name(self.catalog, quoted=self.catalog_quoted, source_type=source_type)
         if name is None or (self.schema is not None and schema is None) or (self.catalog is not None and catalog is None):
             return None
         return name, schema, catalog
