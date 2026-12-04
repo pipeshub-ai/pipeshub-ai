@@ -98,6 +98,13 @@ async def clear_pending_storage_release(config_service: ConfigurationService, in
     return await _STORE.clear(config_service, intent)
 
 
+async def read_pending_storage_release(
+    config_service: ConfigurationService, org_id: str, connector_id: str,
+) -> dict[str, Any] | None:
+    """The org's pending release of the connector, or None. Raises when the store cannot answer."""
+    return await _STORE.read(config_service, org_id, connector_id)
+
+
 async def list_pending_storage_releases(config_service: ConfigurationService) -> list[dict[str, Any]]:
     return await _STORE.list(config_service)
 

@@ -301,3 +301,20 @@ def test_the_grammar_rule_does_not_depend_on_which_languages_exist(monkeypatch: 
             assert has_grammar(name, ext), name
             assert not EventProcessor._reads_as_lines(connector, route, name, ext, ext, {}, b"x\n"), name
             assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1", name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize(("mine", "theirs"), [("GITHUB", "GITLAB"), ("GITLAB", "GITHUB"), ("LOCAL REPOSITORY", "GITHUB"), ("GITHUB", "LOCAL REPOSITORY")])
+@pytest.mark.parametrize(("name", "ext"), [("a.py", "py"), ("a.cc", "cc"), ("a.ts", "ts")])
+async def test_same_bytes_code_files_of_two_repository_connectors_still_share_a_copy_with_identity_writes_off(
+    monkeypatch: pytest.MonkeyPatch, service: str, mine: str, theirs: str, name: str, ext: str,
+) -> None:
+    """A code file has no graph parser key by design, so an unlabelled code twin is no reason to index the file again."""
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    monkeypatch.setenv("USE_PARSING_SERVICE", service)
+    record_type = "FILE" if mine == "LOCAL REPOSITORY" else "CODE_FILE"
+    world = _repo_world(mine, record_type, mime="text/plain", ext=ext, name=name)
+    twin = {**_twin(None, record_type="FILE" if theirs == "LOCAL REPOSITORY" else "CODE_FILE"),
+            "connectorName": theirs, "mimeType": "text/plain", "recordName": name}
+    assert await world.ep._twin_shares_parser(world.state, twin) is True
