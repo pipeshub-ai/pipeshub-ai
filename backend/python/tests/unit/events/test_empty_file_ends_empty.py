@@ -41,6 +41,7 @@ def _graph(name: str, ext: str, mime: str) -> MagicMock:
     graph.get_departments = AsyncMock(return_value=[])
     graph.batch_upsert_nodes = AsyncMock(return_value=True)
     graph.batch_update_nodes = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)
     graph.update_node = AsyncMock(return_value=True)
     graph.write_attempt_start = attempt_start_via(graph)
     graph.find_duplicate_records = AsyncMock(return_value=[])
@@ -132,14 +133,14 @@ async def test_a_structured_file_with_one_value_is_still_indexed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_any_other_parse_error_still_fails_the_file() -> None:
+async def test_any_other_parse_error_still_fails_a_file_that_is_not_text() -> None:
     graph = _graph("a.json", "json", "application/json")
     proc = _processor(graph)
     proc.parsers["json"] = MagicMock(parse=AsyncMock(side_effect=ParseError(ParseErrorCode.PARSE_FAILED, "bad")))
 
     with pytest.raises(DocumentProcessingError):
         async for _ in proc.process_structured_document(
-            recordName="a.json", recordId="rec-1", file_content=b"{", virtual_record_id="vr-1", extension="json",
+            recordName="a.json", recordId="rec-1", file_content=b"\x00{\xff" * 32, virtual_record_id="vr-1", extension="json",
         ):
             pass
 

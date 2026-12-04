@@ -4,7 +4,7 @@
 
 The simulator answers Zoom's REST API (api.zoom.us/v2), its OAuth sign-in (zoom.us/oauth) and its transcript downloads
 (zoom.us/rec). The connector's clients call those hosts over HTTPS and nothing in the product moves them, so the
-overlay (deployment/docker-compose/docker-compose.integration.zoom-sim.yml) gives a TLS front the two names as network
+overlay (deployment/docker-compose/integration/docker-compose.integration.zoom-sim.yml) gives a TLS front the two names as network
 aliases. ``zoom_front`` (below) checks, inside the PipesHub container and before any sync, that both names resolve to
 that front, so no test can reach the real Zoom. This process drives the simulator's control API on the published port
 (``ZOOM_SIM_URL``).

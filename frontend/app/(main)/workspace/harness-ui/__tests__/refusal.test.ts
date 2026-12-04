@@ -52,7 +52,8 @@ describe('toHarnessError', () => {
       true,
     );
     expect(error.code).toBe('BAD_REQUEST');
-    expect(error.message).toBe(message);
+    // JSON text is not a sentence for a reader (#7045): the generic copy shows instead.
+    expect(error.message).toBeNull();
   });
 });
 

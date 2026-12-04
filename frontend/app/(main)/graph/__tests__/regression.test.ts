@@ -6,7 +6,8 @@ import { ExplorerController, type ExplorerApi } from '../controller';
 import { createCytoscapeEngine } from '../engine/cytoscape-engine';
 import { Revalidator } from '../engine/revalidate';
 import { qualityFor } from '../engine/tiers';
-import { applyVisible, emptyModel, mergeExpand, pruneOrphans } from '../model/graph-model';
+import { KIND_FILL } from '../engine/colours';
+import { applyVisible, emptyModel, mergeExpand as mergeGroup, pruneOrphans, type GroupSpec } from '../model/graph-model';
 import { placeNodes, rowsEitherSide, CELL_HEIGHT, CELL_WIDTH } from '../model/placement';
 import { useGraphStore } from '../store';
 import type { ExpandRequest, ExpandResponse } from '../types';
@@ -21,8 +22,15 @@ const answer = (anchor: string, others: string[], over: Partial<ExpandResponse> 
 });
 const fail = (statusCode: number): ProcessedError => ({ type: ErrorType.UNKNOWN_ERROR, message: 'x', statusCode });
 
+// These answers list what an anchor calls; folded in as its outgoing calls group.
+const OUT_CALLS: GroupSpec = { side: 'out', family: 'calls' };
+const mergeExpand = (model: Parameters<typeof mergeGroup>[0], request: ExpandRequest, response: ExpandResponse) => mergeGroup(model, request, response, OUT_CALLS);
+/** One read per open or expand (outgoing calls only), so a test can count requests as views and expands. */
+const oneReadPerView = () => useGraphStore.getState().setFilters({ direction: 'outbound', edgeTypes: ['CALLS'] });
+
 /** A world where some ids can be made to answer 404 or 503. */
 function world() {
+  oneReadPerView();
   const state = { missing: new Set<string>(), down: false, calls: [] as ExpandRequest[], gate: new Map<string, Promise<void>>() };
   const api = {
     expand: vi.fn(async (req: ExpandRequest) => {
@@ -64,7 +72,7 @@ describe('a failed Open, Back, Forward or filter change never blanks the view', 
     await controller.open('block:a');
     state.down = true;
     expect(await controller.applyFilters({ direction: 'inbound', includeTests: true })).toBe(false);
-    expect(useGraphStore.getState()).toMatchObject({ direction: 'any', includeTests: false });
+    expect(useGraphStore.getState()).toMatchObject({ direction: 'outbound', includeTests: false });
     state.down = false;
     expect(await controller.applyFilters({ direction: 'outbound' })).toBe(true);
     expect(useGraphStore.getState().direction).toBe('outbound');
@@ -267,6 +275,7 @@ describe('the ring, the focus mark and a stale click position survive a redraw',
     const engine = createCytoscapeEngine({ headless: true, expose: (c) => (cy = c) });
     await engine.mount(document.createElement('div'), qualityFor({ hasWebgl2: false, renderer: '', devicePixelRatio: 1, reducedMotion: false }, 'canvas', 0), {
       onSelect: () => undefined, onExpand: () => undefined, onHover: () => undefined, onFrame: () => undefined,
+      onHoverEdge: () => undefined, onSelectEdge: () => undefined, onShowMore: () => undefined,
     });
     engine.select('block:a');
     engine.setFocus('block:a');
@@ -298,6 +307,7 @@ describe('an answer that was already on its way cannot put a revoked node back',
       revalidate: vi.fn(),
     } as unknown as ExplorerApi;
     const controller = new ExplorerController(api);
+    oneReadPerView();
     await controller.open('block:a');
     const pending = controller.expand(['block:b']);
     controller.revoke(controller.ids(), ['block:a']); // b is revoked while its expand is in flight
@@ -384,11 +394,13 @@ describe('the canvas colours are visible against a white page', () => {
   };
   const contrast = (a: string, b: string) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 
-  it('draws edges, the selection ring and every node colour at 3:1 or better, and classes as squares', async () => {
+  it('draws every line, edge, ring and kind colour at 3:1 or better; fills are tints under dark text', async () => {
     const { buildStyle } = await import('../engine/cytoscape-engine');
     const style = JSON.stringify(buildStyle());
+    // A pill's fill is a tint the name is read on (in the theme's text colour), not a mark that must stand out.
+    const fills = Object.values(KIND_FILL.light).map((c) => c.toLowerCase());
     for (const colour of style.match(/#[0-9a-f]{6}/gi) ?? []) {
-      if (['#ffffff', '#1c2220'].includes(colour.toLowerCase())) continue;
+      if (['#ffffff', '#1c2220', ...fills].includes(colour.toLowerCase())) continue;
       if (colour.toLowerCase() === '#4f6fd0' || colour.toLowerCase() === '#3f8f6b') {
         expect(contrast(colour, '#ffffff'), colour).toBeGreaterThan(3);
         continue;
@@ -442,12 +454,13 @@ describe('only what the check took away is forgotten, not what merely lost its l
       revalidate: vi.fn(),
     } as unknown as ExplorerApi;
     const controller = new ExplorerController(api);
+    oneReadPerView();
     await controller.open('block:r');
     await controller.open('block:f'); // trail r, f; the view holds f, r, g
     controller.revoke(controller.ids(), ['block:r', 'block:g']); // f is taken away: r and g lose their only link
     await vi.waitFor(() => expect(useGraphStore.getState().node).toBe('block:r'));
     expect(useGraphStore.getState().trail).toEqual(['block:r']);
-    expect(ids(controller)).toContain('block:r');
+    await vi.waitFor(() => expect(ids(controller)).toContain('block:r'));
     expect(controller.getSnapshot().failure).toBeNull();
   });
 
@@ -470,6 +483,7 @@ describe('a later filter change is not undone by an earlier one that was superse
       revalidate: vi.fn(),
     } as unknown as ExplorerApi;
     const controller = new ExplorerController(api);
+    oneReadPerView();
     await controller.open('block:a');
     const first = controller.applyFilters({ direction: 'inbound' }); // slow
     const second = controller.applyFilters({ direction: 'outbound' });
@@ -507,6 +521,7 @@ describe('a request is only second-guessed about what was revoked after it began
       revalidate: vi.fn(),
     } as unknown as ExplorerApi & { expand: ReturnType<typeof vi.fn> };
     const controller = new ExplorerController(api);
+    oneReadPerView();
     await controller.open('block:a');
     const old = controller.expand(['block:x']); // call 2, in flight
     await controller.open('block:b'); // a new view; its answer is call 3

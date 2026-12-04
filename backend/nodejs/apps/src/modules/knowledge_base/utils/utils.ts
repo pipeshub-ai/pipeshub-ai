@@ -12,6 +12,10 @@ import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { RecordRelationService } from '../services/kb.relation.service';
 import { IRecordDocument } from '../types/record';
 import { IFileRecordDocument } from '../types/file_record';
+import {
+  KbUploadGrantScope,
+  signKbUploadGrant,
+} from '../../../libs/utils/kbUploadGrant';
 import { ConnectorServiceCommand } from '../../../libs/commands/connector_service/connector.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
@@ -24,6 +28,11 @@ import {
   getFilenameWithoutExtension,
 } from '../../../libs/utils/file-extension.util';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
+import {
+  UploadCleanup,
+  abortDirectUpload,
+  withinCleanupBudget,
+} from './upload-cleanup';
 import { handleBackendError } from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import {
@@ -113,6 +122,41 @@ export const displayFileName = (pf: ProcessedFile): string => {
  * If a redirect URL is provided (for direct upload), returns an upload promise that must be awaited.
  * Event publishing is handled by Python service after all uploads complete.
  */
+// A per-file failure reaches the uploader's screen: at most this many characters of it.
+const MAX_UPLOAD_ERROR_LENGTH = 300;
+
+/**
+ * What a failed file's upload tells the uploader: the server's own message
+ * (`response.data.error.message`, then `response.data.message`), else the
+ * error's message, else `fallback`. Only a non-empty string is taken, its
+ * whitespace collapsed and its length capped, so no object, stack or page body
+ * reaches the client.
+ */
+export const uploadErrorMessage = (err: unknown, fallback: string): string => {
+  const data: unknown = (
+    err as { response?: { data?: unknown } } | null | undefined
+  )?.response?.data;
+  const body =
+    typeof data === 'object' && data !== null
+      ? (data as { error?: { message?: unknown }; message?: unknown })
+      : undefined;
+  const candidates = [
+    body?.error?.message,
+    body?.message,
+    err instanceof Error ? err.message : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const text = candidate.replace(/\s+/g, ' ').trim();
+    if (text !== '') {
+      return text.length > MAX_UPLOAD_ERROR_LENGTH
+        ? `${text.slice(0, MAX_UPLOAD_ERROR_LENGTH - 1)}…`
+        : text;
+    }
+  }
+  return fallback;
+};
+
 export const createPlaceholderDocument = async (
   req: AuthenticatedUserRequest,
   file: FileBufferInfo,
@@ -125,9 +169,11 @@ export const createPlaceholderDocument = async (
   // per-file byte transfers aren't gated by the user-facing API rate limiter and
   // the user route can stay locked down against abuse.
   storageToken: string,
+  // Tags the document so the KB delete's storage release finds it even when no record was made for it.
+  kbId?: string,
 ): Promise<PlaceholderResult> => {
   // Read inside the try, so a failed endpoint read is logged like a failed upload.
-  let storageUrl: string;
+  let storageUrl = '';
   let created: { _id?: string; documentName?: string } | undefined;
   try {
     storageUrl = await storedServiceEndpoint(
@@ -146,6 +192,10 @@ export const createPlaceholderDocument = async (
     );
     formData.append('isVersionedFile', isVersionedFile.toString());
     formData.append('documentName', getFilenameWithoutExtension(documentName));
+    if (kbId) {
+      formData.append('customMetadata[0][key]', 'connectorId');
+      formData.append('customMetadata[0][value]', kbId);
+    }
 
     const response = await axiosInstance.post(
       `${storageUrl}/api/v1/document/internal/upload`,
@@ -185,6 +235,9 @@ export const createPlaceholderDocument = async (
               typeof documentId === 'string' && documentId.trim() !== '',
           },
         );
+        if (typeof documentId === 'string' && documentId.trim() !== '') {
+          await abortDirectUpload(storageUrl, storageToken, documentId, logger);
+        }
         throw new Error(STORAGE_WRITE_FAILED_MESSAGE);
       }
       const docNameHeader = headers['x-document-name'];
@@ -214,24 +267,12 @@ export const createPlaceholderDocument = async (
             );
           } catch (uploadError: unknown) {
             // Storage removes the placeholder only if it confirms the file never arrived.
-            await axiosInstance
-              .post(
-                `${storageUrl}/api/v1/document/internal/${documentId}/abortDirectUpload`,
-                {},
-                { headers: { Authorization: `Bearer ${storageToken}` } },
-              )
-              .catch((cleanupError: unknown) => {
-                logger.warn(
-                  'Could not remove the placeholder of a failed upload',
-                  {
-                    documentId: String(documentId),
-                    error:
-                      cleanupError instanceof Error
-                        ? cleanupError.message
-                        : String(cleanupError),
-                  },
-                );
-              });
+            await abortDirectUpload(
+              storageUrl,
+              storageToken,
+              documentId,
+              logger,
+            );
             // uploadFileToSignedUrl logged the refusal's status.
             throw withCause(
               new Error(STORAGE_WRITE_FAILED_MESSAGE),
@@ -372,6 +413,9 @@ export const processUploadsInBackground = async (
   headers: Record<string, string>,
   logger: Logger,
   publish: UploadStreamPublish,
+  grantScope: KbUploadGrantScope,
+  // Removes the storage documents of files that end up without a record.
+  cleanup?: UploadCleanup,
 ): Promise<{
   succeeded: number;
   failed: number;
@@ -423,6 +467,8 @@ export const processUploadsInBackground = async (
   let batchSucceeded = 0;
   let batchFailed = 0;
   let failure: UploadBatchFailure | undefined;
+  const unreferenced: string[] = [];
+  const unknownOutcome: string[] = [];
 
   try {
     // STEP 1: Upload files to storage with BOUNDED CONCURRENCY. Previously this
@@ -445,7 +491,7 @@ export const processUploadsInBackground = async (
           } catch (uploadError: any) {
             failedResults.push({
               result,
-              error: uploadError.message || 'Upload failed',
+              error: uploadErrorMessage(uploadError, 'Upload failed'),
             });
             logger.debug('Background upload failed', {
               error_class: classifyError(uploadError),
@@ -516,6 +562,23 @@ export const processUploadsInBackground = async (
     });
 
     // STEP 5: Call Python service with only successful files
+    // The connector never accepts a storage document id from a request body.
+    // It uses only the ids in this grant: the documents this request just
+    // created, bound to the org, user, KB and folder.
+    const grant = signKbUploadGrant({
+      secret: grantScope.secret,
+      orgId,
+      userId: grantScope.userId,
+      kbId,
+      folderId: grantScope.folderId,
+      documents: processedFiles.map((pf) => ({
+        recordKey: pf.record._key,
+        documentId: pf.record.externalRecordId,
+        mimeType: pf.record.mimeType ?? '',
+        extension: pf.fileRecord.extension ?? '',
+      })),
+    });
+
     const connectorCommandOptions = {
       uri: pythonServiceUrl,
       method: HttpMethod.POST,
@@ -525,6 +588,7 @@ export const processUploadsInBackground = async (
       },
       body: {
         files: processedFiles,
+        grant,
       },
     };
 
@@ -616,6 +680,9 @@ export const processUploadsInBackground = async (
         );
       }
 
+      for (const pf of [...pythonFailedFiles, ...pythonSkippedFiles]) {
+        unreferenced.push(pf.record.externalRecordId);
+      }
       batchSucceeded = succeededFiles.length;
       batchFailed =
         failedResults.length +
@@ -643,6 +710,17 @@ export const processUploadsInBackground = async (
           'index',
         );
       }
+      // A 4xx means the service refused before writing any record; anything else may have written some.
+      const refused =
+        response.statusCode >= 400 &&
+        response.statusCode < 500 &&
+        response.statusCode !== 408 &&
+        response.statusCode !== 429;
+      for (const pf of processedFiles) {
+        (refused ? unreferenced : unknownOutcome).push(
+          pf.record.externalRecordId,
+        );
+      }
       batchSucceeded = 0;
       batchFailed = failedResults.length + processedFiles.length;
     }
@@ -654,10 +732,21 @@ export const processUploadsInBackground = async (
     const indexFailure = handleBackendError(error, INDEX_OPERATION).message;
     for (const result of successfulResults) {
       publishFailure(result.metadata, indexFailure, 'index');
+      unknownOutcome.push(result.placeholderResult.documentId);
     }
     batchSucceeded = 0;
     batchFailed = failedResults.length + successfulResults.length;
     // Don't rethrow — every file's outcome has already been streamed.
+  }
+
+  if (cleanup && (unreferenced.length > 0 || unknownOutcome.length > 0)) {
+    await withinCleanupBudget(
+      Promise.all([
+        cleanup.purgeUnreferenced(unreferenced),
+        cleanup.abandon(unknownOutcome),
+      ]).then(() => undefined),
+      logger,
+    );
   }
 
   return failure

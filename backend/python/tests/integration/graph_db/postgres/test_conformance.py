@@ -61,15 +61,19 @@ class PgLayer:
         for w in (w for w in dict.fromkeys(worlds) if w not in self._prefix):
             self._prefix[w] = f"w{next(_COUNTER)}"
             graph = compile_world(w, self._prefix[w])
-            org = _hex(Namespace(self._prefix[w]).org)
+            name = Namespace(self._prefix[w]).org
+            org = _hex(name)
             kind = {n["id"]: NODE_TARGETS[n["kind"]] for n in graph["nodes"]}
+
+            def pid(i: str, name: str = name, org: str = org) -> str:
+                return org if i == name else i      # the organization node's id is the org id, hexed as every orgId is (production: organizations/{orgId})
             await self._wipe(org)      # a world a killed run left behind must not collide
             with bind(OrgContext(org, None, "job", "job:test", "t")):
                 for k, coll in NODE_TARGETS.items():
-                    if rows := [_props(n["props"]) for n in graph["nodes"] if n["kind"] == k]:
+                    if rows := [_props({**n["props"], "id": pid(n["id"])}) for n in graph["nodes"] if n["kind"] == k]:
                         await self._provider.batch_upsert_nodes(rows, coll)
                 for et, coll in EDGE_TARGETS.items():
-                    if rows := [{"from_id": e["from"], "from_collection": kind[e["from"]], "to_id": e["to"], "to_collection": kind[e["to"]], **_props(e["props"])}
+                    if rows := [{"from_id": pid(e["from"]), "from_collection": kind[e["from"]], "to_id": pid(e["to"]), "to_collection": kind[e["to"]], **_props(e["props"])}
                                 for e in graph["edges"] if e["type"] == et]:
                         await self._provider.batch_create_edges(rows, coll)
 

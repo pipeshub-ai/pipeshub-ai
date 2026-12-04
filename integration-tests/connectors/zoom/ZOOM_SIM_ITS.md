@@ -9,11 +9,13 @@ transcript that is not ready. Zoom has no account a test may write to, so there 
 
 First set up the integration suite as [integration-tests/README.md](../../README.md) describes. Then:
 
+The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
+
 ```bash
 cd deployment/docker-compose
 export SIM_TLS_DIR=$(mktemp -d)
-sim-tls/make-certs.sh "$SIM_TLS_DIR"
-docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.zoom-sim.yml up -d
+integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"
+docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.zoom-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/zoom_sim.env; set +a
 pytest -m zoom_sim -v
