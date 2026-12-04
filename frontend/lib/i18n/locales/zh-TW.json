@@ -2598,6 +2598,15 @@
           "alerts": "設定提醒，並匯出記錄用於合規審查"
         }
       },
+      "agentActivity": {
+        "heading": "代理程式活動功能僅在企業版中提供",
+        "message": "查看代理程式和整合使用工作區存取權杖發出的每次呼叫。",
+        "benefits": {
+          "everyCall": "每次呼叫的使用者、權杖、路由或 MCP 工具、狀態和耗時",
+          "filters": "依權杖類型和狀態篩選，找出因缺少權限範圍而被拒絕的呼叫",
+          "retention": "成功的讀取依分鐘合併，記錄保留 30 天"
+        }
+      },
       "usage": {
         "heading": "用量和帳單功能僅在企業版中提供",
         "message": "查看並控制 AI 支出。依使用者、代理程式、連接器和模型追蹤，設定每位使用者可用的額度，並管理額度和發票。",
@@ -2731,6 +2740,10 @@
           "auditLogs": {
             "name": "稽核記錄",
             "description": "依執行者、時間、IP 位址和結果追蹤每項操作。可篩選、提醒和匯出。"
+          },
+          "agentActivity": {
+            "name": "代理程式活動",
+            "description": "查看代理程式使用個人存取權杖、OAuth 應用程式權杖和服務權杖發出的呼叫。"
           },
           "usage": {
             "name": "用量和帳單",
@@ -4458,6 +4471,7 @@
         "loadingOptions": "正在載入選項…",
         "noResults": "找不到結果",
         "optionsLoadFailed": "無法載入此篩選條件的選項。請關閉此清單後重新開啟以重試。",
+        "savedValueNotFound": "{{value}}（找不到）",
         "loadingMore": "正在載入更多…",
         "folderPaths": {
           "help": "路徑從最上層開始。* 符合單一資料夾名稱中的任意字元，** 符合任意數量的資料夾，? 符合一個字元。符合的資料夾中的所有內容都會包含在內。未比對到任何內容的模式會在連接器卡片上標示。",
@@ -6428,29 +6442,6 @@
         "write": "先詢問使用者",
         "destructive": "除非代理程式的動作規則允許，否則會被封鎖"
       }
-    },
-    "agentActivity": {
-      "title": "代理程式活動",
-      "subtitle": "此工作區中使用個人存取權杖、OAuth 應用程式權杖和服務權杖發出的呼叫，依時間由新到舊排列。成功的讀取呼叫會按分鐘合併。已登入的控制台發出的呼叫不會被記錄，項目保留 30 天。",
-      "filterKind": "權杖類型",
-      "filterStatus": "狀態",
-      "allKinds": "所有權杖類型",
-      "allStatuses": "所有狀態",
-      "kindPat": "個人存取權杖",
-      "kindOauth": "OAuth 應用程式",
-      "kindDelegated": "服務權杖",
-      "columnUser": "使用者",
-      "columnToken": "權杖",
-      "columnRequest": "請求",
-      "columnStatus": "狀態",
-      "columnTime": "時間",
-      "scopeDenied": "缺少權限範圍",
-      "rolledUp": "{{calls}} 次呼叫",
-      "loadMore": "載入更多",
-      "retry": "重試",
-      "loadError": "無法載入代理程式活動。",
-      "emptyTitle": "尚無呼叫",
-      "emptyDescription": "使用存取權杖發出的呼叫會顯示在這裡。"
     }
   },
   "filePreview": {
@@ -7883,27 +7874,26 @@
       "unexpected": "發生了一些問題。",
       "ambiguous": "有多個儲存庫同名。請在搜尋框中選擇儲存庫。",
       "full": "此檢視已滿。開啟一個節點以開始新的檢視。",
-      "revoked": "你正在檢視的項目已無法使用。"
+      "revoked": "你正在檢視的項目已無法使用。",
+      "partial": "部分連結群組無法載入。請再試一次。"
     },
     "title": "程式碼圖譜",
     "ui": {
       "back": "上一步",
       "forward": "下一步",
       "fit": "符合檢視大小",
-      "showTable": "以表格顯示",
+      "showTable": "以清單顯示",
       "showGraph": "以圖譜顯示",
       "direction": {
-        "any": "兩者",
-        "inbound": "呼叫端",
-        "outbound": "被呼叫端"
+        "any": "全部",
+        "inbound": "被誰使用",
+        "outbound": "使用了"
       },
       "includeTests": "包含測試",
-      "showMore": "顯示更多",
-      "expand": "展開",
-      "open": "開啟",
+      "expand": "顯示其連結",
+      "open": "以此為中心",
       "nothingSelected": "選取節點以檢視詳細資料。",
       "details": "詳細資料",
-      "links": "連結：{{n}}",
       "table": {
         "caption": "此檢視中的節點",
         "name": "名稱",
@@ -7911,13 +7901,12 @@
         "file": "檔案",
         "actions": "動作",
         "moreRows": "顯示更多列",
-        "callersShown": "已顯示的呼叫端",
-        "calleesShown": "已顯示的被呼叫端",
-        "focus": "中心"
+        "focus": "中心",
+        "relationship": "關係"
       },
       "emptyPrompt": "在上方搜尋函式、方法或類別，查看誰呼叫它以及它呼叫了誰。",
       "disclosure": "僅顯示你有權存取的內容。",
-      "legendInferred": "虛線表示依名稱推斷的連結。",
+      "legendInferred": "虛線：推斷的連結",
       "disabled": "程式碼圖譜未啟用。",
       "search": {
         "repo": "儲存庫",
@@ -7938,20 +7927,27 @@
       "loading": "正在載入…",
       "legend": {
         "functions": "函式和方法",
-        "classes": "類別和介面",
-        "focus": "此檢視的中心"
+        "classes": "類別和介面"
       },
-      "openHint": "開啟：將其設為新檢視的中心。",
-      "expandHint": "展開：在此顯示其相鄰項，並保留目前內容。",
+      "openHint": "以此為中心：將其設為新檢視的中心。",
+      "expandHint": "在此顯示其連結，保留畫面上已有的內容。",
       "announce": {
         "opened": "正在顯示 {{n}} 項。",
         "added": "已新增 {{n}} 項。"
       },
-      "canvasHint": "圖譜圖像無法供螢幕閱讀器使用。請使用「以表格顯示」按鈕來閱讀和操作每個節點。",
+      "canvasHint": "圖譜圖像無法供螢幕閱讀器使用。請使用「以清單顯示」按鈕來閱讀和操作每個節點。",
       "selectionGone": "你選取的項目已無法使用。",
       "viewGraph": "檢視圖譜",
       "viewGraphOf": "檢視圖譜：{{repo}}",
-      "fillerNode": "{{file}} 中的 {{kind}}"
+      "fillerNode": "{{file}} 中的 {{kind}}",
+      "topLevelNode": "{{file}} · 頂層",
+      "line": "第 {{n}} 行",
+      "relationships": "關係",
+      "relationshipsHint": "點選一項，只顯示這些連結。",
+      "familiesLabel": "顯示的連結",
+      "moreRow": "顯示更多",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "圖中只顯示此檢視的一部分，表格列出全部內容。",
     "crowded": "此檢視越來越擁擠。請用篩選器縮小範圍。",
@@ -7959,7 +7955,88 @@
       "testsOff": "測試檔案已隱藏。如果該項目在測試程式碼中，請開啟「包含測試」。"
     },
     "nothingNew": "此節點沒有更多內容可顯示。",
-    "tableOnly": "為保持流暢，僅顯示表格。"
+    "tableOnly": "為保持流暢，僅顯示表格。",
+    "edge": {
+      "title": "連結",
+      "found": "來源",
+      "where": "位置",
+      "inferredNote": "推斷的連結是依類型或名稱比對的，而不是透過已解析的參照。它們通常是正確的；如需確認，請查看程式碼。"
+    },
+    "confidence": {
+      "EXTRACTED": "從程式碼中讀取",
+      "INFERRED": "根據類型或名稱推斷",
+      "none": "來自檔案結構"
+    },
+    "family": {
+      "calls": "呼叫",
+      "types": "繼承",
+      "imports": "匯入",
+      "members": "成員"
+    },
+    "group": {
+      "in": {
+        "calls": "被呼叫於",
+        "types": "子類型與覆寫",
+        "imports": "被匯入於",
+        "members": "所屬"
+      },
+      "out": {
+        "calls": "呼叫",
+        "types": "擴充、實作、覆寫",
+        "imports": "匯入",
+        "members": "成員"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "呼叫",
+        "in": "被呼叫"
+      },
+      "INDIRECT_CALL": {
+        "out": "間接呼叫",
+        "in": "被間接呼叫"
+      },
+      "INHERITS": {
+        "out": "繼承",
+        "in": "被繼承"
+      },
+      "IMPLEMENTS": {
+        "out": "實作",
+        "in": "被實作"
+      },
+      "OVERRIDES": {
+        "out": "覆寫",
+        "in": "被覆寫"
+      },
+      "IMPORTS": {
+        "out": "匯入",
+        "in": "被匯入"
+      },
+      "IMPORTS_FROM": {
+        "out": "從中匯入",
+        "in": "被匯入"
+      },
+      "EXPORTS": {
+        "out": "匯出",
+        "in": "被匯出"
+      },
+      "RE_EXPORTS": {
+        "out": "重新匯出",
+        "in": "被重新匯出"
+      },
+      "METHOD": {
+        "out": "包含方法",
+        "in": "方法所屬"
+      },
+      "DEFINES": {
+        "out": "定義",
+        "in": "定義於"
+      },
+      "CONTAINS": {
+        "out": "包含",
+        "in": "位於"
+      }
+    }
   },
   "accessNotice": {
     "permissions_updating": "部分來源正在更新權限，因此幾分鐘內可能缺少一些結果。",
