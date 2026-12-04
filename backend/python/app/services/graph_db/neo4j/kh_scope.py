@@ -736,11 +736,11 @@ async def page_payload(
     if after is None or after_rank == 0 or (not forward and after_rank == 1):
         keyset = ""
         if after is not None and after_rank == 0:
-            keyset = KEYSET.format(prop=prop, cmp=cmp, idcmp=idcmp)
+            keyset = KEYSET.format(prop=prop, cmp=cmp, idcmp=idcmp)  # vocabulary: closed (prop comes from SORT_PROPS, else Fallback is raised; sort_dir and direction are checked against ASC/DESC and next/prev at the top, so prop, cmp, idcmp, sdir, iddir are members of finite sets; keyset is empty or KEYSET filled from them)
             params.update({"ks": after.get("sortKey"), "kid": after["id"]})
-        recs = await _ql(client, (ORDERED.format(label="Record", keyset=keyset, **fmt) if ordered
+        recs = await _ql(client, (ORDERED.format(label="Record", keyset=keyset, **fmt) if ordered  # vocabulary: closed (prop comes from SORT_PROPS, else Fallback is raised; sort_dir and direction are checked against ASC/DESC and next/prev at the top, so prop, cmp, idcmp, sdir, iddir are members of finite sets; keyset is empty or KEYSET filled from them)
                                   else SEEK.format(keyset=keyset, **fmt)), params)
-        groups = await _ql(client, ORDERED.format(label="RecordGroup", keyset=keyset, **fmt), params)
+        groups = await _ql(client, ORDERED.format(label="RecordGroup", keyset=keyset, **fmt), params)  # vocabulary: closed (prop comes from SORT_PROPS, else Fallback is raised; sort_dir and direction are checked against ASC/DESC and next/prev at the top, so prop, cmp, idcmp, sdir, iddir are members of finite sets; keyset is empty or KEYSET filled from them)
 
         def beyond(key: str | int | float, nid: str) -> bool:
             if after is None or after_rank != 0:
