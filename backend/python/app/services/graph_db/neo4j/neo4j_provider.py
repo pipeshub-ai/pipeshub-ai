@@ -52,8 +52,23 @@ from app.config.constants.arangodb import (
     RecordRelations,
     RecordTypes,
 )
+from app.services.graph_db.common.inheritance_walk import (
+    DEFAULT_BOUNDS,
+    Node,
+    Read,
+    StatementTooLarge,
+    WalkBounds,
+    walk_inheritance,
+)
+from app.services.graph_db.common.query_shape import clamp_hops
 from app.services.graph_db.common.trash_rules import live_held_records
+from app.services.graph_db.common.uncalled_scan import (
+    DEFAULT_CHUNK,
+    Candidate,
+    find_uncalled,
+)
 from app.services.graph_db.common.utils import record_status_field
+from app.utils.db_query_log import expecting
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -473,10 +488,6 @@ def _kb_edge_role_ok(edge: str) -> str:
 # The dates a time range bounds, read beside each record of a shared timeline
 # walk (``dated_scope``): as columns, as fields of a collected pair, and back
 # out of the pair.
-_DATED_COLUMNS = (
-    ", r.sourceCreatedAtTimestamp AS created, r.sourceLastModifiedTimestamp AS updated,"
-    f" r.{SOURCE_TIMESTAMP_ORIGIN_FIELD} AS origin"
-)
 _DATED_PAIR_FIELDS = (
     ", created: r.sourceCreatedAtTimestamp, updated: r.sourceLastModifiedTimestamp,"
     f" origin: r.{SOURCE_TIMESTAMP_ORIGIN_FIELD}"
@@ -1128,6 +1139,9 @@ class _KhSplitUndecided(Exception):
     """The split browse cannot decide a row within its bounds: a node with more children than it reads and none admitted among
     those it read, or stubs below stubs past the depth cap. The page is answered by legacy, which decides in the database, so
     no arrow or stub is decided from a partial read."""
+
+
+_BYTE_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4, "B": 1}
 
 
 def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -4078,6 +4092,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         filter_conditions.append(f"n.{field} = ${field}")
                         parameters[field] = value
 
+                # vocabulary: closed (the keys of filters are property names callers write as literals, and a value only chooses between IS NULL and = $key; 72 of the 83 call sites pass a dict literal, the other 11 pass one through a wrapper, so a request value reaching a key is excluded by review of the callers and not proved here)
                 where_clause = f"WHERE {' AND '.join(filter_conditions)}"
             else:
                 where_clause = ""
@@ -4517,29 +4532,41 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             label = collection_to_label(CollectionNames.BLOCKS.value)
             rel_type = Neo4jRelationshipType.RECORD_LINK.value
-            query = f"""
-            MATCH (b:{label})
-            WHERE b.orgId = $orgId AND b.connectorId = $connectorId AND b.kind IN $kinds
-              AND b.recordId IN $records
-              AND ($after IS NULL OR b.id > $after)
-              AND NOT EXISTS {{
-                  MATCH (caller)-[e:{rel_type}]->(b)
-                  WHERE e.relationshipType IN $relations
-                    AND NOT coalesce(caller.recordId, caller.id) IN $uncounted
-              }}
-            RETURN b
-            ORDER BY b.id
-            LIMIT $limit
-            """
-            rows = await self.client.execute_query(
-                query,
-                parameters={"orgId": org_id, "connectorId": connector_id, "kinds": kinds,
-                            "records": record_ids, "after": after_key, "relations": relations,
-                            "uncounted": uncounted_caller_records or [], "limit": limit},
-                txn_id=transaction,
+            where = (
+                "b.orgId = $orgId AND b.connectorId = $connectorId AND b.kind IN $kinds AND b.recordId IN $records "
+                "AND ($after IS NULL OR b.id > $after)"
             )
-            page = [self._neo4j_to_arango_node(dict(row["b"]), CollectionNames.BLOCKS.value)
-                    for row in rows or []]
+            callers = f"(caller)-[e:{rel_type}]->(b) WHERE e.relationshipType IN $relations"
+            base = {"orgId": org_id, "connectorId": connector_id, "kinds": kinds, "records": record_ids, "relations": relations}
+            if not uncounted_caller_records:
+                rows = await self.client.execute_query(
+                    f"MATCH (b:{label}) WHERE {where} AND NOT EXISTS {{ MATCH {callers} }} RETURN b ORDER BY b.id LIMIT $limit",
+                    parameters={**base, "after": after_key, "limit": limit}, txn_id=transaction,
+                )
+                page = [self._neo4j_to_arango_node(dict(row["b"]), CollectionNames.BLOCKS.value) for row in rows or []]
+                return page, (page[-1].get("_key") if len(page) == limit else None)
+
+            # The list of callers that do not count is as large as the connector: counted chunk by chunk (common/uncalled_scan.py).
+            async def read_candidates(cursor: str | None, n: int) -> list[Candidate]:
+                rows = await self.client.execute_query(
+                    f"MATCH (b:{label}) WHERE {where} RETURN b, COUNT {{ MATCH {callers} }} AS callers ORDER BY b.id LIMIT $limit",
+                    parameters={**base, "after": cursor, "limit": n}, txn_id=transaction,
+                )
+                return [Candidate(row["b"]["id"], self._neo4j_to_arango_node(dict(row["b"]), CollectionNames.BLOCKS.value), int(row["callers"]))
+                        for row in rows or []]
+
+            async def count_callers(keys: Sequence[str], chunk: Sequence[str]) -> dict[str, int]:
+                rows = await self.client.execute_query(
+                    f"UNWIND $keys AS k MATCH (b:{label} {{id: k}}) RETURN b.id AS id, "
+                    f"COUNT {{ MATCH {callers} AND coalesce(caller.recordId, caller.id) IN $chunk }} AS n",
+                    parameters={"keys": list(keys), "chunk": list(chunk), "relations": relations}, txn_id=transaction, plain=True,
+                )
+                return {row["id"]: int(row["n"]) for row in rows or []}
+
+            page = await find_uncalled(
+                read_candidates, count_callers, uncounted_caller_records, limit=limit, after=after_key,
+                chunk=await self._uncounted_chunk_size(),
+            )
             return page, (page[-1].get("_key") if len(page) == limit else None)
         except Exception as e:
             if raise_on_error:
@@ -6444,7 +6471,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             # Determine max traversal depth (use 100 as practical unlimited)
-            max_depth = 100 if depth == -1 else (0 if depth < 0 else depth)
+            max_depth = clamp_hops(100 if depth == -1 else depth)
 
             reindex_tree_depth = MAX_REINDEX_DEPTH
             status_clause = ""
@@ -6657,7 +6684,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             # Determine max traversal depth (use 100 as practical unlimited)
-            max_depth = 100 if depth == -1 else depth
+            max_depth = clamp_hops(100 if depth == -1 else depth)
 
             status_clause = ""
             if status_filters:
@@ -9402,6 +9429,34 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         (``$orgId``): a person in two orgs has one user node in each. Extension point: a subclass may narrow it further."""
         return f"MATCH ({var}:User {{userId: $userId, orgId: $orgId}})"
 
+    # The declared bound of every statement of the connector enumeration (the frontier chunk and the page of children). The page
+    # left at its default is derived from the server's per-transaction memory cap, so a statement fits the cap it runs under.
+    _enumeration_bounds: ClassVar[WalkBounds] = DEFAULT_BOUNDS
+    _ENUMERATION_ROW_BYTES: ClassVar[int] = 440  # a child of a statement's result holds about 380 bytes in the transaction (measured); a statement the store still refuses is read in smaller ones
+
+    async def _transaction_cap(self) -> int:
+        """The server's per-transaction memory cap in bytes (0: none, or not readable right now): one reader, ``transaction_memory_cap``."""
+        return await self.transaction_memory_cap()
+
+    async def _walk_bounds(self) -> WalkBounds:
+        bounds = self._enumeration_bounds
+        if bounds is not DEFAULT_BOUNDS:
+            return bounds
+        cap = await self._transaction_cap()
+        return WalkBounds(bounds.frontier_chunk, max(1000, cap // self._ENUMERATION_ROW_BYTES) if cap else bounds.child_page)
+
+    # What one key of the list of callers that do not count costs a statement (the parameter's strings on the heap, which the
+    # transaction cap does not track): measured about 100 bytes, 512 leaves room.
+    _UNCOUNTED_KEY_BYTES: ClassVar[int] = 512
+    _uncounted_chunk: ClassVar[int | None] = None  # a test sets it to cut the list small
+
+    async def _uncounted_chunk_size(self) -> int:
+        if self._uncounted_chunk is not None:
+            return self._uncounted_chunk
+        cap = await self._transaction_cap()
+        return max(1000, cap // self._UNCOUNTED_KEY_BYTES) if cap else DEFAULT_CHUNK
+
+
     async def _get_virtual_ids_for_connector(
         self,
         user_id: str,
@@ -9450,8 +9505,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # Append time-range conditions
             time_range_filter_clause = self._build_time_range_conditions(time_range, parameters)
 
-            live_record = cypher_live_record("r")
-            query = f"""
+            seed_query = f"""
             {self._user_anchor("u")}
             {self._kh_gate_cypher(org="$orgId")}
             WITH u AS caller, $connectorId IN gatedApps AS appGranted
@@ -9498,29 +9552,80 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN collect(app) AS grantedApps
             }}
 
-            // `r` carries no label and is filtered after the WITH, so the walk starts
-            // at the seed and not at an index seek of every record of the connector.
+            // The seeds, read by id: the walk below them is read a level at a time (`walk_inheritance`).
             UNWIND grantedNodes + grantedApps AS seed
-            MATCH (seed)<-[:INHERIT_PERMISSIONS*0..{ACCESS_WALK_MAX_DEPTH}]-(r)
-            WITH DISTINCT r
-            WHERE r:Record
-              AND r.connectorId = $connectorId
-              AND {cypher_searchable_record("r")}
-              AND {live_record}
-              AND r.virtualRecordId IS NOT NULL AND r.id IS NOT NULL
-              {metadata_filter_clause}{time_range_filter_clause}
-            RETURN {"r.virtualRecordId AS virtualId, r.id AS recordId" + _DATED_COLUMNS if with_dates else "collect([r.virtualRecordId, r.id]) AS pairs"}
+            RETURN collect(DISTINCT elementId(seed)) AS seeds
             """
 
             parameters.update(metadata_parameters)
 
+            # A record the walk returns: a live, searchable record of this connector that has both ids, and passes the filters.
+            matches = (
+                f"r:Record AND r.connectorId = $connectorId AND {cypher_searchable_record('r')} AND {cypher_live_record('r')}"
+                f" AND r.virtualRecordId IS NOT NULL AND r.id IS NOT NULL {metadata_filter_clause}{time_range_filter_clause}"
+            )
+            # What a result carries; a node with no children is then a result or nothing, and one with children is also carried
+            # to the next level with its id and its number of children (a count the store keeps).
+            carried = "r.virtualRecordId, r.id" + (
+                ", r.sourceCreatedAtTimestamp, r.sourceLastModifiedTimestamp, r." + SOURCE_TIMESTAMP_ORIGIN_FIELD if with_dates else ""
+            )
+            sorted_out = (
+                "WITH r, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d "
+                f"RETURN collect(CASE WHEN d = 0 AND ({matches}) THEN [{carried}] END) AS leaves, "
+                f"collect(CASE WHEN d > 0 THEN [elementId(r), ({matches}), d, {carried}] END) AS inner"
+            )
+
+            async def read(query: str, bound: dict[str, object]) -> Read:
+                try:
+                    # A refusal for memory is an answer the walk expects (it reads the same children in smaller statements):
+                    # logged at debug, not as a failed query.
+                    with expecting("Neo.TransientError.General.MemoryPoolOutOfMemoryError"):
+                        result = await self.client.execute_query(query, parameters={**parameters, **bound}, plain=True)
+                except Exception as refused:
+                    if "MemoryPoolOutOfMemoryError" in str(refused) or "MemoryLimitExceeded" in str(refused):
+                        raise StatementTooLarge from refused
+                    raise
+                row = result[0] if result else {}
+                return Read(
+                    inner=[Node(n[0], bool(n[1]), int(n[2]), tuple(n[3:])) for n in row.get("inner") or []],
+                    leaves=row.get("leaves") or [],
+                    last=row.get("last") or "",
+                    count=int(row.get("count") or 0),
+                )
+
+            async def read_nodes(ids: Sequence[str]) -> Read:
+                return await read(f"UNWIND $ids AS nid MATCH (r) WHERE elementId(r) = nid {sorted_out}", {"ids": list(ids)})
+
+            async def read_children(ids: Sequence[str], after: str, page: int | None) -> Read:
+                # One pass over the children, or, for a parent with more than a page of them, a page of them in node id order.
+                if page is None:
+                    return await read(
+                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) {sorted_out}",
+                        {"ids": list(ids)},
+                    )
+                return await read(
+                    "UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) "
+                    "WHERE elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                    + sorted_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
+                    {"ids": list(ids), "after": after, "page": page},
+                )
+
+            seed_rows = await self.client.execute_query(seed_query, parameters=parameters, plain=True)
+            seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
+            found = await walk_inheritance(
+                seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
+                bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
+            )
+
             # Execute query
             if with_dates:
-                return _dated_rows(await self.client.execute_query(query, parameters=parameters))
-            results = await self.client.execute_query(query, parameters=parameters, plain=True)
+                return [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
 
             # Build virtualRecordId -> recordId map (first seen wins for dedup)
-            virtual_id_to_record_id = _virtual_id_map(results)
+            virtual_id_to_record_id: dict[str, str] = {}
+            for payload in found:
+                if payload[0] and payload[1]:
+                    virtual_id_to_record_id.setdefault(payload[0], payload[1])
 
             elapsed_time = time.time() - start_time
             self.logger.debug(
@@ -14253,10 +14358,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> dict[str, int]:
         if not node_ids:
             return {}
-        safe_depth = max(1, min(int(max_depth), 10))
+        safe_depth = clamp_hops(max_depth, ceiling=10, floor=1)
         try:
             if parent_type == "app":
-                record_depth = max(1, safe_depth - 1)
+                record_depth = clamp_hops(safe_depth - 1, ceiling=10, floor=1)
                 query = f"""
                 CALL {{
                     MATCH (rg:RecordGroup {{connectorId: $parent_id}})
@@ -14281,7 +14386,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN id, level
                 """
             elif parent_type == "recordGroup":
-                record_depth = max(1, safe_depth - 1)
+                record_depth = clamp_hops(safe_depth - 1, ceiling=10, floor=1)
                 query = f"""
                 CALL {{
                     MATCH (direct:Record)-[:BELONGS_TO]->(rg:RecordGroup {{id: $parent_id}})
@@ -24136,6 +24241,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         hop = self._kh_v3_granted_hop("ca", "pa", state=state, grant_once=probe is not None and listing_by_probe)
         # NODE_RELATION also holds untyped edges and links not yet split off it.
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
+        max_depth = clamp_hops(max_depth, floor=1)
         depth = f"{{1,{max_depth}}}" if flatten else "{1}"
         # The declared and seed arms exist only in the flatten from the App. A
         # folder or group start is admitted by a walk up to the app, then listed
@@ -25358,7 +25464,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         await self.client.execute_query(f"DROP INDEX {self._RECORD_GROUP_WALK_INDEX} IF EXISTS")
 
     async def transaction_memory_cap(self) -> int:
-        """``db.memory.transaction.max`` in bytes (0: unlimited or not readable), read once."""
+        """``db.memory.transaction.max`` in bytes (0: none, or not readable right now).
+
+        A cap the server reports (or reports as absent) is read once. A failed read is NOT remembered: this call uses the caller's declared
+        fallback and logs it, and the next call reads again, so one dropped connection does not fix the fallback for the provider's life."""
         cached = self.__dict__.get("_transaction_cap_bytes")
         if cached is None:
             try:
@@ -25366,8 +25475,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "SHOW SETTINGS YIELD name, value WHERE name = 'db.memory.transaction.max' RETURN value", plain=True
                 )
                 cached = parse_byte_size(rows[0]["value"]) if rows else 0
-            except Exception:  # the setting is not readable here: the caller's fallback stands
-                cached = 0
+            except Exception as e:  # the setting is not readable now: the caller's fallback stands for this call
+                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING,
+                                        op="transaction_memory_cap")
+                return 0
             self._transaction_cap_bytes = cached
         return cached
 
@@ -25708,7 +25819,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """One-round-trip upward parent adjacency for Location trails."""
         if not record_ids or not self.client:
             return {"nodes": {}, "parents": {}}
-        depth = max(1, min(int(max_depth), 20))
+        depth = clamp_hops(max_depth, ceiling=20, floor=1)
         try:
             # Neo4j stores Arango _key as `id`. Two stages: record-ancestor
             # chain, then BELONGS_TO chain — var-length *1..d yields every
