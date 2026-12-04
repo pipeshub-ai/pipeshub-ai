@@ -29,7 +29,7 @@
   },
   {
    "id": "mcp.hub",
-   "label": "MCP hub: admin-approved manifests, STDIO runners, server kinds",
+   "label": "MCP hub: STDIO runners, server kinds, and admin-approved manifests where the build asks for them",
    "area": "tools"
   },
   {

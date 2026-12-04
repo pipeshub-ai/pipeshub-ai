@@ -43,6 +43,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.arangoSecretName" . }}
                   key: arango-password
+            # ArangoDB reports and sizes itself from the node's RAM; the app derives its per-statement budgets from what the server
+            # reports. This gives it the container's own limit (bytes, from resources.limits.memory).
+            - name: ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY
+              valueFrom:
+                resourceFieldRef:
+                  containerName: arango
+                  resource: limits.memory
           volumeMounts:
             - name: arango-data
               mountPath: /var/lib/arangodb3

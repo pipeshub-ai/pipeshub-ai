@@ -275,6 +275,7 @@ jobs:
           # Deletions count: a PR that deletes an installer script must fail the parse check, not skip it.
           CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
+            'deployment/neo4j/**' \
             'install.sh' \
             'deployment/native/lib.sh' \
             'deployment/docker-entrypoint.sh' \
