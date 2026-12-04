@@ -803,6 +803,10 @@ async def _rollback_attachment_records(
 # cancelled and the upload undone anyway: the bound keeps a stalled store from holding a task for ever.
 _LATE_WRITE_UNDO_BOUND_S = 120.0
 
+# How long the late undo waits for the writes it cancelled at its bound to end: a file save that finished at the bound
+# is still named by its cancelled naming step (a marker write), which the purge must come after.
+_CANCELLED_WRITE_END_S = 10.0
+
 # Holds each late undo until it ends: the event loop keeps only a weak reference to a task.
 _late_undos: set[asyncio.Task[None]] = set()
 
@@ -841,6 +845,8 @@ async def _undo_once_settled(
     _, pending = await asyncio.wait(writes, timeout=_LATE_WRITE_UNDO_BOUND_S)
     for write in pending:
         write.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=_CANCELLED_WRITE_END_S)
     await _rollback_attachment_records(graph_provider, record_ids)
     await _purge_stored_attachments(blob_storage, org_id, stored)
     await _drop_virtual_record_mappings(graph_provider, stored)
@@ -922,8 +928,22 @@ async def _name_late_save(
     marker: storage chooses the id, so nothing else could erase the file it lands."""
     try:
         saved_id, _ = await saving
+    except asyncio.CancelledError:
+        # The late undo gave up at its bound: a save that finished before this step resumed has landed all the same,
+        # and the purge the undo runs next erases only what is named here.
+        if saving.done() and not saving.cancelled() and saving.exception() is None:
+            saved_id, _ = saving.result()
+            await _name_saved(marker, record_id, virtual_record_id, saved_id, stored)
+        raise
     except Exception:
         return
+    await _name_saved(marker, record_id, virtual_record_id, saved_id, stored)
+
+
+async def _name_saved(
+    marker: UploadMarker, record_id: str, virtual_record_id: str, saved_id: str | None,
+    stored: list[tuple[str, str]],
+) -> None:
     stored.append((saved_id or "", virtual_record_id))
     if saved_id:
         with contextlib.suppress(UploadMarkerError):
