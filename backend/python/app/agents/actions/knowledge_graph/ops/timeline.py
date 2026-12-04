@@ -651,6 +651,7 @@ async def execute_timeline_search(
                     virtual_record_ids_from_tool=scope.virtual_record_ids,
                     caller_user_id=caller_user_id_of(state.get("user_info")),
                     people_self_user_id=token_user_id_of(state),
+                    **({"code_vector_scope": code_scope} if (code_scope := state.get("code_vector_scope")) else {}),
                 )
             return search
 

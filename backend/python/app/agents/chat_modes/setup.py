@@ -497,6 +497,7 @@ def start_prefetch(
             # full-read policy the fetch tool takes no `query`.
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
             time_range=query_info.get(TURN_TIME_RANGE_KEY),
+            code_vector_scope=query_info.get("codeVectorScope"),
         )
     )
 

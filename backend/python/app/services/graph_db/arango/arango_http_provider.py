@@ -24,7 +24,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, TypeVar, override
 
 from fastapi import Request
 
@@ -207,6 +207,11 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
+from app.services.graph_db.common.chunk_budget import (
+    ARANGO_BYTES_PER_KEY,
+    arango_budget_bytes,
+    chunk_keys,
+)
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
@@ -254,6 +259,7 @@ from app.services.graph_db.common.team_grant_role import (
     aql_team_grant_role,
 )
 from app.services.graph_db.common.trash_rules import live_held_records
+from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
@@ -6043,6 +6049,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="get_edge_rollup_by_file_prefix")
             return []
 
+    _uncounted_chunk: ClassVar[int | None] = None  # a test sets it to cut the list small
+
+    async def _uncounted_chunk_size(self) -> int:
+        """Keys of the unreadable-caller list one statement carries: a share of the server's memory over the measured cost of a key."""
+        if self._uncounted_chunk is not None:
+            return self._uncounted_chunk
+        # The server's memory does not change while it runs: read once per provider, one request, not one per slice of 5,000 files. An answer
+        # is remembered, "the server will not say" (a user without access to the statistics) included, as 0: the fixed fallback chunk
+        # applies. A failed request (a dropped connection) is not remembered: the next call asks again.
+        memory = self.__dict__.get("_physical_memory_bytes")
+        if memory is None:
+            try:
+                memory = await self.http_client.physical_memory_bytes()
+            except Exception as e:  # the request failed: the fallback chunk is exact too, only less tuned
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                        op="_uncounted_chunk_size", step="physical_memory")
+                memory = None
+            else:
+                self._physical_memory_bytes = memory or 0
+        return chunk_keys(arango_budget_bytes(memory or None), ARANGO_BYTES_PER_KEY)
+
     async def find_uncalled_blocks(
         self,
         org_id: str,
@@ -6059,34 +6086,57 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> tuple[list[dict[str, Any]], str | None]:
         if not record_ids:
             return [], None
-        # The inner loop reads the edge collection's _to index, one probe per block, and stops at the first edge
-        # that counts. A caller's record is looked up only when some records are not counted.
-        query = f"""
-        FOR b IN {CollectionNames.BLOCKS.value}
-            FILTER b.orgId == @orgId AND b.connectorId == @connectorId AND b.kind IN @kinds
+        links = CollectionNames.RECORD_LINKS.value
+        base = {"orgId": org_id, "connectorId": connector_id, "kinds": kinds, "records": record_ids, "relations": relations}
+        filters = """FILTER b.orgId == @orgId AND b.connectorId == @connectorId AND b.kind IN @kinds
             FILTER b.recordId IN @records
-            FILTER @after == null OR b._key > @after
-            LET called = LENGTH(
-                FOR e IN {CollectionNames.RECORD_LINKS.value}
-                    FILTER e._to == b._id AND e.relationshipType IN @relations
-                    FILTER LENGTH(@uncounted) == 0
-                        OR NOT_NULL(DOCUMENT(e._from).recordId, PARSE_IDENTIFIER(e._from).key) NOT IN @uncounted
-                    LIMIT 1
-                    RETURN 1
-            )
-            FILTER called == 0
-            SORT b._key
-            LIMIT @limit
-            RETURN b
-        """
+            FILTER @after == null OR b._key > @after"""
         try:
-            page = await self.http_client.execute_aql(
-                query,
-                bind_vars={"orgId": org_id, "connectorId": connector_id, "kinds": kinds, "records": record_ids,
-                           "after": after_key, "relations": relations,
-                           "uncounted": uncounted_caller_records or [], "limit": limit},
-                txn_id=transaction,
-            ) or []
+            if not uncounted_caller_records:
+                # The inner loop reads the edge collection's _to index, one probe per block, and stops at the first edge.
+                page = await self.http_client.execute_aql(
+                    f"""
+                    FOR b IN {CollectionNames.BLOCKS.value}
+                        {filters}
+                        LET called = LENGTH(FOR e IN {links} FILTER e._to == b._id AND e.relationshipType IN @relations LIMIT 1 RETURN 1)
+                        FILTER called == 0
+                        SORT b._key
+                        LIMIT @limit
+                        RETURN b
+                    """,
+                    bind_vars={**base, "after": after_key, "limit": limit}, txn_id=transaction,
+                ) or []
+                return page, (page[-1].get("_key") if len(page) == limit else None)
+
+            # The list of callers that do not count is as large as the connector: counted chunk by chunk (common/uncalled_scan.py).
+            async def read_candidates(cursor: str | None, n: int) -> list[Candidate]:
+                rows = await self.http_client.execute_aql(
+                    f"""
+                    FOR b IN {CollectionNames.BLOCKS.value}
+                        {filters}
+                        SORT b._key
+                        LIMIT @limit
+                        RETURN {{doc: b, callers: LENGTH(FOR e IN {links} FILTER e._to == b._id AND e.relationshipType IN @relations RETURN 1)}}
+                    """,
+                    bind_vars={**base, "after": cursor, "limit": n}, txn_id=transaction,
+                ) or []
+                return [Candidate(r["doc"]["_key"], r["doc"], int(r["callers"])) for r in rows]
+
+            async def count_callers(keys: Sequence[str], chunk: Sequence[str]) -> dict[str, int]:
+                rows = await self.http_client.execute_aql(
+                    f"""
+                    FOR b IN {CollectionNames.BLOCKS.value}
+                        FILTER b._key IN @keys
+                        RETURN {{key: b._key, n: LENGTH(FOR e IN {links} FILTER e._to == b._id AND e.relationshipType IN @relations
+                            FILTER NOT_NULL(DOCUMENT(e._from).recordId, PARSE_IDENTIFIER(e._from).key) IN @chunk RETURN 1)}}
+                    """,
+                    bind_vars={"keys": list(keys), "chunk": list(chunk), "relations": relations}, txn_id=transaction,
+                ) or []
+                return {r["key"]: int(r["n"]) for r in rows}
+
+            page = await find_uncalled(
+                read_candidates, count_callers, uncounted_caller_records, limit=limit, after=after_key, chunk=await self._uncounted_chunk_size(),
+            )
             return page, (page[-1].get("_key") if len(page) == limit else None)
         except Exception as e:
             if raise_on_error:

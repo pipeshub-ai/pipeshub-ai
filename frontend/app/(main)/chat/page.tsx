@@ -9,6 +9,8 @@ import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { AgentChatHeader, chatSlots, chatExtension } from '@/config';
+import { ChatTitleBar } from './components/chat-title-bar';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { getAgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import { ConversationHeaderOverlay } from '@/config';
 import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
@@ -58,7 +60,7 @@ import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/lib/i18n';
-import { FilePreviewInlinePanel, FilePreviewFullscreen } from '@/app/components/file-preview';
+import { FilePreviewInlinePanel, FilePreviewFullscreen, FilePreviewSidebar } from '@/app/components/file-preview';
 import { FilePreviewMobile } from '@/app/components/file-preview/file-preview-mobile';
 import { ShareSidebar, ShareHeaderGroup } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
@@ -253,7 +255,9 @@ function ChatContent() {
   // Actions are stable refs in Zustand — selecting them individually
   // prevents this component from re-rendering on background slot updates.
   const previewFile = useChatStore((s) => s.previewFile);
+  const lingeringPreview = useLingeringValue(previewFile);
   const previewMode = useChatStore((s) => s.previewMode);
+  const panelPreview = useLingeringValue(previewMode === 'panel' ? previewFile : null);
   const setPreviewMode = useChatStore((s) => s.setPreviewMode);
   const clearPreview = useChatStore((s) => s.clearPreview);
 
@@ -897,6 +901,7 @@ function ChatContent() {
           scheduleOrigin: scheduleOriginOf(detail.conversation),
           forks: detail.conversation.forks ?? [],
           ...chatExtension.history.detailFields(detail.conversation, slotBefore),
+          conversationTitle: detail.conversation.title || undefined,
           messagePagination: {
             currentPage: apiPagination.page,
             hasOlderMessages: apiPagination.hasNextPage,
@@ -1369,6 +1374,13 @@ function ChatContent() {
   const showSplitPane = !!previewFile && previewMode === 'sidebar' && !isBelowDesktop;
   const backgroundAgentsOpen = useBackgroundAgentsOpen(conversationId);
   const activityPanel = useActivityPanelLayout(isMobile, showSplitPane);
+  // Kept a moment after they close, so the activity and background agents panels slide out.
+  const activityShown = useLingeringValue(activityPanel.visible || null);
+  const backgroundAgentsShown = useLingeringValue((backgroundAgentsOpen && !activityPanel.visible) || null);
+  // The split keeps its preview a moment after it closes, so the preview slides out before the chat widens.
+  const splitShown = useLingeringValue(showSplitPane || null);
+  // Fullscreen hands back to whichever preview it was opened from.
+  const exitFullscreenModeRef = useRef<'sidebar' | 'panel'>('sidebar');
 
   // ── Auto-close preview when the active conversation changes ──────────────
   // Tracks the previous conversationId so we only clear on actual changes,
@@ -1496,6 +1508,31 @@ function ChatContent() {
       : historyAndShareAgentId
         ? '56px'
         : '40px';
+  // A panel opened from the composer (filters, models) grows it upward over the page, as over an open chat's
+  // list, instead of pushing the page down: the row keeps the height it has while no panel is open.
+  const composerRowRef = useRef<HTMLDivElement>(null);
+  const [composerRowHeight, setComposerRowHeight] = useState<number>();
+  useEffect(() => {
+    const row = composerRowRef.current;
+    if (!row || dockComposer) return;
+    const measure = () => {
+      if (row.querySelector('[data-chat-expansion-panel]')) return;
+      // The box animates down as a panel closes: take the height it settles at, or the page behind it jumps.
+      const settling = (row.getAnimations?.({ subtree: true }) ?? []).filter(
+        (animation) => animation.playState === 'running' && animation.effect?.getComputedTiming().endTime !== Infinity,
+      );
+      if (settling.length > 0) {
+        void Promise.all(settling.map((animation) => animation.finished)).then(measure, measure);
+        return;
+      }
+      setComposerRowHeight(row.offsetHeight);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [dockComposer]);
   const composerColumn = (
     <Box
       // Side gutter from the shared column class, as the message column's.
@@ -1537,8 +1574,11 @@ function ChatContent() {
   const chatColumnBody = (
     <>
       {/* Top-left of the chat column (position:relative parent) so it never
-          overlaps the agent header or share buttons on the right. */}
+          overlaps the agent header or share buttons on the right. An open chat's
+          title sits beside it; an agent chat's header names it. */}
       <SidebarExpandButton />
+      {/* The list runs under the top bar: the chat's title on its left, and the fade the transcript dissolves into. */}
+      {listUnderBar && <ChatTitleBar />}
 
       {historyAndShareAgentId && (
         <AgentChatHeader
@@ -1619,6 +1659,8 @@ function ChatContent() {
 
       {/* Full-width pane: message list scrolls here (scrollbar on the pane edge).
           Message content + composer share chatContentColumnStyle so widths match. */}
+      {/* Room for the floating header. The transcript takes it as scroll padding instead,
+          so it runs under the header and dissolves there (see MessageList). */}
       <Flex
         direction="column"
         style={{
@@ -1776,18 +1818,34 @@ function ChatContent() {
         )}
 
         {!dockComposer && (
-          <Flex
-            direction="column"
-            align="center"
-            className="chat-composer-row"
+          <Box
             style={{
+              position: 'relative',
               width: '100%',
               flexShrink: 0,
-              paddingBottom: isMobile ? 'max(var(--space-2), env(safe-area-inset-bottom, 0px))' : 0,
+              height: composerRowHeight,
+              zIndex: 1,
             }}
           >
-            {composerColumn}
-          </Flex>
+            <Flex
+              ref={composerRowRef}
+              direction="column"
+              align="center"
+              className="chat-composer-row"
+              style={{
+                width: '100%',
+                paddingBottom: isMobile ? 'max(var(--space-2), env(safe-area-inset-bottom, 0px))' : 0,
+                ...(composerRowHeight !== undefined && {
+                  position: 'absolute',
+                  bottom: 0,
+                  left: 0,
+                  maxHeight: '100dvh',
+                }),
+              }}
+            >
+              {composerColumn}
+            </Flex>
+          </Box>
         )}
       </Flex>
     </>
@@ -1796,6 +1854,8 @@ function ChatContent() {
 
   // Props for the full-screen / phone preview overlay.
   const previewProps = previewFile ? chatPreviewProps(previewFile) : null;
+  // The slide-over keeps its file a moment after it clears (which also resets the mode), so it slides out.
+  const panelPreviewProps = panelPreview.value ? chatPreviewProps(panelPreview.value) : null;
 
   if (agentGone && agentId && !conversationId) {
     return <AgentNotFound onBack={() => router.replace(buildChatHref({}))} />;
@@ -1824,8 +1884,8 @@ function ChatContent() {
           direction="column"
           align="stretch"
           style={{
-            flex: showSplitPane ? `0 0 ${chatPanelWidthPx}px` : '1',
-            minWidth: showSplitPane ? `${CHAT_PANEL_MIN_PX}px` : undefined,
+            flex: splitShown.value ? `0 0 ${chatPanelWidthPx}px` : '1',
+            minWidth: splitShown.value ? `${CHAT_PANEL_MIN_PX}px` : undefined,
             height: '100%',
             position: 'relative',
             overflow: 'hidden',
@@ -1837,14 +1897,16 @@ function ChatContent() {
           {chatColumnBody}
         </Flex>
 
-        {activityPanel.visible && activityPanel.run && !isMobile && (
-          <ActivityPanelHost run={activityPanel.run} isMobile={false} />
+        {activityShown.value && activityPanel.run && !isMobile && (
+          <ActivityPanelHost run={activityPanel.run} isMobile={false} open={activityShown.open} />
         )}
 
-        {backgroundAgentsOpen && !activityPanel.visible && !showSplitPane && !isMobile && <BackgroundAgentsHost isMobile={false} />}
+        {backgroundAgentsShown.value && !showSplitPane && !isMobile && (
+          <BackgroundAgentsHost isMobile={false} open={backgroundAgentsShown.open} />
+        )}
 
         {/* Drag handle + preview panel — appear when split-pane is active */}
-        {showSplitPane ? (
+        {splitShown.value ? (
           <>
             {/* Drag handle — 8px visible bar inside a 16px hit area */}
             <Box
@@ -1882,41 +1944,45 @@ function ChatContent() {
                 height: '100%',
                 overflow: 'hidden',
                 position: 'relative',
-                animation: 'slideInFromRight var(--motion-surface) var(--motion-ease)',
+                animation: splitShown.open
+                  ? 'slideInFromRight var(--motion-surface) var(--motion-ease)'
+                  : 'side-panel-out 180ms ease-in both',
               }}
             >
-              {/* previewFile is always truthy here because showSplitPane = !!previewFile && ...
-                  The extra guard is needed for TypeScript to narrow the type. */}
-              {previewFile && (
+              {/* The file stays while the pane slides out. */}
+              {lingeringPreview.value && (
                 <FilePreviewInlinePanel
                   source="chat"
                   file={{
-                    id: previewFile.id,
-                    name: previewFile.name,
-                    url: previewFile.url,
-                    blob: previewFile.blob,
-                    type: previewFile.type,
-                    sourceType: previewFile.sourceType,
-                    size: previewFile.size,
-                    webUrl: previewFile.webUrl,
-                    previewRenderable: previewFile.previewRenderable,
-                    version: previewFile.version,
+                    id: lingeringPreview.value.id,
+                    name: lingeringPreview.value.name,
+                    url: lingeringPreview.value.url,
+                    blob: lingeringPreview.value.blob,
+                    type: lingeringPreview.value.type,
+                    sourceType: lingeringPreview.value.sourceType,
+                    size: lingeringPreview.value.size,
+                    webUrl: lingeringPreview.value.webUrl,
+                    previewRenderable: lingeringPreview.value.previewRenderable,
+                    version: lingeringPreview.value.version,
                   }}
-                  isLoading={previewFile.isLoading}
-                  error={previewFile.error}
-                  recordDetails={previewFile.recordDetails}
-                  initialPage={previewFile.initialPage}
-                  highlightBox={previewFile.highlightBox}
-                  citations={previewFile.citations}
-                  initialCitationId={previewFile.initialCitationId}
-                  jumpSeq={previewFile.jumpSeq}
-                  hideFileDetails={previewFile.hideFileDetails}
-                  showDownload={previewFile.showDownload}
-                  latestVersion={previewFile.latestVersion}
-                  onVersionChange={previewFile.onVersionChange}
-                  isSwitchingVersion={previewFile.isSwitchingVersion}
+                  isLoading={lingeringPreview.value.isLoading}
+                  error={lingeringPreview.value.error}
+                  recordDetails={lingeringPreview.value.recordDetails}
+                  initialPage={lingeringPreview.value.initialPage}
+                  highlightBox={lingeringPreview.value.highlightBox}
+                  citations={lingeringPreview.value.citations}
+                  initialCitationId={lingeringPreview.value.initialCitationId}
+                  jumpSeq={lingeringPreview.value.jumpSeq}
+                  hideFileDetails={lingeringPreview.value.hideFileDetails}
+                  showDownload={lingeringPreview.value.showDownload}
+                  latestVersion={lingeringPreview.value.latestVersion}
+                  onVersionChange={lingeringPreview.value.onVersionChange}
+                  isSwitchingVersion={lingeringPreview.value.isSwitchingVersion}
                   defaultTab="preview"
-                  onToggleFullscreen={() => setPreviewMode('fullscreen')}
+                  onToggleFullscreen={() => {
+                    exitFullscreenModeRef.current = 'sidebar';
+                    setPreviewMode('fullscreen');
+                  }}
                   onClose={() => clearPreview()}
                 />
               )}
@@ -1942,17 +2008,32 @@ function ChatContent() {
         ) : (
           <FilePreviewFullscreen
             {...previewProps}
-            onExitFullscreen={isBelowDesktop ? undefined : () => setPreviewMode('sidebar')}
+            onExitFullscreen={isBelowDesktop ? undefined : () => setPreviewMode(exitFullscreenModeRef.current)}
             onClose={() => clearPreview()}
           />
         )
       )}
 
-      {activityPanel.visible && activityPanel.run && isMobile && (
-        <ActivityPanelHost run={activityPanel.run} isMobile />
+      {activityShown.value && activityPanel.run && isMobile && (
+        <ActivityPanelHost run={activityPanel.run} isMobile open={activityShown.open} />
       )}
 
-      {backgroundAgentsOpen && !activityPanel.visible && isMobile && <BackgroundAgentsHost isMobile />}
+      {backgroundAgentsShown.value && isMobile && <BackgroundAgentsHost isMobile open={backgroundAgentsShown.open} />}
+
+      {/* File Preview - slide-over panel (attachments and file chips), as in All records */}
+      {panelPreviewProps && (
+        <FilePreviewSidebar
+          {...panelPreviewProps}
+          open={panelPreview.open}
+          onOpenChange={(open) => {
+            if (!open) clearPreview();
+          }}
+          onToggleFullscreen={() => {
+            exitFullscreenModeRef.current = 'panel';
+            setPreviewMode('fullscreen');
+          }}
+        />
+      )}
 
       {/* Share Sidebar */}
       {showConversationShare && chatShareAdapter && (

@@ -241,6 +241,8 @@ class ChatState(TypedDict):
     # "full" waits for all of it. See `pattern_match_wait_budget`.
     keyword_search_budget: str | None
     turn_time_range: dict[str, int] | None
+    # `ChatQuery.codeVectorScope`: "summary" searches a code file by its record-summary point alone. None or "units": every point.
+    code_vector_scope: str | None
     record_id_shortener: Any | None  # Lazily created by the first knowledge tool call, only when enabled above
     attachments: list[dict[str, Any]] | None  # User-uploaded attachment metadata from the client (recordId, virtualRecordId, mimeType, etc.)
     attachment_record_ids: list[str] | None  # The attachments' virtual record ids the user may read (set by chat modes; also in filters["kb"])
@@ -804,6 +806,10 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         ),
         # The turn's dates (``turn_filters``): every knowledge search of the turn stays inside them.
         TURN_TIME_RANGE_STATE_KEY: chat_query.get(TURN_TIME_RANGE_KEY),
+        "code_vector_scope": (
+            chat_query.get("code_vector_scope")
+            or chat_query.get("codeVectorScope")
+        ),
 
         # Attachments (uploaded images/PDFs from client)
         "attachments": chat_query.get("attachments", []),

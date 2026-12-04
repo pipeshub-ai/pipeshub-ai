@@ -961,6 +961,7 @@
     "clearSearch": "清除搜索",
     "rowActions": {
       "open": "打开",
+      "details": "Details",
       "preview": "预览",
       "goToParent": "转到上级",
       "goToNamed": "转到 {{name}}",
@@ -1261,6 +1262,7 @@
     "sidebarRunning": "后台处理中",
     "sidebarRunningOpen": "处理中",
     "pinFailed": "无法置顶聊天",
+    "answerInProgressSidebar": "请等待回答完成，或先点击停止。",
     "unpinFailed": "无法取消置顶聊天",
     "export": {
       "menuItem": "导出",
@@ -4050,8 +4052,11 @@
       "refreshAllInstances": "全部刷新",
       "refreshInstance": "刷新实例详情",
       "saveConfig": "保存配置",
-      "continueToConfiguration": "继续进行配置 →",
+      "continueToConfiguration": "继续进行配置",
+      "createConnector": "Create connector",
       "oauthSigningIn": "请完成您的提供商登录…",
+      "oauthNotConfirmed": "无法确认登录。如果您关闭了窗口，请选择“登录”重试。如果您已完成登录，请关闭此面板并重新打开，查看是否显示“已连接”。",
+      "oauthTimedOut": "登录在 5 分钟后超时。请选择“登录”重试。",
       "authRequiredBeforeConfig": "请先完成 OAuth 授权，再配置同步和筛选条件",
       "backToCredentials": "返回凭证",
       "backFromConfigure": "返回",
@@ -4469,7 +4474,9 @@
         "title": "索引与同步筛选条件",
         "description": "索引筛选条件始终生效——可按需切换布尔值或调整取值。同步筛选条件只需添加所需的项；列表和日期筛选条件使用运算符和取值，不需要某项约束时可以清除该同步筛选条件。",
         "syncTitle": "同步筛选条件",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "索引筛选条件",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "添加筛选条件",
         "incomplete": "请为下方每个筛选条件填写运算符和取值，此处才会显示摘要。",
         "empty": "尚无筛选条件。请使用「添加筛选条件」从支持的筛选条件中选择一个。",
@@ -5677,6 +5684,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "无法加载已保存的提示词"
+      },
       "label": "系统提示词",
       "labelDescription": "定义 AI 助手的行为和个性",
       "title": "自定义系统提示词",
@@ -7045,6 +7055,7 @@
     "chatLabelNoName": "智能体版本 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "您的浏览器不允许全屏。",
     "sections": {
       "documentSummary": "摘要",
       "documentFields": "文档",
@@ -7318,7 +7329,9 @@
       "showPassword": "显示密码",
       "hidePassword": "隐藏密码",
       "accountDisabled": "您的账号已被停用。",
-      "tooManyIncorrectCredentials": "您输入错误凭据的次数过多"
+      "tooManyIncorrectCredentials": "您输入错误凭据的次数过多",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "登录已发送到 PipesHub",

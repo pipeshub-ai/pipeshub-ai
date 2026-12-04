@@ -961,6 +961,7 @@
     "clearSearch": "검색 지우기",
     "rowActions": {
       "open": "열기",
+      "details": "Details",
       "preview": "미리 보기",
       "goToParent": "상위 폴더로 이동",
       "goToNamed": "{{name}}(으)로 이동",
@@ -1261,6 +1262,7 @@
     "sidebarRunning": "백그라운드에서 처리 중",
     "sidebarRunningOpen": "처리 중",
     "pinFailed": "채팅을 고정하지 못했습니다",
+    "answerInProgressSidebar": "답변이 끝날 때까지 기다리거나 먼저 중지를 누르세요.",
     "unpinFailed": "채팅 고정을 해제하지 못했습니다",
     "export": {
       "menuItem": "내보내기",
@@ -4050,8 +4052,11 @@
       "refreshAllInstances": "모두 새로 고침",
       "refreshInstance": "인스턴스 정보 새로 고침",
       "saveConfig": "설정 저장",
-      "continueToConfiguration": "설정으로 계속 →",
+      "continueToConfiguration": "설정으로 계속",
+      "createConnector": "Create connector",
       "oauthSigningIn": "공급자를 통한 로그인을 완료해 주세요…",
+      "oauthNotConfirmed": "로그인을 확인할 수 없습니다. 창을 닫았다면 로그인을 선택하여 다시 시도하세요. 로그인을 완료했다면 이 패널을 닫았다가 다시 열어 연결됨으로 표시되는지 확인하세요.",
+      "oauthTimedOut": "로그인이 5분 후 시간 초과되었습니다. 로그인을 선택하여 다시 시도하세요.",
       "authRequiredBeforeConfig": "동기화 및 필터를 구성하기 전에 OAuth 인증을 완료하세요",
       "backToCredentials": "자격 증명으로 돌아가기",
       "backFromConfigure": "뒤로",
@@ -4469,7 +4474,9 @@
         "title": "인덱싱 및 동기화 필터",
         "description": "인덱싱 필터는 항상 적용됩니다. 필요에 따라 불리언을 전환하거나 값을 조정하세요. 동기화 필터는 필요한 것만 추가하세요. 목록 및 날짜 필터는 연산자와 값을 사용하며, 해당 제약이 필요 없으면 동기화 필터를 지울 수 있습니다.",
         "syncTitle": "동기화 필터",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "인덱싱 필터",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "필터 추가",
         "incomplete": "여기에 요약을 보려면 아래 각 필터의 연산자와 값을 완성하세요.",
         "empty": "아직 필터가 없습니다. \"필터 추가\"를 사용해 지원되는 필터 중 하나를 선택하세요.",
@@ -5677,6 +5684,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "저장된 프롬프트를 불러올 수 없습니다"
+      },
       "label": "시스템 프롬프트",
       "labelDescription": "AI 어시스턴트의 동작과 성격을 정의합니다",
       "title": "사용자 지정 시스템 프롬프트",
@@ -7045,6 +7055,7 @@
     "chatLabelNoName": "에이전트 버전 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "브라우저에서 전체 화면을 허용하지 않았습니다.",
     "sections": {
       "documentSummary": "요약",
       "documentFields": "문서",
@@ -7318,7 +7329,9 @@
       "showPassword": "비밀번호 표시",
       "hidePassword": "비밀번호 숨기기",
       "accountDisabled": "계정이 비활성화되었습니다.",
-      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다"
+      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "로그인이 PipesHub로 전송되었습니다",

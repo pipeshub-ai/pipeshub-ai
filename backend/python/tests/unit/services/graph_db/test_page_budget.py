@@ -58,6 +58,7 @@ async def test_neo4j_reads_its_per_transaction_cap_once_and_zero_when_it_cannot(
 
     def provider(answer: object) -> Neo4jProvider:
         p = object.__new__(Neo4jProvider)
+        p.logger = MagicMock()  # a failed read is logged
         p.client = MagicMock()
         p.client.execute_query = answer
         return p

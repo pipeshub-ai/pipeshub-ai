@@ -1,12 +1,12 @@
 'use client';
 
+import { InstanceCardsSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useCallback, useState } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { Flex, Heading, Text, Button, Box } from '@radix-ui/themes';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { PermissionLockIcon } from '@/config';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { InstanceCard } from './instance-card';
 import type { Connector, ConnectorInstance, ConnectorConfig, ConnectorScope } from '../types';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -312,9 +312,7 @@ export function ConnectorDetailsLayout({
 
       {/* ── Instance list ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.loadingInstances')} />
-        </Flex>
+        <InstanceCardsSkeleton label={t('workspace.connectors.loadingInstances')} />
       ) : instances.length === 0 ? (
         <Flex
           direction="column"

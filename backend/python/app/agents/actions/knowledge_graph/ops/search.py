@@ -1084,6 +1084,7 @@ async def _execute_search(
                 caller_user_id=caller_user_id_of(state.get("user_info")),
                 people_self_user_id=token_user_id_of(state),
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
+                **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
             )
 
         async def _attempt(
