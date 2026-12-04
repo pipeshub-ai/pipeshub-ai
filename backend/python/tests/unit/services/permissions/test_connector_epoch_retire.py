@@ -39,6 +39,38 @@ async def test_retiring_an_epoch_that_was_never_moved_still_starts_it_above_ever
     assert int(await redis.get(key)) > 10**15 and 0 < await redis.ttl(key) <= RETIRED_TTL_S    # time-based base, as bump
 
 
+async def test_a_retire_whose_transaction_fails_moves_nothing_and_says_so(redis: fakeredis.aioredis.FakeRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The move and the expiry are one MULTI/EXEC: a failure leaves the counter as it was (never moved without its TTL), and the caller learns it, to retry."""
+    key = "ns:" + connector_epoch_key(ORG, CONNECTOR)
+    await hooks.notify_connector_permissions_changed(CONNECTOR, ORG)
+    before = await redis.get(key)
+
+    class Failing:
+        def __init__(self, inner) -> None:
+            self.inner = inner
+
+        async def __aenter__(self):  # noqa: ANN204
+            await self.inner.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc) -> None:
+            await self.inner.__aexit__(*exc)
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return getattr(self.inner, name)
+
+        async def execute(self) -> None:
+            raise ConnectionError
+
+    real = redis.pipeline
+    monkeypatch.setattr(redis, "pipeline", lambda transaction=True: Failing(real(transaction=transaction)))
+    assert await hooks.retire_connector_epoch(CONNECTOR, ORG) is False
+    assert await redis.get(key) == before and await redis.ttl(key) == -1
+    monkeypatch.setattr(redis, "pipeline", real)
+    assert await hooks.retire_connector_epoch(CONNECTOR, ORG) is True
+    assert int(await redis.get(key)) > int(before) and 0 < await redis.ttl(key) <= RETIRED_TTL_S
+
+
 async def test_a_retire_that_fails_is_counted_and_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
     class Down:
         async def retire(self, keys, ttl_s) -> None:

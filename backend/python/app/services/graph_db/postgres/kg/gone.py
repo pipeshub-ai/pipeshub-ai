@@ -11,7 +11,9 @@ state, its classes and their anchors, and its counter rows. :func:`run` removes 
 
 Why dropping such a key is safe: kg joins on keys, and every row that could name one is checked in the same statement (the key itself, a parent, a group or a connector
 of a record, a link's end, a grant's principal or node, a closure's user or principal, an access list, a class's group or anchor). The stamps' ``path`` and a grant's
-placement marks are derived from those same record columns, so they name no key the check does not. Keys come from a sequence and are never given out twice, so a
+placement marks (``node_parent``, ``node_group``) are derived from those same record columns of the grant's node, and the projection rewrites a mark in the unit that
+changes the column it reads (``grant_marks.refresh``; an unfilled mark is NULL), so they name no key the check does not; those two columns have no index, so checking
+them here would read every grant of the org per page. Keys come from a sequence and are never given out twice, so a
 row left stale somewhere cannot come to name another node; and a node that comes back gets a new key, with nothing in kg holding the old one. Both parts hold the org's
 kg lock exclusively (every unit that reads or writes keys holds it shared: ``locks``), so no projection reads a key between the check and the delete. They take it
 without waiting and skip the org when it is held.

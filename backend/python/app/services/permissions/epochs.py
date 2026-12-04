@@ -15,7 +15,7 @@ verdict current again.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -63,7 +63,7 @@ class EpochCounters(Protocol):
 class _RedisLike(Protocol):
     async def set(self, name: str, value: str, ex: int | None = None, *, nx: bool = False) -> object: ...
     async def incr(self, name: str) -> int: ...
-    async def expire(self, name: str, time: int) -> object: ...
+    def pipeline(self, *, transaction: bool = True) -> Any: ...  # noqa: ANN401
 
 
 def _base() -> int:
@@ -89,10 +89,16 @@ class RedisEpochCounters:
             await client.incr(full)
 
     async def retire(self, keys: Sequence[str], ttl_s: int) -> None:
-        await self.bump(keys)
+        # One MULTI/EXEC per key: the move and its expiry land together or not at all, so a counter is never left moved and without its TTL.
         client = self._client()
+        base = str(_base())
         for key in keys:
-            await client.expire(self._key(key), ttl_s)
+            full = self._key(key)
+            async with client.pipeline(transaction=True) as pipe:
+                pipe.set(full, base, nx=True)
+                pipe.incr(full)
+                pipe.expire(full, ttl_s)
+                await pipe.execute()
 
 
 class _PgCounterState(Protocol):

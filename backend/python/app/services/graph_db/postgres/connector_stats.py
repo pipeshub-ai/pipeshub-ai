@@ -102,6 +102,12 @@ SWEEP_SET = """/* pipeshub:graph.stats_sweep_set */ INSERT INTO graph.stats_swee
     ON CONFLICT (org_id) DO UPDATE SET after = excluded.after, done = excluded.done"""
 MARK_ALL = """/* pipeshub:graph.stats_mark_all */ INSERT INTO graph.stats_apps (org_id, app_id) SELECT $1, n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps'
     ON CONFLICT DO NOTHING"""
+# Once per org and process: the marks and zero rows a drain will never meet again (of an app deleted before the drain removed them). An org's marks are
+# one per app and its counts a few per app and key, so one statement each stays bounded.
+TIDY_MARKS = """/* pipeshub:graph.stats_tidy_marks */ DELETE FROM graph.stats_apps s WHERE s.org_id = $1
+    AND NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.app_id)"""
+TIDY_ZERO = "/* pipeshub:graph.stats_tidy_zero */ DELETE FROM graph.stats_counts WHERE org_id = $1 AND n = 0"
+_tidied: set[str] = set()
 # Only an app that is there: one deleted since UNSEEDED listed it logs its deletion after this unit, and nothing would drop a mark made now.
 SEED_MARK = """/* pipeshub:graph.stats_seed_mark */ INSERT INTO graph.stats_apps (org_id, app_id) SELECT $1, $2
     WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2) ON CONFLICT DO NOTHING"""
@@ -201,10 +207,24 @@ async def seed(db: KernelDB, org: str, app_id: str) -> bool:
         return await db.run(go, write=True)
 
 
+async def tidy(db: KernelDB, org: str) -> bool:
+    """Remove the org's marks of apps the graph no longer holds and its zero rows, in one unit under the org's stats lock; False when another unit holds the org."""
+    async def go(tx: Tx) -> bool:
+        if not await _locked(tx, org):
+            return False
+        await tx.execute(TIDY_MARKS, org)
+        await tx.execute(TIDY_ZERO, org)
+        return True
+    with bind(_ctx(org)):
+        return await db.run(go, write=True)
+
+
 async def run(db: KernelDB, org: str, *, stop: asyncio.Event | None = None) -> int:
     """One pass over an org: drain its log (at most ``UNITS_PER_PASS`` units), then at most as many units of counting whole an app not counted yet. The log rows and
     units done."""
     done = n = 0
+    if org not in _tidied and await tidy(db, org):
+        _tidied.add(org)
     for _ in range(UNITS_PER_PASS):
         if stop is not None and stop.is_set():
             return done

@@ -44,7 +44,10 @@ from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
 from app.modules.record_metadata.schemas import delete_connector_schemas
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.cache.invalidation_hooks import (
+    notify_principals_changed,
+    retire_connector_epoch,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.services.messaging.utils import MessagingUtils
@@ -181,6 +184,9 @@ async def release_connector_storage(
             completed = False
     except Exception:
         logger.warning("Metadata schemas not deleted | connector=%s", connector_id, exc_info=True)
+        completed = False
+    # The delete retired it already; again here, so a store that failed then is retried with the intent.
+    if not await retire_connector_epoch(connector_id, org_id):
         completed = False
     try:
         if completed:
