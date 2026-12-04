@@ -651,6 +651,9 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"
     ),
+    ("app/services/chat_attachments/cancelled.py", "delete_nodes_and_edges"): (
+        "the janitor's erase of an unfinished chat upload: its own attachment records and mapping nodes, never stamped"
+    ),
     # the organisation-to-app edge of a new connector instance
     ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
     # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
