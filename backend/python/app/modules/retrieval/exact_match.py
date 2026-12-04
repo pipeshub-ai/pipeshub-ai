@@ -89,8 +89,9 @@ def _tokens(query: str) -> list[_Token]:
         if token.text.strip():
             first.setdefault(token.text, token)
     unique = list(first.values())
-    # Dropped only when it is a whole token of the longer one: "SCH-7" in "UI3-SCH-7" goes, "SUP-3" beside "SUP-34" stays.
-    tokens = [t for t in unique if not any(t.text != o.text and t.matches(o.text) for o in unique)]
+    # An unquoted token that is a whole token of a longer one goes ("SCH-7" in "UI3-SCH-7"; "SUP-3" beside "SUP-34"
+    # stays); a quoted one never does, as it was typed to be found on its own.
+    tokens = [t for t in unique if t.quoted or not any(t.text != o.text and t.matches(o.text) for o in unique)]
     return tokens if len(tokens) <= MAX_TOKENS else []
 
 

@@ -71,6 +71,17 @@ class TestLookupTokens:
         assert lookup_tokens("notice period for LMS-MSA-2025-024") == ["LMS-MSA-2025-024"]
         assert lookup_tokens('where is "wp23-agent-data.test.tsx" referenced') == ["wp23-agent-data.test.tsx"]
 
+    def test_a_quoted_token_is_kept_beside_a_longer_one(self) -> None:
+        query = 'where is "fooBar" or fooBarBaz used'
+        assert lookup_tokens(query) == ["fooBar", "fooBarBaz"]
+        (pinned,) = pin_exact_matches([query], [[_hit("a", 1.0), _hit("b", 0.9, "x = fooBarElse()")]])
+        assert pinned[0].id == "b"
+
+    def test_an_unquoted_token_inside_a_longer_one_still_goes(self) -> None:
+        assert lookup_tokens("where is UI3-SCH-7 checked") == ["UI3-SCH-7"]
+        batches = [[_hit("a", 1.0), _hit("b", 0.9, "SCH-7 only")]]
+        assert pin_exact_matches(["where is UI3-SCH-7 checked"], batches) is batches
+
     def test_a_query_past_the_length_cap_is_not_a_lookup(self) -> None:
         query = "where is isIdValue defined " + "x" * MAX_QUERY_CHARS
         assert lookup_tokens(query) == []
