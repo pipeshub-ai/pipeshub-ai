@@ -255,6 +255,7 @@ the auth middleware bound.
   `hide_text`, so that line has no `error_message`: a driver's text can quote what was sent.
 - **Auth refusals** in `app/api/middlewares/auth.py` and `admin_gate.py` raise `AuthRejected` (an `HTTPException`; the client
   gets the same status, detail and headers), whose `reason` this line carries: `missing_header`, `bad_scheme`, `missing_token`,
+  `repeated_header` (a credential header sent more than once),
   `no_scopes`, `expired`, `invalid_token`, `scope_not_accepted`, `missing_org`, `session_ended`, `token_revoked`, `unconfirmed`
   (503: Node could not confirm the session), `unauthenticated`, `service_token_not_allowed`, `service_token_required`,
   `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error` and `auth_config` (both 500). A refusal is INFO because an expired
@@ -896,7 +897,8 @@ which every Postgres graph provider runs through) write one record per call that
   included: its `exc_info` is None and its `exc_text` holds the stack, and a filter reads the exception with
   `error_class.record_exception(record)`. A message that embeds the error's text is not covered: `traceback.format_exc()`
   (log with `exc_info=True` instead), `%s` of the error, and asyncio's "Task exception was never retrieved", whose message holds
-  the task's `repr` with the exception's text.
+  the task's `repr` with the exception's text. So a provider never copies the cause's text into the message of the error it
+  raises `from` it (`GraphQueryError(f"...: {e}")`): a caller's `f"... {err}"` would print it.
 - **A PostgreSQL connection the pool could not open writes no record**: no statement exists yet. Its error is stamped text-hidden
   all the same. An outage is `ConnectionLost("cannot connect")`, class `unavailable`: an OS error, a connection exception
   (08xxx, PgBouncer's own refusals included, even a permanent one such as its auth misconfiguration), a shutdown or start-up
@@ -1224,6 +1226,12 @@ run. Each says why it failed on the request's lines:
   answer to the error middleware (`handleBackendError`), which logs it.
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
+- **The storage settings save** (`POST /api/v1/configurationManager/storageConfig`) answers a save the S3 settings check
+  refuses itself: 400 with the error middleware's `code` (`HTTP_BAD_REQUEST`), message and `requestId` but no `metadata` (in
+  development the middleware's answer also carried `metadata.s3HealthCheck`), because the message quotes the vendor's text
+  (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
+  line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
+  failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
@@ -1326,6 +1334,8 @@ failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response wa
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
   `provider` in its metadata; never the provider's text, which can quote part of the key. A bulk save whose check fails with
   a 5xx is a 500 whose cause is `{ status }`, never the check's body.
+- **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
+  check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING
   (`Lost connection to embedding server`); the stream tells the browser.
 - **Events.** The config event producers write DEBUG `broker.event.published` with `event_type` and `topic`, and ERROR
@@ -1382,12 +1392,15 @@ misconfigured bucket and a throttle read differently. A read the vendor fails st
 vendor's status and code in the error's `metadata`. The vendor's text is never logged: it can quote the bucket, the object
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
-disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its WARNING lines
-still carry it.
+disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
+carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
-  check's result; a failed check is WARNING (the admin's settings), a passed one DEBUG.
+  check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
+  `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
+  the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
+  so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
 

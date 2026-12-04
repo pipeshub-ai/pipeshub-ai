@@ -15,6 +15,7 @@ from app.api.middlewares.caller_role import (
     CallerRoleStatus,
     fetch_caller_role,
     normalize_auth_role,
+    repeats_a_credential_header,
 )
 from app.api.middlewares.principal_kind import (
     PRINCIPAL_APP,
@@ -295,6 +296,11 @@ async def isJwtTokenValid(request: Request) -> dict:
         if not scoped_jwt_secret and log_once("auth.scoped_jwt_secret_missing", 3600):
             logger.warning("scopedJwtSecret not found in configuration - service tokens are disabled")
 
+        if repeats_a_credential_header(request.headers):
+            raise AuthRejected(
+                status.HTTP_401_UNAUTHORIZED, "Send each credential header only once.", reason="repeated_header",
+                headers=_BEARER,
+            )
         authorization_header = request.headers.get("Authorization")
         token = extract_bearer_token(authorization_header)
 

@@ -13,6 +13,7 @@ import type { AIModelConfiguration } from '../../../../src/modules/configuration
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken'
 import * as s3HealthCheckModule from '../../../../src/modules/storage/utils/s3-health-check.util'
+import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
 import {
   createStorageConfig,
   getStorageConfig,
@@ -452,7 +453,7 @@ describe('ConfigurationManager Controller', () => {
       expect(next.firstCall.args[0].message).to.include('must be provided together')
     })
 
-    it('should reject S3 config when health check fails', async () => {
+    it('should answer the 400 itself when the S3 health check fails (the error middleware would log the vendor text)', async () => {
       validateS3Stub.resolves({
         success: false,
         checks: [
@@ -460,6 +461,7 @@ describe('ConfigurationManager Controller', () => {
           { capability: 'upload', passed: false, error: 'AccessDenied' },
         ],
       })
+      const markSpy = sinon.spy(accessLogModule, 'markRequestError')
 
       const kvs = createMockKeyValueStore()
       const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
@@ -471,6 +473,7 @@ describe('ConfigurationManager Controller', () => {
           s3Region: 'us-east-1',
           s3BucketName: 'my-bucket',
         },
+        context: { requestId: 'req-am24' },
       })
       const res = createMockResponse()
       const next = createMockNext()
@@ -478,8 +481,15 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(kvs.set.called).to.be.false
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0].message).to.include('S3 health check failed')
+      expect(next.called).to.be.false
+      expect(markSpy.calledOnceWithExactly(res, 'bad_request')).to.be.true
+      expect(res.status.calledOnceWithExactly(400)).to.be.true
+      const body = res.json.firstCall.args[0]
+      expect(body.error.code).to.equal('HTTP_BAD_REQUEST')
+      expect(body.error.requestId).to.equal('req-am24')
+      expect(body.error.message).to.include('S3 health check failed')
+      expect(body.error.message).to.include('upload: AccessDenied')
+      expect(body.error).to.not.have.property('metadata')
     })
 
     it('should call next with BadRequestError for unsupported storage type', async () => {

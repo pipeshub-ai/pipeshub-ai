@@ -2,10 +2,12 @@ import type { ProcessedError } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { GraphApi } from './api';
 import { classifyGraphFailure, type GraphFailure } from './errors';
-import { applyVisible, emptyModel, mergeExpand, pruneOrphans, removeNodes, type GraphModel } from './model/graph-model';
+import { DEFAULT_FAMILIES, enabledFamilies, SIDES, typesFor, type Side } from './model/families';
+import { applyVisible, emptyModel, mergeExpand, pruneOrphans, removeNodes, type GraphModel, type GroupSpec } from './model/graph-model';
 import { useGraphStore } from './store';
 import {
   MAX_EXPAND_ANCHORS,
+  type Direction,
   type ExpandRequest,
   type ExpandResponse,
   type NodeId,
@@ -29,7 +31,7 @@ export interface ExplorerSnapshot {
    * address (409) they name the repositories that match. Null when there are none to show.
    */
   failureDetail: string | null;
-  /** Nodes the last Expand or Show more added: 0 means "nothing new", null that it was not one. */
+  /** Nodes the last Expand or "more" added: 0 means "nothing new", null that it was not one. */
   lastAdded: number | null;
   /** The selected node was taken away by an access re-check; cleared by the next selection or view. */
   selectionGone: boolean;
@@ -38,7 +40,32 @@ export interface ExplorerSnapshot {
   moving: boolean;
 }
 
-const PAGE_LIMIT = 50;
+/** Neighbours a group shows at first, and adds per "more": enough to read, few enough that no group crowds out another. */
+export const GROUP_PAGE = 10;
+
+/** One read of a view: a group (side and family) and the edge types to ask for it. */
+export interface GroupRead extends GroupSpec {
+  types: string[];
+}
+
+type FilterPatch = Parameters<ReturnType<typeof useGraphStore.getState>['setFilters']>[0];
+
+const SIDES_FOR: Record<Direction, Side[]> = { any: [...SIDES], inbound: ['in'], outbound: ['out'] };
+
+/** The filter as the reads use it: one that names no type the explorer knows means the default set, not nothing. */
+const effectiveTypes = (edgeTypes: readonly string[]): readonly string[] => (enabledFamilies(edgeTypes).length ? edgeTypes : []);
+
+/**
+ * The groups a view reads under the filters: each enabled family on each side the direction shows. One read per
+ * group, so a hub's thousand callers cannot fill the page and hide what it calls.
+ */
+export function groupReads(direction: Direction, edgeTypes: readonly string[]): GroupRead[] {
+  const types = effectiveTypes(edgeTypes);
+  const families = types.length ? enabledFamilies(types) : [...DEFAULT_FAMILIES];
+  return SIDES_FOR[direction].flatMap((side) => families.map((family) => ({ side, family, types: typesFor(family, types) })));
+}
+
+const directionOf = (side: Side): Direction => (side === 'in' ? 'inbound' : 'outbound');
 
 /** The most nodes one view holds, drawn or not. Past it the person opens a node to start a new view. */
 export const MAX_MODEL_NODES = 5000;
@@ -68,6 +95,10 @@ export class ExplorerController {
   /** Counts re-checks that removed something: a request only has to drop what was revoked after it started. */
   private epoch = 0;
   private filterSeq = 0;
+  /** Group reads that failed beside ones that worked, by anchors and group: the view stays partial until they load. */
+  private unresolved = new Map<string, { anchors: NodeId[]; read: GroupRead }>();
+  /** The filters the view on screen was read with: a failed filter change puts the controls back to these. */
+  private drawnFilters: Required<FilterPatch> | null = null;
   /** Expands in flight, by anchors and cursor: a second click for the same page waits for the first. */
   private inFlight = new Set<string>();
 
@@ -92,7 +123,7 @@ export class ExplorerController {
     this.generation += 1;
     this.revoked.clear();
     this.inFlight.clear();
-    const ok = await this.expandGroup([id], undefined, true);
+    const ok = await this.readGroups([id], true);
     if (ok && track) useGraphStore.getState().focusOn(id);
     return ok;
   }
@@ -128,15 +159,27 @@ export class ExplorerController {
   }
 
   /** Change a filter and re-open. If that fails the filter goes back, so the controls match what is drawn. */
-  async applyFilters(patch: Parameters<ReturnType<typeof useGraphStore.getState>['setFilters']>[0]): Promise<boolean> {
+  async applyFilters(patch: FilterPatch): Promise<boolean> {
+    return this.withFilters(patch, () => this.reload());
+  }
+
+  /** Open `id` under new filters, putting them back as applyFilters does if it cannot open. */
+  async openWithFilters(id: NodeId, patch: FilterPatch): Promise<boolean> {
+    return this.withFilters(patch, () => this.open(id));
+  }
+
+  private async withFilters(patch: FilterPatch, run: () => Promise<boolean>): Promise<boolean> {
     const store = useGraphStore.getState();
     const { direction, edgeTypes, includeTests } = store;
     const seq = ++this.filterSeq;
     store.setFilters(patch);
-    const ok = await this.reload();
-    // A later change has taken over: the controls follow that one, and this one has nothing to put back.
-    if (seq !== this.filterSeq) return ok;
-    if (!ok) useGraphStore.getState().setFilters({ direction, edgeTypes, includeTests });
+    const pending = run();
+    const generation = this.generation;
+    const ok = await pending;
+    // Only the newest navigation settles the controls. A later filter change or open (done or still loading) decides
+    // them itself: one that worked read the new filters, and a new view that fails puts them back to what is drawn.
+    if (ok || seq !== this.filterSeq || generation !== this.generation) return ok;
+    useGraphStore.getState().setFilters(this.drawnFilters ?? { direction, edgeTypes, includeTests });
     return ok;
   }
 
@@ -196,21 +239,31 @@ export class ExplorerController {
     }
   }
 
-  /** One hop from `ids` (any number: sent in requests of at most 20 anchors). */
-  async expand(ids: readonly NodeId[], continuation?: { cursor: string; group: NodeId[] }): Promise<void> {
-    this.last = () => this.expand(ids, continuation);
-    const groups = continuation ? [continuation.group] : chunk(ids, MAX_EXPAND_ANCHORS);
-    await Promise.all(groups.map((group) => this.expandGroup(group, continuation?.cursor)));
+  /** One hop from `ids`, group by group (any number of ids: sent in requests of at most 20 anchors). */
+  async expand(ids: readonly NodeId[]): Promise<void> {
+    this.last = () => this.expand(ids);
+    await Promise.all(chunk(ids, MAX_EXPAND_ANCHORS).map((anchors) => this.readGroups(anchors, false)));
   }
 
-  /** Continue the truncated read that `id` belongs to. */
-  async showMore(id: NodeId): Promise<void> {
-    const more = this.snapshot.model.more[id];
-    if (more) await this.expand([id], { cursor: more.cursor, group: more.group });
+  /** The next page of one group (its "more" row), by group key. */
+  async showMore(key: string): Promise<void> {
+    const group = this.snapshot.model.groups[key];
+    if (!group?.more) return;
+    this.last = () => this.showMore(key);
+    const read: GroupRead = {
+      side: group.side,
+      family: group.family,
+      types: typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes)),
+    };
+    await this.readPage(group.more.anchors, read, group.more.cursor);
   }
 
-  /** Do the last thing again (the Retry on a failure). */
+  /** Do the last thing again (the Retry on a failure); on a partial view, read the groups that did not load. */
   async retry(): Promise<void> {
+    if (this.snapshot.failure === 'partial' && this.unresolved.size) {
+      await Promise.all([...this.unresolved.values()].map(({ anchors, read }) => this.readGroups(anchors, false, [read])));
+      return;
+    }
     await this.last?.();
   }
 
@@ -263,44 +316,108 @@ export class ExplorerController {
     }
   }
 
-  private async expandGroup(group: NodeId[], cursor?: string, fresh = false): Promise<boolean> {
-    const { direction, edgeTypes, includeTests } = useGraphStore.getState();
-    const generation = this.generation;
-    const request: ExpandRequest = {
+  private request(anchors: NodeId[], read: GroupRead, cursor?: string): ExpandRequest {
+    const { includeTests } = useGraphStore.getState();
+    return {
       source: 'code',
-      nodeIds: group,
-      direction,
-      ...(edgeTypes.length ? { edgeTypes } : {}),
+      nodeIds: anchors,
+      direction: directionOf(read.side),
+      edgeTypes: read.types,
       includeTests,
-      limit: PAGE_LIMIT,
+      limit: GROUP_PAGE,
       ...(cursor ? { cursor } : {}),
     };
+  }
+
+  /**
+   * Every group of `anchors` under the filters, read side by side and folded in together, so the picture is laid
+   * out once and the same data always gives the same picture. A fresh read starts a new view, which replaces the
+   * old one only if some group answered; groups that failed beside ones that worked leave a retry offer.
+   */
+  private async readGroups(anchors: NodeId[], fresh: boolean, only?: GroupRead[]): Promise<boolean> {
+    const { direction, edgeTypes, includeTests } = useGraphStore.getState();
+    const generation = this.generation;
     if (!fresh && nodeTotal(this.snapshot.model) >= MAX_MODEL_NODES) {
       this.set({ failure: 'full' });
       return false;
     }
+    const reads = only ?? groupReads(direction, edgeTypes);
+    const requests = reads.map((read) => this.request(anchors, read));
     const startEpoch = this.epoch;
-    const key = `${group.join(',')}|${cursor ?? ''}`;
+    const key = `${anchors.join(',')}|${only ? reads.map((r) => `${r.side}${r.family}`).join(',') : 'groups'}`;
     if (!fresh) {
       if (this.inFlight.has(key)) return true;
       this.inFlight.add(key);
     }
     this.begin();
     try {
+      const settled = await Promise.allSettled(requests.map((request) => this.api.expand(request)));
+      if (generation !== this.generation) return false;
+      const failures = settled.flatMap((r) => (r.status === 'rejected' ? [r.reason as ProcessedError] : []));
+      if (failures.length === settled.length) {
+        // A failed read is never an empty graph: what was on screen stays, and the view says so. A retry of groups
+        // that are still missing leaves the view partial, so the next Retry reads them again.
+        this.set({ failure: only && this.unresolved.size ? 'partial' : classifyGraphFailure(failures[0]) });
+        // This is the newest navigation (a stale one returned above): its view did not replace the drawn one, so the
+        // controls go back to the filters that one was read with, whichever change moved them.
+        if (fresh && this.drawnFilters) useGraphStore.getState().setFilters(this.drawnFilters);
+        return false;
+      }
+      const base = fresh ? emptyModel() : this.snapshot.model;
+      let merged = base;
+      settled.forEach((result, i) => {
+        if (result.status === 'fulfilled') merged = mergeExpand(merged, requests[i], result.value, reads[i]);
+      });
+      merged = this.withoutRevoked(merged, startEpoch);
+      if (fresh) merged.view = ++this.views;
+      if (fresh) this.drawnFilters = { direction, edgeTypes, includeTests };
+      if (fresh) this.unresolved.clear();
+      settled.forEach((result, i) => {
+        const at = `${anchors.join(',')}|${reads[i].side}|${reads[i].family}`;
+        if (result.status === 'fulfilled') this.unresolved.delete(at);
+        else this.unresolved.set(at, { anchors, read: reads[i] });
+      });
+      this.set({
+        model: merged,
+        failure: this.unresolved.size ? 'partial' : null,
+        lastAdded: fresh ? null : nodeTotal(merged) - nodeTotal(base),
+        selectionGone: false,
+      });
+      return true;
+    } finally {
+      // A stale answer must not release the guard of a newer request for the same anchors.
+      if (generation === this.generation) this.inFlight.delete(key);
+      this.end();
+    }
+  }
+
+  /** One page of one group, continuing `cursor`. */
+  private async readPage(anchors: NodeId[], read: GroupRead, cursor?: string): Promise<boolean> {
+    const generation = this.generation;
+    if (nodeTotal(this.snapshot.model) >= MAX_MODEL_NODES) {
+      this.set({ failure: 'full' });
+      return false;
+    }
+    const request = this.request(anchors, read, cursor);
+    const startEpoch = this.epoch;
+    const key = `${anchors.join(',')}|${read.side}|${read.family}|${cursor ?? ''}`;
+    if (this.inFlight.has(key)) return true;
+    this.inFlight.add(key);
+    this.begin();
+    try {
       const response = await this.api.expand(request);
       if (generation !== this.generation) return false;
-      const base = fresh ? emptyModel() : this.snapshot.model;
-      const merged = this.withoutRevoked(mergeExpand(base, request, response), startEpoch);
-      if (fresh) merged.view = ++this.views;
-      this.set({ model: merged, failure: null, lastAdded: fresh ? null : nodeTotal(merged) - nodeTotal(base), selectionGone: false });
+      const base = this.snapshot.model;
+      const merged = this.withoutRevoked(mergeExpand(base, request, response, read), startEpoch);
+      this.set({ model: merged, failure: this.unresolved.size ? 'partial' : null, lastAdded: nodeTotal(merged) - nodeTotal(base), selectionGone: false });
       return true;
     } catch (error) {
       if (generation !== this.generation) return false;
       const failure = classifyGraphFailure(error as ProcessedError, Boolean(cursor));
       if (failure === 'bad-cursor') {
-        // The cursor is only a place in a walk: start the walk again, silently.
+        // The cursor is only a place in a walk: read the group again from the top, silently.
         this.end();
-        const ok = await this.expandGroup(group);
+        const ok = await this.readPage(anchors, read);
         this.begin();
         return ok;
       }

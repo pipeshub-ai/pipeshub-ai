@@ -2537,6 +2537,15 @@
           "alerts": "Warnungen einrichten und Protokolle für Compliance-Prüfungen exportieren"
         }
       },
+      "agentActivity": {
+        "heading": "Agentenaktivität ist in der Enterprise Edition verfügbar",
+        "message": "Sehen Sie jeden Aufruf, den Agenten und Integrationen mit den Zugriffstokens Ihres Workspace machen.",
+        "benefits": {
+          "everyCall": "Jeder Aufruf mit Person, Token, Route oder MCP-Tool, Status und Dauer",
+          "filters": "Nach Tokentyp und Status filtern und Aufrufe erkennen, die wegen eines fehlenden Bereichs abgelehnt wurden",
+          "retention": "Erfolgreiche Lesezugriffe pro Minute zusammengefasst, Einträge 30 Tage aufbewahrt"
+        }
+      },
       "usage": {
         "heading": "Nutzung & Abrechnung ist in der Enterprise Edition verfügbar",
         "message": "KI-Ausgaben sehen und steuern. Nach Benutzer, Agent, Connector und Modell verfolgen, festlegen, wie viel jeder Benutzer ausgeben darf, und Guthaben und Rechnungen verwalten.",
@@ -2670,6 +2679,10 @@
           "auditLogs": {
             "name": "Audit-Protokolle",
             "description": "Jede Aktion nach Akteur, Zeit, IP-Adresse und Ergebnis verfolgen. Filtern, warnen und exportieren."
+          },
+          "agentActivity": {
+            "name": "Agentenaktivität",
+            "description": "Die Aufrufe sehen, die Agenten mit persönlichen Zugriffstokens, OAuth-App-Tokens und Service-Tokens machen."
           },
           "usage": {
             "name": "Nutzung & Abrechnung",
@@ -6387,29 +6400,6 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
-    },
-    "agentActivity": {
-      "title": "Agentenaktivität",
-      "subtitle": "Aufrufe in diesem Arbeitsbereich mit persönlichen Zugriffstoken, OAuth-App-Token und Diensttoken, die neuesten zuerst. Erfolgreiche Lesezugriffe werden pro Minute zusammengefasst. Aufrufe aus dem angemeldeten Dashboard werden nicht erfasst, und Einträge werden 30 Tage lang aufbewahrt.",
-      "filterKind": "Tokentyp",
-      "filterStatus": "Status",
-      "allKinds": "Alle Tokentypen",
-      "allStatuses": "Alle Status",
-      "kindPat": "Persönliches Zugriffstoken",
-      "kindOauth": "OAuth-App",
-      "kindDelegated": "Diensttoken",
-      "columnUser": "Benutzer",
-      "columnToken": "Token",
-      "columnRequest": "Anfrage",
-      "columnStatus": "Status",
-      "columnTime": "Zeit",
-      "scopeDenied": "Fehlender Scope",
-      "rolledUp": "{{calls}} Aufrufe",
-      "loadMore": "Mehr laden",
-      "retry": "Erneut versuchen",
-      "loadError": "Die Agentenaktivität konnte nicht geladen werden.",
-      "emptyTitle": "Noch keine Aufrufe",
-      "emptyDescription": "Hier erscheinen Aufrufe, die mit Zugriffstoken gemacht wurden."
     }
   },
   "filePreview": {
@@ -7941,27 +7931,26 @@
       "unexpected": "Etwas ist schiefgelaufen.",
       "ambiguous": "Mehrere Repositories tragen diesen Namen. Wählen Sie das Repository im Suchfeld.",
       "full": "Diese Ansicht ist voll. Öffnen Sie einen Knoten, um eine neue zu beginnen.",
-      "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar."
+      "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar.",
+      "partial": "Einige Verknüpfungsgruppen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
     "title": "Code-Graph",
     "ui": {
       "back": "Zurück",
       "forward": "Vor",
       "fit": "An Ansicht anpassen",
-      "showTable": "Als Tabelle anzeigen",
+      "showTable": "Als Liste anzeigen",
       "showGraph": "Als Graph anzeigen",
       "direction": {
         "any": "Beide",
-        "inbound": "Aufrufer",
-        "outbound": "Aufgerufene"
+        "inbound": "Verwendet von",
+        "outbound": "Verwendet"
       },
       "includeTests": "Tests einbeziehen",
-      "showMore": "Mehr anzeigen",
-      "expand": "Erweitern",
-      "open": "Öffnen",
+      "expand": "Verknüpfungen zeigen",
+      "open": "Hier zentrieren",
       "nothingSelected": "Wählen Sie einen Knoten, um Details zu sehen.",
       "details": "Details",
-      "links": "Verknüpfungen: {{n}}",
       "table": {
         "caption": "Knoten in dieser Ansicht",
         "name": "Name",
@@ -7969,13 +7958,12 @@
         "file": "Datei",
         "actions": "Aktionen",
         "moreRows": "Weitere Zeilen anzeigen",
-        "callersShown": "Angezeigte Aufrufer",
-        "calleesShown": "Angezeigte Aufgerufene",
-        "focus": "Mittelpunkt"
+        "focus": "Mittelpunkt",
+        "relationship": "Beziehung"
       },
       "emptyPrompt": "Suchen Sie oben nach einer Funktion, Methode oder Klasse, um zu sehen, was sie aufruft und von wem sie aufgerufen wird.",
       "disclosure": "Zeigt nur, worauf Sie Zugriff haben.",
-      "legendInferred": "Gestrichelte Linien sind anhand des Namens abgeleitete Verknüpfungen.",
+      "legendInferred": "Gestrichelt: abgeleitete Verknüpfung",
       "disabled": "Der Code-Graph ist nicht aktiviert.",
       "search": {
         "repo": "Repository",
@@ -7996,20 +7984,27 @@
       "loading": "Wird geladen …",
       "legend": {
         "functions": "Funktionen und Methoden",
-        "classes": "Klassen und Schnittstellen",
-        "focus": "Mittelpunkt dieser Ansicht"
+        "classes": "Klassen und Schnittstellen"
       },
-      "openHint": "Öffnen: macht dies zum Mittelpunkt einer neuen Ansicht.",
-      "expandHint": "Erweitern: zeigt die Nachbarn hier an und behält die aktuelle Ansicht.",
+      "openHint": "Hier zentrieren: macht dies zur Mitte einer neuen Ansicht.",
+      "expandHint": "Zeigt seine Verknüpfungen hier und behält, was schon angezeigt wird.",
       "announce": {
         "opened": "{{n}} Elemente werden angezeigt.",
         "added": "{{n}} Elemente hinzugefügt."
       },
-      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Tabelle anzeigen“, um alle Knoten zu lesen und zu bedienen.",
+      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Liste anzeigen“, um alle Knoten zu lesen und zu bedienen.",
       "selectionGone": "Das ausgewählte Element ist nicht mehr verfügbar.",
       "viewGraph": "Graph ansehen",
       "viewGraphOf": "Graph ansehen: {{repo}}",
-      "fillerNode": "{{kind}} in {{file}}"
+      "fillerNode": "{{kind}} in {{file}}",
+      "topLevelNode": "{{file}} · oberste Ebene",
+      "line": "Zeile {{n}}",
+      "relationships": "Beziehungen",
+      "relationshipsHint": "Klicken Sie eine an, um nur diese Verknüpfungen zu zeigen.",
+      "familiesLabel": "Angezeigte Verknüpfungen",
+      "moreRow": "Mehr anzeigen",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "Die Grafik zeigt nur einen Teil dieser Ansicht. Die Tabelle listet alles auf.",
     "crowded": "Diese Ansicht wird voll. Grenzen Sie sie mit Filtern ein.",
@@ -8017,7 +8012,88 @@
       "testsOff": "Testdateien sind ausgeblendet. Liegt das Element im Testcode, schalten Sie „Tests einbeziehen“ ein."
     },
     "nothingNew": "Für diesen Knoten gibt es nichts weiter anzuzeigen.",
-    "tableOnly": "Es wird nur die Tabelle angezeigt, damit alles flüssig bleibt."
+    "tableOnly": "Es wird nur die Tabelle angezeigt, damit alles flüssig bleibt.",
+    "edge": {
+      "title": "Verknüpfung",
+      "found": "Gefunden",
+      "where": "Wo",
+      "inferredNote": "Abgeleitete Verknüpfungen werden über Typ oder Name zugeordnet, nicht über eine aufgelöste Referenz. Sie stimmen meist; prüfen Sie zur Sicherheit den Code."
+    },
+    "confidence": {
+      "EXTRACTED": "Aus dem Code gelesen",
+      "INFERRED": "Aus Typen oder Namen abgeleitet",
+      "none": "Aus der Dateistruktur"
+    },
+    "family": {
+      "calls": "Aufrufe",
+      "types": "Vererbung",
+      "imports": "Importe",
+      "members": "Mitglieder"
+    },
+    "group": {
+      "in": {
+        "calls": "Aufgerufen von",
+        "types": "Untertypen und Überschreibungen",
+        "imports": "Importiert von",
+        "members": "Gehört zu"
+      },
+      "out": {
+        "calls": "Ruft auf",
+        "types": "Erweitert, implementiert, überschreibt",
+        "imports": "Importiert",
+        "members": "Mitglieder"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "ruft auf",
+        "in": "aufgerufen von"
+      },
+      "INDIRECT_CALL": {
+        "out": "ruft indirekt auf",
+        "in": "indirekt aufgerufen von"
+      },
+      "INHERITS": {
+        "out": "erweitert",
+        "in": "erweitert von"
+      },
+      "IMPLEMENTS": {
+        "out": "implementiert",
+        "in": "implementiert von"
+      },
+      "OVERRIDES": {
+        "out": "überschreibt",
+        "in": "überschrieben von"
+      },
+      "IMPORTS": {
+        "out": "importiert",
+        "in": "importiert von"
+      },
+      "IMPORTS_FROM": {
+        "out": "importiert aus",
+        "in": "importiert von"
+      },
+      "EXPORTS": {
+        "out": "exportiert",
+        "in": "exportiert von"
+      },
+      "RE_EXPORTS": {
+        "out": "exportiert weiter",
+        "in": "weiter exportiert von"
+      },
+      "METHOD": {
+        "out": "hat Methode",
+        "in": "Methode von"
+      },
+      "DEFINES": {
+        "out": "definiert",
+        "in": "definiert in"
+      },
+      "CONTAINS": {
+        "out": "enthält",
+        "in": "in"
+      }
+    }
   },
   "accessNotice": {
     "permissions_updating": "Einige Quellen aktualisieren Berechtigungen, daher können ein paar Ergebnisse einige Minuten lang fehlen.",

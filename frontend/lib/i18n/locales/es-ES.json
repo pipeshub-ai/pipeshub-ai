@@ -2591,6 +2591,15 @@
           "alerts": "Configure alertas y exporte los registros para revisiones de cumplimiento"
         }
       },
+      "agentActivity": {
+        "heading": "La actividad de agentes está disponible en Enterprise Edition",
+        "message": "Vea cada llamada que los agentes y las integraciones hacen con los tokens de acceso de su espacio de trabajo.",
+        "benefits": {
+          "everyCall": "Cada llamada con su persona, token, ruta o herramienta MCP, estado y duración",
+          "filters": "Filtre por tipo de token y estado, y detecte llamadas rechazadas por falta de un ámbito",
+          "retention": "Lecturas correctas agrupadas por minuto y entradas conservadas durante 30 días"
+        }
+      },
       "usage": {
         "heading": "Uso y facturación está disponible en Enterprise Edition",
         "message": "Vea y controle el gasto en IA. Sígalo por usuario, agente, conector y modelo, fije cuánto puede gastar cada usuario y gestione créditos y facturas.",
@@ -2724,6 +2733,10 @@
           "auditLogs": {
             "name": "Registros de auditoría",
             "description": "Siga cada acción por autor, hora, dirección IP y resultado. Filtre, reciba alertas y exporte."
+          },
+          "agentActivity": {
+            "name": "Actividad de agentes",
+            "description": "Vea las llamadas que hacen los agentes con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio."
           },
           "usage": {
             "name": "Uso y facturación",
@@ -6469,29 +6482,6 @@
         "write": "pide confirmación al usuario primero",
         "destructive": "bloqueada salvo que las reglas de acción del agente lo permitan"
       }
-    },
-    "agentActivity": {
-      "title": "Actividad de agentes",
-      "subtitle": "Llamadas hechas en este espacio de trabajo con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio, las más recientes primero. Las lecturas correctas se agrupan por minuto. Las llamadas desde el panel con sesión iniciada no se registran, y las entradas se conservan 30 días.",
-      "filterKind": "Tipo de token",
-      "filterStatus": "Estado",
-      "allKinds": "Todos los tipos de token",
-      "allStatuses": "Todos los estados",
-      "kindPat": "Token de acceso personal",
-      "kindOauth": "Aplicación OAuth",
-      "kindDelegated": "Token de servicio",
-      "columnUser": "Usuario",
-      "columnToken": "Token",
-      "columnRequest": "Solicitud",
-      "columnStatus": "Estado",
-      "columnTime": "Hora",
-      "scopeDenied": "Falta un ámbito",
-      "rolledUp": "{{calls}} llamadas",
-      "loadMore": "Cargar más",
-      "retry": "Reintentar",
-      "loadError": "No se pudo cargar la actividad de agentes.",
-      "emptyTitle": "Aún no hay llamadas",
-      "emptyDescription": "Aquí aparecen las llamadas hechas con tokens de acceso."
     }
   },
   "filePreview": {
@@ -8045,27 +8035,26 @@
       "unexpected": "Algo salió mal.",
       "ambiguous": "Hay más de un repositorio con ese nombre. Elige el repositorio en el cuadro de búsqueda.",
       "full": "Esta vista está llena. Abre un nodo para empezar otra.",
-      "revoked": "El elemento que estabas viendo ya no está disponible."
+      "revoked": "El elemento que estabas viendo ya no está disponible.",
+      "partial": "Algunos grupos de enlaces no se pudieron cargar. Inténtalo de nuevo."
     },
     "title": "Grafo de código",
     "ui": {
       "back": "Atrás",
       "forward": "Adelante",
       "fit": "Ajustar a la vista",
-      "showTable": "Mostrar como tabla",
+      "showTable": "Mostrar como lista",
       "showGraph": "Mostrar como grafo",
       "direction": {
         "any": "Ambos",
-        "inbound": "Llamantes",
-        "outbound": "Llamados"
+        "inbound": "Usado por",
+        "outbound": "Usa"
       },
       "includeTests": "Incluir pruebas",
-      "showMore": "Mostrar más",
-      "expand": "Expandir",
-      "open": "Abrir",
+      "expand": "Mostrar sus enlaces",
+      "open": "Centrar aquí",
       "nothingSelected": "Selecciona un nodo para ver sus detalles.",
       "details": "Detalles",
-      "links": "Enlaces: {{n}}",
       "table": {
         "caption": "Nodos de esta vista",
         "name": "Nombre",
@@ -8073,13 +8062,12 @@
         "file": "Archivo",
         "actions": "Acciones",
         "moreRows": "Mostrar más filas",
-        "callersShown": "Llamantes mostrados",
-        "calleesShown": "Llamados mostrados",
-        "focus": "Centro"
+        "focus": "Centro",
+        "relationship": "Relación"
       },
       "emptyPrompt": "Busca arriba una función, método o clase para ver qué la llama y a qué llama.",
       "disclosure": "Solo muestra lo que puedes consultar.",
-      "legendInferred": "Las líneas discontinuas son enlaces inferidos por el nombre.",
+      "legendInferred": "Discontinua: enlace inferido",
       "disabled": "El grafo de código no está habilitado.",
       "search": {
         "repo": "Repositorio",
@@ -8100,20 +8088,27 @@
       "loading": "Cargando…",
       "legend": {
         "functions": "Funciones y métodos",
-        "classes": "Clases e interfaces",
-        "focus": "Centro de esta vista"
+        "classes": "Clases e interfaces"
       },
-      "openHint": "Abrir: convierte esto en el centro de una vista nueva.",
-      "expandHint": "Expandir: muestra sus vecinos aquí, conservando lo que hay en pantalla.",
+      "openHint": "Centrar aquí: lo convierte en el centro de una vista nueva.",
+      "expandHint": "Muestra sus enlaces aquí y conserva lo que ya está en pantalla.",
       "announce": {
         "opened": "Se muestran {{n}} elementos.",
         "added": "Se añadieron {{n}} elementos."
       },
-      "canvasHint": "La imagen del grafo no está disponible para lectores de pantalla. Usa el botón «Mostrar como tabla» para leer y usar cada nodo.",
+      "canvasHint": "La imagen del grafo no está disponible para lectores de pantalla. Usa el botón «Mostrar como lista» para leer y usar cada nodo.",
       "selectionGone": "El elemento que seleccionaste ya no está disponible.",
       "viewGraph": "Ver grafo",
       "viewGraphOf": "Ver grafo de {{repo}}",
-      "fillerNode": "{{kind}} en {{file}}"
+      "fillerNode": "{{kind}} en {{file}}",
+      "topLevelNode": "{{file}} · nivel superior",
+      "line": "línea {{n}}",
+      "relationships": "Relaciones",
+      "relationshipsHint": "Haz clic en una para mostrar solo esos enlaces.",
+      "familiesLabel": "Enlaces mostrados",
+      "moreRow": "Mostrar más",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "La imagen muestra solo una parte de esta vista. La tabla lo lista todo.",
     "crowded": "Esta vista se está llenando. Acótala con filtros.",
@@ -8121,7 +8116,88 @@
       "testsOff": "Los archivos de prueba están ocultos. Si el elemento está en código de prueba, activa «Incluir pruebas»."
     },
     "nothingNew": "No hay nada más que mostrar para este nodo.",
-    "tableOnly": "Se muestra solo la tabla para mantener la fluidez."
+    "tableOnly": "Se muestra solo la tabla para mantener la fluidez.",
+    "edge": {
+      "title": "Enlace",
+      "found": "Encontrado",
+      "where": "Dónde",
+      "inferredNote": "Los enlaces inferidos se relacionan por tipo o nombre, no por una referencia resuelta. Suelen ser correctos; revisa el código para confirmarlo."
+    },
+    "confidence": {
+      "EXTRACTED": "Leído del código",
+      "INFERRED": "Inferido de tipos o nombres",
+      "none": "De la estructura del archivo"
+    },
+    "family": {
+      "calls": "Llamadas",
+      "types": "Herencia",
+      "imports": "Importaciones",
+      "members": "Miembros"
+    },
+    "group": {
+      "in": {
+        "calls": "Llamado por",
+        "types": "Subtipos y sobrescrituras",
+        "imports": "Importado por",
+        "members": "Pertenece a"
+      },
+      "out": {
+        "calls": "Llama a",
+        "types": "Extiende, implementa, sobrescribe",
+        "imports": "Importa",
+        "members": "Miembros"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "llama a",
+        "in": "llamado por"
+      },
+      "INDIRECT_CALL": {
+        "out": "llama indirectamente a",
+        "in": "llamado indirectamente por"
+      },
+      "INHERITS": {
+        "out": "extiende",
+        "in": "extendido por"
+      },
+      "IMPLEMENTS": {
+        "out": "implementa",
+        "in": "implementado por"
+      },
+      "OVERRIDES": {
+        "out": "sobrescribe",
+        "in": "sobrescrito por"
+      },
+      "IMPORTS": {
+        "out": "importa",
+        "in": "importado por"
+      },
+      "IMPORTS_FROM": {
+        "out": "importa de",
+        "in": "importado por"
+      },
+      "EXPORTS": {
+        "out": "exporta",
+        "in": "exportado por"
+      },
+      "RE_EXPORTS": {
+        "out": "reexporta",
+        "in": "reexportado por"
+      },
+      "METHOD": {
+        "out": "tiene el método",
+        "in": "método de"
+      },
+      "DEFINES": {
+        "out": "define",
+        "in": "definido en"
+      },
+      "CONTAINS": {
+        "out": "contiene",
+        "in": "dentro de"
+      }
+    }
   },
   "accessNotice": {
     "permissions_updating": "Algunas fuentes están actualizando permisos, por lo que pueden faltar algunos resultados durante unos minutos.",
