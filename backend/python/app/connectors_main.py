@@ -18,6 +18,7 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.validation_errors import input_free_422
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
@@ -1540,6 +1541,9 @@ async def authenticate_requests(request: Request, call_next) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
     # A route's exception is logged and answered by http.request.end (request_log).
     return await call_next(authenticated_request)
+
+
+app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=lambda path: path in EXCLUDE_PATHS)
 
 
 # Trace context and the request line — outside auth, so both see every request.
