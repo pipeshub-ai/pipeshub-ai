@@ -34,12 +34,14 @@ def test_supported_mime_types_include_office_formats():
     assert _is_supported_attachment_mime("text/csv")
     assert _is_supported_attachment_mime("text/tab-separated-values")
 
+    assert _is_supported_attachment_mime(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+
     # Legacy formats remain unsupported in phase 1.
     assert not _is_supported_attachment_mime("application/msword")
     assert not _is_supported_attachment_mime("application/vnd.ms-excel")
-    assert not _is_supported_attachment_mime(
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    )
+    assert not _is_supported_attachment_mime("application/vnd.ms-powerpoint")
 
     assert _attachment_extension(
         "x.docx",
@@ -558,15 +560,16 @@ async def test_failed_sink_rolls_back_the_records_it_already_wrote():
 
     # Both collections cleaned, each with the same single record key. FILES goes
     # through delete_nodes_and_edges too, so Arango drops the isOfType edge.
-    collections = [c.args[1] for c in gp.delete_nodes_and_edges.await_args_list]
-    assert collections == ["records", "files"]
-    keys = {tuple(c.args[0]) for c in gp.delete_nodes_and_edges.await_args_list}
-    assert len(keys) == 1 and len(next(iter(keys))) == 1
+    calls = [(c.args[1], tuple(c.args[0])) for c in gp.delete_nodes_and_edges.await_args_list]
+    assert [collection for collection, _ in calls] == ["records", "files", "virtualRecordToDocIdMapping"]
+    record_keys = {keys for collection, keys in calls if collection != "virtualRecordToDocIdMapping"}
+    assert len(record_keys) == 1 and len(next(iter(record_keys))) == 1
     gp.delete_nodes.assert_not_awaited()
-    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too.
+    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too, and the mapping node last.
     bs.purge_document.assert_awaited_once_with("org-1", "ext")
     [(org, virtual_record_id)] = [c.args for c in bs.purge_virtual_record_documents.await_args_list]
     assert org == "org-1" and virtual_record_id
+    assert calls[-1] == ("virtualRecordToDocIdMapping", (virtual_record_id,))
 
 
 @pytest.mark.asyncio

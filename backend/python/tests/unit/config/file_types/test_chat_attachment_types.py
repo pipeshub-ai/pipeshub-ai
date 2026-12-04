@@ -1,0 +1,32 @@
+"""The chat attachment types the registry owns (``chat_max_bytes``), and what Python derives from them."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from app.config import file_types
+from app.utils.attachment_mime_types import (
+    PRESENTATION_MIME_TYPES,
+    SUPPORTED_ATTACHMENT_MIME_TYPES,
+)
+
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def test_a_pptx_is_a_chat_attachment_of_up_to_25_megabytes() -> None:
+    assert [ft.key for ft in file_types.chat_attachment_types()] == ["pptx"]
+    assert file_types.chat_attachment_max_bytes() == {PPTX: 25 * 1024 * 1024, f"{PPTX}+xml": 25 * 1024 * 1024}
+
+
+def test_the_upload_route_accepts_the_registry_s_presentation_types() -> None:
+    assert frozenset({PPTX, f"{PPTX}+xml"}) == PRESENTATION_MIME_TYPES
+    assert PRESENTATION_MIME_TYPES <= SUPPORTED_ATTACHMENT_MIME_TYPES
+
+
+def test_the_python_pptx_the_chat_reader_imports_is_in_the_runtime_lock() -> None:
+    """The services do not name python-pptx themselves: Docling's PowerPoint backend brings it. The chat reader imports
+    it in the query service, so a change that drops it from the lock must fail here, not on the first deck."""
+    lock = (Path(file_types.__file__).resolve().parents[2] / "requirements" / "runtime.lock").read_text()
+
+    assert re.search(r"^python-pptx==\d", lock, re.MULTILINE)
+    assert re.search(r"^docling==\d", lock, re.MULTILINE)
