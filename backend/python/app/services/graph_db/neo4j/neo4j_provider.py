@@ -300,12 +300,14 @@ from app.services.graph_db.errors import (
 )
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
+    CLASSIFY_OWED_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
     DUPLICATE_RECONCILE_TOKEN_FIELD,
+    ENTITIES_OWED_FIELD,
     EXTRACTION_WAITING_KINDS,
     KH_CHILDREN_ORDER_FLAG,
     KH_LISTING_STATE_FLAG,
@@ -324,7 +326,6 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     copy_enrichment_fields,
     next_reconcile_token,
-    other_owed_marker,
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
@@ -18787,6 +18788,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self.validator.validate_node_update(CollectionNames.RECORDS.value, fields)
         label = collection_to_label(CollectionNames.RECORDS.value)
         removed = f"n.{due}" if keep_marker else f"n.{marker}, n.{due}"
+        other = ENTITIES_OWED_FIELD if marker == CLASSIFY_OWED_FIELD else CLASSIFY_OWED_FIELD      # the other of the two owed markers: two constants
         # The lock comes first so the fence reads a write that committed while this waited.
         rows = await self._stage_cypher(
             f"""
@@ -18799,7 +18801,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
             SET n += $fields
             REMOVE {removed}
-            SET n.{OWED_SINCE_FIELD} = CASE WHEN NOT $keep AND n.{other_owed_marker(stage)} IS NULL THEN null ELSE n.{OWED_SINCE_FIELD} END
+            SET n.{OWED_SINCE_FIELD} = CASE WHEN NOT $keep AND n.{other} IS NULL THEN null ELSE n.{OWED_SINCE_FIELD} END
             RETURN n.id AS id
             """,
             {"key": record_id, "org": current_org_id(), "rev": rev, "fields": _owned(fields), "expected_due": expected_due_ms, "fence_due": fence_due,

@@ -110,14 +110,15 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/harness",
         "tests/unit/harness_engines",
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
-        # The follower model's exhaustive runs, about 4 minutes of test time: agents holds the rest of the pipeline's suites.
-        "tests/unit/modules/pipeline/test_followers_model.py",
     ),
     # The harness kernel, its generated contracts and the control plane.
     "harness-contracts": (
         "tests/unit/harness_core",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
+        # The follower model's exhaustive runs, about 4 minutes of test time: agents holds the rest of the pipeline's suites, and harness is the
+        # longest shard of a measured run.
+        "tests/unit/modules/pipeline/test_followers_model.py",
     ),
     # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
     # services/messaging in connectors-b.
