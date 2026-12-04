@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.connectors.api.router import _check_connector_not_locked, toggle_connector_instance
+from app.connectors.api.router import (
+    _check_connector_not_locked,
+    toggle_connector_instance,
+)
 
 _BETA_PATCH = "app.connectors.api.router.check_beta_connector_access"
 
