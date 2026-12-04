@@ -22,11 +22,14 @@ MINUTE_MS = 60_000
 
 
 def _cut(times: list[int]) -> int:
-    """A minute boundary with issues on both sides and none within a minute of it (JQL dates are minutes)."""
+    """A minute boundary with issues on both sides and none within a minute of it (JQL dates are minutes), as near
+    the middle as the gaps allow."""
     times = sorted(times)
-    for t in times[len(times) // 2:] + times[: len(times) // 2][::-1]:
-        cut = (t // MINUTE_MS) * MINUTE_MS + MINUTE_MS
-        if all(abs(x - cut) > MINUTE_MS for x in times) and times[0] < cut < times[-1]:
+    middle = len(times) // 2
+    for i in sorted(range(len(times) - 1), key=lambda i: abs(i - middle)):
+        a, b = times[i], times[i + 1]
+        cut = (a // MINUTE_MS + 2) * MINUTE_MS
+        if b - cut > MINUTE_MS:
             return cut
     pytest.skip("no minute separates the project's issues")
 
