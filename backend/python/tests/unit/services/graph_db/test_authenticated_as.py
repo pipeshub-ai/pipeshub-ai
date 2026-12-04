@@ -13,6 +13,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.org_scope import aql_app_in_org, cypher_app_in_org
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ORG = "org-1"
@@ -45,7 +46,7 @@ class TestAppListsIncludeLinkedConnectors:
         provider = _arango()
         provider.execute_query = AsyncMock(return_value=["own-1", "jira-1"])
 
-        assert await provider.get_user_app_ids(CREATOR_KEY) == ["own-1", "jira-1"]
+        assert await provider.get_user_app_ids(CREATOR_KEY, org_id="org-1") == ["own-1", "jira-1"]
 
         provider.execute_query.assert_awaited_once()
         query = provider.execute_query.await_args.args[0]
@@ -58,7 +59,7 @@ class TestAppListsIncludeLinkedConnectors:
         provider = _neo4j()
         provider.client.execute_query = AsyncMock(return_value=[{"app_id": "own-1"}, {"app_id": "jira-1"}])
 
-        assert await provider.get_user_app_ids(CREATOR_KEY) == ["own-1", "jira-1"]
+        assert await provider.get_user_app_ids(CREATOR_KEY, org_id="org-1") == ["own-1", "jira-1"]
 
         provider.client.execute_query.assert_awaited_once()
         query = provider.client.execute_query.await_args.args[0]
@@ -162,13 +163,15 @@ class TestRoleBuildersCountTheLinkedAccount:
             assert query.count("EXISTS { (principal)-[:PERMISSION {type: 'USER'}]->(") == 2, name
             assert "UNWIND principals AS principal" in query, name
             assert query.count("OPTIONAL MATCH (u)-") == 1, name
-            assert "[u] + collect(DISTINCT source_account) AS principals" in query
+            # a user who is not of the node's organisation reaches nothing through any grant: no principal at all
+            assert "THEN [u] + collect(DISTINCT source_account) ELSE [] END AS principals" in query
+            assert "u.orgId = " in query, name
 
     def test_a_linked_connector_counts_as_the_users_own_app(self) -> None:
         """Without this the creator lists the connector but cannot open its app node."""
         neo4j_query = _neo4j()._get_permission_role_cypher("app", "app", "u")
         assert "(u)-[linked_app:AUTHENTICATED_AS {connectorId: app.id}]->(:User)" in neo4j_query
-        assert "coalesce(own_app_rel, linked_app) AS user_app_rel" in neo4j_query
+        assert "(count(own_app_rel) > 0 OR count(linked_app) > 0) AS has_user_app_rel" in neo4j_query
 
         arango_query = _arango()._get_permission_role_aql("app", "app", "u")
         assert "linked._from == u._id AND linked.connectorId == app._key" in arango_query
@@ -223,10 +226,10 @@ class TestAccessContextCountsTheLink:
     def test_the_gate_opens_the_linked_connector(self) -> None:
         cypher = Neo4jProvider._kh_gate_cypher()
         assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)" in cypher
-        assert "kh_linkedApp.orgId = $org_id" in cypher
+        assert cypher_app_in_org("kh_linkedApp", "$org_id") in cypher
         aql = ArangoHTTPProvider._kh_gate_aql()
         assert "FOR kh_link IN authenticatedAs" in aql
-        assert "linked.orgId == @org_id" in aql
+        assert aql_app_in_org("linked", "@org_id") in aql
 
     async def test_neo4j_grants_of_the_linked_account_stay_in_its_connector(self) -> None:
         provider = _neo4j()
