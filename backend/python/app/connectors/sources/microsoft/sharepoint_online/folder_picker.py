@@ -119,6 +119,7 @@ _TRANSIENT = frozenset({
 })
 _SKIPPED = frozenset({HTTPStatus.FORBIDDEN, HTTPStatus.NOT_FOUND})
 _NO_SUCH_ITEM = frozenset({HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND})
+_NO_WAY_UP = _NO_SUCH_ITEM | {HTTPStatus.FORBIDDEN}
 _SITE_ID = re.compile(r"[A-Za-z0-9.\-]+,[0-9A-Fa-f\-]{32,36},[0-9A-Fa-f\-]{32,36}")
 _GRAPH_ID = re.compile(r"[A-Za-z0-9!_\-]{1,200}")
 _WORD = re.compile(r"\w+")
@@ -249,9 +250,15 @@ class _Reads:
             return await call(_NO_SDK_RETRY)
 
     async def __call__(self, call: Callable[[RequestConfiguration], Awaitable[T]]) -> T:
+        throttled: APIError | None = None
         for attempt in range(1, READ_ATTEMPTS + 1):
             if self.budget.calls_left <= 0:
+                if throttled is not None:
+                    # A sibling read spent the last call while this one waited out a throttle: the throttle and its
+                    # interval are still what the caller answers, not a spent budget.
+                    raise PickerThrottled(_retry_after(throttled)) from throttled
                 raise _OutOfCalls()
+            throttled = None
             self.budget.calls_left -= 1
             self.calls += 1
             try:
@@ -269,6 +276,7 @@ class _Reads:
                     # are what the caller answers.
                     if wait is not None and wait <= THROTTLE_WAIT_SECONDS and attempt < READ_ATTEMPTS \
                             and self.budget.calls_left > 0 and wait < self.budget.left() - 1:
+                        throttled = e
                         await asyncio.sleep(wait)
                         continue
                     raise PickerThrottled(wait) from e
@@ -439,13 +447,15 @@ async def _read_site(connector: SharePointConnector, reads: _Reads, site_id: str
     drives = list(getattr(answer, "drives", None) or [])
     if len(drives) >= EXPANDED_CAP:
         drives = await _all_pages(reads, connector.client.sites.by_site_id(site_id).drives,
-                                  f"{GRAPH}/sites/{quote(site_id, safe=',')}/drives?$select=id,name,webUrl")
+                                  f"{GRAPH}/sites/{quote(site_id, safe=',')}/drives?$select=id,name,webUrl",
+                                  connector._picker_cache)
     subsites: tuple[_SubSite, ...] | None = None
     if with_subsites:
         children = list(getattr(answer, "sites", None) or [])
         if len(children) >= EXPANDED_CAP:
             children = await _all_pages(reads, connector.client.sites.by_site_id(site_id).sites,
-                                        f"{GRAPH}/sites/{quote(site_id, safe=',')}/sites?{_SITE_SELECT}")
+                                        f"{GRAPH}/sites/{quote(site_id, safe=',')}/sites?{_SITE_SELECT}",
+                                        connector._picker_cache)
         subsites = tuple(sorted(
             (_SubSite(c.id, _site_name(c), getattr(c, "web_url", None) or "") for c in children
              if getattr(c, "id", None)),
@@ -466,16 +476,31 @@ async def _read_site(connector: SharePointConnector, reads: _Reads, site_id: str
     return site
 
 
-async def _all_pages(reads: _Reads, builder: Any, url: str | None) -> list[Any]:  # noqa: ANN401
+async def _all_pages(
+    reads: _Reads, builder: Any, url: str, cache: PickerCache | None = None,  # noqa: ANN401
+) -> list[Any]:
+    """Every page of a listing. With ``cache``, a listing the page's budget cut short is held where it stopped, so
+    the next request goes on from the first unread page instead of reading the listing from its start again."""
+    key = f"pages|{url}"
     items: list[Any] = []
     followed: set[str] = set()
-    while url:
-        if url in followed:
-            raise PickerPagingError()
-        followed.add(url)
-        page = await reads(builder.with_url(url).get)
-        items.extend(getattr(page, "value", None) or [])
-        url = getattr(page, "odata_next_link", None)
+    link: str | None = url
+    if cache is not None:
+        cached, progress = cache.get(key)
+        if cached:
+            items, followed, link = list(progress[0]), set(progress[1]), progress[2]
+    try:
+        while link:
+            if link in followed:
+                raise PickerPagingError()
+            page = await reads(builder.with_url(link).get)
+            followed.add(link)
+            items.extend(getattr(page, "value", None) or [])
+            link = getattr(page, "odata_next_link", None)
+    except _Stop:
+        if cache is not None:
+            cache.put(key, (tuple(items), frozenset(followed), link))
+        raise
     return items
 
 
@@ -598,7 +623,8 @@ def _decode(cursor: str) -> dict[str, Any] | None:
         if inflater.unconsumed_tail or not inflater.eof:
             return None
         data = json.loads(raw.decode("utf-8"))
-    except (binascii.Error, zlib.error, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+    except (binascii.Error, zlib.error, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        # RecursionError: nesting deeper than the decoder goes fits well within the byte limits.
         return None
     if not isinstance(data, dict) or data.get("v") != CURSOR_VERSION:
         return None
@@ -920,12 +946,17 @@ class _Walk:
                 ).get
             )
         except APIError as e:
-            if _status(e) not in _NO_SUCH_ITEM:
+            if _status(e) not in _NO_WAY_UP:
                 raise
-            # The folder is gone and with it the way back up: the rest of this library is passed over.
+            # The folder is gone or refused, and with it the way back up. The library frame still holds the
+            # top-level folder the walk went down into: go on after it, so the library's later folders are offered
+            # and nothing before them again. What is left under that top-level folder is passed over.
             self.skipped.folders += 1
             self.stack.pop()
-            self.stack.pop()
+            if below.after is None:
+                self.stack.pop()
+                return
+            below.cut, below.seek = False, False
             return
         self.stack.pop()
         reference = getattr(item, "parent_reference", None)
@@ -1037,14 +1068,35 @@ async def _in_scope(connector: SharePointConnector, scope: _Scope, reads: _Reads
         if index == 0 and scope.chosen_sites is None and not scope.discovered(site.web_url):
             return False
         parent = sites[index - 1] if index else None
-        if parent is not None and parent.subsites is not None \
-                and frame.ident not in {sub.site_id for sub in parent.subsites}:
+        if parent is None:
+            continue
+        if not connector.enable_subsite_discovery:
+            return False
+        if parent.subsites is not None:
+            if frame.ident not in {sub.site_id for sub in parent.subsites}:
+                return False
+        elif not await _listed_subsite(connector, reads, frames[index - 1], frame.ident):
             return False
     if library is None:
         return True
     site = sites[-1]
     return site is not None and scope.site_listed(site.site_id, site.web_url) \
         and any(lib.drive_id == library.ident for lib in scope.libraries(site))
+
+
+async def _listed_subsite(connector: SharePointConnector, reads: _Reads, parent: _Frame, site_id: str) -> bool:
+    """Whether the page of the parent's own subsite listing the walk was on lists the site, as the walk checks it
+    when the parent's read could not expand its subsites. A listing Graph refuses or lacks lists nothing."""
+    if parent.after != site_id:
+        return False
+    url = parent.page or f"{GRAPH}/sites/{quote(parent.ident, safe=',')}/sites?{_SITE_SELECT}"
+    try:
+        answer = await reads(connector.client.sites.by_site_id(parent.ident).sites.with_url(url).get)
+    except APIError as e:
+        if _status(e) not in _SKIPPED:
+            raise
+        return False
+    return any(getattr(site, "id", None) == site_id for site in getattr(answer, "value", None) or [])
 
 
 def _page_of(frame: _Frame, drive_id: str) -> bool:
@@ -1117,10 +1169,11 @@ async def _search(
             hits, more = _hits(result)
             # Each hit is decided as soon as its site is read, in order; the offset moves past decided hits only,
             # so a page that runs out of calls part way through a batch resumes at the first undecided hit.
-            sites = _site_reads(connector, reads, hits)
+            sites: dict[str, asyncio.Future[_Site | None]] = {}
             try:
                 for index, hit in enumerate(hits):
                     site_id = _hit_site(hit)
+                    _site_reads(connector, reads, hits[index:], sites)
                     try:
                         site = await sites[site_id] if site_id in sites else None
                     except (_Stop, PickerThrottled, APIError, SharePointUnreachable) as e:
@@ -1165,15 +1218,24 @@ def _hit_site(hit: dict[str, Any]) -> str | None:
 
 def _site_reads(
     connector: SharePointConnector, reads: _Reads, hits: list[dict[str, Any]],
-) -> dict[str, asyncio.Future[_Site | None]]:
-    """The reads of a batch's sites, each started once and in the order of the hits, so the first hits' sites get
-    the page's calls first (most come from the cache after the first page)."""
-    started: dict[str, asyncio.Future[_Site | None]] = {}
-    for hit in hits:
+    started: dict[str, asyncio.Future[_Site | None]],
+) -> None:
+    """Start the reads of the sites of ``hits`` (the first is the hit being decided), each once and in the order of
+    the hits. The first hit's site is always read; a later one's is read ahead only while fewer than
+    ``READS_AT_ONCE`` are in flight and the calls left cover two for each read in flight (its read, and its read
+    again without subsites) with ``PREFETCH_RESERVE`` to spare. A site read charges its call before it waits for a
+    slot, so reads started ahead could otherwise spend the call the first hit's second read needs. Cached sites
+    cost no call and always start."""
+    for position, hit in enumerate(hits):
         site_id = _hit_site(hit)
-        if site_id is not None and site_id not in started:
-            started[site_id] = spawn_in_request(_read_site(connector, reads, site_id), name="sharepoint-folder-site")
-    return started
+        if site_id is None or site_id in started:
+            continue
+        cached = connector._picker_cache.get(f"site|{site_id}")[0]
+        if position and not cached:
+            running = sum(1 for task in started.values() if not task.done())
+            if running >= READS_AT_ONCE or reads.budget.calls_left - 2 * running <= PREFETCH_RESERVE:
+                return
+        started[site_id] = spawn_in_request(_read_site(connector, reads, site_id), name="sharepoint-folder-site")
 
 
 def _hit_option(scope: _Scope, site: _Site | None, hit: dict[str, Any], skipped: _Counts) -> FilterOption | None:

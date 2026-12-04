@@ -9,11 +9,14 @@ and every folder in them.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import logging
 import types
+import zlib
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -301,6 +304,8 @@ class TestCursor:
     @pytest.mark.parametrize("cursor", [
         "garbage", "s2.!!!", "s2." + "A" * 7000,
         "eyJmIjo0MCwiYiI6NDAsInEiOiJhYmMifQ",  # the old search cursor
+        # Within the byte limits, but nested deeper than the JSON decoder goes.
+        "s2." + base64.urlsafe_b64encode(zlib.compress(b'{"v":2,"x":' + b"[" * 50_000, 9)).decode().rstrip("="),
     ])
     async def test_a_cursor_that_does_not_decode_restarts_with_a_warning(
         self, tenant: Tenant, cursor: str, caplog: pytest.LogCaptureFixture,
@@ -1010,3 +1015,217 @@ class TestPickerCache:
 
         assert cache.get("b") == (False, None)
         assert [cache.get(k) for k in ("a", "c", "d")] == [(True, "a"), (True, "c"), (True, "d")]
+
+
+# ---- review fixes: resuming after a cut, a deletion or a refusal -----------------------------------------------------
+
+
+def deep_library(tenant: Tenant) -> tuple[Any, list[str]]:
+    """A library with a chain of folders deeper than the cursor keeps, and two folders after it at its top level."""
+    tenant.add_root()
+    drive = tenant.add_drive(tenant.add_site(2, "deep"), "Documents")
+    chain, parent = [], "root"
+    for level in range(folder_picker.CURSOR_FOLDER_LEVELS + 8):
+        folder = tenant.add_folder(drive, f"a{level:02d}", parent)
+        tenant.add_folder(drive, f"a{level:02d}-leaf", parent)
+        chain.append(folder.ident)
+        parent = folder.ident
+    tenant.add_folder(drive, "b-after")
+    tenant.add_folder(drive, "c-after")
+    return drive, chain
+
+
+async def scroll_breaking_the_oldest_kept_folder(
+    connector: SharePointConnector, tenant: Tenant, drive: Any, break_it: Any,  # noqa: ANN401
+) -> list[tuple[str, str]]:
+    """Scroll three folders a page; once a cursor has left folder levels out, ``break_it`` is called with the
+    oldest folder the cursor kept (the one whose parent must be read to go back up)."""
+    options: list[tuple[str, str]] = []
+    cursor, broken = None, False
+    for _ in range(200):
+        page = await connector.get_filter_options("folder_ids", limit=3, cursor=cursor)
+        options += [(o.id, o.label) for o in page.options]
+        if not page.has_more:
+            return options
+        assert page.cursor and page.cursor != cursor
+        cursor = page.cursor
+        frames = folder_picker._decode(cursor)["st"]
+        library = next((i for i, f in enumerate(frames) if f["k"] == "d"), None)
+        if not broken and library is not None and frames[library].get("c") == 1:
+            break_it(frames[library + 1]["i"])
+            connector._picker_cache = folder_picker.PickerCache()
+            broken = True
+    raise AssertionError("the scroll never ended")
+
+
+class TestTrimmedCursorRecovery:
+    async def test_a_deleted_oldest_kept_folder_leaves_the_rest_of_the_library_reachable(self, tenant: Tenant) -> None:
+        drive, _ = deep_library(tenant)
+        connector = await connector_for(tenant)
+        removed: list[str] = []
+
+        def delete(ident: str) -> None:
+            removed.append(ident)
+            tenant.remove(drive.ident, ident)
+
+        options = await scroll_breaking_the_oldest_kept_folder(connector, tenant, drive, delete)
+
+        labels = [label for _, label in options]
+        ids = [value for value, _ in options]
+        assert removed and len(ids) == len(set(ids)), "no folder twice"
+        assert "b-after (Documents · deep)" in labels and "c-after (Documents · deep)" in labels
+
+    async def test_a_refused_oldest_kept_folder_does_not_stall_the_library(self, tenant: Tenant) -> None:
+        drive, _ = deep_library(tenant)
+        connector = await connector_for(tenant)
+
+        def refuse(ident: str) -> None:
+            tenant.fail[f"/v1.0/drives/{drive.ident}/items/{ident}/children"] = graph_error(403, "accessDenied")
+            tenant.fail[f"/v1.0/drives/{drive.ident}/items/{ident}"] = graph_error(403, "accessDenied")
+
+        options = await scroll_breaking_the_oldest_kept_folder(connector, tenant, drive, refuse)
+
+        labels = [label for _, label in options]
+        ids = [value for value, _ in options]
+        assert len(ids) == len(set(ids)), "no folder twice"
+        assert "b-after (Documents · deep)" in labels and "c-after (Documents · deep)" in labels
+
+    async def test_a_throttled_parent_lookup_still_answers_the_throttle(self, tenant: Tenant) -> None:
+        drive, _ = deep_library(tenant)
+        connector = await connector_for(tenant)
+
+        def throttle(ident: str) -> None:
+            tenant.fail[f"/v1.0/drives/{drive.ident}/items/{ident}/children"] = graph_error(403, "accessDenied")
+            tenant.fail[f"/v1.0/drives/{drive.ident}/items/{ident}"] = graph_error(
+                429, "tooManyRequests", headers={"Retry-After": "30"})
+
+        with pytest.raises(folder_picker.PickerThrottled):
+            await scroll_breaking_the_oldest_kept_folder(connector, tenant, drive, throttle)
+
+
+class TestRestoredSubsites:
+    @staticmethod
+    def refuse_expanded_subsites(tenant: Tenant, site: str) -> None:
+        path = f"/v1.0/sites/{site}"
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if "sites(" in tenant.query(request).get("$expand", ""):
+                return graph_error(400, "BadRequest")
+            return tenant._answer(request, path)
+
+        tenant.fail[path] = answer
+
+    async def test_a_cursor_through_a_site_whose_subsites_are_listed_alone_resumes(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        self.refuse_expanded_subsites(tenant, site_id(5))
+        connector = await connector_for(tenant)
+
+        options, _ = await scroll(connector, limit=7)
+
+        assert dict(options) == tenant.reachable()
+
+    async def test_a_cursor_under_a_site_whose_own_subsite_listing_lacks_it_restarts(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        self.refuse_expanded_subsites(tenant, site_id(5))
+        connector = await connector_for(tenant)
+        fresh = await connector.get_filter_options("folder_ids", limit=20)
+        key = folder_picker._query_key("b", [], 20, folder_picker._Scope.of(connector, _no_filters()))
+        drive = tenant.sites[site_id(3)].drives[0]
+        stack = [folder_picker._Frame("t", after=site_id(5)),
+                 folder_picker._Frame("s", site_id(5), phase=1, after=site_id(3)),
+                 folder_picker._Frame("s", site_id(3)), folder_picker._Frame("d", drive)]
+        cursor = folder_picker._encode({"v": 2, "m": "b", "k": key, "st": [f.to_json() for f in stack]})
+        tenant.requests.clear()
+
+        page = await connector.get_filter_options("folder_ids", limit=20, cursor=cursor)
+
+        assert [o.id for o in page.options] == [o.id for o in fresh.options]
+        assert not [r for r in tenant.requests if f"/drives/{drive}/" in r.url.path]
+
+
+class TestReviewBudget:
+    async def test_a_throttle_whose_retry_lost_its_call_to_a_sibling_answers_the_throttle(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        reads = folder_picker._Reads(MagicMock(rate_limiter=contextlib.nullcontext()),
+                                     folder_picker._Budget.start(60, 2))
+
+        async def sibling_spends_the_last_call(_delay: float, *_: object) -> None:
+            reads.budget.calls_left = 0
+
+        monkeypatch.setattr(folder_picker, "asyncio", types.SimpleNamespace(
+            **{**vars(folder_picker.asyncio), "sleep": sibling_spends_the_last_call}))
+
+        async def throttled(_config: object) -> int:
+            raise _api_error(429, {"Retry-After": "2"})
+
+        with pytest.raises(folder_picker.PickerThrottled) as raised:
+            await reads(throttled)
+
+        assert raised.value.retry_after_seconds == 2.0
+
+    async def test_a_library_list_longer_than_one_request_goes_on_where_it_stopped(self) -> None:
+        connector = MagicMock(rate_limiter=contextlib.nullcontext())
+        connector._picker_cache = folder_picker.PickerCache()
+        site = connector.client.sites.by_site_id.return_value
+        pages, per_page = 12, 100
+
+        def drive(n: int) -> Any:  # noqa: ANN401
+            return types.SimpleNamespace(id=f"drive-{n:05d}", name=f"L{n}", web_url=f"https://x/L{n}")
+
+        site.with_url.return_value.get = AsyncMock(return_value=types.SimpleNamespace(
+            id=site_id(2), display_name="s", name="s", web_url=f"{TENANT_URL}/sites/s",
+            drives=[drive(n) for n in range(folder_picker.EXPANDED_CAP)], sites=[]))
+        read: list[int] = []
+
+        def page(url: str) -> Any:  # noqa: ANN401
+            n = int(parse_qs(urlparse(url).query).get("$skiptoken", ["0"])[0])
+
+            async def get(_config: object) -> Any:  # noqa: ANN401
+                read.append(n)
+                link = f"https://graph.microsoft.com/v1.0/sites/s/drives?$skiptoken={n + 1}" if n + 1 < pages else None
+                return types.SimpleNamespace(value=[drive(n * per_page + i) for i in range(per_page)],
+                                             odata_next_link=link)
+
+            return types.SimpleNamespace(get=get)
+
+        site.drives.with_url.side_effect = page
+        found = None
+        for _ in range(6):
+            reads = folder_picker._Reads(connector, folder_picker._Budget.start(60, 5))
+            try:
+                found = await folder_picker._read_site(connector, reads, site_id(2))
+                break
+            except folder_picker._OutOfCalls:
+                continue
+
+        assert found is not None, "later requests reach the listing's later pages"
+        assert len(found.libraries) == pages * per_page
+        assert sorted(read) == list(range(pages)), "each page is read once"
+
+    async def test_the_first_search_hit_keeps_a_call_for_its_site_read_without_subsites(
+        self, tenant: Tenant, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Each read yields to the loop a few times, as a network read does, so reads started together interleave.
+        read = folder_picker._Reads._limited
+
+        async def network_read(self: Any, call: Any) -> Any:  # noqa: ANN401
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await read(self, call)
+
+        monkeypatch.setattr(folder_picker._Reads, "_limited", network_read)
+        tenant.add_root()
+        expected = {}
+        for n in range(2, 50):
+            drive = tenant.add_drive(tenant.add_site(n, f"site{n}"), "Documents")
+            folder = tenant.add_folder(drive, f"Alpha {n}")
+            expected[f"{drive.ident}:{folder.ident}"] = f"Alpha {n} (Documents · site{n})"
+        TestRestoredSubsites.refuse_expanded_subsites(tenant, site_id(2))
+        connector = await connector_for(tenant)
+
+        options, pages = await scroll(connector, search="Alpha", limit=100, tenant=tenant)
+
+        assert pages[0].options and pages[0].options[0].label == "Alpha 2 (Documents · site2)"
+        assert dict(options) == expected
+        assert max(p.calls for p in pages) <= folder_picker.PAGE_GRAPH_CALLS
