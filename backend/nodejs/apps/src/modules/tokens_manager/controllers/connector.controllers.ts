@@ -277,15 +277,17 @@ const fireConnectorScheduleReconcile = (
   setImmediate(async () => {
     // A later save may mark the connector pending while this one runs; only older marks are cleared.
     const startedAt = Date.now();
-    const markPending = (): Promise<void> =>
-      scheduler
-        .markReconcilePending(connectorId, String(orgId))
-        .catch((err: unknown) => {
-          logger.error(
-            'Could not record a schedule change for the hourly repair',
-            { error: err },
-          );
-        });
+    // Never throws: it runs in the catch below, and anything thrown there would reject this detached callback.
+    const markPending = async (): Promise<void> => {
+      try {
+        await scheduler.markReconcilePending(connectorId, String(orgId));
+      } catch (err: unknown) {
+        logger.error(
+          'Could not record a schedule change for the hourly repair',
+          { error: err },
+        );
+      }
+    };
     // Set when the orchestrator threw: it has already written its own line for that failure.
     let reported = false;
     try {
@@ -899,6 +901,14 @@ export const deleteConnectorInstance =
             logger.error('Failed to remove sync schedule after connector deletion', {
               error: err,
             });
+            // The repair pass removes the schedules of a pending connector that is gone.
+            await scheduler
+              .markReconcilePending(connectorId, String(orgId))
+              .catch((markErr: unknown) => {
+                logger.error('Could not mark the schedule removal for retry', {
+                  error: markErr,
+                });
+              });
           }
         });
       }
@@ -1160,7 +1170,7 @@ export const getFilterFieldOptions =
   ): Promise<void> => {
     try {
       const { connectorId, filterKey } = req.params;
-      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath } = req.query;
+      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath, ids } = req.query;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -1195,6 +1205,9 @@ export const getFilterFieldOptions =
         excludeContextGroupPath.trim()
       ) {
         queryParams.append('excludeContextGroupPath', excludeContextGroupPath.trim());
+      }
+      for (const id of Array.isArray(ids) ? ids : [ids]) {
+        if (typeof id === 'string' && id.trim()) queryParams.append('ids', id);
       }
       const queryString = queryParams.toString() ? `?${queryParams.toString()}` : '';
 

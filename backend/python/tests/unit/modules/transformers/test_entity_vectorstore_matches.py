@@ -419,12 +419,13 @@ class TestDeletesNeedNoEmbeddings:
 
         service.delete_points.assert_not_called()
 
-    async def test_delete_entity_never_raises(self) -> None:
+    async def test_delete_entity_raises_when_the_store_is_down(self) -> None:
         service = MagicMock()
         service.collection_exists = AsyncMock(side_effect=RuntimeError("vector db down"))
         store = self._store(service)
 
-        await store.delete_entity("org-1", "record", "r1")
+        with pytest.raises(RuntimeError):
+            await store.delete_entity("org-1", "record", "r1")
 
     async def test_connector_and_org_deletes_do_not_initialise_embeddings(self) -> None:
         service = MagicMock()
@@ -694,3 +695,23 @@ def test_every_type_leaves_named_entities_out_while_their_flag_is_off():
 
     assert _type_groups(None) == [(None, "record"), ("record", None)]
     assert _type_groups(None, include_named=False) == [(None, ["record", "named_entity"]), ("record", None)]
+
+
+async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> None:
+    """The cut-at-the-limit hint compares names after a search: only the names are embedded."""
+    from collections import OrderedDict
+
+    from app.modules.transformers.entity_vectorstore import EntityVectorStore
+    from app.utils.query_instruction import instruct_query
+
+    store = EntityVectorStore.__new__(EntityVectorStore)
+
+    store._index_ensures, store._drops = {}, 0
+    store._dense_embeddings = MagicMock()
+    store._ensure_initialized = AsyncMock()
+    store._query_vector_cache = OrderedDict({instruct_query(store._dense_embeddings, "acme"): ([1.0, 0.0], None)})
+    store._embed = AsyncMock(return_value=[[1.0, 0.0], [0.0, 1.0]])
+
+    assert await store.dense_similarities("acme", ["Acme", "Globex"]) == [1.0, 0.0]
+    store._dense_embeddings.embed_query.assert_not_called()
+    store._embed.assert_awaited_once_with(["Acme", "Globex"])

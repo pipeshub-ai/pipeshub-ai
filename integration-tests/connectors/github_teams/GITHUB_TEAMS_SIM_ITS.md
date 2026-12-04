@@ -7,10 +7,12 @@ base-URL settings do not exist in this tree, and the aliases need none.
 
 ## Run it
 
+The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
+
 ```bash
-deployment/docker-compose/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
-docker compose -f deployment/docker-compose/docker-compose.integration.neo4j.yml \
-               -f deployment/docker-compose/docker-compose.integration.github-teams-sim.yml up -d
+deployment/docker-compose/integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
+docker compose -f deployment/docker-compose/integration/docker-compose.integration.neo4j.yml \
+               -f deployment/docker-compose/integration/docker-compose.integration.github-teams-sim.yml up -d
 cd integration-tests && set -a && . connectors/github_teams_sim.env && set +a
 pytest -m github_teams_sim connectors/github_teams
 ```

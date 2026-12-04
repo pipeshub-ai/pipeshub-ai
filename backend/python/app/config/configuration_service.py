@@ -406,11 +406,16 @@ class ConfigurationService:
 
     async def set_config(
         self, key: str, value: str | int | float | bool | dict | list, *, ttl_seconds: int | None = None,
-        keep_in_cache: bool = True,
+        keep_in_cache: bool = True, raise_on_error: bool = False,
     ) -> bool:
         """Set configuration value with optional encryption. ``ttl_seconds`` makes the store
         expire the key, overwritten or new (Redis ``EX``, an etcd lease). ``keep_in_cache``:
-        see `get_config`."""
+        see `get_config`.
+
+        A failed write is False, logged once here, unless ``raise_on_error``: then the
+        store's error is raised unlogged, for a caller that answers the failure itself
+        (a route, so an outage answers 503). A store that answers False without
+        raising is False either way."""
         try:
             self.logger.info("📝 set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
@@ -419,6 +424,8 @@ class ConfigurationService:
                 expiry = {"ttl": ttl_seconds} if ttl_seconds else {}
                 success = await self.store.create_key(key, value, overwrite=True, **expiry)
             except Exception as store_error:
+                if raise_on_error:
+                    raise
                 self._log_store_failure("config.set.failed", store_error, key)
                 return False
 
@@ -438,6 +445,8 @@ class ConfigurationService:
             return success
 
         except Exception as e:
+            if raise_on_error:
+                raise
             self.logger.error("❌ Failed to set config %s: %s", key, str(e))
             return False
 
@@ -636,3 +645,19 @@ async def delete_config_confirmed(config_service: ConfigurationService, key: str
     if await config_service.delete_config(key):
         return True
     return await config_service.get_config(key, use_cache=False, keep_in_cache=False, raise_on_error=True) is None
+
+
+class ConfigKeyNotDeletedError(RuntimeError):
+    """The store kept a key it was asked to delete."""
+
+    # Like an outage: the same delete is worth sending again (503 + Retry-After).
+    log_error_class = "unavailable"
+
+
+async def delete_config_or_raise(config_service: ConfigurationService, key: str) -> None:
+    """Delete ``key``, or raise when it may still be stored (an absent key counts as deleted).
+
+    :class:`ConfigKeyNotDeletedError` when the store kept it; the read's own error when the store can't answer.
+    """
+    if not await delete_config_confirmed(config_service, key):
+        raise ConfigKeyNotDeletedError("A stored value was not deleted")  # no key in the text: it names a user

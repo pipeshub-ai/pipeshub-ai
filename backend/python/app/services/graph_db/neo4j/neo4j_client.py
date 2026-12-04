@@ -32,7 +32,12 @@ from neo4j.exceptions import (
     TransientError,
 )
 
-from app.exceptions.graph_db_exceptions import MEMORY_LIMIT_CODES, GraphMemoryLimitError
+from app.exceptions.graph_db_exceptions import (
+    MEMORY_LIMIT_CODES,
+    GraphMemoryLimitError,
+    Neo4jUnavailableError,
+)
+from app.services.graph_db.common.transaction_timeout import limited_transaction_timeout
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class
 from app.utils.db_query_log import query_logged
@@ -77,6 +82,12 @@ WRITE_CONFLICT_CODES = frozenset({
     "Neo.TransientError.Transaction.LockAcquisitionTimeout",
 })
 WRITE_CONFLICT_ATTEMPTS = 6
+# The server ended the transaction at its timeout and rolled it back (TransactionTimedOut,
+# TransactionTimedOutClientConfiguration).
+TRANSACTION_TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOut"
+# What a statement waiting on another transaction's lock gets when its own transaction times out
+# meanwhile. It also follows an operator's TERMINATE or a shutdown, which a bounded retry survives.
+LOCK_CLIENT_STOPPED = "Neo.ClientError.Transaction.LockClientStopped"
 # CALL { ... } IN TRANSACTIONS commits batch by batch, so a later batch's
 # conflict leaves the earlier ones written: such a statement is not sent again.
 COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSACTIONS\b", re.IGNORECASE)
@@ -144,8 +155,8 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
     values (a constraint names the clashing property's value), so they are hidden; our own texts are not."""
     if isinstance(error, GraphMemoryLimitError):
         return None, "misconfigured", {"bulk": error.operation, "size": error.size}, False
-    if type(error) is RuntimeError and str(error).startswith("Neo4j "):
-        return None, "unavailable", {}, False  # our own "driver not connected" / "reconnection failed"
+    if isinstance(error, Neo4jUnavailableError):
+        return None, "unavailable", {}, False  # our own text: "driver not connected" / "reconnection failed"
     code = error.code if isinstance(error, Neo4jError) else None
     gql_status = getattr(error, "gql_status", None) if isinstance(error, Neo4jError) else None
     if isinstance(error, (ServiceUnavailable, SessionExpired)):
@@ -154,7 +165,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
-    elif isinstance(code, str) and code.startswith("Neo.ClientError.Transaction.TransactionTimedOut"):
+    elif isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)
@@ -583,7 +594,7 @@ class Neo4jClient:
         if not self.driver:
             await self.connect()
             if not self.driver:
-                raise RuntimeError("Neo4j driver not connected")
+                raise Neo4jUnavailableError("Neo4j driver not connected")
 
         # Cheap enough to run inline: it only walks the map once it is
         # holding more than half the pool, which is already a sign that
@@ -596,7 +607,7 @@ class Neo4jClient:
         txn_id = str(uuid.uuid4())
         if self.opens_explicit_transaction(explicit):
             try:
-                tx = await session.begin_transaction(timeout=self._transaction_timeout)
+                tx = await session.begin_transaction(timeout=limited_transaction_timeout(self._transaction_timeout))
             except BaseException as e:
                 _report_neo4j_failure(e)
                 await session.close()
@@ -810,7 +821,7 @@ class Neo4jClient:
         if not self.driver:
             await self.connect()
             if not self.driver:
-                raise RuntimeError("Neo4j driver not connected")
+                raise Neo4jUnavailableError("Neo4j driver not connected")
 
         parameters = parameters or {}
         marked = (bulk, size) if bulk else None
@@ -908,7 +919,7 @@ class Neo4jClient:
         stale_driver = self.driver
         if stale_driver is None:
             if not await self.connect():
-                raise RuntimeError("Neo4j reconnection failed") from cause
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
             return
         try:
             await stale_driver.verify_connectivity()
@@ -927,7 +938,7 @@ class Neo4jClient:
                 last_rebuild = self._rebuilt_at.get(loop, 0.0)
             since = now - last_rebuild
             if since < self._rebuild_cooldown:
-                raise RuntimeError(
+                raise Neo4jUnavailableError(
                     f"Neo4j driver was rebuilt {since:.0f}s ago and is unreachable again; "
                     f"not rebuilding within {self._rebuild_cooldown:.0f}s"
                 ) from cause
@@ -938,7 +949,7 @@ class Neo4jClient:
                 self._rebuilt_at[loop] = now
             await self._close_driver_safely(stale_driver)
             if not await self._connect_inner():
-                raise RuntimeError("Neo4j reconnection failed") from cause
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
 
     def get_session(self, txn_id: str) -> "AsyncSession":
         """

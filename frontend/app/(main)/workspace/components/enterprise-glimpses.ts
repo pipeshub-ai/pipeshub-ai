@@ -21,6 +21,22 @@ export const ENTERPRISE_GLIMPSES = {
       ],
     },
   },
+  // Shaped like the Enterprise Edition tenants list: search and Create Tenant above Name,
+  // Domain, Contact Email, Account Type and Created On.
+  tenants: {
+    toolbar: { search: 'Search tenants...', button: 'Create Tenant', icon: 'add' },
+    table: {
+      columns: ['Name', 'Domain', 'Contact Email', 'Account Type', 'Created On'],
+      widths: ['1.2fr', '1fr', '1.3fr', '0.9fr', '0.9fr'],
+      rows: [
+        [{ person: 'Acme Europe' }, 'eu.acme.io', { muted: 'it-eu@acme.io' }, { tags: ['Business'] }, 'Apr 3, 2026'],
+        [{ person: 'Acme Labs' }, 'labs.acme.io', { muted: 'ops@labs.acme.io' }, { tags: ['Business'] }, 'Jul 21, 2026'],
+        [{ person: 'Acme Retail' }, 'retail.acme.io', { muted: 'admin@retail.acme.io' }, { tags: ['Business'] }, 'Sep 9, 2026'],
+        [{ person: 'Acme Support' }, 'help.acme.io', { muted: 'desk@help.acme.io' }, { tags: ['Business'] }, 'Sep 30, 2026'],
+        [{ person: 'Northwind' }, 'northwind.io', { muted: 'it@northwind.io' }, { tags: ['Business'] }, 'Oct 14, 2026'],
+      ],
+    },
+  },
   // One page for usage, credits, billing and credit settings; the tabs show the four.
   usage: {
     tabs: { items: ['Usage', 'Credits', 'Billing', 'Credit settings'], buttons: ['This month', 'Export'] },
@@ -100,6 +116,52 @@ export const ENTERPRISE_GLIMPSES = {
           { primary: 'SAML', secondary: 'auth' },
           { pill: 'Failure', color: 'red' },
           '10.4.5.2',
+        ],
+      ],
+    },
+  },
+  // Shaped like the agent activity log: token type and status filters, then one row per call with
+  // its person, token, request (and MCP tool) and status.
+  agentActivity: {
+    filters: { chips: ['All token types', 'All statuses'] },
+    table: {
+      columns: ['User', 'Token', 'Request', 'Status', 'Time'],
+      widths: ['1.2fr', '1.2fr', '1.6fr', '0.8fr', '1fr'],
+      rows: [
+        [
+          { person: 'Priya Sharma' },
+          { primary: 'Personal access token', secondary: 'Claude Desktop' },
+          { primary: 'POST /mcp', secondary: 'search_knowledge' },
+          { pill: '200', color: 'jade' },
+          'Nov 18, 02:32:07 PM',
+        ],
+        [
+          { person: 'Marco Rossi' },
+          { primary: 'OAuth app', secondary: 'Cursor' },
+          { primary: 'GET /api/v1/knowledgeBase', secondary: '12 calls' },
+          { pill: '200', color: 'jade' },
+          'Nov 18, 02:31:00 PM',
+        ],
+        [
+          { person: 'Support bot' },
+          { primary: 'Service token', secondary: 'support-triage' },
+          { primary: 'POST /api/v1/conversations', secondary: 'Missing scope' },
+          { pill: '403', color: 'amber' },
+          'Nov 18, 11:05:44 AM',
+        ],
+        [
+          { person: 'Aiko Tanaka' },
+          { primary: 'Personal access token', secondary: 'n8n' },
+          { primary: 'POST /mcp', secondary: 'fetch_record' },
+          { pill: '200', color: 'jade' },
+          'Nov 17, 05:48:12 PM',
+        ],
+        [
+          { person: 'Daniel Okafor' },
+          { primary: 'OAuth app', secondary: 'Zapier' },
+          'GET /api/v1/connectors',
+          { pill: '500', color: 'red' },
+          'Nov 17, 09:12:55 AM',
         ],
       ],
     },

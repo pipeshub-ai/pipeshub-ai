@@ -23,7 +23,11 @@ import aiohttp
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.core.org_context import spawn_detached
-from app.exceptions.graph_db_exceptions import GraphQueryError, RecordSchemaNarrowError
+from app.exceptions.graph_db_exceptions import (
+    GraphQueryError,
+    GraphUnavailableError,
+    RecordSchemaNarrowError,
+)
 from app.services.graph_db.arango.record_schema_guard import (
     RecordSchemaGuard,
     is_record_schema_error,
@@ -43,6 +47,8 @@ ARANGO_ERROR_SCHEMA_DUPLICATE = 1207
 # A read answered with one of these found no document: not found, or a key or handle no document can have.
 # 1203 (collection not found) is not one: ArangoDB also answers it for a missing collection.
 _ABSENT_DOCUMENT_ERROR_NUMS = frozenset({ARANGO_ERROR_DOCUMENT_NOT_FOUND, 1205, 1221})
+# Starting, recovering, or behind a proxy that lost it.
+_UNAVAILABLE_STATUSES = frozenset({502, 503, 504})
 
 # Maximum open connections for each event loop's session (aiohttp's default).
 # The client holds one session per loop, so its total is this times the
@@ -76,6 +82,8 @@ class ArangoQueryError(Exception):
 # "[1200]" the per-document checks write.
 _CONFLICT_RE = re.compile(r'"errorNum"\s*:\s*1200\b|\[1200\]')
 _WRITE_CONFLICT_ATTEMPTS = 6
+# Open stream transactions whose write set is remembered; far above the concurrent writers of one process.
+_TRACKED_TRANSACTIONS = 4096
 
 _W = TypeVar("_W")
 _Reply = list[Any] | dict[str, Any]  # per-item answers, or one answer for the whole call
@@ -314,6 +322,15 @@ class ArangoHTTPClient:
         self.record_guard: RecordSchemaGuard | None = None
         # The same for the apps schema, applied at start and by the poll only (an apps write refused meanwhile is not sent again).
         self.apps_guard: RecordSchemaGuard | None = None
+        # The same for the record groups schema.
+        self.record_group_guard: RecordSchemaGuard | None = None
+        # The collections each open stream transaction may write, so a call can tell
+        # whether a write it adds would be refused there (errorNum 1652).
+        self._transaction_writes: dict[str, frozenset[str]] = {}
+
+    def transaction_writes(self, txn_id: str) -> frozenset[str] | None:
+        """The collections *txn_id* registered for write, or None for a transaction this client did not begin."""
+        return self._transaction_writes.get(txn_id)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """
@@ -510,6 +527,10 @@ class ArangoHTTPClient:
 
             result = await resp.json()
             txn_id = result["result"]["id"]
+            if len(self._transaction_writes) >= _TRACKED_TRANSACTIONS:
+                # One the caller never ended; the server has expired it long since.
+                self._transaction_writes.pop(next(iter(self._transaction_writes)), None)
+            self._transaction_writes[txn_id] = frozenset([*write, *(exclusive or [])])
             self.logger.debug(f"Transaction started: {txn_id}")
             return txn_id
 
@@ -532,6 +553,7 @@ class ArangoHTTPClient:
                 error = await resp.text()
                 raise Exception(f"Failed to commit transaction: {error}")
 
+            self._transaction_writes.pop(txn_id, None)
             self.logger.debug(f"Transaction committed: {txn_id}")
 
 
@@ -544,6 +566,7 @@ class ArangoHTTPClient:
             txn_id: Transaction ID returned by begin_transaction
         """
         if self.record_guard is not None and self.record_guard.is_abort_confirmed(txn_id):
+            self._transaction_writes.pop(txn_id, None)
             return  # the server confirmed the abort a schema refusal made; one that did not is sent again here
         url = f"{self.base_url}/_db/{self.database}/_api/transaction/{txn_id}"
 
@@ -555,6 +578,7 @@ class ArangoHTTPClient:
 
             if self.record_guard is not None:
                 self.record_guard.mark_abort_confirmed(txn_id)
+            self._transaction_writes.pop(txn_id, None)
             self.logger.debug(f"Transaction aborted: {txn_id}")
 
 
@@ -642,7 +666,8 @@ class ArangoHTTPClient:
                 # A 404 with 1203 is a missing collection, and one with any other body (a proxy's page) is not ArangoDB's answer.
                 query_ended(self.logger, "arango", "get_document", started, failed, describe=describe_arango_error, skip=_SKIP)
                 if raise_on_error:
-                    unreadable = GraphQueryError(
+                    # A server that cannot serve now is retried by the indexer; any other answer is our query or deployment.
+                    unreadable = (GraphUnavailableError if resp.status in _UNAVAILABLE_STATUSES else GraphQueryError)(
                         f"Could not read {collection}/{key}: "
                         f"ArangoDB answered {resp.status}"
                     )
@@ -826,10 +851,12 @@ class ArangoHTTPClient:
         batch_size: int = 1000,
         options: dict | None = None,
         max_runtime: float | None = None,
+        client_timeout: float | None = None,
     ) -> list[Any]:
         """``_execute_aql``, bounded on a run's tool call by the call's remaining time (ERR-UX)."""
         return await bounded_read(
-            "graph", self._execute_aql(query, bind_vars, txn_id, batch_size, options, max_runtime)
+            "graph",
+            self._execute_aql(query, bind_vars, txn_id, batch_size, options, max_runtime, client_timeout),
         )
 
     async def _execute_aql(
@@ -840,6 +867,7 @@ class ArangoHTTPClient:
         batch_size: int = 1000,
         options: dict | None = None,
         max_runtime: float | None = None,
+        client_timeout: float | None = None,
     ) -> List[Any]:
         """
         Execute AQL query.
@@ -852,6 +880,9 @@ class ArangoHTTPClient:
             options: Cursor options, e.g. optimizer rules for one query
             max_runtime: Server-side limit in seconds; the server kills the
                 query past it
+            client_timeout: Seconds this client waits for the query and for
+                each further page of its cursor; a server that stops answering
+                cannot hold the caller, where ``max_runtime`` cannot fire.
 
         Returns:
             List[Dict]: Query results
@@ -876,9 +907,10 @@ class ArangoHTTPClient:
             }
 
         headers = {"x-arango-trx-id": txn_id} if txn_id else {}
+        limit = {"timeout": aiohttp.ClientTimeout(total=client_timeout)} if client_timeout is not None else {}
 
         session = await self._get_session()
-        async with session.post(url, json=payload, headers=headers) as resp:
+        async with session.post(url, json=payload, headers=headers, **limit) as resp:
             if resp.status not in [200, 201]:
                 error = await resp.text()
                 raise ArangoQueryError("Query failed", resp.status, error)
@@ -892,7 +924,7 @@ class ArangoHTTPClient:
                 cursor_id = result.get("id")
                 cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                async with session.put(cursor_url, headers=headers) as cursor_resp:
+                async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
                     if cursor_resp.status not in [200, 201]:
                         error = await cursor_resp.text()
                         raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
@@ -1383,6 +1415,7 @@ class ArangoHTTPClient:
         *,
         sparse: bool = False,
         name: str | None = None,
+        in_background: bool = False,
     ) -> bool:
         """
         Create a persistent index on a collection (idempotent).
@@ -1396,6 +1429,8 @@ class ArangoHTTPClient:
                 already holds duplicates, so callers must tolerate a False return.
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
+            in_background: Build without the collection's exclusive lock, so writes go
+                on during the build; queries use the index once it is built.
 
         Returns:
             bool: True if index exists or was created
@@ -1410,6 +1445,8 @@ class ArangoHTTPClient:
             payload["sparse"] = True
         if name:
             payload["name"] = name
+        if in_background:
+            payload["inBackground"] = True
         try:
             session = await self._get_session()
             async with session.post(url, json=payload) as resp:

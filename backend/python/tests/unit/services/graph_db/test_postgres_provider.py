@@ -77,6 +77,8 @@ def test_every_interface_method_is_implemented_or_stubbed_and_a_stub_says_so() -
     assert set(unimplemented()) <= abstract
     assert {"get_document", "batch_upsert_nodes", "create_node_if_absent", "get_existing_keys", "batch_create_edges"}.isdisjoint(unimplemented())
     assert "execute_query" in unimplemented()                      # a raw query has no meaning on this store
+    # read by the skills API and the control plane's membership port, which answer 503 when it raises
+    assert "get_user_team_roles" not in unimplemented()
 
 
 @pytest.mark.asyncio
@@ -84,6 +86,38 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
     with pytest.raises(NotImplementedInPostgres, match="execute_query"):
         await p.execute_query("RETURN 1")
+
+
+# The record query and its role-carrier note are not served on PostgreSQL yet: a partial port would give wrong totals, so each
+# refuses, and ``serves`` tells the knowledge-graph policy, which then never offers find_records here.
+RECORD_QUERY_CALLS = {
+    "get_record_query_candidates": (("org-1",), {"connector_ids": [], "pushdown": None}),
+    "get_record_query_rows": (("org-1",), {"record_ids": [], "pushdown": None}),
+    "get_role_carriers": (("org-1", ["app-1"]), {}),
+    "backfill_role_carriers": (("org-1", "app-1"), {}),
+}
+RECORD_QUERY_METHODS = tuple(RECORD_QUERY_CALLS)
+
+
+def test_the_record_query_methods_are_stubbed_and_reported_as_not_served() -> None:
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    assert set(RECORD_QUERY_METHODS) <= set(unimplemented())
+    assert not any(p.serves(name) for name in RECORD_QUERY_METHODS)
+    assert "get_person_nodes" not in unimplemented() and p.serves("get_person_nodes")
+    assert p.serves("find_people") and not p.serves("execute_query")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", RECORD_QUERY_METHODS)
+async def test_a_record_query_method_raises_not_implemented_when_called(name: str) -> None:
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    with pytest.raises(NotImplementedInPostgres, match=name):
+        args, kwargs = RECORD_QUERY_CALLS[name]
+        await getattr(p, name)(*args, **kwargs)
+
+
+def test_every_other_store_serves_every_method_by_default() -> None:
+    assert IGraphDBProvider.serves(MagicMock(spec=IGraphDBProvider), "get_record_query_candidates") is True
 
 
 @pytest.mark.parametrize("name", sorted(unimplemented()))
@@ -188,6 +222,9 @@ def raising_defaults() -> set[str]:
 RAISING_DEFAULTS_NOT_ON_POSTGRES = {
     # data repairs of the other stores; their app/migrations/*_migration.py callers catch NotImplementedError and skip
     "backfill_app_org_ids", "split_link_edges", "backfill_hierarchy", "drop_redundant_group_edges", "normalize_folder_mime_types", "stamp_kh_listing_state",
+    "stamp_kh_children_order",
+    # a node delete cascades to its edges on PostgreSQL, so no team edge can outlive its team
+    "remove_dangling_team_edges",
     # only the Neo4j and ArangoDB browse paths call these (_with_readable_children and _kh_v3_scoped_start_access); PostgreSQL browses in kh_browse.py
     "_kh_v3_child_ids", "_kh_v3_declared_scope", "_kh_v3_start_lineage",
     # only with ACL_SCOPE_FIELDS on or ACL_FILTER_MODE shadow/scopes (off by default); there a search fails at start and a vector point stays on the
@@ -304,3 +341,16 @@ class TestReplaceRecordEntityRelations:
             with pytest.raises(ValueError, match="needs a record"):
                 await provider.replace_record_entity_relations(*args)
         provider._q.assert_not_awaited()
+
+
+async def test_the_reaper_raises_a_conflict_so_its_caller_runs_it_again(monkeypatch) -> None:
+    """A serialization conflict or deadlock aborted the caller's transaction: reported as 0 (success) the caller would commit a dead one."""
+    from app.core.db import SerializationConflict
+    from app.core.org_context import OrgContext, bind
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+
+    async def conflict(*_a: object, **_k: object) -> None:
+        raise SerializationConflict("could not serialize access")
+    monkeypatch.setattr(p, "_q", conflict)
+    with bind(OrgContext("org-1", None, "job", "job:t", "t")), pytest.raises(SerializationConflict):
+        await p.reap_stale_external_app_relations("app1", transaction="t1")

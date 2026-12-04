@@ -87,7 +87,7 @@ class Harness:
         async def caller_role(request: Request, _config: Any) -> SimpleNamespace:  # noqa: ANN401
             return SimpleNamespace(is_admin=request.state.user["userId"] in self.admins)
 
-        async def enabled(_config: Any) -> bool:  # noqa: ANN401
+        async def enabled(_config: Any, **_: Any) -> bool:  # noqa: ANN401
             return self.enabled
 
         monkeypatch.setattr(routes, "fetch_caller_role", caller_role)
@@ -426,6 +426,28 @@ class TestOAuthSignIn:
         assert state.startswith(DESKTOP_STATE_PREFIX)
         done = api.call("GET", "/oauth/callback", params={"code": "the-code", "state": state})
         assert done.status_code == 200 and done.json()["instanceId"] == created["id"]
+
+    def test_a_sign_in_finished_after_an_edit_to_another_host_is_a_400(self, api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        created = _create_sign_in_toolset(api)
+        exchanged: list[str] = []
+
+        async def exchange(token_url: str, *_a: Any, **_kw: Any) -> OAuthTokens:  # noqa: ANN401
+            exchanged.append(token_url)
+            return OAuthTokens(access_token="at", refresh_token="rt", expires_in=3600)
+
+        monkeypatch.setattr(service_module, "exchange_code_for_token", exchange)
+        url = api.call("GET", f"/instances/{created['id']}/oauth/authorize").json()["authorizationUrl"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        edited = api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Wiki", "spec": AUTH_CODE_SPEC, "baseUrl": "https://wiki.other.test", "authSchemeName": "sso",
+            "operations": ["list_pages"], "scopes": ["pages.read"], "oauthClientId": "wiki-app"})
+        assert edited.status_code == 200, edited.text
+
+        done = api.call("GET", "/oauth/callback", params={"code": "the-code", "state": state})
+
+        assert done.status_code == 400 and "changed or removed during sign-in" in done.json()["detail"]
+        assert exchanged == []
+        assert not any(key.startswith(f"/services/api-toolsets/credentials/{created['id']}/") for key in api.config.values)
 
 
 def _load_acme_server() -> Any:  # noqa: ANN401
