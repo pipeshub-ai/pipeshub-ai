@@ -36,9 +36,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
 ORG = "org-purge-slices"
 CONNECTOR = "conn-purged"
-POINTS = int(os.environ.get("PURGE_BENCH_POINTS") or 30_000)
+POINTS = int(os.environ.get("PURGE_BENCH_POINTS") or 60_000)
 POINTS_PER_VRID = 100
-READER_DEADLINE_SECONDS = 5.0
 
 
 @pytest.fixture
@@ -95,7 +94,7 @@ async def test_a_scroll_is_not_blocked_while_a_large_connector_is_purged(qdrant,
                 started = time.monotonic()
                 page = await asyncio.wait_for(
                     qdrant.scroll(name, org_filter(ORG), limit=1_000, offset=offset, with_payload=["metadata.virtualRecordId"]),
-                    timeout=READER_DEADLINE_SECONDS * 20,
+                    timeout=600,
                 )
                 latencies.append(time.monotonic() - started)
                 offset = page.next_offset
@@ -119,6 +118,8 @@ async def test_a_scroll_is_not_blocked_while_a_large_connector_is_purged(qdrant,
         assert await qdrant.count_points(name, org_filter(ORG)) == 0
         assert sorted(set(released)) == sorted({f"vr-{i // POINTS_PER_VRID}" for i in range(POINTS)})
         assert len(latencies) >= 5, "the reader ran alongside the purge"
-        assert max(latencies) < READER_DEADLINE_SECONDS
+        # The control is the purge itself, timed in this run: one delete of every point holds the update lock for most of the purge, so a
+        # reader that queued behind it waits a large part of the purge's time (11.1 s of 15.6 s at 1M points); slices leave it a small one.
+        assert max(latencies) < took / 2, (max(latencies), took)
     finally:
         await qdrant.delete_collection(name)

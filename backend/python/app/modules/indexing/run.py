@@ -332,13 +332,15 @@ class IndexingPipeline:
             must={"orgId": org_id, CONNECTOR_IDS_FIELD: ctx.connector_id},
             max_values={CONNECTOR_IDS_FIELD: 1},
         )
+        # One budget for the whole purge, however many collections it spans.
+        deadline = asyncio.get_running_loop().time() + PURGE_SLICES_MAX_SECONDS
         for name in collections:
             # Each slice releases its mapping rows strictly after its points are
             # deleted — these rows are the only handle the orphan sweeper has on
             # a point set, so they must outlive it — and strictly *before* the
             # strip pass below, which can raise: a row whose points are gone
             # cannot be found again by a re-run.
-            await self._delete_exclusive_in_slices(collections, name, ctx.connector_id, org_id)
+            await self._delete_exclusive_in_slices(collections, name, ctx.connector_id, org_id, deadline)
             # The slices have found every exclusive point they can read, so this
             # is a near no-op; it is the backstop for one no page showed.
             # refresh: the strip pass below re-reads the matched set to decide
@@ -440,6 +442,7 @@ class IndexingPipeline:
         collection_name: str,
         connector_id: str,
         org_id: str,
+        deadline: float,
     ) -> None:
         """Delete the points of ``collection_name`` that name this connector and no other, a slice at a time, releasing
         each slice's mapping rows as it goes.
@@ -456,7 +459,6 @@ class IndexingPipeline:
             must={"orgId": org_id, CONNECTOR_IDS_FIELD: connector_id}
         )
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + PURGE_SLICES_MAX_SECONDS
         sliced: set[str] = set()
         while True:
             offset = None
