@@ -6,9 +6,10 @@ these tests provide additional coverage for edge cases and boundary conditions.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
@@ -59,7 +60,30 @@ def _make_event_processor():
     config_service = MagicMock()
 
     ep = EventProcessor(logger, processor, graph_provider, config_service)
+    _twin_reads_as_selected(ep)
     return ep, logger, processor, graph_provider
+
+
+def _twin_reads_as_selected(ep) -> None:
+    """The twin re-read under the guard sees it as selected, with its points in place (both are covered by test_dedup_guard)."""
+
+    async def as_selected(match, _doc) -> dict:
+        return dict(match.record)
+
+    ep._reread_twin = as_selected
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
+
+
+@pytest.fixture(autouse=True)
+def _unguarded_dedup() -> Iterator[None]:
+    """Most records here name no org, which the guard needs; the guard itself is covered by test_dedup_guard."""
+
+    @contextlib.asynccontextmanager
+    async def no_guard(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
+        yield None
+
+    with patch("app.events.events.guard_virtual_record", no_guard):
+        yield
 
 
 def _make_event_payload(
@@ -558,6 +582,7 @@ def _make_multi_collection_event_processor():
         config_service,
         collection_strategy=_PerConnectorNameStrategy(),
     )
+    _twin_reads_as_selected(ep)
     return ep, graph_provider
 
 
@@ -694,6 +719,43 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         assert result.skip_indexing is True
         assert result.virtual_record_id is None
         assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+
+    @pytest.mark.asyncio
+    async def test_a_parked_upload_counts_an_attempt_so_the_stranded_sweep_can_release_it(self) -> None:
+        """A twin trashed or deleted before it completes never promotes its copies; the stranded sweep is then the only
+        release, and it re-sends an upload only once an attempt of it began."""
+        from app.modules.indexing.record_republish import republish_eligible
+
+        ep, gp = _make_multi_collection_event_processor()
+        in_progress = {
+            "_key": "dup-ip",
+            "connectorName": "GOOGLE_DRIVE",
+            "indexingStatus": ProgressStatus.IN_PROGRESS.value,
+        }
+        gp.find_duplicate_records.return_value = [in_progress]
+        doc = {
+            "_key": "r1",
+            "connectorName": "GOOGLE_DRIVE",
+            "origin": "UPLOAD",
+            "isDeleted": False,
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "md5Checksum": "abc",
+            "recordType": "FILE",
+            "sizeInBytes": 10,
+        }
+        twin_read = _rereads_as_still_in_flight(in_progress, doc)
+
+        async def reads(key: str, *args: object, **kwargs: object) -> object:
+            return dict(doc) if key == "r1" else await twin_read(key, *args, **kwargs)
+
+        gp.get_document = AsyncMock(side_effect=reads)
+
+        result = await ep._check_duplicate_by_md5(b"x", doc)
+
+        assert result.skip_indexing is True
+        assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert doc["indexingAttempts"] == 1
+        assert republish_eligible(doc, ProgressStatus.QUEUED.value) == (True, False)
 
     @pytest.mark.asyncio
     async def test_different_collection_in_progress_duplicate_proceeds(self):
@@ -1848,25 +1910,25 @@ class TestOnEventUpdateEvent:
 
     @pytest.mark.asyncio
     async def test_update_non_reconciliation_type_generates_new_vrid(self):
-        """Non-reconciliation types (e.g. XLSX) get a new UUID on update."""
+        """Non-reconciliation types (e.g. PPTX) get a new UUID on update."""
         ep, _, processor, gp = _make_event_processor()
         gp.get_document.return_value = {
             "_key": "rec-1",
             "recordType": "FILE",
             "virtualRecordId": "old-vr-id",
         }
-        processor.process_excel_document = MagicMock(side_effect=_mock_processor_gen)
+        processor.process_pptx_document = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
             event_data = _make_event_payload(
-                extension=ExtensionTypes.XLSX.value,
+                extension=ExtensionTypes.PPTX.value,
                 event_type=EventTypes.UPDATE_RECORD.value,
                 virtual_record_id="old-vr-id",
             )
             events = await _drain(ep.on_event(event_data))
 
-        call_kwargs = processor.process_excel_document.call_args[1]
+        call_kwargs = processor.process_pptx_document.call_args[1]
         assert call_kwargs["virtual_record_id"] != "old-vr-id"
         assert len(call_kwargs["virtual_record_id"]) == 36
 
@@ -1895,6 +1957,38 @@ class TestOnEventUpdateEvent:
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] == "existing-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "existing-vrid"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("extension", "mime_type", "handler"),
+        [
+            (ExtensionTypes.CSV.value, MimeTypes.CSV.value, "process_delimited_document"),
+            (ExtensionTypes.TSV.value, MimeTypes.TSV.value, "process_delimited_document"),
+            (ExtensionTypes.XLSX.value, MimeTypes.XLSX.value, "process_excel_document"),
+            (ExtensionTypes.XLS.value, MimeTypes.XLS.value, "process_xls_document"),
+        ],
+    )
+    async def test_a_spreadsheet_update_keeps_its_vrid_and_diffs_against_it(
+        self, extension: str, mime_type: str, handler: str,
+    ) -> None:
+        # Kills: a spreadsheet update minting a new vrid and deleting the old copy before the parse, so neither its
+        # stored row text nor its unchanged rows' points could be kept.
+        ep, _, processor, gp = _make_event_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "virtualRecordId": "existing-vrid"}
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"_key": "rec-1"}])
+        setattr(processor, handler, MagicMock(side_effect=_mock_processor_gen))
+
+        with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),              patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+            await _drain(ep.on_event(_make_event_payload(
+                mime_type=mime_type, extension=extension,
+                event_type=EventTypes.UPDATE_RECORD.value, virtual_record_id="existing-vrid",
+            )))
+
+        call_kwargs = getattr(processor, handler).call_args[1]
+        assert call_kwargs["virtual_record_id"] == "existing-vrid"
+        assert call_kwargs["prev_virtual_record_id"] == "existing-vrid"
+        cleanup.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_retry_stays_on_the_vrid_it_saved_instead_of_taking_the_twins(self) -> None:
@@ -1938,21 +2032,21 @@ class TestOnEventUpdateEvent:
             "recordType": "FILE",
             "virtualRecordId": "saved-by-attempt-1",
         }
-        processor.process_excel_document = MagicMock(side_effect=_mock_processor_gen)
+        processor.process_pptx_document = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
              patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock), \
              patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
             await _drain(ep.on_event(_make_event_payload(
-                mime_type=MimeTypes.XLSX.value,
-                extension=ExtensionTypes.XLSX.value,
+                mime_type=MimeTypes.PPTX.value,
+                extension=ExtensionTypes.PPTX.value,
                 event_type=EventTypes.REINDEX_RECORD.value,
                 virtual_record_id="vrid-in-the-message",
             )))
 
         cleanup.assert_called_once_with("org-1", "saved-by-attempt-1")
-        minted = processor.process_excel_document.call_args[1]["virtual_record_id"]
+        minted = processor.process_pptx_document.call_args[1]["virtual_record_id"]
         assert minted not in ("saved-by-attempt-1", "vrid-in-the-message")
 
     @pytest.mark.asyncio
@@ -2640,12 +2734,12 @@ class TestNormalizeContentForDedup:
         result = ep._normalize_content_for_dedup(html, record_type="INLINE_COMMENT")
         assert b"Inline" in result
 
-    def test_html_with_empty_text_returns_original(self):
-        """HTML that produces empty text returns original content."""
+    def test_html_with_empty_text_normalizes_to_nothing(self):
+        """HTML with no text has nothing to compare: its markup alone would make every blank page a duplicate."""
         ep, _, _, _ = _make_event_processor()
         html = b"<script>only scripts</script>"
         result = ep._normalize_content_for_dedup(html, mime_type="text/html")
-        assert result == html
+        assert result == b""
 
     def test_json_with_block_groups_extracts_data(self):
         """JSON with block_groups extracts data fields."""
@@ -2677,13 +2771,13 @@ class TestNormalizeContentForDedup:
         result = ep._normalize_content_for_dedup(content)
         assert b'"x": 1' in result
 
-    def test_json_block_groups_all_null_data_returns_original(self):
-        """Block groups where all data is None returns original content."""
+    def test_json_block_groups_all_null_data_normalizes_to_nothing(self):
+        """Block groups where all data is None have nothing to compare, as a blank page."""
         ep, _, _, _ = _make_event_processor()
         payload = {"block_groups": [{"data": None}]}
         content = json.dumps(payload).encode("utf-8")
         result = ep._normalize_content_for_dedup(content)
-        assert result == content
+        assert result == b""
 
     def test_plain_json_dict_sorted(self):
         """Plain JSON dict is re-serialized with sorted keys."""

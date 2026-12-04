@@ -134,6 +134,46 @@ async def test_upload_chat_attachments_missing_org():
 
 
 @pytest.mark.asyncio
+async def test_upload_chat_attachments_reads_the_uploader_in_the_request_org() -> None:
+    """A person in two orgs has a user record in each; the attachment's owner edge starts at this org's one."""
+    import base64
+
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    body = MagicMock()
+    body.json = AsyncMock(return_value={"attachments": [{
+        "fileName": "x.png", "mimeType": "image/png", "size": 50,
+        "contentBase64": base64.b64encode(b"x" * 8).decode("ascii"),
+    }]})
+    body.state.user = {"orgId": "org-here", "userId": "person"}
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value=None)
+    with pytest.raises(HTTPException):
+        await upload_chat_attachments(body, graph, AsyncMock())
+    assert graph.get_user_by_user_id.await_args.kwargs.get("org_id") == "org-here"
+
+
+@pytest.mark.asyncio
+async def test_upload_chat_attachments_for_a_user_record_with_no_key_is_500_in_plain_words() -> None:
+    import base64
+
+    from app.api.routes.chatbot import upload_chat_attachments
+    from app.utils.user_messages import action_failed
+
+    body = MagicMock()
+    body.json = AsyncMock(return_value={"attachments": [{
+        "fileName": "x.png", "mimeType": "image/png", "size": 50,
+        "contentBase64": base64.b64encode(b"x" * 8).decode("ascii"),
+    }]})
+    body.state.user = {"orgId": "org-here", "userId": "person"}
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"userId": "person", "orgId": "org-here"})
+    with pytest.raises(HTTPException) as exc:
+        await upload_chat_attachments(body, graph, AsyncMock())
+    assert (exc.value.status_code, exc.value.detail) == (500, action_failed("upload these files"))
+
+
+@pytest.mark.asyncio
 async def test_upload_png_happy_mocked_sink():
     import base64
 
@@ -223,11 +263,11 @@ def _permission_graph(edges=None):
 
     gp = AsyncMock()
     gp.get_user_by_user_id = AsyncMock(
-        side_effect=lambda user_id: {"_key": f"key-{user_id}", "orgId": "org-1"}
+        side_effect=lambda user_id, **_: {"_key": f"key-{user_id}", "orgId": "org-1"}
     )
     gp.get_edge = AsyncMock(side_effect=_get_edge)
     # Every record here is a chat attachment of the grantor's org.
-    gp.get_document = AsyncMock(side_effect=lambda record_id, _collection: {
+    gp.get_document = AsyncMock(side_effect=lambda record_id, _collection, **_: {
         "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1",
     })
     gp.batch_create_edges = AsyncMock()
@@ -284,7 +324,7 @@ async def test_grant_attachment_permissions_skips_unknown_users_and_empty_payloa
 
     gp = _permission_graph({("key-owner", "rec-1"): "OWNER"})
     gp.get_user_by_user_id = AsyncMock(
-        side_effect=lambda user_id: None if user_id == "ghost" else {"_key": f"key-{user_id}", "orgId": "org-1"}
+        side_effect=lambda user_id, **_: None if user_id == "ghost" else {"_key": f"key-{user_id}", "orgId": "org-1"}
     )
 
     with patch.object(cr.logger, "warning", MagicMock()):
@@ -307,7 +347,7 @@ async def test_grant_attachment_permissions_skips_users_of_another_org() -> None
 
     gp = _permission_graph({("key-owner", "rec-1"): "OWNER"})
     gp.get_user_by_user_id = AsyncMock(
-        side_effect=lambda user_id: {"_key": f"key-{user_id}", "orgId": "org-2" if user_id == "outsider" else "org-1"}
+        side_effect=lambda user_id, **_: {"_key": f"key-{user_id}", "orgId": "org-2" if user_id == "outsider" else "org-1"}
     )
 
     with patch.object(cr.logger, "warning", MagicMock()):
@@ -485,10 +525,11 @@ async def test_grant_artifact_permissions_surfaces_graph_errors():
     gp = _permission_graph()
     gp.get_documents_paginated = AsyncMock(side_effect=RuntimeError("graph down"))
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(HTTPException) as raised:
         await grant_artifact_permissions(
             _json_request({"conversationId": "conv-1", "userIds": ["viewer"]}), gp, _GRANTOR_CLAIMS
         )
+    assert raised.value.status_code == 500 and isinstance(raised.value.__cause__, RuntimeError)
 
 
 @pytest.mark.asyncio
@@ -1551,7 +1592,8 @@ async def test_delete_chat_attachment_early_and_full():
 
 
 
-    await delete_chat_attachment("rid", rr, gp, MagicMock())
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value=set())):
+        await delete_chat_attachment("rid", rr, gp, MagicMock())
 
 
 

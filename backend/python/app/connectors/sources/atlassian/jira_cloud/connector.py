@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import logging
 import random
 import re
 from collections import defaultdict
@@ -18,7 +19,6 @@ from typing import (
 )
 from urllib.parse import quote
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx  # type: ignore
 from fastapi import HTTPException
@@ -41,6 +41,18 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     IncompleteSyncError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    note_token_accepted,
+    notify_init_failed,
+    notify_reconnect,
+    renew_access_token,
+    switched_off_after_rejection,
+)
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -48,6 +60,7 @@ from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -191,9 +204,15 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
-from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
+from app.utils.time_conversion import (
+    datetime_to_epoch_ms,
+    get_epoch_timestamp_in_ms,
+    resolve_zone,
+)
 
 # API URLs
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -629,6 +648,8 @@ class JiraConnector(BaseConnector):
         # are held back. A read refused from its first page is the account's lasting answer
         # and does not set this: the sync then fails closed.
         self._user_read_unfinished: bool = False
+        # This sync's user listing, for the authenticator's link; None until _fetch_users builds one.
+        self._user_listing: SourceUserListing | None = None
         # Members of the product groups this run, by account id; None when they could not be read.
         self._licensed_account_ids: set[str] | None = None
         # True when this sync kept stored groups, roles, a lead, a project or its issues after
@@ -762,15 +783,16 @@ class JiraConnector(BaseConnector):
 
         tz_name = data.get("timeZone")
         if tz_name:
-            try:
-                self._jql_timezone = ZoneInfo(tz_name)
+            zone = resolve_zone(tz_name)
+            if zone is not None:
+                self._jql_timezone = zone
                 self._jql_timezone_known = True
-            except (ZoneInfoNotFoundError, OSError) as e:
-                self.logger.warning(
-                    "Jira account timezone %r unavailable (%s); JQL datetimes fall back to UTC, "
-                    "which can skew date filters and incremental windows by the account's UTC "
-                    "offset. Ensure 'tzdata' is installed where the OS lacks a tz database.",
-                    tz_name, e,
+            else:
+                # Unknown zone: JQL datetimes fall back to UTC and are widened, since a cut can be off by the
+                # account's UTC offset. A slim image without the tz database is the usual cause: install 'tzdata'.
+                log_event(
+                    self.logger, "jira.account_time_zone_unavailable", level=logging.WARNING,
+                    value_type=type(tz_name).__name__,
                 )
 
     def _jql_datetime(self, epoch_ms: int, *, upper_bound: bool = False) -> str:
@@ -852,6 +874,53 @@ class JiraConnector(BaseConnector):
             # (return False only yields a generic "check credentials" message).
             raise ConnectorInitError(str(e)) from e
 
+    async def on_background_init_failed(self, error: Optional[Exception]) -> None:
+        if isinstance(getattr(error, "__cause__", None), AtlassianMultiSiteError):
+            return  # init already told them
+        await notify_init_failed(self, "Jira", error)
+
+    async def _notify_if_signed_out(self, error: Exception) -> bool:
+        """Whether ``error`` ended the run because Jira no longer accepts the sign-in, after telling its owner."""
+        if not isinstance(error, ReconnectRequiredError):
+            return False
+        if not await switched_off_after_rejection(self, error):
+            await notify_reconnect(self, str(error))
+        return True
+
+    async def _stop_if_signed_out(self) -> None:
+        """Raise when Jira no longer accepts the sign-in: a dead token reads as an anonymous
+        visitor, to whom projects and people look gone. An answer that does not say so is no reason to stop."""
+        why = await self._rejected_sign_in()
+        if why is None:
+            return
+        self.logger.error(
+            "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
+            "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
+            why,
+        )
+        raise ReconnectRequiredError(
+            f"Jira rejected this connector's sign-in ({why}). It may have been revoked or expired, or its app or "
+            "account may have been removed. Syncing stopped and nothing was removed. Reconnect it, or replace its "
+            "token, in the connector's settings."
+        )
+
+    async def _rejected_sign_in(self) -> str | None:
+        if not await self._account_read_is_unauthorized():
+            return None
+        why = await renew_access_token(self)
+        if why is not None:
+            return why
+        return "also after a token refresh" if await self._account_read_is_unauthorized() else None
+
+    async def _account_read_is_unauthorized(self) -> bool:
+        try:
+            response = await self._call_with_retry(lambda ds: ds.get_current_user(), ctx="checking the sign-in")
+            # A live token without the scope for this read also gets a 401.
+            return response.status == HttpStatusCode.UNAUTHORIZED.value and "scope" not in response.text().lower()
+        except Exception as e:
+            self.logger.debug("Could not check the Jira sign-in: %s", e)
+            return False
+
     async def _notify_multi_site_ambiguity(self, error: AtlassianMultiSiteError) -> None:
         """Notify admin: account-level app reaches multiple sites — needs a new
         Resource-restricted OAuth app (grants cannot be changed on an existing app)."""
@@ -870,6 +939,8 @@ class JiraConnector(BaseConnector):
     def _notification_title(self, event: str) -> str:
         """Title like '{instance or Jira} connector {event}' for multi-instance clarity."""
         return f"{self.connector_instance_name or 'Jira'} connector {event}"
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that kept stored groups, roles, a lead, a project or its issues after a
@@ -1101,6 +1172,9 @@ class JiraConnector(BaseConnector):
     async def run_sync(self) -> None:
         """Main sync flow: users → groups → projects/roles → issues → deletions."""
         try:
+            # First, with no source call: it can raise outside its own try, and must not skip the removal pass.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
             await self._expire_org_gate()
             # 1. Init is done by event_service / setup before run_sync is scheduled
             if not self.data_source:
@@ -1110,9 +1184,7 @@ class JiraConnector(BaseConnector):
                 init_error._notification_sent = True
                 raise init_error
 
-            await self.register_authenticated_source_user(
-                self._authenticated_jira_email, self._authenticated_jira_account_id
-            )
+            await self._stop_if_signed_out()
 
             # 2. Load latest sync/indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -1156,6 +1228,10 @@ class JiraConnector(BaseConnector):
             await self._withdraw_ineligible_app_users(
                 jira_users, unlicensed_ids | (
                     self._deactivated_account_ids if self._directory_read_complete() else self._shown_inactive_ids)
+            )
+            await self.register_authenticated_source_user(
+                self._authenticated_jira_email, self._authenticated_jira_account_id,
+                listing=self._user_listing,
             )
             # Saving a group replaces its members, so on an unfinished user read a group whose
             # members are stored keeps them.
@@ -1253,6 +1329,7 @@ class JiraConnector(BaseConnector):
                     "⚠️ Jira sync: %s/%s project(s) failed to sync issues: %s",
                     len(failed_keys), len(projects), preview,
                 )
+                await self._stop_if_signed_out()
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -1282,7 +1359,9 @@ class JiraConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             # Skip if init/multi-site already notified for this failure
-            if not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
+            if await self._notify_if_signed_out(e):
+                pass
+            elif not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -1294,6 +1373,8 @@ class JiraConnector(BaseConnector):
                     ),
                 )
             raise
+        else:
+            note_token_accepted(self)
         finally:
             self._app_roles_mapping = None
             self._synced_project_keys = None
@@ -1645,8 +1726,9 @@ class JiraConnector(BaseConnector):
             )
 
             if not response or response.status != HttpStatusCode.OK.value:
-                raise RuntimeError(
-                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}",
+                    status_code=response.status if response else None,
                 )
 
             response_data = self._safe_json_parse(response, "project search")
@@ -1678,7 +1760,7 @@ class JiraConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.error(f"❌ Error fetching projects: {e}")
-            raise RuntimeError(f"Failed to fetch project options: {str(e)}")
+            raise
 
     # ============================================================================
     # Sync Points & Checkpoints
@@ -2499,6 +2581,7 @@ class JiraConnector(BaseConnector):
             raise ValueError("DataSource not initialized")
 
         self._user_read_unfinished = False
+        self._user_listing = None
 
         # ====================================================================
         # Phase 1: DB reads (0 API calls)
@@ -2652,7 +2735,65 @@ class JiraConnector(BaseConnector):
                 "every group's members and project role, and the lead and access of projects that name "
                 "a missing user, are kept as stored this sync"
             )
+        self._user_listing = self._listing_of(raw_jira_users, resolved)
+        await self._settle_authenticator(self._user_listing)
         return list(resolved.values())
+
+    def _listing_of(self, raw_jira_users: list[dict[str, Any]], resolved: dict[str, AppUser]) -> SourceUserListing:
+        """The bulk read as a listing for the authenticator's link. /users/search lists inactive and deleted
+        accounts too, and service desk customers; an account whose email neither the read nor the reverse
+        lookup resolved is an unidentified row. A read that was refused or cut short proves no one absent."""
+        listing = SourceUserListing(includes_inactive=True)
+        for user in raw_jira_users:
+            account_type = user.get("accountType")
+            if account_type == "app":
+                continue
+            account_id = user.get("accountId")
+            if account_type not in ("atlassian", "customer"):
+                listing.row_failed(f"account {account_id} has the type {account_type}")
+                continue
+            email = user.get("emailAddress") if isinstance(user.get("emailAddress"), str) else None
+            if not (email and email.strip()) and account_id in resolved:
+                email = resolved[account_id].email
+            listing.add_row(email, account_id)
+        if self._user_read_unfinished:
+            listing.cut("the user list was not read to its end")
+        elif self._user_bulk_forbidden or self._user_bulk_refused:
+            listing.cut("the user list was refused")
+        else:
+            listing.finish()
+        return listing
+
+    async def _settle_authenticator(self, listing: SourceUserListing) -> None:
+        """When the read cannot tell, look the authenticator up by email: found, they are PRESENT. The user
+        search lists active users only, so not finding them shows nothing about a deactivated account and
+        leaves them UNKNOWN."""
+        email = (await self.authenticator_email() or "").strip().lower()
+        if not email or listing.presence(email) is not Presence.UNKNOWN:
+            return
+        rows = await self._find_atlassian_accounts(email)
+        if rows is not None and self._names_email(rows, email):
+            listing.settle(email, Presence.PRESENT)
+
+    async def _find_atlassian_accounts(self, email: str) -> list[dict] | None:
+        """The user accounts the user search returns for an email; None when it gives no answer."""
+        try:
+            response = await self._call_with_retry(
+                lambda ds: ds.find_users(query=email, maxResults=50), ctx="looking up the authenticator",
+            )
+            if response.status != HttpStatusCode.OK.value:
+                return None
+            rows = self._safe_json_parse(response, "authenticator lookup")
+        except Exception as e:
+            self.logger.warning("Could not look up the authenticator among the Jira users: %s", e)
+            return None
+        if not isinstance(rows, list):
+            return None
+        return [r for r in rows if isinstance(r, dict) and r.get("accountType", "atlassian") != "app"]
+
+    @staticmethod
+    def _names_email(rows: list[dict], email: str) -> bool:
+        return any((r.get("emailAddress") or "").strip().lower() == email for r in rows)
 
     async def _fetch_all_jira_users_bulk(self) -> list[dict[str, Any]]:
         """
@@ -8232,12 +8373,11 @@ class JiraConnector(BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user()
             if response.status != HttpStatusCode.OK.value:
-                self.logger.error(
-                    "❌ Connection test failed: /myself returned %s", response.status
-                )
-                return False
+                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}")
             return False
 

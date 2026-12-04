@@ -42,6 +42,10 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -49,6 +53,7 @@ from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     map_source_status,
+    mark_connector_paused,
     not_downloadable,
     not_found_at_source,
     to_stream_error,
@@ -172,6 +177,7 @@ from app.sources.client.confluence.confluence import (
 from app.sources.client.http.http_retry import is_retryable_status
 from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 
 # Confluence Cloud OAuth URLs
@@ -304,6 +310,12 @@ def images_not_inlined(attachments: list[dict[str, Any]]) -> set[str]:
 
 # Most users /wiki/rest/api/search/user?cql=type=user returns (Atlassian's documented cap).
 USER_SEARCH_CAP = 10_000
+# Rows asked of Jira's user search per lookup; a page this full may hide the match.
+JIRA_USER_SEARCH_PAGE = 50
+
+
+def _names_email(rows: list[dict], email: str) -> bool:
+    return any((r.get("emailAddress") or "").strip().lower() == email for r in rows)
 
 # Confluence v2 space permission access-class principals (ROLES-mode / default ACLs), as
 # normalised by _access_class_id: Cloud spells them "access-class"/"ALL_LICENSED_USERS" or
@@ -588,6 +600,8 @@ class ConfluenceConnector(BaseConnector):
         # Email from GET /wiki/rest/api/user/current (cached in init)
         self._authenticated_confluence_email: str | None = None
         self._authenticated_confluence_account_id: str | None = None
+        # This run's user listing, for the authenticator's link; None until _sync_users builds one.
+        self._user_listing: SourceUserListing | None = None
 
         # Initialize sync points for incremental sync
         def _create_sync_point(sync_data_point_type: SyncDataPointType) -> SyncPoint:
@@ -856,7 +870,8 @@ class ConfluenceConnector(BaseConnector):
             self.logger.info("✅ Confluence connector connection test passed")
             return True
         self.logger.error(f"Connection test failed with status: {status if status else 'No response'}")
-        raise ConnectorInitError(await self._connection_error_message(status, response))
+        message = await self._connection_error_message(status, response)
+        raise ConnectorInitError(message) from ApiCallError(message, status_code=status)
 
     def _site_url_for_messages(self) -> str:
         """The site this connector talks to, for error messages."""
@@ -940,16 +955,17 @@ class ConfluenceConnector(BaseConnector):
         self._now_blocks = {}
         self._content_reader().new_sync()
         try:
+            # Reset so a value left by an earlier run never counts as this run's listing. The removal
+            # pass needs no client, so a run that cannot start still removes a link it should not keep.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
+
             org_id = self.data_entities_processor.org_id
             self.logger.info(f"🚀 Starting Confluence Cloud sync for org: {org_id}")
 
             # Ensure client is initialized
             if not self.external_client or not self.data_source:
                 raise Exception("Confluence client not initialized. Call init() first.")
-
-            await self.register_authenticated_source_user(
-                self._authenticated_confluence_email, self._authenticated_confluence_account_id
-            )
 
             # Load sync and indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -958,11 +974,19 @@ class ConfluenceConnector(BaseConnector):
             await self._open_audit_window()
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            # The group sync can stop the run on Atlassian's quota: what the user search showed removes
+            # a link first.
+            await self.drop_authenticator_link_if_listed(self._user_listing)
 
             # Step 2: Sync groups and memberships
             await self._sync_user_groups()
             await self._reconcile_inactive_app_users()
+            await self.register_authenticated_source_user(
+                self._authenticated_confluence_email, self._authenticated_confluence_account_id,
+                listing=self._user_listing,
+            )
 
             # Step 3: Sync spaces
             spaces = await self._sync_spaces()
@@ -1045,6 +1069,8 @@ class ConfluenceConnector(BaseConnector):
         policy = self._client_policy
         if policy and policy.quota_reset_at and policy.quota_reset_at > time.time():
             self._quota_hit_in_run = True
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Confluence unread unlinks nothing it did not see."""
@@ -1270,6 +1296,10 @@ class ConfluenceConnector(BaseConnector):
         try:
             self.logger.info("Starting user synchronization...")
             self._held_back_users = []
+            # The user search pages by offset with no snapshot, so a user that shifts between pages is
+            # skipped: it can show the authenticator present, never absent.
+            listing = self._user_listing = SourceUserListing(includes_inactive=False)
+            listing.cut("the user search pages by offset and may skip a user")
 
             # Pagination variables
             batch_size = 100
@@ -1293,18 +1323,27 @@ class ConfluenceConnector(BaseConnector):
                     self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
                     self._note_problem("Couldn't read the Confluence user list (HTTP %s)" % (response.status if response else "no response"))
                     user_list_complete = False
+                    listing.cut("a user page could not be read")
                     break
 
                 response_data = response.json()
-                users_data = response_data.get("results", [])
+                users_data = response_data.get("results") if isinstance(response_data, dict) else None
+                if not isinstance(users_data, list):
+                    # Not a page of users: it says nothing about whether more follow.
+                    self._note_problem("The Confluence user list returned a page with no user list")
+                    user_list_complete = False
+                    listing.cut("a user page had no user list")
+                    break
 
                 if not users_data:
+                    listing.finish()
                     break
                 page_ids = {r.get("user", {}).get("accountId") or r.get("accountId") for r in users_data} - {None}
                 if not page_ids - seen_account_ids:
                     # The same page again: the offset is being ignored, so stop rather than loop.
                     self._note_problem("The Confluence user list repeated a page, so it may not have been read to the end")
                     user_list_complete = False
+                    listing.cut("the user search repeated a page")
                     break
                 seen_account_ids |= page_ids
 
@@ -1316,6 +1355,7 @@ class ConfluenceConnector(BaseConnector):
 
                     # Skip if no email
                     email = user_data.get("email", "").strip()
+                    listing.add_row(email or None, user_data.get("accountId"))
                     if not email:
                         self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
                         total_skipped += 1
@@ -1345,6 +1385,7 @@ class ConfluenceConnector(BaseConnector):
                 start += len(users_data)
 
             if len(seen_account_ids) >= USER_SEARCH_CAP:
+                listing.cut("the user search is capped")
                 # Atlassian: "cql=type=user will return up to 10k users".
                 self._note_problem(
                     f"Confluence's user search returns at most {USER_SEARCH_CAP:,} users, so users past that "
@@ -1353,6 +1394,7 @@ class ConfluenceConnector(BaseConnector):
             elif user_list_complete and seen_account_ids:
                 await self._withdraw_users_gone_from_source(seen_account_ids)
             self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
+            await self._settle_authenticator(listing)
 
             try:
                 if user_list_complete and len(seen_account_ids) < USER_SEARCH_CAP:
@@ -1395,6 +1437,57 @@ class ConfluenceConnector(BaseConnector):
             return value
         return ((shared or {}).get(OAuthConfigKeys.CONFIG) or {}).get(INCLUDE_JIRA_SCOPE)
 
+    async def _settle_authenticator(self, listing: SourceUserListing) -> None:
+        """When the user search did not show the authenticator, look them up through the site's Jira user
+        search, which matches hidden emails too: found, they are PRESENT. It lists active users only, so not
+        finding them leaves them UNKNOWN."""
+        email = (await self.authenticator_email() or "").strip().lower()
+        if not email or listing.presence(email) is Presence.PRESENT:
+            return
+        try:
+            if not await self._jira_user_search_allowed():
+                return
+        except Exception as e:
+            self.logger.warning("Could not tell whether the connector may search Jira's users: %s", e)
+            return
+        rows = await self._find_jira_accounts(email)
+        if rows is not None and _names_email(rows, email):
+            listing.settle(email, Presence.PRESENT)
+
+    async def _jira_user_search_allowed(self) -> bool:
+        """An OAuth connector reaches Jira only when its app was given Jira's scope."""
+        config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
+        auth_config = (config or {}).get("auth") or {}
+        if (auth_config.get("authType") or "OAUTH").upper() != "OAUTH":
+            return True
+        return include_jira_scope_enabled(await self._include_jira_scope_setting(auth_config))
+
+    async def _find_jira_accounts(self, email: str) -> list[dict] | None:
+        """The Atlassian accounts the site's Jira user search returns for an email; None when it gives
+        no answer, or a row that is not an account."""
+        try:
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.search_jira_users(email, max_results=JIRA_USER_SEARCH_PAGE)
+            if not response or response.status != HttpStatusCode.SUCCESS.value:
+                return None
+            rows = response.json()
+        except AtlassianQuotaExhausted as quota_error:
+            self._forget_jira_quota(quota_error)
+            return None
+        except Exception as e:
+            self.logger.warning("Could not look up the authenticator among the Jira users: %s", e)
+            return None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            return None
+        return [r for r in rows if r.get("accountType", "atlassian") == "atlassian"]
+
+    def _forget_jira_quota(self, error: AtlassianQuotaExhausted) -> None:
+        """A Jira call hit Jira's quota, not Confluence's: undo the pause the shared policy set for that
+        call. A pause the call did not set (Confluence's own, or one another request set meanwhile) stays."""
+        policy = self._client_policy
+        if policy is not None and error.set_by_this_call and policy.quota_reset_at == error.reset_at:
+            policy.quota_reset_at = None
+
     async def _link_platform_users_via_jira(self, confluence_account_ids: set[str] | None = None) -> None:
         """
         Link active platform users to Confluence via Jira user search.
@@ -1406,17 +1499,11 @@ class ConfluenceConnector(BaseConnector):
         Uses batch-parallel processing with bounded concurrency to efficiently handle
         large numbers of unlinked users while respecting API rate limits.
         """
-        config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
-        auth_config = (config or {}).get("auth") or {}
-        auth_type = (auth_config.get("authType") or "OAUTH").upper()
-        if auth_type == "OAUTH":
-            if not include_jira_scope_enabled(await self._include_jira_scope_setting(auth_config)):
-                return
+        if not await self._jira_user_search_allowed():
+            return
 
         datasource = await self._get_fresh_datasource()
         org_id = self.data_entities_processor.org_id
-        policy = self._client_policy
-        quota_already_spent = bool(policy and policy.quota_reset_at and policy.quota_reset_at > time.time())
 
         active_users = await self.data_entities_processor.get_all_active_users()
         linked_users = await self.data_entities_processor.get_all_app_users(self.connector_id)
@@ -1467,10 +1554,8 @@ class ConfluenceConnector(BaseConnector):
                     try:
                         account_id = await datasource.find_user_account_id_by_email(email)
                     except AtlassianQuotaExhausted as quota_error:
-                        # Jira's quota, not Confluence's: undo the mark the shared policy just set
-                        # (unless Confluence's own quota was already spent) and stop linking.
-                        if policy is not None and not quota_already_spent:
-                            policy.quota_reset_at = None
+                        # Jira's quota, not Confluence's: stop linking.
+                        self._forget_jira_quota(quota_error)
                         raise RuntimeError(f"Jira rate limit: {quota_error}") from quota_error
                     if not account_id:
                         not_found_count += 1
@@ -4937,11 +5022,35 @@ class ConfluenceConnector(BaseConnector):
             self.logger.error(f"❌ Failed to transform space: {e}")
             return None
 
+    @staticmethod
+    def _page_revision(version_number: object, *, comments_indexed: bool) -> str | None:
+        """A page's revision: its Confluence version plus whether its comments are indexed, so turning that setting
+        on or off reads as a content change and the page is indexed again."""
+        return f"{version_number}:c{int(comments_indexed)}" if version_number else None
+
+    @staticmethod
+    def _same_revision(stored: str | None, version_number: object, revision: str | None) -> bool:
+        """Whether the stored revision is this one. A revision stored before the comment setting was part of it
+        (the bare version) counts as the same while comments are indexed, the setting's default, so an upgrade does
+        not index every page again."""
+        return bool(stored) and (
+            stored == revision or (bool(version_number) and stored == str(version_number) and revision == f"{version_number}:c1")
+        )
+
+    def _comments_setting(self, record_type: RecordType) -> bool:
+        key = (
+            IndexingFilterKey.PAGE_COMMENTS if record_type == RecordType.CONFLUENCE_PAGE
+            else IndexingFilterKey.BLOGPOST_COMMENTS
+        )
+        return self.indexing_filters.is_enabled(key)
+
     def _transform_to_webpage_record(
         self,
         data: dict[str, Any],
         record_type: RecordType,
-        existing_record: Record | None = None
+        existing_record: Record | None = None,
+        *,
+        comments_indexed: bool | None = None,
     ) -> WebpageRecord | None:
         """
         Unified transform for page/blogpost data to WebpageRecord.
@@ -4950,6 +5059,7 @@ class ConfluenceConnector(BaseConnector):
             data: Raw data from Confluence API
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
             existing_record: Optional existing record to check for updates
+            comments_indexed: The comment setting for the revision; None reads the loaded indexing filters
 
         Returns:
             WebpageRecord object or None if transformation fails
@@ -5069,12 +5179,19 @@ class ConfluenceConnector(BaseConnector):
             # Determine record ID and version
             is_new = existing_record is None
             record_id = str(uuid.uuid4()) if is_new else existing_record.id
+            revision = self._page_revision(
+                version_number,
+                comments_indexed=self._comments_setting(record_type) if comments_indexed is None else comments_indexed,
+            )
+            if not is_new and self._same_revision(existing_record.external_revision_id, version_number, revision):
+                # Kept as stored: the record processor indexes again on any change of it.
+                revision = existing_record.external_revision_id
 
             # Calculate version based on changes
             record_version = 0
             if not is_new:
                 # Check if content changed (version number changed)
-                if str(version_number) != existing_record.external_revision_id:
+                if revision != existing_record.external_revision_id:
                     record_version = existing_record.version + 1
                 else:
                     record_version = existing_record.version
@@ -5082,7 +5199,7 @@ class ConfluenceConnector(BaseConnector):
             mime_type = (
                 existing_record.mime_type
                 if not is_new and isinstance(existing_record.mime_type, str) and existing_record.mime_type
-                and str(version_number) == existing_record.external_revision_id
+                and revision == existing_record.external_revision_id
                 else MimeTypes.BLOCKS.value
             )
             if (
@@ -5097,7 +5214,7 @@ class ConfluenceConnector(BaseConnector):
                 record_name=item_title,
                 record_type=record_type,
                 external_record_id=item_id,
-                external_revision_id=str(version_number) if version_number else None,
+                external_revision_id=revision,
                 version=record_version,
                 origin=OriginTypes.CONNECTOR,
                 connector_name=Connectors.CONFLUENCE,
@@ -6038,12 +6155,15 @@ class ConfluenceConnector(BaseConnector):
 
     @staticmethod
     def _quota_http_error(error: AtlassianQuotaExhausted) -> HTTPException:
-        """A 429 with Retry-After, so indexing defers the record instead of failing it."""
-        return HTTPException(
+        """A 429 with Retry-After, so indexing defers the record instead of failing it.
+
+        The quota is the connector's own, so the wait holds for all its records.
+        """
+        return mark_connector_paused(HTTPException(
             status_code=HttpStatusCode.TOO_MANY_REQUESTS.value,
             detail=f"Confluence can't be read right now: {error}. Try again after that.",
             headers={"Retry-After": str(max(1, int(error.reset_at - time.time())))},
-        )
+        ))
 
     async def _fetch_page_content(self, page_id: str, record_type: RecordType) -> str:
         """
@@ -6114,6 +6234,9 @@ class ConfluenceConnector(BaseConnector):
 
         except HTTPException:
             raise
+        except AtlassianQuotaExhausted as e:
+            # Not a failure: the quota resets, and every record of the connector waits for it.
+            raise self._quota_http_error(e) from e
         except Exception as e:
             self.logger.error(f"Failed to fetch content: {e}", exc_info=True)
             raise to_stream_error(e, connector=self.display_name) from e
@@ -7481,7 +7604,8 @@ class ConfluenceConnector(BaseConnector):
                 return None
 
             # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_PAGE)
+            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -7491,7 +7615,8 @@ class ConfluenceConnector(BaseConnector):
             webpage_record = self._transform_to_webpage_record(
                 page_data,
                 RecordType.CONFLUENCE_PAGE,
-                existing_record=record
+                existing_record=record,
+                comments_indexed=comments_indexed,
             )
             if not webpage_record:
                 return None
@@ -7546,7 +7671,8 @@ class ConfluenceConnector(BaseConnector):
                 return None
 
             # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_BLOGPOST)
+            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
@@ -7556,7 +7682,8 @@ class ConfluenceConnector(BaseConnector):
             webpage_record = self._transform_to_webpage_record(
                 blogpost_data,
                 RecordType.CONFLUENCE_BLOGPOST,
-                existing_record=record
+                existing_record=record,
+                comments_indexed=comments_indexed,
             )
             if not webpage_record:
                 return None
@@ -7746,8 +7873,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -7785,8 +7913,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -7854,8 +7983,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -7884,8 +8014,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -7951,8 +8082,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -7981,8 +8113,9 @@ class ConfluenceConnector(BaseConnector):
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -8066,6 +8199,9 @@ class ConfluenceConnector(BaseConnector):
 
         except HTTPException:
             raise
+        except AtlassianQuotaExhausted as e:
+            # Not a failure: the quota resets, and every record of the connector waits for it.
+            raise self._quota_http_error(e) from e
         except Exception as e:
             self.logger.error(f"Failed to fetch comment {record.external_record_id}: {e}")
             raise to_stream_error(e, connector=self.display_name) from e

@@ -172,3 +172,60 @@ async def test_a_failing_purge_does_not_fail_the_write(runtime, uid) -> None:
         assert await store.create_key(key, {"v": 1}) is True
     assert await store.get_key(key) == {"v": 1}
     await store.delete_key(key)
+
+
+async def test_an_org_delete_removes_its_mcp_toolset_and_api_toolset_keys_and_no_other_orgs(make_store, uid) -> None:
+    """What the org purge's KV step (``remove_org_kv``: MCP data, personal toolsets, API toolsets) leaves: none of the
+    org's keys, every key of another org."""
+    import logging
+    from types import SimpleNamespace
+
+    from app.agents.constants.mcp_server_constants import (
+        get_mcp_instance_path,
+        get_mcp_user_instance_path,
+    )
+    from app.agents.constants.toolset_constants import get_toolset_user_instance_path
+    from app.agents.openapi.models import (
+        ApiToolsetInstance,
+        AuthScheme,
+        AuthType,
+        CompiledOperation,
+    )
+    from app.agents.openapi.store import ApiToolsetStore
+    from app.config.configuration_service import ConfigurationService
+    from app.services.messaging.kafka.handlers.entity import EntityEventService
+
+    def api_instance(instance_id: str, org_id: str) -> ApiToolsetInstance:
+        return ApiToolsetInstance(
+            id=instance_id, org_id=org_id, created_by="a", name=instance_id, spec_title="T", openapi_version="3.1.0",
+            spec_hash="h", base_url="https://api.acme.test", timeout_seconds=10, created_at=1, updated_at=1,
+            auth_scheme=AuthScheme(name="k", type=AuthType.API_KEY, location="header", param_name="K"),
+            operations=[CompiledOperation(tool_name="t", method="GET", path="/t", input_schema={})],
+        )
+
+    log = logging.getLogger("kv-org-delete")
+    config = ConfigurationService(log, make_store())
+    keys: dict[str, list[str]] = {}
+    for org in (f"oa{uid}", f"ob{uid}"):
+        mcp_org, mcp_own, tool_own, api = (f"{k}-{org}" for k in ("mcp", "mcpp", "tool", "api"))
+        written = {
+            get_mcp_instance_path(mcp_org): {"_id": mcp_org, "orgId": org, "scope": "org", "createdBy": "u1"},
+            get_mcp_user_instance_path(org, "u1", mcp_own): {"_id": mcp_own, "orgId": org, "scope": "personal", "createdBy": "u1"},
+            get_toolset_user_instance_path(org, "u1", tool_own): {"_id": tool_own, "orgId": org, "scope": "personal",
+                                                                    "createdBy": "u1"},
+        }
+        for key, value in written.items():
+            assert await config.set_config(key, value)
+        await ApiToolsetStore(config).save_instance(api_instance(api, org))
+        keys[org] = [*written, f"/services/api-toolsets/instances/{api}"]
+
+    handler = object.__new__(EntityEventService)
+    handler.logger, handler.app_container = log, SimpleNamespace(config_service=lambda: config)
+    a = f"oa{uid}"
+    await handler._remove_mcp_data("org", a)
+    await handler._remove_personal_toolsets("org", a)
+    await handler._remove_api_toolset_data(a)
+
+    left = {org: [k for k in ks if await config.get_config(k, default=None, use_cache=False) is not None] for org, ks in keys.items()}
+    assert left[a] == [], f"keys of the deleted org remain: {left[a]}"
+    assert left[f"ob{uid}"] == keys[f"ob{uid}"], "another org's keys went"

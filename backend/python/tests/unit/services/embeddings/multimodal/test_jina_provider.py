@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.embeddings.multimodal.jina_provider import JinaMultimodalProvider
+from tests.support.provider_errors import httpx_error
 
 
 class TestJinaMultimodalProvider:
@@ -218,17 +219,13 @@ class TestJinaModelCapability:
         logger.warning.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_http_error_surfaces_the_response_body(self) -> None:
-        """A bare "422 Unprocessable Entity" is undiagnosable; the server's
-        explanation must reach the error result."""
-        import httpx
-
+    async def test_http_error_reports_its_status_not_its_body(self) -> None:
+        """The result names the status; the server's body can echo the request,
+        so it stays out (docs/logging.md, Model calls outside the agent loop)."""
         provider = JinaMultimodalProvider(api_key="k", model_name="jina-clip-v2")
-        response = MagicMock()
-        response.text = '{"detail":"input.0.image: extra fields not permitted"}'
         mock_response = MagicMock()
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
-            "422 Unprocessable Entity", request=MagicMock(), response=response,
+        mock_response.raise_for_status.side_effect = httpx_error(
+            422, '{"detail":"input.0.image: extra fields not permitted"}',
         )
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -240,4 +237,5 @@ class TestJinaModelCapability:
 
             results = await provider.embed_images(["aW1hZ2U="])
 
-        assert "extra fields not permitted" in results[0].error
+        assert "HTTP 422" in results[0].error
+        assert "extra fields not permitted" not in results[0].error
