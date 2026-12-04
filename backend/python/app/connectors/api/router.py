@@ -1254,12 +1254,19 @@ _LOCK_STATUS_MESSAGES: dict[str, str] = {
 }
 
 
+def _check_connector_not_deleting(instance: dict[str, Any]) -> None:
+    """Raise 409 if the connector is being deleted: nothing may turn it on, change it or sync it again."""
+    if instance.get("status") == APP_STATUS_DELETING:
+        raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail="This connector is being deleted.")
+
+
 def _check_connector_not_locked(instance: dict[str, Any]) -> None:
-    """Raise 409 if the connector instance is currently locked (isLocked=True).
+    """Raise 409 if the connector instance is being deleted or currently locked (isLocked=True).
 
     Picks a descriptive message based on the current app status so the user
     understands exactly what is blocking their operation.
     """
+    _check_connector_not_deleting(instance)
     if instance.get("isLocked"):
         status = instance.get("status", "")
         detail = _LOCK_STATUS_MESSAGES.get(
@@ -9416,6 +9423,9 @@ async def toggle_connector_instance(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator can toggle this connector"
             )
+
+        # Before the no-change answer too: a connector being deleted is never reported as on or off.
+        _check_connector_not_deleting(instance)
 
         # Determine target status
         if toggle_type == "sync":
