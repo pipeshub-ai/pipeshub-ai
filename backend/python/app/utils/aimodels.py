@@ -61,7 +61,6 @@ from app.utils.url_fetcher import (
     literal_ip,
     private_addresses_blocked,
 )
-from app.utils.url_redaction import redact_url
 
 _SdkModel = TypeVar("_SdkModel")
 
@@ -198,9 +197,37 @@ def _is_locally_served_endpoint(endpoint: str | None) -> bool:
     return "." not in host
 
 
+_SHOWN_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*")
+_SHOWN_HOST = re.compile(r"[a-z0-9._\-]+|[0-9a-f:.]+")
+
+
 def _shown(endpoint: object) -> str:
-    """*endpoint* as it may appear in an error or log line: no userinfo, query or fragment."""
-    return repr(redact_url(endpoint)) if isinstance(endpoint, str) else repr(type(endpoint).__name__)
+    """*endpoint* as it may appear in an error or log line: the scheme and host only, quoted.
+
+    Never userinfo, port, path, query or fragment. A parser reads a ``/``, ``?`` or ``#``
+    in a password or token as the end of the authority and would show it as the host, so the
+    host is shown only when the text after the last ``@`` names the same one. Anything that
+    does not parse that safely is shown as ``<redacted-url>``.
+    """
+    if not isinstance(endpoint, str):
+        return repr(type(endpoint).__name__)
+    try:
+        parsed = urlparse(endpoint)
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return repr("<redacted-url>")
+    authority = re.split(r"[/?#]", endpoint.partition("//")[2], maxsplit=1)[0] if "//" in endpoint else ""
+    tail = endpoint.rpartition("@")[2]
+    if "@" in endpoint:
+        tail = re.split(r"[/?#]", tail, maxsplit=1)[0]
+        named = tail[1:].split("]", 1)[0] if tail.startswith("[") else tail.split(":", 1)[0]
+        if named.lower() != host:
+            return repr("<redacted-url>")
+    elif authority.rpartition(":")[0] and not authority.endswith("]") and not authority.rpartition(":")[2].isdigit() and "[" not in authority:
+        return repr("<redacted-url>")
+    if not (_SHOWN_SCHEME.fullmatch(parsed.scheme) and host and _SHOWN_HOST.fullmatch(host)):
+        return repr("<redacted-url>")
+    return repr(f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}")
 
 
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
