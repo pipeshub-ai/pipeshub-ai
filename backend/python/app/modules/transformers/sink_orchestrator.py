@@ -190,7 +190,7 @@ def _leave_behind(task: "asyncio.Task[Any]", name: str) -> None:
     )
 
 
-async def _landed(write: Coroutine[Any, Any, _T]) -> _T:
+async def _landed(write: Coroutine[Any, Any, _T], *, bounded: bool = False) -> _T:
     """Await a store write; when the caller is cancelled, wait for the write to finish before the cancel goes on.
 
     A write the store already received commits whether or not anyone waits for it. A caller that undoes the run on a
@@ -198,24 +198,43 @@ async def _landed(write: Coroutine[Any, Any, _T]) -> _T:
     it. A second cancel while waiting does not end the wait; ``_LANDED_DEADLINE_S`` does. The write then goes on to
     the caller's ``collecting_late_writes``, which undoes the run again once it settles; with no such caller it is
     cancelled. Model calls are not passed here: cancelling them is how a run nobody will read stops costing.
+
+    *bounded* is for a write made while a cancel is already being handled: no further cancel may come to start the
+    deadline, so it starts now, and a write that outlasts it raises ``TimeoutError`` once handed on.
     """
     name = getattr(write, "__qualname__", "write")
     task = spawn_in_request(write, name="sink-store-write")
     # A write the cancelled caller stops awaiting still fails on its own: that is not an unretrieved error.
     task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    loop = asyncio.get_running_loop()
+    if bounded:
+        cancelled = await _wait_until(task, name, loop.time() + _LANDED_DEADLINE_S)
+        if cancelled:
+            raise asyncio.CancelledError
+        if not task.done() or task.cancelled():
+            raise TimeoutError(f"{name} outlasted {_LANDED_DEADLINE_S}s")
+        return task.result()
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + _LANDED_DEADLINE_S
-        while not task.done():
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                _leave_behind(task, name)
-                break
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({task}, timeout=remaining)
+        await _wait_until(task, name, loop.time() + _LANDED_DEADLINE_S)
         raise
+
+
+async def _wait_until(task: "asyncio.Task[Any]", name: str, deadline: float) -> bool:
+    """Wait for *task* through any cancel until *deadline*, then leave it behind. True when a cancel came meanwhile."""
+    loop = asyncio.get_running_loop()
+    cancelled = False
+    while not task.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            _leave_behind(task, name)
+            break
+        try:
+            await asyncio.wait({task}, timeout=remaining)
+        except asyncio.CancelledError:
+            cancelled = True
+    return cancelled
 
 
 def sink_only_end_fields(record_id: str, virtual_record_id: str | None) -> dict[str, object]:
@@ -494,7 +513,14 @@ class SinkOrchestrator(Transformer):
                 written_under = ctx.settings.get(WRITTEN_UNDER) if isinstance(ctx.settings, dict) else None
                 if written_under:
                     await self.vector_store.require_epochs_current(written_under)
-                if not await _landed(self._update_indexing_status(ctx)):
+                landed: list[bool] = []
+                try:
+                    completed = await _landed(self._update_indexing_status(ctx, landed))
+                except asyncio.CancelledError:
+                    if landed and landed[0]:
+                        await self._finish_completed_on_cancel(ctx, record_id)
+                    raise
+                if not completed:
                     # Deleted while its vectors were written: nothing more is saved for it
                     # (a reconciliation save would bring back a mapping the delete removed),
                     # and the event ends as an expected outcome, without enrichment.
@@ -1148,8 +1174,10 @@ class SinkOrchestrator(Transformer):
                 "Revision pointer of %s not moved to %s: %s", vrid, rev, type(exc).__name__,
             )
 
-    async def _update_indexing_status(self, ctx: TransformContext) -> bool:
+    async def _update_indexing_status(self, ctx: TransformContext, landed: list[bool] | None = None) -> bool:
         """Mark indexingStatus=COMPLETED. False when the record no longer exists.
+
+        The outcome also goes to *landed* the moment the write commits, for a caller cancelled before this returns.
 
         With ``ENRICHMENT_FOLLOWS`` set, the same write marks extractionStatus
         QUEUED: no reader may see the record indexed with an extractionStatus
@@ -1203,6 +1231,8 @@ class SinkOrchestrator(Transformer):
             updated = await self.graph_provider.update_node_fields_if(
                 record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE)],
             )
+        if landed is not None:
+            landed.append(bool(updated))
         if not updated:
             doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value, raise_on_error=True)
             if doc is not None and not is_live_record(doc):
@@ -1523,6 +1553,26 @@ class SinkOrchestrator(Transformer):
             ) from e
         if isinstance(stored, dict) and stored:
             ctx.reconciliation_context = ReconciliationContext(new_metadata=dict(stored))
+
+    async def _finish_completed_on_cancel(self, ctx: TransformContext, record_id: str) -> None:
+        """Save what a COMPLETED record owes before a cancel that came during its write goes on.
+
+        A redelivered update that finds the record COMPLETED at the same content is settled without indexing, so
+        nothing else writes these. Within one store-write deadline; a failure is logged, never raised: the run ends
+        as the cancel it is.
+        """
+
+        async def owed() -> None:
+            await self._save_reconciliation_metadata(ctx)
+            if ctx.indexed_at_ms is not None:
+                await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
+
+        try:
+            await _landed(owed(), bounded=True)
+        except Exception as exc:
+            self.logger.warning(
+                "Reconciliation metadata of record %s not saved after a cancel: %s", record_id, type(exc).__name__,
+            )
 
     async def _save_reconciliation_metadata(self, ctx: TransformContext) -> None:
         if ctx.reconciliation_context and ctx.reconciliation_context.new_metadata:
