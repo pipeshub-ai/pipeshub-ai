@@ -14,7 +14,8 @@ record key) in the configuration service after each page, so a lease lost mid-wa
 update is idempotent). A process that dies holds the lease until its TTL ends (up to ten minutes), so the next pass may wait that long.
 
 A record the graph cannot give is never skipped silently: its base record is read instead, and if even that fails the position stops
-advancing and the pass ends with an error, so the marker is not set while a record was left unexamined.
+advancing and the pass ends with an error, so the marker is not set while a record was left unexamined. A record the graph no longer has (a file
+deleted while its page was in hand) is dropped: it has no virtual record id to mark, and it will not become readable.
 
 A replica still running the version before this one can write unmarked symbol points after the marker is set: finish the roll-out
 before relying on the scope. To run the job again, delete the marker AND the position (``symbol_unit_kind.POSITION_KEY``): with only the
