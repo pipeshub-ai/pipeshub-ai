@@ -73,3 +73,4 @@ backend/python/app/connectors/sources/microsoft/sharepoint_online/connector.py::
 backend/python/app/connectors/sources/microsoft/sharepoint_online/connector.py::SharePointConnector._tell_folders_not_synced: the connector's own notice record, read at the start of the same run and written back with what it told
 backend/python/app/connectors/sources/microsoft/sharepoint_online/created_by_scope.py::save_applied_key: the Created by filter's applied mark, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/connectors/sources/microsoft/sharepoint_online/created_by_scope.py::save_resolved_key: the Created by filter's resolved mark, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/services/chat_attachments/cancelled.py::_save: an upload's own write-ahead marker, written whole by the one upload that owns it; the janitor only reads and deletes it
