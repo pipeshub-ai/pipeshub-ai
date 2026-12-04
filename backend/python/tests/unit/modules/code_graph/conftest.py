@@ -3,9 +3,8 @@
 Implements only what block projection and edge resolution actually call, so the
 resolution ladder can be exercised without a database.
 """
-from collections.abc import Awaitable, Callable
-
 import logging
+from collections.abc import Awaitable, Callable, Iterator
 
 import pytest
 
@@ -305,7 +304,7 @@ def c_repo(index_file) -> Callable[[dict[str, bytes]], Awaitable[None]]:
 
 
 @pytest.fixture(autouse=True)
-def _quiet_builder_warnings():
+def _quiet_builder_warnings() -> Iterator[None]:
     """The builder's per-file warnings are noise in these tests; they are muted for each test and put back after it."""
     before = logging.root.manager.disable
     logging.disable(logging.WARNING)

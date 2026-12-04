@@ -24,7 +24,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, TypeVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, TypeVar, override
 
 from fastapi import Request  # noqa: TC002
 

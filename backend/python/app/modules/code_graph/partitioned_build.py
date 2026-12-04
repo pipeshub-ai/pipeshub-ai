@@ -433,7 +433,10 @@ async def _build_partitioned_edges(
                 taken.extend(chunk)
                 continue
             learn_fact_bytes(set(chunk))
-            for record_id in chunk:
+            for position, record_id in enumerate(chunk):
+                if taken and used >= allowance:
+                    at -= len(chunk) - position          # the allowance is spent: the rest of this chunk is the next unit's
+                    break
                 size = file_bytes(record_id)
                 if size > allowance:
                     giants.append(record_id)

@@ -4793,17 +4793,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
         relationship = edge_collection_to_relationship(edge_collection)
         conditions, parameters = self._filter_conditions(filters, var="rel")
+        # vocabulary: closed (the keys of filters are property names and their values travel as parameters; the only caller, the code graph's build state, passes a dict literal of three constant keys; the relationship comes from the closed edge-collection mapping and the hint is a module constant)
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         # Seek the repo's group (index ``code_link_group``): left to itself the planner may scan the whole relationship index and filter it.
         # The hint is refused where the index is still building (``_execute_hinted``); the unhinted statement is then run.
-        def statement(hint: str) -> str:
-            return f"MATCH ()-[rel:{relationship}]->() {hint}{where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
-
+        # vocabulary: closed (the keys of filters are property names and their values travel as parameters; the only caller, the code graph's build state, passes a dict literal of three constant keys; the relationship comes from the closed edge-collection mapping and the hint is a module constant)
+        plain = f"MATCH ()-[rel:{relationship}]->() {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
+        # vocabulary: closed (the keys of filters are property names and their values travel as parameters; the only caller, the code graph's build state, passes a dict literal of three constant keys; the relationship comes from the closed edge-collection mapping and the hint is a module constant)
+        hinted = f"MATCH ()-[rel:{relationship}]->() {_CODE_LINK_GROUP_HINT} {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
         if relationship == "RECORD_LINK" and "recordGroupId" in filters:
-            rows = await self._execute_hinted(
-                statement(_CODE_LINK_GROUP_HINT + " "), statement(""), parameters, transaction, index="code_link_group")
+            rows = await self._execute_hinted(hinted, plain, parameters, transaction, index="code_link_group")
         else:
-            rows = await self.client.execute_query(statement(""), parameters=parameters, txn_id=transaction)
+            rows = await self.client.execute_query(plain, parameters=parameters, txn_id=transaction)
         return int((rows[0].get("generation") if rows else 0) or 0)
 
     async def count_nodes_by_filters(

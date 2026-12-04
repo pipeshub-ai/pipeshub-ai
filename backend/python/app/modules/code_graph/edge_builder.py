@@ -3633,6 +3633,6 @@ async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
             },
             exclude={"buildId": build_id},
             # An owner whose lease lapsed mid-pass must not remove what the next owner has written since.
-            **({"older_than": {"buildGeneration": before_generation}} if before_generation is not None else {}),
+            older_than={"buildGeneration": before_generation} if before_generation is not None else None,
         )
     return removed

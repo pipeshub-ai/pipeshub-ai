@@ -404,8 +404,8 @@ class BuildStateStore:
         from app.modules.code_graph.edge_builder import CODE_GRAPH_SOURCE
         try:
             return int(await self._graph.max_edge_generation(
-                CollectionNames.RECORD_LINKS.value,
-                {"source": CODE_GRAPH_SOURCE, "orgId": org_id, "recordGroupId": record_group_id}) or 0)
+                edge_collection=CollectionNames.RECORD_LINKS.value,
+                filters={"source": CODE_GRAPH_SOURCE, "orgId": org_id, "recordGroupId": record_group_id}) or 0)
         except NotImplementedError:      # a store without the statement: nothing to start above
             return 0
 
