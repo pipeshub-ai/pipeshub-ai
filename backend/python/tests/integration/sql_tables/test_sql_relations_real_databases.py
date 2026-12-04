@@ -22,6 +22,7 @@ import pytest
 
 from app.utils.execute_query import _execute_query_impl
 from app.utils.sql_call_check import CALLS_REFUSED, OBJECTS_REFUSED, UNQUALIFIED_TABLES
+from tests.integration.sql_tables.own_pool import OwnPool
 
 pytestmark = pytest.mark.integration
 
@@ -322,7 +323,7 @@ def test_pg_the_search_path_ends_with_the_transaction(pg_env: tuple) -> None:
 
         try:
             _cols, during = await run_limited_postgres(
-                _OwnPool(client, HeldPool()), "SELECT current_setting('search_path') AS sp FROM rel.orders",
+                OwnPool(client, HeldPool()), "SELECT current_setting('search_path') AS sp FROM rel.orders",
                 [("rel", "orders")], timeout_s=5,
             )
             after = await conn.fetchval("SHOW search_path")
@@ -335,26 +336,6 @@ def test_pg_the_search_path_ends_with_the_transaction(pg_env: tuple) -> None:
     assert during == [(POSTGRES_SEARCH_PATH,)]
     assert after == before != POSTGRES_SEARCH_PATH
 
-
-class _OwnPool:
-    """The client with another pool in place of its own: asyncpg's ``Pool.acquire`` cannot be replaced on the pool."""
-
-    def __init__(self, client: object, pool: object) -> None:
-        self._client = client
-        self._other_pool = pool
-
-    def get_pool(self) -> object:
-        return self._other_pool
-
-    async def __aenter__(self) -> _OwnPool:
-        await self._client.__aenter__()  # type: ignore[attr-defined]
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self._client.__aexit__(*exc)  # type: ignore[attr-defined]
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._client, name)
 
 
 # ----- MariaDB ------------------------------------------------------------------------------------------------------
