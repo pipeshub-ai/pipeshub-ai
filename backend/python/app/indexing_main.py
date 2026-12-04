@@ -168,6 +168,7 @@ from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
@@ -183,6 +184,7 @@ from app.utils.user_errors import (
     RECOVERY_REQUEUED,
     RECOVERY_RETRY,
 )
+from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -3641,6 +3643,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.class_units_task = spawn_detached(
             run_class_units_backfill(app_container, graph_provider, _all_org_ids)
         )
+
+    # What start-up built lives as long as the process: no gen-2 collection walks it again. Each walk held the GIL for
+    # about half a second, and a burst of records triggers several.
+    _ = freeze_startup_heap(HarnessLog(logger))
 
     yield
     # Shutdown

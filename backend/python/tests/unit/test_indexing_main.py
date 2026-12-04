@@ -57,6 +57,13 @@ def _no_fleet_redis(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_heap_freeze() -> "Iterator[MagicMock]":
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.indexing_main.freeze_startup_heap") as freeze:
+        yield freeze
+
+
+@pytest.fixture(autouse=True)
 def disable_distributed_concurrency_by_default(monkeypatch):
     monkeypatch.setenv("DISTRIBUTED_INDEXING_CONCURRENCY", "false")
 
@@ -1706,7 +1713,7 @@ class TestStopKafkaConsumers:
 class TestLifespan:
     """Tests for lifespan() context manager."""
 
-    async def test_startup_and_shutdown(self):
+    async def test_startup_and_shutdown(self, _no_heap_freeze: MagicMock):
         """Full lifespan cycle."""
         from app.indexing_main import lifespan
         from app.modules.parsers import parse_pool
@@ -1728,6 +1735,8 @@ class TestLifespan:
                 assert mock_app.container is mock_container
                 assert mock_app.state.graph_provider is mock_gp
                 assert parse_pool._State.governor is not None
+                # Started up: the heap built so far is left out of every later gen-2 collection.
+                _no_heap_freeze.assert_called_once()
 
             mock_stop.assert_awaited_once()
             mock_container.config_service().close.assert_awaited()
