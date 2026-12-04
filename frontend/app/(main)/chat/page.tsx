@@ -1176,8 +1176,7 @@ function ChatContent() {
   // Unknown reads as shown, as before the switch existed.
   const demoHidden = useDemoDataStatus()?.include === false;
   const greetingName = useMemo(() => {
-    if (viewerName?.trim()) return viewerName.trim();
-    if (!profile) return '';
+    if (!profile) return viewerName?.trim() ?? '';
     const full = profile.fullName?.trim();
     if (full) return full;
     const first = profile.firstName?.trim();

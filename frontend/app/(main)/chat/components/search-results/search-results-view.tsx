@@ -265,7 +265,8 @@ export function SearchResultsView() {
           flex: 1,
           overflowY: 'auto',
           padding: '0 var(--space-2)',
-          paddingBottom: 'var(--space-4)',
+          // As tall as the fade below, so the last result can scroll clear of it.
+          paddingBottom: 'var(--space-7)',
           // The list fades out above the composer, as a chat's transcript does, instead of a hard cut.
           maskImage: 'linear-gradient(to bottom, black calc(100% - var(--space-7)), transparent)',
         }}
