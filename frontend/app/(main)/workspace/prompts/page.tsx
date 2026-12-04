@@ -1,5 +1,6 @@
 'use client';
 
+import { PromptsSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -19,7 +20,6 @@ import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { PromptsApi } from './api';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ============================================================
@@ -302,9 +302,7 @@ export default function PromptsPage() {
   // ── Loading state ──────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <PromptsSkeleton />
     );
   }
 

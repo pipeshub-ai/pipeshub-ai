@@ -171,6 +171,7 @@ export function ReplaceFileDialog({
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -184,7 +185,6 @@ export function ReplaceFileDialog({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
         {/* Header */}
