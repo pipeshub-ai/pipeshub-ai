@@ -4308,7 +4308,7 @@ class IGraphDBProvider(ABC):
 
 
     @abstractmethod
-    async def _validate_folder_creation(self, kb_id: str, user_id: str) -> dict:
+    async def _validate_folder_creation(self, kb_id: str, user_id: str, org_id: str | None = None) -> dict:
         """Shared validation logic for folder creation."""
         pass
 
@@ -7828,7 +7828,8 @@ class IGraphDBProvider(ABC):
     async def _validate_folder_creation(
         self,
         kb_id: str,
-        user_id: str
+        user_id: str,
+        org_id: str | None = None,
     ) -> dict:
         """
         Validate user permissions for folder creation.

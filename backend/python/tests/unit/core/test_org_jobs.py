@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from app.core import org_context
-from app.core.org_jobs import for_each_org, of_org
+from app.core.org_jobs import all_org_ids, for_each_org, of_org
 
 _LOG = logging.getLogger("test-org-jobs")
 
@@ -120,23 +120,12 @@ async def test_nothing_is_left_bound() -> None:
     assert after is None
 
 
-async def test_external_orgs_are_listed_only_when_asked_for() -> None:
-    """An external organisation is an account or entity of an org, not a tenant: no job walks it unless it passes ``external=True``."""
-    graph = _Orgs([{"_key": "a"}])
-    seen, _ = await _detached(graph)
-    assert [s[0] for s in seen] == ["a"]
-    assert all("is_external" not in call[2] for call in graph.calls)
+async def test_all_org_ids_lists_every_org_once_under_system_and_never_asks_for_external_organizations() -> None:
+    graph = _Orgs([{"_key": "org-1"}, {"id": "org-1"}, {"name": "no id"}])
+    assert await all_org_ids(graph, "demo_job") == ["org-1"]  # type: ignore[arg-type]
+    assert graph.calls == [("system", "system:demo_job", {"active": False, "raise_on_error": True})]
 
 
-async def test_external_true_still_lists_them_too() -> None:
-    class Both(_Orgs):
-        async def get_all_orgs(self, **kwargs: object) -> list[dict] | None:
-            await super().get_all_orgs(**kwargs)
-            return [{"_key": "ext"}] if kwargs.get("is_external") else [{"_key": "a"}]
-    graph, seen = Both(None), []
-
-    async def work(org_id: str) -> None:
-        seen.append(org_id)
-    await asyncio.get_running_loop().create_task(for_each_org(graph, "demo_job", work, _LOG, external=True), context=contextvars.Context())
-    assert seen == ["a", "ext"]
-    assert [c[2].get("is_external") for c in graph.calls] == [None, True]
+async def test_all_org_ids_raises_a_failed_read() -> None:
+    with pytest.raises(RuntimeError, match="graph down"):
+        await all_org_ids(_Orgs(None, RuntimeError("graph down")), "demo_job")  # type: ignore[arg-type]

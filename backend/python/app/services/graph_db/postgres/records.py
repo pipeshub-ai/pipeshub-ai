@@ -139,7 +139,7 @@ class RecordsMixin(PgBase):
         except Exception as e:
             if raise_on_error:
                 raise
-            raise GraphQueryError(f"Could not look up record {external_id}: {e}") from e
+            raise GraphQueryError("Could not look up a record by its external id") from e
 
     async def get_record_by_id(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
         """The typed record (with its type document); None when absent or when it will not build, as the Neo4j provider answers.
