@@ -524,6 +524,25 @@ def test_a_lease_racing_the_removal_of_its_repository_never_brings_the_database_
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 
+def test_a_lease_whose_database_files_were_unlinked_but_whose_folder_remains_does_not_make_a_new_database(world, monkeypatch):
+    """A removal half way: the database and its log files are gone and the folder is still there. Here a handle that may create would quietly make a new,
+    empty ``manifest.db``, so the check is on the files, not on the kind of error."""
+    from app.connectors.sources.local_repo.manifest_db import ManifestDB
+
+    push(world, **{"a.py": "abc\n"})
+    real = ManifestDB._begin
+
+    def database_unlinked_first(self):
+        for suffix in ("", "-wal", "-shm"):
+            (world.dir / f"manifest.db{suffix}").unlink(missing_ok=True)
+        return real(self)
+
+    monkeypatch.setattr(ManifestDB, "_begin", database_unlinked_first)
+    with pytest.raises(FileNotFoundError):
+        world.pin_lease(60)
+    assert not (world.dir / "manifest.db").exists()  # no database came back beside the folder
+
+
 async def test_a_resend_request_stays_when_its_file_could_not_be_read_this_run(world, monkeypatch):
     push(world, **{"a.py": "x = 1\n"})
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
