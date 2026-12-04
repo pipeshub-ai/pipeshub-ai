@@ -298,20 +298,22 @@ async def test_a_hybrid_search_fuses_the_legs_and_a_condition_on_a_point_column_
 
 
 async def test_code_vector_scope_summary_leaves_a_code_files_unit_points_out_of_the_dense_and_the_lexical_leg(store) -> None:
-    """``codeVectorScope: summary``: a condition on ``metadata.blockType`` (not a column) narrows both legs. A code file's unit, class and
-    residue points carry no ``blockType``; its summary and every other record's points do."""
+    """``codeVectorScope: summary``: an exclusion on ``metadata.unitKind`` (not a column) narrows both legs. A code file's symbol, class and
+    residue points carry a ``unitKind``; its summary and every other record's points do not, whatever their ``blockType`` (a point written
+    before block types were recorded has none either): a point with no ``unitKind`` is kept, not dropped as a NULL comparison would."""
     from app.services.vector_db.code_scope import summary_only_for_code
 
-    def kind(n: int, vrid: str, block_type: str | None) -> VectorPoint:
+    def kind(n: int, vrid: str, block_type: str | None, unit_kind: str | None = None) -> VectorPoint:
         p = lexical(A, n, (7,))
-        meta = {**p.payload["metadata"], "virtualRecordId": vrid, **({"blockType": block_type} if block_type else {})}
+        meta = {**p.payload["metadata"], "virtualRecordId": vrid, **({"blockType": block_type} if block_type else {}),
+                **({"unitKind": unit_kind} if unit_kind else {})}
         return dataclasses.replace(p, payload={**p.payload, "metadata": meta})
 
-    await store.upsert_points("records", [kind(1, "code", None), kind(2, "code", None), kind(3, "code", "record_summary"),
-                                          kind(4, "doc", "text"), kind(5, "tbl", "sql_table")])
+    await store.upsert_points("records", [kind(1, "code", None, "symbol"), kind(2, "code", None, "class"), kind(3, "code", "record_summary"),
+                                          kind(4, "doc", "text"), kind(5, "tbl", "sql_table"), kind(6, "old", None)])
     org_only = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A)])
     narrowed = summary_only_for_code(org_only, "summary")
-    want = {pid(A, n) for n in (3, 4, 5)}
+    want = {pid(A, n) for n in (3, 4, 5, 6)}
     [dense_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed, limit=10)])
     [lexical_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
     [both] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
@@ -319,7 +321,7 @@ async def test_code_vector_scope_summary_leaves_a_code_files_unit_points_out_of_
     # the default filter is the one it always was: every point
     plain = summary_only_for_code(org_only, "units")      # the original filter: "units" returns its input as it is
     [every] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=plain, limit=10)])
-    assert {h.id for h in every} == {pid(A, n) for n in range(1, 6)}
+    assert {h.id for h in every} == {pid(A, n) for n in range(1, 7)}
     # still its own org, and still its membership
     [other] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, limit=10, filter=summary_only_for_code(
         FilterExpression(must=[FieldCondition(key="metadata.orgId", value=B)]), "summary"))])

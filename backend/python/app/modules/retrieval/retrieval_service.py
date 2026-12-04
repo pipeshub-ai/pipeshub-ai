@@ -116,12 +116,17 @@ from app.services.vector_db.models import (
     HybridSearchRequest,
     SearchFailureKind,
 )
+from app.services.vector_db.redis.errors import FilterFieldNotIndexed, IndexBackfilling
 from app.services.vector_db.search_retry import (
     VectorSearchUnavailableError,
     query_nearest_points_with_retry,
 )
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as CODE_SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
     embedding_config_hash,
@@ -881,6 +886,11 @@ class RetrievalService:
             # Get accessible records
             if not self.graph_provider:
                 raise ValueError("GraphProvider is required for permission checking")
+
+            # Never a mixed answer: until every symbol point of the indexed code files is marked, a code file would be cut to its summary in
+            # some answers and not in others. Nothing is searched.
+            if code_vector_scope == "summary" and not await symbol_units_marked(self.config_service):
+                return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
 
             # `None` reaches here from the prefetch path, which forwards the
             # request's optional `limit` verbatim (chat_modes/setup.py ->
@@ -1727,6 +1737,17 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except FilterFieldNotIndexed as exc:
+            if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
+                log_failure(self.logger, "search.failed", exc, include_error_text=False)
+                return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+            # A Redis index made before the field existed has not been given it yet (the registry adds it at start): the scope cannot be
+            # answered, and is refused as while the marker is unset, not a server error.
+            return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+        except IndexBackfilling:
+            # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
+            # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
+            return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
         except VectorDBEmptyError:
             self.logger.error("VectorDBEmptyError")
             return self._create_empty_response(
@@ -3318,6 +3339,7 @@ class RetrievalService:
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,
+            Status.CODE_VECTOR_SCOPE_NOT_READY: 422,  # the message says what to do; the gateway passes it through
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status
