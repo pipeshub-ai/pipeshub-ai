@@ -3786,7 +3786,9 @@ class IGraphDBProvider(ABC):
     async def get_record_group_by_id(
         self,
         record_group_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
         """
         Get a record group by its internal ID.
@@ -3794,6 +3796,8 @@ class IGraphDBProvider(ABC):
         Args:
             record_group_id: Internal record group ID
             transaction: Optional transaction context
+            raise_on_error: Propagate a failed read instead of answering None.
+                None means the group is absent.
 
         Returns:
             Optional[Dict]: Record group data if found, None otherwise

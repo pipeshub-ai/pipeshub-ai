@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Never
 from unittest.mock import AsyncMock, MagicMock, call, create_autospec, patch
 
@@ -1915,6 +1915,100 @@ class TestExecuteInTransactionRetriesTransientFailures:
             await store.execute_in_transaction(always_deadlocks)
         assert provider.rollback_transaction.await_count == 6
 
+    @pytest.mark.asyncio
+    async def test_a_timeout_is_retried_once_under_the_shorter_limit(self, monkeypatch) -> None:
+        store, provider = self._store(transient=False)
+        provider.is_transaction_timeout = MagicMock(return_value=True)
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        from app.services.graph_db.common.transaction_timeout import (
+            limited_transaction_timeout,
+        )
+
+        calls = 0
+
+        async def flaky(tx_store) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                assert limited_transaction_timeout(120.0) == 120.0
+                raise RuntimeError("transaction timed out")
+            assert limited_transaction_timeout(120.0) == graph_data_store_module._RETRY_TRANSACTION_TIMEOUT
+            return "done"
+
+        assert await store.execute_in_transaction(flaky) == "done"
+        assert calls == 2
+        assert provider.rollback_transaction.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_does_not_use_the_conflict_budget(self, monkeypatch) -> None:
+        store, provider = self._store(transient=False)
+        provider.is_transaction_timeout = MagicMock(return_value=True)
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+
+        async def always_times_out(tx_store) -> None:
+            raise RuntimeError("transaction timed out")
+
+        with pytest.raises(RuntimeError, match="timed out"):
+            await store.execute_in_transaction(always_times_out)
+        assert provider.rollback_transaction.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_commit_whose_outcome_is_unknown_is_not_retried(self, monkeypatch) -> None:
+        from app.core.db.errors import DbTimeout
+
+        store, provider = self._store(transient=False)
+        provider.is_transaction_timeout = MagicMock(return_value=True)
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+
+        @contextlib.asynccontextmanager
+        async def commit_timed_out(*, explicit: bool | None = None) -> AsyncIterator[MagicMock]:
+            yield MagicMock()
+            error = DbTimeout("commit timed out")
+            error.commit_outcome_unknown = True  # type: ignore[attr-defined]
+            raise error
+
+        monkeypatch.setattr(store, "transaction", commit_timed_out)
+        calls = 0
+
+        async def wrote_once(_tx_store: MagicMock) -> None:
+            nonlocal calls
+            calls += 1
+
+        with pytest.raises(DbTimeout, match="commit timed out"):
+            await store.execute_in_transaction(wrote_once)
+        assert calls == 1
+
+    @pytest.mark.asyncio
+    async def test_a_provider_without_a_timeout_classifier_raises_its_own_error(self) -> None:
+        class Bare:
+            logger = MagicMock()
+
+            async def begin_transaction(self, *_args: object, **_kwargs: object) -> str:
+                return "txn-1"
+
+            async def commit_transaction(self, *_args: object, **_kwargs: object) -> None:
+                return None
+
+            async def rollback_transaction(self, *_args: object, **_kwargs: object) -> None:
+                return None
+
+            def is_transient_error(self, _error: BaseException, *, explicit: bool | None = None) -> bool:
+                return False
+
+            def is_write_conflict(self, _error: BaseException) -> bool:
+                return False
+
+            def opens_explicit_transaction(self, explicit: bool | None = None) -> bool:
+                return True
+
+        store = GraphDataStore(MagicMock(), Bare())
+
+        async def failing(tx_store: object) -> None:
+            raise ConnectionError("graph database unreachable")
+
+        with pytest.raises(ConnectionError, match="unreachable"):
+            await store.execute_in_transaction(failing)
+
 
 # The exception text ArangoDB's HTTP client raised in the 2 October nightly, when an
 # SMB sync's on_new_records collided with indexing writing the same record.
@@ -2135,3 +2229,22 @@ class TestExecuteIdempotentInTransactionRetriesConflicts:
         delays = [c.args[0] for c in sleep.await_args_list]
         assert len(delays) == module._RETRY_ATTEMPTS - 1
         assert all(0 < d <= module._RETRY_MAX_DELAY * (1 + module._RETRY_JITTER) for d in delays)
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_is_retried_once_not_as_a_conflict(self, monkeypatch) -> None:
+        store, provider = self._store(conflict=False)
+        provider.is_transaction_timeout = MagicMock(return_value=True)
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        calls = 0
+
+        async def flaky(tx_store) -> str:
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise RuntimeError("transaction timed out")
+            return "done"
+
+        with pytest.raises(RuntimeError, match="timed out"):
+            await store.execute_idempotent_in_transaction(flaky)
+        assert calls == 2
+        assert provider.rollback_transaction.await_count == 2

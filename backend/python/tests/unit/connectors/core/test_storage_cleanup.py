@@ -982,6 +982,33 @@ class TestBuildRecordGroupHierarchicalPrefix:
         assert result is None
 
     @pytest.mark.asyncio
+    async def test_a_failed_group_name_lookup_outside_a_transaction_returns_none(self) -> None:
+        gp = _make_graph_provider()
+        gp.get_record_group_path = AsyncMock(return_value=[])
+        gp.get_record_group_by_id = AsyncMock(side_effect=RuntimeError("graph down"))
+        cleanup = _make_cleanup(graph_provider=gp)
+        result = await cleanup.build_record_group_hierarchical_prefix("grp-1", "conn-1")
+        assert result is None
+        cleanup.logger.warning.assert_called_once_with("get_record_group_by_id failed")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_group_name_lookup_inside_a_transaction_is_reraised(self) -> None:
+        gp = _make_graph_provider()
+        gp.get_record_group_path = AsyncMock(return_value=[])
+        gp.get_record_group_by_id = AsyncMock(side_effect=RuntimeError("graph down"))
+        cleanup = _make_cleanup(graph_provider=gp)
+        with pytest.raises(RuntimeError, match="graph down"):
+            await cleanup.build_record_group_hierarchical_prefix("grp-1", "conn-1", transaction="tx-1")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_group_path_inside_a_transaction_is_reraised(self) -> None:
+        gp = _make_graph_provider()
+        gp.get_record_group_path = AsyncMock(side_effect=RuntimeError("graph down"))
+        cleanup = _make_cleanup(graph_provider=gp)
+        with pytest.raises(RuntimeError, match="graph down"):
+            await cleanup.build_record_group_hierarchical_prefix("grp-1", "conn-1", transaction="tx-1")
+
+    @pytest.mark.asyncio
     async def test_transaction_forwarded(self):
         gp = _make_graph_provider()
         gp.get_record_group_path = AsyncMock(return_value=["G"])
