@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.connectors.api.router import get_connector_deletion_status
+from app.core.org_context import OrgContext, bind
 
 pytestmark = pytest.mark.asyncio
 
@@ -27,7 +28,8 @@ def _request(instance: dict[str, Any] | None, *, user: str = "u1", admin: bool =
 
 async def _status(req: Any, graph: Any = None, intent: dict | None = None) -> dict:  # noqa: ANN401
     graph = graph or MagicMock(count_nodes_by_filters=AsyncMock(return_value=0))
-    with patch("app.connectors.api.router.read_pending_storage_release", AsyncMock(return_value=intent)) as read:
+    with patch("app.connectors.api.router.read_pending_storage_release", AsyncMock(return_value=intent)) as read, \
+            bind(OrgContext(ORG, "u1", "user", "test", "req-1")):
         response = await get_connector_deletion_status("c1", req, graph_provider=graph)
     read_args = read.await_args.args[1:] if read.await_args else None
     return {**json.loads(response.body), "_read": read_args}

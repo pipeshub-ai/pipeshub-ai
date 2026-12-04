@@ -201,7 +201,7 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
-from app.core.org_context import current_org_id, system
+from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.edition_config import (
@@ -9811,7 +9811,7 @@ async def get_connector_deletion_status(
     DELETING: a status that left DELETING with the connector still there means the delete failed and was put back."""
     container = request.app.container
     user_id = request.state.user.get("userId")
-    org_id = request.state.user.get("orgId")
+    org_id = bound_org_id()
     if not user_id or not org_id:
         raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User not authenticated")
     is_admin = is_request_admin(request)
