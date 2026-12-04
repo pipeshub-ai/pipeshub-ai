@@ -15,6 +15,7 @@
  */
 import { isElectron } from '@/lib/electron';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
+import { whenApiBaseUrlReady } from '@/lib/electron/api-base-url-storage';
 import {
   isRetryableRefreshStatus,
   parseRetryAfterMs,
@@ -152,6 +153,9 @@ async function postRefresh(
   init: RequestInit,
   keepLate?: (refreshToken: string) => Promise<void>,
 ): Promise<AccessTokenAnswer> {
+  // In the desktop app's local mode the server's port is new at each launch: wait for this launch's, so the refresh token
+  // never goes to a port an earlier launch used.
+  await whenApiBaseUrlReady();
   const generation = ++refreshGeneration;
   // One attempt may not hang the refresh: no answer within the limit counts as no answer.
   const controller = new AbortController();

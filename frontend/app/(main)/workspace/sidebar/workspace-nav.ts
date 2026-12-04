@@ -13,6 +13,8 @@ export interface NavItem {
   personal?: boolean;
   /** Renders a Beta badge as the item's rightSlot. */
   beta?: boolean;
+  /** Only in the desktop app while it runs PipesHub on this computer. */
+  desktopLocalOnly?: boolean;
 }
 
 /** The admin-only lists of Workspace settings, in the order they are shown. */
