@@ -307,19 +307,18 @@ def test_pg_the_checks_and_the_query_run_on_one_connection_in_one_transaction(pg
     acquired: list[int] = []
 
     class Counting:
-        def __init__(self, pool: object) -> None:
-            self.pool = pool
+        """Looks the pool up at each acquire: the product resizes the client's pool, which replaces it."""
 
         def acquire(self, **kwargs: object) -> object:
             acquired.append(1)
-            return self.pool.acquire(**kwargs)  # type: ignore[attr-defined]
+            return client.get_pool().acquire(**kwargs)
 
     async def go() -> tuple[dict, list]:
         from app.utils.sql_limited_run import run_limited_postgres
 
-        await client.connect()
+        # Not connected first: the product sizes the pool before it connects.
         result = await run_product(
-            "SELECT name FROM public.orders", "postgres", _OwnPool(client, Counting(client.get_pool())),
+            "SELECT name FROM public.orders", "postgres", _OwnPool(client, Counting()),
         )
         # ``current_setting`` is no function a limited query may call: the runner reads it directly.
         _columns, read_only = await run_limited_postgres(
