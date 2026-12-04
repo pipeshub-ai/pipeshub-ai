@@ -34,6 +34,7 @@ from app.modules.retrieval.selection_scope import (
     SelectionScope,
     allowed_filters,
     has_selection,
+    limits_rows,
     resolve_request_scopes,
     resolve_user_key,
     selection_app_ids,
@@ -2311,7 +2312,7 @@ async def merge_pattern_match_results(
 
     try:
         scopes: list[SelectionScope] = []
-        if has_selection(filters) or allowed_filters(filters):
+        if limits_rows(filters) or allowed_filters(filters):     # a row bound an extension adds limits the keyword hits too
             user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if not user_key:
                 return []

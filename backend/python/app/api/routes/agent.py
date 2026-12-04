@@ -889,9 +889,14 @@ async def _resolve_turn_filters(
             be searched as asked.
     """
     is_universal_agent = agent_id == "agentIdPlaceholder"
+    # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
+    # are resolved from the filters the user really chose.
+    resolved_request = await get_chat_extension().prepare_requested_filters(
+        requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
     scope = resolve_agent_filters(
         agent_knowledge,
-        requested_filters,
+        resolved_request if isinstance(resolved_request, dict) else requested_filters,
         is_universal_agent=is_universal_agent,
     )
     filters = scope.filters

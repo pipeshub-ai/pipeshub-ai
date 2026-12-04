@@ -37,6 +37,7 @@ async def test_the_default_leaves_the_resolved_filters_untouched(agent_id: str) 
         resolved = await _resolve(agent_id)
     identity = MagicMock()
     identity.prepare_filters = AsyncMock(side_effect=lambda filters, **_: filters)
+    identity.prepare_requested_filters = AsyncMock(side_effect=lambda requested, **_: requested)
     with patch("app.api.routes.agent.get_chat_extension", return_value=identity):
         expected = await _resolve(agent_id)
     assert resolved == expected

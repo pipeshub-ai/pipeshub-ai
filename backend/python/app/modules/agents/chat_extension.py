@@ -60,6 +60,14 @@ class ChatExtension:
         """A stream that answers the request before the agent runs, or None."""
         return None
 
+    async def prepare_requested_filters(
+        self, requested_filters: Mapping[str, Any] | None, *, agent_id: str, org_id: str, caller_user_id: str,
+        graph_provider: IGraphDBProvider, logger: Logger,
+    ) -> Mapping[str, Any] | None:
+        """The request's own filters, as `_resolve_turn_filters` reads them BEFORE it resolves the agent's sources (any agent).
+        An extension may rewrite a value it owns there (one that is not a record selection). Default: as they are."""
+        return requested_filters
+
     async def prepare_filters(
         self, filters: dict[str, Any], *, requested_filters: Mapping[str, Any] | None, agent_id: str, org_id: str,
         caller_user_id: str, graph_provider: IGraphDBProvider, logger: Logger,
