@@ -5,7 +5,7 @@ import { loadConfig } from '../../../src/scripts/docstore-migrate/config';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
 import { bulk, StoppedForTest } from '../../../src/scripts/docstore-migrate/bulk';
-import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
+import { MAPPINGS, isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { syncCredentials, verifyCredentials, verifyCredentialsFor } from '../../../src/scripts/docstore-migrate/credentials';
 import { ORG_A, identityDocs } from './fixtures/identity';
 import { at, oid } from './roundtrip';
@@ -43,24 +43,24 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp');
       const docs = identityDocs();
       // a source whose ids are upper-case hex strings (the importer stores them lower-case)
-      docs.users.push({
+      docs.users!.push({
         _id: UPPER_USER, slug: 'user-1090', orgId: ORG_A, fullName: 'Upper Case', email: 'upper@acme.example',
         createdAt: at('2026-01-08T00:00:00.000Z'), updatedAt: at('2026-01-08T00:00:00.000Z'), __v: 0,
       });
-      docs.userCredentials.push({
+      docs.userCredentials!.push({
         _id: UPPER_CRED, userId: String(UPPER_USER).toUpperCase(), orgId: String(ORG_A).toUpperCase(), ipAddress: '10.0.0.9',
         hashedPassword: '$2b$10$upperhash', createdAt: at('2026-01-08T00:00:00.000Z'), updatedAt: at('2026-01-08T00:00:00.000Z'), __v: 0,
       });
-      docs.users.push({
+      docs.users!.push({
         _id: MIXED_USER, slug: 'user-1091', orgId: ORG_A, fullName: 'Mixed Case', email: 'mixed@acme.example',
         createdAt: at('2026-01-09T00:00:00.000Z'), updatedAt: at('2026-01-09T00:00:00.000Z'), __v: 0,
       });
-      docs.userCredentials.push({
+      docs.userCredentials!.push({
         _id: MIXED_CRED, userId: MIXED_HEX, orgId: mixed(String(ORG_A)), ipAddress: '10.0.0.10',
         hashedPassword: '$2b$10$mixedhash', createdAt: at('2026-01-19T00:00:00.000Z'), updatedAt: at('2026-01-19T00:00:00.000Z'), __v: 0,
       });
       // the same account's older credential, stored in lower case: the newer mixed-case one must win
-      docs.userCredentials.push({
+      docs.userCredentials!.push({
         _id: MIXED_OLD, userId: MIXED_HEX.toLowerCase(), orgId: String(ORG_A), ipAddress: '10.0.0.11',
         hashedPassword: '$2b$10$olderhash', createdAt: at('2026-01-09T00:00:00.000Z'), updatedAt: at('2026-01-09T00:00:00.000Z'), __v: 0,
       });
@@ -139,6 +139,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it('upper-case ids in the source: the copy, the verify and the follower agree, with no false difference', async () => {
       const row = async (): Promise<number> =>
         Number((await stack.admin((c) => c.query('SELECT count(*) AS n FROM identity.user_credentials WHERE user_id = $1', [String(UPPER_USER)]))).rows[0].n);
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+        expect(await row()).to.equal(0);
+        return;
+      }
       expect(await row()).to.equal(1);
       const whole = await verifyCredentials(rt);
       expect(whole.diffs).to.deep.equal([]);
@@ -155,6 +160,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it('a mixed-case id in the source: the follower keeps the row and the verify finds no difference', async () => {
       const rows = async (): Promise<number> =>
         Number((await stack.admin((c) => c.query('SELECT count(*) AS n FROM identity.user_credentials WHERE user_id = $1', [String(MIXED_USER)]))).rows[0].n);
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+        expect(await rows()).to.equal(0);
+        return;
+      }
       const hex = [...MIXED_HEX.matchAll(/[a-f]/gi)].map((m) => m.index!);
       for (const parity of [0, 1]) {
         expect(hex.some((i) => i % 2 === parity && MIXED_HEX[i] === MIXED_HEX[i]!.toLowerCase()), `lower at ${parity}`).to.equal(true);

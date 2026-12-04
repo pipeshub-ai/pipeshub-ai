@@ -36,11 +36,14 @@ import threading
 import time
 import types
 from collections import defaultdict
+from concurrent.futures import CancelledError as FuturesCancelledError
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from app.capacity.budget_policy import Family
 from app.capacity.classes import BIG_CLASSES, CostClass
+from app.config import file_types
+from app.core.org_context import spawn_in_request
 from app.modules.parse_engine import pools as class_pools
 from app.modules.parse_engine import wiring
 from app.services.messaging.config import messaging_env
@@ -67,7 +70,9 @@ from app.services.resource_governor.memory_domain import (
     set_permit_covers,
 )
 from app.services.resource_governor.models import ParseTier, Pool
+from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
+from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
 
@@ -76,10 +81,12 @@ if TYPE_CHECKING:
         AsyncIterator,
         Awaitable,
         Callable,
+        Collection,
         Coroutine,
         Generator,
         Mapping,
     )
+    from concurrent.futures import Future
     from logging import Logger
 
     from app.modules.indexing.record_progress import RecordProgress
@@ -631,9 +638,8 @@ async def clear_retry_tracking(host: ConcurrencyHost, message_id: str) -> None:
     try:
         await host.retry_manager.clear(message_id)
     except Exception as e:
-        host.logger.error(
-            "Failed to clear retry tracking for %s: %s", message_id, e
-        )
+        # Swallowed: what this delivery settled stands; only the count is left behind.
+        log_failure(host.logger, "index.retry_clear_failed", e, level=logging.WARNING, tracking_id=message_id)
 
 
 async def get_retry_count(host: ConcurrencyHost, message_id: str) -> int:
@@ -713,13 +719,87 @@ async def start_attempt(host: ConcurrencyHost, work_key: str) -> int:
 
 
 async def finish_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool) -> None:
-    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``."""
+    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``.
+
+    A cancel that lands here (a stop releasing a record already on its way out) does not stop the write, and the
+    task ends only once the write has landed, so the stop that waits for the task does not leave a finished attempt
+    counted. A second cancel while it waits (the release's, after ``RELEASE_TIMEOUT_S``) does cut the write short;
+    the attempt then stays counted, as after a crash.
+    """
     if not host.retry_manager:
         return
+    write = spawn_in_request(_finish_attempt(host, host.retry_manager, work_key, settled=settled))
     try:
-        await host.retry_manager.finish_attempt(work_key, settled=settled)
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write
+        raise
+
+
+async def _finish_attempt(host: ConcurrencyHost, tracker: IRetryTracker, work_key: str, *, settled: bool) -> None:
+    try:
+        await tracker.finish_attempt(work_key, settled=settled)
     except Exception as exc:
         log_distributed_error(host, "finish_attempt", exc)
+
+
+# A planned stop's cut-short records unwind within this (handler cleanup, lease release, finish_attempt). One still
+# unwinding after it stays counted, as after a crash, so a hung cleanup cannot hold the stop past the monitor's wait.
+RELEASE_TIMEOUT_S = 10.0
+
+
+class RecordTasks:
+    """The worker-loop tasks running a consumer's records, so its stop can cancel the ones the drain left running and
+    wait until each has unwound: its own ``finally`` finishes the attempt and leaves the message for redelivery, so
+    a planned stop is not counted as a crash."""
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    @contextlib.contextmanager
+    def track(self) -> Generator[None, None, None]:
+        """Hold the running task for the record's whole run."""
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
+        try:
+            yield
+        finally:
+            self._tasks.discard(task)  # type: ignore[arg-type]
+
+    async def _cancel_and_wait(self) -> int:
+        tasks = [task for task in self._tasks if not task.done()]
+        if not tasks:
+            return 0
+        for task in tasks:
+            task.cancel()
+        _, pending = await asyncio.wait(tasks, timeout=RELEASE_TIMEOUT_S)
+        return len(pending)
+
+    def release(
+        self, loop: asyncio.AbstractEventLoop | None, not_done: Collection[Future[Any]], logger: Logger
+    ) -> None:
+        """From the stop's thread, once its drain ran out: release the records still running on ``loop``, then
+        cancel the futures of any that had not started there."""
+        if not not_done:
+            return
+        if loop is not None and loop.is_running():
+            try:
+                pending = asyncio.run_coroutine_threadsafe(self._cancel_and_wait(), loop).result(RELEASE_TIMEOUT_S + 1)
+            except (TimeoutError, RuntimeError, FuturesCancelledError) as exc:
+                logger.warning(
+                    "Could not release the records the stop cut short (%s); their attempts stay counted",
+                    type(exc).__name__,
+                )
+            else:
+                if pending:
+                    logger.warning(
+                        "%d record(s) still unwinding %.0fs after the stop cut them short; their attempts stay counted",
+                        pending,
+                        RELEASE_TIMEOUT_S,
+                    )
+        for future in not_done:
+            future.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -1184,6 +1264,78 @@ def index_gates_saturated(host: ConcurrencyHost) -> bool:
         governor.gate(pool).in_use >= governor.gate(pool).limit
         for pool in (Pool.INDEX_HEAVY, Pool.INDEX_LIGHT)
     )
+
+
+def downstream_read_pause(host: ConcurrencyHost, *, scoped: bool) -> float:
+    """Seconds every read and dispatch must still wait out a downstream 429.
+
+    *scoped* is a consumer with the fair scheduler, which can pass over a record: it ignores the services only one
+    index tier calls (``SERVICE_POOL``), whose records ``held_downstream`` holds instead. A broker-order consumer
+    cannot pass over its head, so every pause stops it.
+    """
+    coordinator = getattr(host, "backpressure_coordinator", None)
+    if coordinator is None:
+        return 0.0
+    return coordinator.pause_remaining(ignoring=SERVICE_POOL.keys() if scoped else ())
+
+
+def read_pausing_services(host: ConcurrencyHost, *, scoped: bool) -> list[str]:
+    """The services whose pause ``downstream_read_pause`` waits for, for the log line that names them."""
+    coordinator = getattr(host, "backpressure_coordinator", None)
+    if coordinator is None:
+        return []
+    paused = coordinator.paused_services
+    return sorted(paused - SERVICE_POOL.keys() if scoped else paused)
+
+
+def held_pools(host: ConcurrencyHost) -> frozenset[Pool]:
+    """The index pools whose records wait this turn: those of a paused service that only that tier calls.
+
+    None on a stage consumer: its jobs take no index permit and never call such a service.
+    """
+    coordinator = getattr(host, "backpressure_coordinator", None)
+    if coordinator is None or host.stage_admission is not None:
+        return frozenset()
+    return frozenset(SERVICE_POOL[name] for name in coordinator.paused_services if name in SERVICE_POOL)
+
+
+def held_downstream(host: ConcurrencyHost, message: "StreamMessage", pools: frozenset[Pool]) -> bool:
+    """Whether this record calls a service whose pause holds *pools*: Docling, by its heavy pool or its PDF route."""
+    if not pools:
+        return False
+    if index_pool(dispatch_tier(host, message)) in pools:
+        return True
+    # shortcut: the PDF route is Docling's, the one SERVICE_POOL entry; a second tier-scoped service needs its own test
+    payload = message.payload
+    dispatch = file_types.labels_route(
+        payload.get("extension"), payload.get("mimeType"),
+        file_path=payload.get("filePath"), record_name=payload.get("recordName"),
+    )
+    return dispatch is not None and dispatch.route is file_types.Route.PDF
+
+
+async def wait_out_held_service(
+    host: ConcurrencyHost, tier: ParseTier | None, message: "StreamMessage", wait: "AdmissionWait", *, scoped: bool,
+) -> None:
+    """A record the dispatch could not judge calls a held service: wait that service's pause out before the parse permit.
+
+    The dispatch judged the event's labels; a stored PDF sent with light ones is known only at START_PARSING, by its
+    raised *tier*. The wait runs inside START_PARSING's own parse wait (*wait*), so the budget is paused once and the
+    bound is that wait's. A pause that outlasts it hands the record back: returning would not, since a gate with room
+    admits whatever the timeout.
+    """
+    if not scoped:  # a broker-order consumer already stops for every pause
+        return
+    pools = held_pools(host)
+    pool = index_pool(effective_index_tier(host, tier))
+    if pool not in pools or held_downstream(host, message, pools):
+        return
+    coordinator = host.backpressure_coordinator  # type: ignore[attr-defined]
+    holding = {name for name, owner in SERVICE_POOL.items() if owner is pool}
+    while (left := coordinator.pause_remaining(ignoring=coordinator.paused_services - holding)) > 0:
+        if wait.remaining() <= 0:
+            raise wait.timed_out("docling")
+        await asyncio.sleep(min(left, wait.remaining()))
 
 
 def get_gate_waiter_count(
@@ -2200,18 +2352,25 @@ def admission_explain(host: ConcurrencyHost) -> dict[str, Any]:
     }
     coordinator = getattr(host, "backpressure_coordinator", None)
     paused: list[str] = []
-    remaining = 0.0
+    held: list[str] = []
+    remaining = reads_held = 0.0
     if coordinator is not None:
+        # Raw: every signalled pause. `downstream` is whether reads wait (a Docling pause on a fair consumer holds
+        # only `heldPools`' records), so `downstream: false` beside a non-zero `pauseRemainingSec` is expected.
         remaining = coordinator.pause_remaining()
         paused = sorted(coordinator.paused_services)
+        held = sorted(pool.value for pool in held_pools(host))
+        probe = getattr(host, "downstream_read_pause", None)
+        reads_held = probe() if callable(probe) else remaining
     explain: dict[str, Any] = {
         "v": 2,
         "consumerId": consumer_id(host),
         "readPause": {
             "admission": _read_paused_for_admission(host),
-            "downstream": remaining > 0.0,
+            "downstream": reads_held > 0.0,
             "pauseRemainingSec": remaining,
             "pausedServices": paused,
+            "heldPools": held,
         },
         "leases": {
             pool: {"limit": limit, "waiting": lease_waiting.get(pool, 0)}

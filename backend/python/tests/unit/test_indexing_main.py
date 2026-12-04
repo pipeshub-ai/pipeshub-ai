@@ -19,6 +19,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -28,6 +29,13 @@ if TYPE_CHECKING:
 
 # What start_kafka_consumers reads from the record consumer config besides passing it to the factory.
 RECORD_CONFIG = SimpleNamespace(group_id="records_consumer_group", topics=["record-events"])
+
+
+@pytest.fixture(autouse=True)
+def _no_precision_check_task():  # noqa: ANN202
+    """The weight-precision check polls the embedding server in the background; these tests have none."""
+    with patch("app.indexing_main.start_precision_check", new=AsyncMock(return_value=(None, MagicMock()))):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +50,17 @@ def _no_fleet_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
     monkeypatch.setattr("app.indexing_main._bind_fleet_state", AsyncMock(return_value=MagicMock()))
+    # With no fleet bound, the hold leader that start_kafka_consumers spawns would fail on FleetBreaker(None). That
+    # task is detached, so its error was logged by whichever later test the garbage collector ran in.
+    monkeypatch.setattr("app.indexing_main._run_provider_hold_leader", AsyncMock())
 
+
+
+@pytest.fixture(autouse=True)
+def _no_heap_freeze() -> "Iterator[MagicMock]":
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.indexing_main.freeze_startup_heap") as freeze:
+        yield freeze
 
 
 @pytest.fixture(autouse=True)
@@ -936,7 +954,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since origin is
         # UPLOAD, not CONNECTOR.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -961,7 +982,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since connectorId is
         # missing.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -1056,14 +1080,15 @@ class TestRecoverCutShortEnrichment:
 
         assert {o for _, o in seen} == {"org-1"} and {"scan", "update"} <= {k for k, _ in seen}
 
-    async def test_a_stuck_record_of_an_inactive_external_org_is_still_recovered(self) -> None:
+    async def test_a_stuck_record_of_an_inactive_org_is_still_recovered(self) -> None:
         from app.indexing_main import recover_in_progress_records
 
         container = _make_container()
         gp, rows = self._graph([self._twin(0)])
 
         async def orgs(*, active: bool = True, is_external: bool = False, **_: object) -> list[dict]:
-            return [{"_key": "org-1"}] if (active, is_external) == (False, True) else []
+            # Listed only when inactive orgs are asked for; an external organization is never an org to recover.
+            return [{"_key": "org-1"}] if (active, is_external) == (False, False) else []
 
         gp.get_all_orgs = AsyncMock(side_effect=orgs)
 
@@ -1285,6 +1310,37 @@ class TestStartKafkaConsumers:
 
         # The first consumer is the record consumer; the stage consumers follow it.
         assert create_consumer.call_args_list[0].kwargs["connector_off_filter"] is connector_off_filter
+
+    async def test_the_precision_filter_reaches_the_record_and_priority_consumers(self) -> None:
+        """Built but not passed, the check hands nothing back: the record and priority consumers must get it."""
+        from app.indexing_main import start_kafka_consumers
+
+        mock_container = _make_container()
+        precision_filter = MagicMock()
+        record_consumer = MagicMock(start=AsyncMock())
+        priority_consumer = MagicMock(start=AsyncMock())
+        stage_consumer = MagicMock(start=AsyncMock())
+
+        with (
+            patch("app.indexing_main.start_precision_check", new=AsyncMock(return_value=(precision_filter, MagicMock()))) as started,
+            patch("app.indexing_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
+            patch("app.indexing_main.MessagingUtils._get_redis_config", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.indexing_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.indexing_main.MessagingUtils.create_producer_config_from_service", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main.MessagingFactory.create_producer", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
+            patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=[record_consumer, priority_consumer, stage_consumer]) as create_consumer,
+            patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main.MessagingFactory.create_admin", return_value=MagicMock(ensure_topics_exist=AsyncMock())),
+            patch.dict("os.environ", {"DATA_STORE": "neo4j"}),
+        ):
+            await start_kafka_consumers(mock_container)
+
+        started.assert_awaited_once()
+        assert started.await_args.args[0] is mock_container
+        assert create_consumer.call_args_list[0].kwargs["precision_filter"] is precision_filter
+        assert create_consumer.call_args_list[1].kwargs["precision_filter"] is precision_filter
 
     async def test_stage_lease_pools_are_sized_for_every_worker_process(self) -> None:
         """As the record leases are (#4216): one worker's share would cap the cluster at it."""
@@ -1658,7 +1714,7 @@ class TestStopKafkaConsumers:
 class TestLifespan:
     """Tests for lifespan() context manager."""
 
-    async def test_startup_and_shutdown(self):
+    async def test_startup_and_shutdown(self, _no_heap_freeze: MagicMock):
         """Full lifespan cycle."""
         from app.indexing_main import lifespan
         from app.modules.parsers import parse_pool
@@ -1680,6 +1736,8 @@ class TestLifespan:
                 assert mock_app.container is mock_container
                 assert mock_app.state.graph_provider is mock_gp
                 assert parse_pool._State.governor is not None
+                # Started up: the heap built so far is left out of every later gen-2 collection.
+                _no_heap_freeze.assert_called_once()
 
             mock_stop.assert_awaited_once()
             mock_container.config_service().close.assert_awaited()
@@ -1824,16 +1882,19 @@ class TestLifespan:
         directory.chmod(0o777)
         cells._warned.clear()
         app = MagicMock()
+        mock_container = _make_container()
         with (
-            patch("app.indexing_main.container", _make_container()),
+            patch("app.indexing_main.container", mock_container),
             patch("app.indexing_main._indexing_worker_count", return_value=2),
             patch("app.indexing_main.cells_directory", return_value=directory),
             patch("app.indexing_main.asyncio.sleep", new=AsyncMock()) as sleep,
             caplog.at_level(logging.WARNING),
         ):
             await _start_cell(app, MagicMock())
-        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        # Only the cell code's own records: caplog also holds whatever the process logs meanwhile (a collected task).
+        warnings = [r.getMessage() for r in caplog.records if r.name == cells._log.name and r.levelno >= logging.WARNING]
         assert len(warnings) == 1 and "writable by others" in warnings[0], warnings
+        assert mock_container.logger().warning.call_count == 0
         assert sleep.await_count == 0
         assert app.state.cell_claim is None and app.state.cell_task is None
 
@@ -2048,6 +2109,17 @@ class TestRedisEvictionPolicyWiring:
         redis.aclose.assert_awaited_once()
         assert "volatile-lru" in (replay_set.eviction_policy_warning() or "")
 
+    async def test_an_allkeys_policy_stops_the_start(self) -> None:
+        from app.indexing_main import _check_redis_eviction_policy
+        from app.modules.indexing.replay_set import UnsafeEvictionPolicyError
+
+        redis = self._redis("allkeys-lru")
+        with patch(
+            "app.services.vector_db.rebuild_state.redis_from_config_service", AsyncMock(return_value=redis)
+        ), pytest.raises(UnsafeEvictionPolicyError):
+            await _check_redis_eviction_policy(MagicMock(), MagicMock())
+        redis.aclose.assert_awaited_once()
+
     async def test_an_unreachable_redis_does_not_stop_the_start(self) -> None:
         from app.indexing_main import _check_redis_eviction_policy
         from app.modules.indexing import replay_set
@@ -2068,12 +2140,12 @@ class TestRedisEvictionPolicyWiring:
             assert "redis" not in json.loads((await health_check(_make_health_request())).body)
             with patch(
                 "app.services.vector_db.rebuild_state.redis_from_config_service",
-                AsyncMock(return_value=self._redis("allkeys-lru")),
+                AsyncMock(return_value=self._redis("volatile-lru")),
             ):
                 await _check_redis_eviction_policy(MagicMock(), MagicMock())
             body = json.loads((await health_check(_make_health_request())).body)
 
-        assert "allkeys-lru" in body["redis"]["evictionPolicyWarning"]
+        assert "volatile-lru" in body["redis"]["evictionPolicyWarning"]
 
 
 class TestIndexingHealthCheck:
@@ -2222,6 +2294,7 @@ class TestIndexingHealthCheck:
         assert all(isinstance(v, (int, float)) for v in body.pop("indexing_llm").values())
         assert set(body.pop("llm_gateway")) == {"limit", "in_use", "waiting", "providers"}
         assert set(body.pop("llm_wire_hooks")) == {"unhooked", "warning"}
+        assert "SENTINEL" not in json.dumps(body.pop("spool"))
         assert body == {
             "status": "healthy",
             "timestamp": 1234567890,
@@ -3488,6 +3561,29 @@ class TestRepublishStrandedRecords:
             assert await _run_stranded(graph, producer) == 1
 
     @pytest.mark.asyncio
+    async def test_a_duplicate_the_promotion_left_queued_for_its_parser_is_sent(self) -> None:
+        """The finished twin read another parser than the parked copy's, so its promotion left the copy QUEUED. That copy waits for
+        its own event or for this sweep (``STRANDED_RECORD_REPUBLISH_AFTER_SECONDS``); the twin never releases it again."""
+        from app.modules.pipeline import parser_identity as pi
+
+        twin = {
+            **self._twin(ProgressStatus.COMPLETED.value), "virtualRecordId": "vr-1", "extractionStatus": ProgressStatus.COMPLETED.value,
+            "mimeType": "text/plain", "recordName": "a.txt", "recordType": "FILE", "lastIndexTimestamp": 5,
+            pi.IDENTITY_FIELD: "inproc:txt@1", pi.IDENTITY_AT_FIELD: 5, pi.IDENTITY_VRID_FIELD: "vr-1",
+        }
+        parked = {"_key": "r1", "mimeType": "text/markdown", "recordName": "b.md", "recordType": "FILE"}
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+            assert pi.plan_promotions(twin, [parked], {"r1": {"extension": "md"}}, at=9, vrid="vr-1") == {}
+        graph = self._parked_graph(twin)
+        producer = AsyncMock()
+
+        with _stranded_env():
+            assert await _run_stranded(graph, producer) == 1
+
+        assert [c.kwargs["payload"]["recordId"] for c in producer.send_event.await_args_list] == ["r1"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "twin_fields",
         [
@@ -4625,6 +4721,53 @@ class TestSharedConsumerResourcesCloseLast:
 
         shared.cleanup.assert_awaited_once()
 
+    async def test_the_consumers_drain_together_and_the_shared_resources_close_after_the_last(self) -> None:
+        """Each consumer drains for up to SHUTDOWN_TASK_TIMEOUT: one after another, four of them outlast the
+        process monitor's wait and the records still running are killed and counted as crashes."""
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        order: list[str] = []
+        stage_draining = asyncio.Event()
+        tracker = MagicMock()
+        tracker.cleanup = AsyncMock(side_effect=lambda: order.append("tracker"))
+
+        async def record_stop() -> None:
+            await settle(stage_draining.wait())  # returns only once the stage consumer drains alongside it
+            order.append("record")
+
+        async def stage_stop() -> None:
+            stage_draining.set()
+            order.append("stage")
+
+        record = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=record_stop)
+        stage = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=stage_stop)
+
+        await _stop_consumers_then_shared_resources([("record", record), ("pipeline.classify", stage)], MagicMock())
+
+        assert order == ["stage", "record", "tracker"]  # "record" only once "stage" had started, while it waited
+
+    async def test_a_consumer_that_fails_to_stop_does_not_keep_the_others_running(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        logger = MagicMock()
+        broken = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=RuntimeError("x")))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        await _stop_consumers_then_shared_resources([("record", broken), ("priority", healthy)], logger)
+
+        healthy.stop.assert_awaited_once()
+        assert logger.error.call_args.args[1] == "record"
+
+    async def test_a_cancel_from_one_consumers_stop_still_propagates_once_the_others_stopped(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        cancelled = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=asyncio.CancelledError))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        with pytest.raises(asyncio.CancelledError):
+            await _stop_consumers_then_shared_resources([("record", cancelled), ("priority", healthy)], MagicMock())
+        healthy.stop.assert_awaited_once()
+
 
 class TestWorkerLoopClosesAfterItsClients:
     async def test_the_lifespan_can_keep_the_worker_loop_for_the_clients_bound_to_it(self) -> None:
@@ -5135,3 +5278,74 @@ class TestMappingsThatNameNoOrganisation:
         logger = MagicMock()
         assert await m._clean_mappings_without_org(graph_provider=graph, pipeline=pipeline, logger=logger, page_size=10) == 0
         assert cleaned == [] and logger.warning.call_count == 0 and logger.error.call_count == 0
+
+
+class TestRefreshIntentRecovery:
+    """Stale recovery and a Force reindex request held on the record (``modules/indexing/refresh_intent``)."""
+
+    @staticmethod
+    def _request() -> dict:
+        from app.modules.indexing import refresh_intent as ri
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        return ri.intent_fields("req-1", get_epoch_timestamp_in_ms() - 1000)
+
+    async def test_a_recovered_record_that_holds_a_request_is_sent_as_that_refresh(self) -> None:
+        from app.indexing_main import recover_in_progress_records
+
+        container = _make_container()
+        gp = _make_graph_provider()
+        gp.get_nodes_by_filters = AsyncMock(return_value=[
+            {"_key": "r1", "recordName": "a.pdf", "version": 2, "virtualRecordId": "v1", "orgId": "org1", **self._request()},
+        ])
+        await recover_in_progress_records(container, gp)
+        payload = container.kafka_consumers[0][2].send_event.await_args.kwargs["payload"]
+        assert (payload["forceReindex"], payload["refreshPaidOutputs"], payload["refreshIntentId"]) == (True, True, "req-1")
+        assert payload["refreshFromIntent"] is True
+
+    async def test_a_recovered_record_without_a_request_is_sent_plain(self) -> None:
+        from app.indexing_main import recover_in_progress_records
+
+        container = _make_container()
+        gp = _make_graph_provider()
+        gp.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "r1", "recordName": "a.pdf", "version": 2, "orgId": "org1"}])
+        await recover_in_progress_records(container, gp)
+        payload = container.kafka_consumers[0][2].send_event.await_args.kwargs["payload"]
+        assert "refreshPaidOutputs" not in payload and "refreshIntentId" not in payload
+
+    async def _connector_off(self, connector: dict | None, **fields: object) -> MagicMock:
+        from app.indexing_main import recover_in_progress_records
+
+        container = _make_container()
+        gp = _make_graph_provider()
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        gp.get_nodes_by_filters = AsyncMock(return_value=[
+            {"_key": "r1", "recordName": "a.pdf", "connectorId": "c1", "origin": "CONNECTOR", **fields},
+        ])
+        gp.get_document = AsyncMock(side_effect=_document_lookup(gp, connector=connector))
+        await recover_in_progress_records(container, gp)
+        return gp
+
+    @pytest.mark.parametrize("connector", [{"isActive": False}, None], ids=["off", "removed"])
+    async def test_a_connector_off_ends_the_request_without_writing_the_fields_into_the_status_write(
+        self, connector: dict | None,
+    ) -> None:
+        from app.modules.indexing import refresh_intent as ri
+
+        gp = await self._connector_off(connector, **self._request())
+        updates = gp.update_node.await_args_list[0].args[2]
+        assert updates["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+        assert ri.ID_FIELD not in updates and ri.AT_FIELD not in updates      # never nulls: a closed schema refuses them
+        call = gp.update_node_fields_if_match.await_args_list[0]
+        assert call.args[3] == {ri.ID_FIELD: "req-1"} and tuple(call.kwargs["unset"]) == ri.CLEARED_FIELDS
+
+    @pytest.mark.parametrize("connector", [{"isActive": False}, None], ids=["off", "removed"])
+    async def test_a_connector_off_for_a_record_with_no_request_adds_no_field_and_no_clear(
+        self, connector: dict | None,
+    ) -> None:
+        from app.modules.indexing import refresh_intent as ri
+
+        gp = await self._connector_off(connector)
+        updates = gp.update_node.await_args_list[0].args[2]
+        assert ri.ID_FIELD not in updates and ri.AT_FIELD not in updates
+        gp.update_node_fields_if_match.assert_not_awaited()

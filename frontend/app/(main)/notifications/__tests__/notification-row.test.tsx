@@ -20,7 +20,16 @@ vi.mock('@/lib/navigation', () => ({
   ),
 }));
 
-import { NotificationRow, chatConversationIdFromHref, isExternalNotificationHref } from '../notification-row';
+const connect = vi.hoisted(() => ({ onConnected: null as null | (() => void) }));
+vi.mock('@/app/(main)/workspace/connectors/components/user-access/connect-account', () => ({
+  ConnectAccountAction: ({ connectorId, onConnected }: { connectorId: string; onConnected?: () => void }) => {
+    connect.onConnected = onConnected ?? null;
+    return <button type="button">connect {connectorId}</button>;
+  },
+}));
+
+import { NotificationRow, chatConversationIdFromHref } from '../notification-row';
+import { isExternalNotificationHref } from '../notification-href';
 import type { NotificationListItem } from '../api';
 
 function renderRow(redirectLink: string, onOpenLink = vi.fn(), onMarkRead = vi.fn()) {
@@ -120,5 +129,81 @@ describe('chatConversationIdFromHref', () => {
     '/\\demo.example.com/chat/?conversationId=abc',
   ])('finds no conversation in %s', (href) => {
     expect(chatConversationIdFromHref(href)).toBeNull();
+  });
+});
+
+describe('NotificationRow long message', () => {
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', NoopResizeObserver);
+    // jsdom has no layout: report a message taller than the two-line clamp.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(200);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('expands and collapses with real buttons named from i18n keys', () => {
+    render(
+      <Theme>
+        <NotificationRow
+          notification={{ _id: 'n2', type: 'x', title: 'Title', message: 'A long message', status: 'unread' }}
+          onMarkRead={vi.fn()}
+          onMarkUnread={vi.fn()}
+          onArchive={vi.fn()}
+          onUnarchive={vi.fn()}
+          onDismiss={vi.fn()}
+          markReadLabel="read"
+          markUnreadLabel="unread"
+          archiveLabel="archive"
+          unarchiveLabel="unarchive"
+          dismissLabel="dismiss"
+        />
+      </Theme>,
+    );
+    const more = screen.getByRole('button', { name: 'notifications.showMore' });
+    expect(more.tagName).toBe('BUTTON');
+    fireEvent.click(more);
+    const less = screen.getByRole('button', { name: 'notifications.showLess' });
+    expect(less.tagName).toBe('BUTTON');
+    fireEvent.click(less);
+    expect(screen.getByRole('button', { name: 'notifications.showMore' })).toBeTruthy();
+  });
+});
+
+describe('NotificationRow connect request', () => {
+  const base: NotificationListItem = { _id: 'n2', type: 'CONNECTOR_INFO', title: 'Connect your Notion account', status: 'unread' };
+  const renderNotice = (n: NotificationListItem, onMarkRead = vi.fn()) => {
+    render(
+      <Theme>
+        <NotificationRow
+          notification={n}
+          onMarkRead={onMarkRead}
+          onMarkUnread={vi.fn()}
+          onArchive={vi.fn()}
+          onUnarchive={vi.fn()}
+          onDismiss={vi.fn()}
+          markReadLabel="read"
+          markUnreadLabel="unread"
+          archiveLabel="archive"
+          unarchiveLabel="unarchive"
+          dismissLabel="dismiss"
+        />
+      </Theme>,
+    );
+    return onMarkRead;
+  };
+
+  it('carries the Connect button, and connecting marks the notification read', () => {
+    const onMarkRead = renderNotice({ ...base, payload: { action: 'connect_account', connectorId: 'c-1' } });
+    expect(screen.getByRole('button', { name: 'connect c-1' })).toBeTruthy();
+    connect.onConnected?.();
+    expect(onMarkRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('has no Connect button on any other notification', () => {
+    renderNotice({ ...base, payload: { connectorId: 'c-1' } });
+    expect(screen.queryByRole('button', { name: /^connect / })).toBeNull();
   });
 });

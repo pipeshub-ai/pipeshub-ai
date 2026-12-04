@@ -83,6 +83,18 @@ class RecordDeletedError(IndexingError):
         super().__init__(f"record {record_id} was deleted while it was being indexed", record_id)
 
 
+class SupersededRun(RecordDeletedError):
+    """This run's replacement copy can no longer be committed: the record's status was changed under it (an edit saved
+    mid-run stores NOT_STARTED) or another run took over the record's pending virtual record.
+
+    An expected outcome, handled as :class:`RecordDeletedError` is (terminal, no FAILED write): the follow-up event the
+    change published redoes the work. The run removes its own pending copy before it raises this.
+    """
+
+    def __init__(self, record_id: str) -> None:
+        IndexingError.__init__(self, f"the replacement copy of record {record_id} was superseded", record_id)
+
+
 class RecordStatusUpdateError(IndexingError):
     """Raised when persisting a record's status fields to the graph DB fails.
 
@@ -110,6 +122,12 @@ class EmbeddingModelUnavailableError(IndexingError):
     pass
 
 
+class EmbeddingPrecisionUnknownError(EmbeddingModelUnavailableError):
+    """The embedding server did not say which weights computed a response, or two responses of one call disagreed."""
+
+    pass
+
+
 class EmbeddingNotConfiguredError(EmbeddingModelUnavailableError):
     """No embedding model is configured and the local fallback is unavailable."""
 
@@ -129,6 +147,17 @@ class EntityLookupUnavailableError(IndexingError):
     duplicates are minted. Always retryable, whatever the underlying cause,
     since the record's content is fine; the record's resolution runs again on
     redelivery.
+    """
+
+    pass
+
+
+class EntityLookupStoreUnavailableError(EntityLookupUnavailableError):
+    """The lookup could not run because the store behind it timed out or could not be reached.
+
+    Not the record's failure and not a bug: running the job again soon only
+    adds the same slow searches to a store that is already failing, so the
+    classify stage waits it out without spending attempts (a PAUSED outcome).
     """
 
     pass

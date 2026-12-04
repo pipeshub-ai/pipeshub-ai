@@ -66,7 +66,7 @@ export class IdentityWorld {
 
   /** Every organisation row and what hangs off it, gone (the single-organisation lookups are install-wide). */
   async clearOrgs(): Promise<void> {
-    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config'));
+    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config CASCADE'));
     this.admins.clear();
   }
 
@@ -115,6 +115,7 @@ export const IDENTITY_SPEC: Spec = {
   loginCandidates: { pre: true },
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
+  nextOrgId: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },
@@ -138,7 +139,7 @@ export const USER_SPEC: Spec = {
     'getLive', 'getForEdit', 'getEmail', 'getAny', 'getAuthSnapshot', 'getRoleSnapshot', 'getLiveFields', 'getByIdOrEmail', 'getOldestId', 'getLiveByEmail',
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
     'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
-    'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
+    'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
     'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount',
   ]),
   listDirectory: { org: 0, as: 'anyone' },

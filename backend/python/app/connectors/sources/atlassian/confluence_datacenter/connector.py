@@ -30,6 +30,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -102,9 +103,11 @@ from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -360,6 +363,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         self.external_client: Optional[ExternalConfluenceClient] = None
         self.data_source: Optional[ConfluenceDataSource] = None
         self.connector_id: str = connector_id
+        # This run's user listing, for the authenticator's link; None until _sync_users builds one.
+        self._user_listing: SourceUserListing | None = None
 
         # Initialize sync points for incremental sync
         def _create_sync_point(sync_data_point_type: SyncDataPointType) -> SyncPoint:
@@ -446,19 +451,23 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             response = await datasource.get_spaces_v1(limit=1)
 
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.error(f"Connection test failed with status: {response.status if response else 'No response'}")
-                return False
+                status = response.status if response else None
+                raise ApiCallError(f"listing spaces returned {status or 'no response'}", status_code=status)
 
             self.logger.info("✅ Confluence connector connection test passed")
             return True
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         if not self.data_source:
             return
         email, source_user_id = "", None
@@ -478,7 +487,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         except Exception as e:
             self.logger.debug("Could not read the authenticated Confluence account: %s", e)
             return
-        await self.register_authenticated_source_user(email or None, source_user_id)
+        await self.register_authenticated_source_user(
+            email or None, source_user_id,
+            listing=self._user_listing,
+        )
 
     async def run_sync(self) -> None:
         """
@@ -497,6 +509,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             - Attachments
             - Comments (inline, footer)
         """
+        self._sync_read_incomplete = False
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info(f"🚀 Starting Confluence Data Center sync for org: {org_id}")
@@ -505,7 +518,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             if not self.external_client or not self.data_source:
                 raise Exception("Confluence client not initialized. Call init() first.")
 
-            await self._register_authenticated_identity()
+            # Reset so a value left by an earlier run never counts as this run's listing.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
 
             # Load sync and indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -513,7 +528,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_authenticated_identity()
 
             # Step 2: Sync groups and memberships
             await self._sync_user_groups()
@@ -643,6 +660,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             start = 0
             total_synced = 0
             total_skipped = 0
+            # Whether /user/list names deactivated users is not documented, so the listing proves the
+            # authenticator present but never absent. A user without an email is an unidentified row.
+            listing = self._user_listing = SourceUserListing(includes_inactive=False)
 
             # Paginate through all users
             while True:
@@ -665,12 +685,24 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
+                    listing.cut("a user page could not be read")
                     break
 
                 response_data = response.json()
-                users_data = response_data.get("results", [])
+                users_data = response_data.get("results") if isinstance(response_data, dict) else None
+                if not isinstance(users_data, list):
+                    self.logger.error("User list response has no 'results' list; keeping the listing incomplete")
+                    listing.cut("a user page had no results list")
+                    break
 
+                # Only a missing next link ends the listing: the server may cut `limit`, so a short page can have
+                # more after it, and an empty page that points further is a failed read.
+                has_next = bool((response_data.get("_links") or {}).get("next"))
                 if not users_data:
+                    if has_next:
+                        listing.cut("an empty user page pointed further")
+                    else:
+                        listing.finish()
                     break
 
                 # Transform users (skip users without email)
@@ -685,6 +717,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
                     # Skip if no email
                     email = user_data.get("email", "").strip()
+                    listing.add_row(email or None, user_data.get("userKey") or user_data.get("accountId"))
                     if not email:
                         self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
                         total_skipped += 1
@@ -718,10 +751,11 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                                 continue
 
                 # Move to next page
-                start += batch_size
+                start += len(users_data)
 
                 # Check if we've reached the end
-                if len(users_data) < batch_size:
+                if len(users_data) < batch_size and not has_next:
+                    listing.finish()
                     break
 
             self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
@@ -759,6 +793,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     self.logger.error(f"❌ Failed to fetch groups: {response.status if response else 'No response'}")
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -788,6 +823,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                             self.logger.warning(
                                 f"Keeping the stored members of group {group_name}: its member list could not be read"
                             )
+                            await self._keep_group_as_stored(group_id or group_name)
                             continue
 
                         # Create user group
@@ -804,6 +840,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                                 f"Keeping the stored members of group {group_name}: "
                                 f"its members could not be looked up ({lookup_error})"
                             )
+                            await self._keep_group_as_stored(group_id or group_name)
                             continue
 
                         # Save group with members
@@ -814,6 +851,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
                     except Exception as group_error:
                         self.logger.error(f"❌ Failed to process group {group_data.get('name')}: {group_error}")
+                        self._sync_read_incomplete = True
                         continue
 
                 next_start = v1_next_start(response_data, start, len(groups_data), batch_size, use_link_offset=False)
@@ -826,6 +864,14 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         except Exception as e:
             self.logger.error(f"❌ Group sync failed: {e}", exc_info=True)
             raise
+
+    async def _keep_group_as_stored(self, external_group_id: str) -> None:
+        """Note a group whose members could not be read kept as stored, so a full sync leaves its links."""
+        try:
+            await self.data_entities_processor.note_kept_user_group(self.connector_id, external_group_id)
+        except Exception as e:
+            self.logger.warning(f"Could not note group {external_group_id} kept; this full sync unlinks nothing: {e}")
+            self._sync_read_incomplete = True
 
     async def _sync_spaces(self) -> list[RecordGroup]:
         """
@@ -864,6 +910,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             record_groups = []
             self._space_listing_complete = False
             self._saved_space_ids = set()
+            self._spaces_listed = 0
             # A listed space that couldn't be processed would look like one that left.
             skipped_a_space = False
 
@@ -888,6 +935,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     self.logger.error("❌ The space listing had no results list; no space is removed this sync")
                     break
                 listed_count = len(spaces_data)
+                self._spaces_listed += listed_count
 
                 # Extract base URL from first response
                 if not base_url and response_data.get("_links", {}).get("base"):
@@ -946,6 +994,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                             self.logger.warning(
                                 f"Keeping the stored access of space {space_name}: its permissions could not be read"
                             )
+                            await self.data_entities_processor.note_kept_record_group(
+                                self.connector_id, record_group.external_group_id
+                            )
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -1000,6 +1051,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 keys=[space_key], limit=1, expand="homepage"
             )
             if not space_resp or space_resp.status != HttpStatusCode.SUCCESS.value:
+                self._sync_read_incomplete = True
                 return None, None, None
             space_results = space_resp.json().get("results", [])
             if not space_results:
@@ -1022,6 +1074,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             self.logger.warning(
                 "Failed to fetch space homepage for %s: %s", space_key, e
             )
+            self._sync_read_incomplete = True
             return None, None, None
 
     async def _backfill_space_homepage_from_api(
@@ -1045,6 +1098,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     space_key,
                     response.status if response else "no response",
                 )
+                await self._note_homepage_unread(space_homepage_id)
                 return 0
 
             item_data = response.json()
@@ -1066,6 +1120,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             permissions = await self._fetch_page_permissions(item_id)
             if permissions is None:
                 self.logger.warning("Skipping space homepage %s: its restrictions could not be read", item_id)
+                if existing_record:
+                    self._sync_read_incomplete = True
                 return 0
             webpage_record_update = await self._process_webpage_with_update(
                 item_data, record_type, existing_record, permissions
@@ -1103,6 +1159,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 e,
                 exc_info=True,
             )
+            await self._note_homepage_unread(space_homepage_id)
             return 0
 
     async def _sync_content(
@@ -1457,6 +1514,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
                                 except Exception as att_error:
                                     self.logger.error(f"❌ Failed to process attachment: {att_error}")
+                                    self._sync_read_incomplete = True
                                     continue
 
                         # Process comments (always fetch; DC /content/search omits childTypes.comment even when present)
@@ -1589,6 +1647,31 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, only_ids=ids)
         self._id_sync_failed_items.extend(result.failed)
         return result.complete and not result.failed
+
+    async def _refresh_archived_page_access(self, page: Record) -> bool:
+        """Write an archived page's restrictions as the audit pass does; the search never re-reads it."""
+        permissions = await self._fetch_page_permissions(page.external_record_id)
+        if permissions is None:
+            return False
+        record = await self.data_entities_processor.get_typed_record_by_external_id(
+            self.connector_id, page.external_record_id
+        )
+        if record is None:
+            return False
+        # A READ restriction keeps inheriting and is recorded as RESTRICTED instead; EDIT-only stays STRICT.
+        record.access_rule = (
+            AccessRule.RESTRICTED if any(p.type == PermissionType.READ for p in permissions) else AccessRule.STRICT
+        )
+        record.rewrite_permissions = True
+        await self.data_entities_processor.on_new_records([(record, permissions)])
+        await apply_page_access_to_dependents(
+            self.data_entities_processor,
+            self.connector_id,
+            page.external_record_id,
+            permissions,
+            inherits_space=record.inherit_permissions,
+        )
+        return True
 
     async def _sync_permission_changes_from_audit_log(self) -> None:
         """
@@ -2220,6 +2303,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                         f"⚠️ Failed to fetch attachments for content {content_id}: "
                         f"{response.status if response else 'No response'}"
                     )
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -2245,6 +2329,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch attachments for content {content_id}: {e}")
+            self._sync_read_incomplete = True
             return [], None
 
     async def _fetch_attachment_file_records(
@@ -2305,6 +2390,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
+            self._sync_read_incomplete = True
             return []
 
     async def _fetch_comments_recursive(
@@ -2361,6 +2447,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                         f"⚠️ Failed to fetch {comment_type} comments for page {page_title}: "
                         f"{response.status if response else 'No response'}"
                     )
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -2491,6 +2578,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
                     except Exception as comment_error:
                         self.logger.error(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
+                        self._sync_read_incomplete = True
                         continue
 
                 next_url = response_data.get("_links", {}).get("next")
@@ -2500,6 +2588,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                         start_offset = int(token)
                         continue
                     except ValueError:
+                        self._sync_read_incomplete = True
                         break
                 if len(comments_data) < batch_size:
                     break
@@ -2510,6 +2599,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
+            self._sync_read_incomplete = True
             return []
 
     async def _fetch_comment_children_recursive(
@@ -2554,6 +2644,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 )
 
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -2678,6 +2769,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
                     except Exception as child_error:
                         self.logger.error(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
+                        self._sync_read_incomplete = True
                         continue
 
                 next_url = response_data.get("_links", {}).get("next")
@@ -2687,6 +2779,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                         start_offset = int(token)
                         continue
                     except ValueError:
+                        self._sync_read_incomplete = True
                         break
                 if len(children_data) < batch_size:
                     break
@@ -2696,6 +2789,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch children for comment {comment_id}: {e}")
+            self._sync_read_incomplete = True
             return []
 
     def _transform_to_comment_record(
@@ -3356,6 +3450,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     if not pseudo_group:
                         # Create pseudo-group on-the-fly
                         pseudo_group = await self._create_pseudo_group(principal_id)
+                    else:
+                        self.data_entities_processor.note_kept_user_groups(self.connector_id, [pseudo_group])
 
                     if pseudo_group:
                         self.logger.debug(
@@ -5303,8 +5399,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -5341,8 +5438,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -5405,8 +5503,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -5436,8 +5535,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -5498,8 +5598,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -5527,8 +5628,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()

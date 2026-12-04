@@ -17,6 +17,7 @@ import pytest
 
 from app.services.llm_gateway import gateway as gateway_module
 from app.services.llm_gateway import wire
+from app.services.llm_gateway.fleet_breaker import FleetBreaker
 from app.services.llm_gateway.gateway import (
     LLMGateway,
     ProviderUnavailableError,
@@ -42,6 +43,13 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     log: list[float] = []
 
     async def record(seconds: float) -> None:
+        task = asyncio.current_task()
+        if task is not None and task.get_name() == "llm_trial_lease":
+            # A trial's lease renews every TRIAL_LEASE_RENEW_S of a clock only the test moves, so no renewal falls due during a call:
+            # the task waits until the trial ends it. Returning at once made it renew in a loop that never gave the event loop back
+            # (the fake Redis answers without yielding), so the test ran until pytest-timeout's alarm broke into that loop, and an
+            # alarm landing inside a Redis call left its reply to be read by the next one.
+            await asyncio.get_running_loop().create_future()
         log.append(seconds)
 
     monkeypatch.setattr(gateway_module.asyncio, "sleep", record)
@@ -82,10 +90,21 @@ async def test_a_5xx_storm_opens_the_breaker_and_retries_stop_at_it(fleet, sim_c
                 await gateway.invoke(model, f"DOC:{i}", provider=PROVIDER)
             except ProviderUnavailableError as exc:
                 errors.append(exc)
-    # 5 consecutive failures open it (the S0b rule); once open, nobody sends: no attempt is retried past it.
+    # Inside a stage job a call is one attempt (the requeue is the retry): 5 consecutive failures open the breaker
+    # (the S0b rule), and once it is open nobody sends.
     assert model.requests == 5, f"the fleet breaker must cap the storm at 5 requests, saw {model.requests}"
-    assert all(not e.sent for e in errors[2:]), "calls after the breaker opened must send nothing"
+    assert [e.requests for e in errors[:5]] == [1] * 5, "each job's call made exactly one attempt"
+    assert all(not e.sent for e in errors[5:]), "calls after the breaker opened must send nothing"
     assert sum(e.requests for e in errors) == 5, "every failed request is counted in the errors' `requests`"
+
+
+async def test_outside_a_stage_job_a_5xx_storm_keeps_the_gateways_three_attempts(fleet, sim_clock, slept) -> None:
+    """The retry layer is unchanged for calls that are not a stage job's (the gateway repeats a failed request, up to 3)."""
+    gateway = LLMGateway(8, retry_budget=RetryBudget())
+    model = Model()
+    with pytest.raises(ProviderUnavailableError):
+        await gateway.invoke(model, "DOC:x", provider=PROVIDER)
+    assert model.requests == 3, "three attempts for a call with no stage job"
 
 
 async def test_concurrent_jobs_in_a_5xx_storm(fleet, sim_clock, slept) -> None:
@@ -117,7 +136,8 @@ async def test_the_send_allowance_bounds_the_gateway_retries(slept, allowance: i
     model = Model()
     with llm_job("job", allowance=allowance) as trace, pytest.raises(ProviderUnavailableError) as raised:
         await gateway.invoke(model, "DOC:x", provider=PROVIDER)
-    assert model.requests == min(allowance, 3), f"allowance {allowance}: {model.requests} requests"
+    # One attempt per call inside a job (the requeue is the retry), and never more than the allowance.
+    assert model.requests == min(allowance, 1), f"allowance {allowance}: {model.requests} requests"
     assert trace.meter.failed == model.requests, "each failed request is a counted send"
     assert raised.value.requests == model.requests
 
@@ -127,14 +147,26 @@ async def test_failed_sends_are_counted_across_the_attempts(fleet, sim_clock, sl
     model = Model(script=[503, 502, 500])
     with llm_job("job", allowance=20) as trace, pytest.raises(ProviderUnavailableError) as raised:
         await gateway.invoke(model, "DOC:x", provider=PROVIDER)
-    assert model.requests == 3 and trace.meter.failed == 3 and raised.value.requests == 3
+    # A stage job's call is one attempt: one request, one counted send; the next attempt is the requeue's.
+    assert model.requests == 1 and trace.meter.failed == 1 and raised.value.requests == 1
+    with llm_job("job", allowance=20) as again, pytest.raises(ProviderUnavailableError):
+        await gateway.invoke(model, "DOC:x", provider=PROVIDER)
+    assert model.requests == 2 and again.meter.failed == 1
 
 
 # ---- 3. a half-open trial is one request ----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("trial_reply", [503, (429, None), (429, 5.0)])
-async def test_a_half_open_trial_is_not_repeated(fleet, sim_clock, slept, trial_reply) -> None:
+async def test_a_half_open_trial_is_not_repeated(fleet, sim_clock, slept, trial_reply, monkeypatch: pytest.MonkeyPatch) -> None:
+    renewals: list[str] = []
+    renew = FleetBreaker.renew
+
+    async def counted_renew(self: FleetBreaker, pk: str, cls: str, token: str) -> bool:
+        renewals.append(token)
+        return await renew(self, pk, cls, token)
+
+    monkeypatch.setattr(FleetBreaker, "renew", counted_renew)
     gateway = LLMGateway(8, retry_budget=RetryBudget())
     model = Model()
     for i in range(5):
@@ -148,6 +180,8 @@ async def test_a_half_open_trial_is_not_repeated(fleet, sim_clock, slept, trial_
     with llm_job("carrier", allowance=20), pytest.raises(ProviderUnavailableError):
         await gateway.invoke(model, "DOC:carrier", provider=PROVIDER)
     assert model.requests == 6, f"the trial must be one request, saw {model.requests - 5}"
+    # The simulated clock does not move during the trial, so its lease never falls due: a renewal here is the lease task looping.
+    assert renewals == [], f"the trial's lease was renewed {len(renewals)} times while the clock stood still"
     # Report (not a gate): does a throttled trial make the carrier sleep before the breaker refuses it?
     print(f"trial={trial_reply} slept={slept}")
 

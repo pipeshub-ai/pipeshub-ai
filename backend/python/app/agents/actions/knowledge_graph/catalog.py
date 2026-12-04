@@ -1,7 +1,7 @@
 """ConnectorCatalog: id ↔ name/type mapping for the current request.
 
 Built once per request from three sources (in priority order):
-1. ``state["available_connectors"]`` — set by bridge.py for chat modes.
+1. ``state["available_connectors"]`` — set by chat_modes/setup.py for chat modes.
 2. ``state["agent_knowledge"]`` — per-agent knowledge config.
 3. Lazy fallback: ``get_knowledge_hub_filter_options`` (user-scoped graph query).
 
@@ -91,6 +91,7 @@ class ConnectorCatalog:
         graph_provider: "IGraphDBProvider",
         user_key: str,
         org_id: str,
+        raise_on_error: bool = False,
     ) -> "ConnectorCatalog":
         """Build (or return the cached) catalog for this request.
 
@@ -100,7 +101,9 @@ class ConnectorCatalog:
         3. Lazy ``get_knowledge_hub_filter_options`` fallback.
 
         Failures at step 3 are silently swallowed and return an empty catalog
-        so callers degrade gracefully rather than crash.
+        so callers degrade gracefully rather than crash, unless
+        ``raise_on_error``: then the failure is raised and nothing is cached
+        (a route answers 503 rather than "not found" for every identifier).
         """
         cached = state.get(_STATE_KEY)
         if cached is not None and isinstance(cached, cls):
@@ -133,12 +136,14 @@ class ConnectorCatalog:
         if not infos:
             try:
                 options = await graph_provider.get_knowledge_hub_filter_options(
-                    user_key=user_key, org_id=org_id,
+                    user_key=user_key, org_id=org_id, raise_on_error=raise_on_error,
                 )
                 for app in (options or {}).get("apps") or []:
                     if isinstance(app, dict):
                         _add(app.get("id", ""), app.get("name", ""), app.get("type", ""))
             except Exception as exc:
+                if raise_on_error:
+                    raise
                 logger.warning("ConnectorCatalog: filter_options fallback failed: %s", exc)
 
         catalog = cls(infos)

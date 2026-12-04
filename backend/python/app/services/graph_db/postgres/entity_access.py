@@ -32,6 +32,7 @@ from app.services.graph_db.entity_index_queries import (
     ENTITY_INDEX_SWEPT_AT_FIELD,
     entity_index_source,
 )
+from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 
 if TYPE_CHECKING:
@@ -213,9 +214,13 @@ class EntityAccessMixin(PgBase):
                     JOIN graph.edges g ON g.org_id = p.org_id AND g.coll = 'permission' AND g.from_coll = 'teams' AND g.from_id = tm.id AND g.to_coll = 'apps' AND g.doc->>'type' = 'TEAM'
                     JOIN graph.nodes kb ON kb.org_id = g.org_id AND kb.coll = 'apps' AND kb.id = g.to_id AND kb.doc->>'type' = $4 AND kb.doc->>'orgId' = $3
                     WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2 AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
-                  UNION SELECT unnest($7::text[]))
-                AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""",
-                                  org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, cid in principals if cid], want, skip)
+                  UNION SELECT unnest($7::text[])
+                  UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND __L_OF_ORG__ AND l.doc->>'accessLimit' IS NOT NULL)
+                AND __A_OF_ORG__ AND (a.doc->>'accessLimit' IS NULL OR __LIMIT_ADMITS__)
+                AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""".replace(
+                                      "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace(       # a limited app: whom its limit admits, whatever edges exist
+                                      "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
+                                  org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, cid in principals if cid], want, skip, user_id)
             apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel")}} for r in rows]
             levels = [a["id"] for a in apps if (a["type"] or "") != _KB and (a["permissionModel"] or "") != PermissionModel.APP_LEVEL.value]
             seeds = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_seeds */ WITH pr AS (SELECT * FROM unnest($3::text[], $4::text[]) AS p(uid, cid)),
@@ -233,18 +238,20 @@ class EntityAccessMixin(PgBase):
                   UNION ALL SELECT g.to_id, NULL FROM graph.edges b JOIN graph.nodes o ON o.org_id = b.org_id AND o.coll = 'organizations' AND o.id = b.to_id
                     JOIN graph.edges g ON g.org_id = $1 AND g.coll = 'permission' AND g.from_coll = 'organizations' AND g.from_id = o.id AND g.to_coll = 'recordGroups' AND g.doc->>'type' = 'ORG'
                     WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = $2 AND b.to_coll = 'organizations' AND b.doc->>'entityType' = 'ORGANIZATION')
-                SELECT DISTINCT rg.id, coalesce((rg.doc->>'hideChildren')::boolean, false) AS hide FROM reach JOIN graph.nodes rg ON rg.org_id = $1 AND rg.coll = 'recordGroups' AND rg.id = reach.rg
+                SELECT DISTINCT rg.id, coalesce((rg.doc->>'hideChildren')::boolean, false) AS hide, rg.doc->>'connectorId' AS cid FROM reach JOIN graph.nodes rg ON rg.org_id = $1 AND rg.coll = 'recordGroups' AND rg.id = reach.rg
                 WHERE rg.doc->>'orgId' = $5 AND coalesce((rg.doc->>'isDeleted')::boolean, false) = false AND rg.doc->>'connectorId' = ANY($6::text[])
                   AND (reach.cid IS NULL OR rg.doc->>'connectorId' = reach.cid)""",
                                     org, uk, [p for p, _ in principals], [c for _, c in principals], org_id, levels)
-            roots = [r["id"] for r in seeds if not r["hide"]]
-            nested = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_nested */ WITH RECURSIVE w(id, depth) AS (
-                  SELECT x, 0 FROM unnest($2::text[]) x
-                  UNION SELECT i.from_id, w.depth + 1 FROM w JOIN graph.edges i ON i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.to_coll = 'recordGroups' AND i.to_id = w.id
-                    AND i.from_coll = 'recordGroups' JOIN graph.nodes c ON c.org_id = i.org_id AND c.coll = 'recordGroups' AND c.id = i.from_id WHERE w.depth < $3::int)
+            roots = [r for r in seeds if not r["hide"]]
+            # The walk stays inside each seed's connector.
+            nested = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_nested */ WITH RECURSIVE w(id, cid, depth) AS (
+                  SELECT x, c, 0 FROM unnest($2::text[], $6::text[]) AS s(x, c)
+                  UNION SELECT i.from_id, w.cid, w.depth + 1 FROM w JOIN graph.edges i ON i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.to_coll = 'recordGroups' AND i.to_id = w.id
+                    AND i.from_coll = 'recordGroups' JOIN graph.nodes c ON c.org_id = i.org_id AND c.coll = 'recordGroups' AND c.id = i.from_id AND c.doc->>'connectorId' = w.cid
+                    WHERE w.depth < $3::int)
                 SELECT DISTINCT c.id FROM w JOIN graph.nodes c ON c.org_id = $1 AND c.coll = 'recordGroups' AND c.id = w.id
                 WHERE w.depth >= 1 AND c.doc->>'orgId' = $4 AND coalesce((c.doc->>'isDeleted')::boolean, false) = false AND c.doc->>'connectorId' = ANY($5::text[])""",
-                                     org, roots, CONTAINER_INHERIT_MAX_DEPTH, org_id, levels)
+                                     org, [r["id"] for r in roots], CONTAINER_INHERIT_MAX_DEPTH, org_id, levels, [r["cid"] for r in roots])
             return {"user_key": uk, "apps": apps, "record_group_ids": sorted({r["id"] for r in seeds} | {r["id"] for r in nested})}
         return await self._q(go, transaction)
 

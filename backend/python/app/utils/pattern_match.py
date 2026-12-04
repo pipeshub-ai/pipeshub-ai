@@ -35,6 +35,7 @@ from app.modules.retrieval.selection_scope import (
     allowed_filters,
     has_selection,
     resolve_request_scopes,
+    resolve_user_key,
     selection_app_ids,
 )
 from app.models.source_dates import (
@@ -50,13 +51,16 @@ from app.services.graph_db.interface.graph_db_provider import (
     requested_scope_ids,
 )
 from app.utils.env_utils import accuracy_feature_enabled, high_accuracy_mode
+from app.utils.error_class import log_failure
 from app.utils.exact_text_index import (
     LexicalSearcher,
     plan_command,
     run_index_pattern_match,
 )
 from app.utils.llm import get_llm_for_role
+from app.utils.run_model_scope import run_model_scope_bound
 from app.utils.storage_path import build_record_group_prefix_from_chain
+from app.utils.turn_memo import memo
 from app.utils.chat_helpers import (
     _build_record_dict_from_graph_base,
     create_record_instance_from_dict,
@@ -70,6 +74,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _PATTERN_MATCH_TIMEOUT = 30
+# A batched grep (one run for every connector) slower than this falls back to
+# one run per connector, which bounds each connector on its own.
+_BATCH_GREP_TIMEOUT = 10
 # Whole command generation, a retry included.
 _LLM_GREP_TIMEOUT = 15.0
 _LLM_GREP_ATTEMPT_TIMEOUT = 10.0
@@ -199,6 +206,18 @@ _WHOLE_WORD_NOTE = (
     "cut-off stem), or only in a record's title or metadata, can be missed there."
 )
 
+# A source that hit the exact-text time limit is a limit of this run, not the
+# user's access: without this the model tells the user their collection is
+# "unavailable" and asks them to restore access. Only for time limits: a source
+# that failed for another reason (an access check that could not run) gets no
+# such promise.
+PATTERN_MATCH_NOT_ACCESS_NOTE = (
+    "A source that hit the time limit is a limit of this search run, not an access problem: "
+    "the semantic search results are not affected. Do not tell the user that such a source "
+    "is unavailable or ask them to restore access; at most say the exact-text check did not finish there."
+)
+
+
 def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") -> str:
     """One paragraph for the tool result when exact-text matching was cut
     short or fell back to scanning files; empty when it looked everything up
@@ -219,7 +238,9 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
     if coverage.timed_out:
         parts.append(f"{len(coverage.timed_out)} source(s) hit the time limit")
     if coverage.failed - coverage.timed_out:
-        parts.append(f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched")
+        parts.append(
+            f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched this time"
+        )
     if coverage.capped:
         parts.append(f"{len(coverage.capped)} source(s) matched more than could be listed")
     if coverage.index_unverified:
@@ -243,6 +264,8 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
         "Records it did not reach may still contain the exact words, so a record "
         "missing from the keyword matches is not evidence that the text is absent."
     )
+    if coverage.timed_out:
+        note += " " + PATTERN_MATCH_NOT_ACCESS_NOTE
     return f"{note} {scan_note}" if scan_note else note
 
 
@@ -651,7 +674,8 @@ async def generate_grep_command_via_llm(
     in the Opik trace alongside the rest of the agent loop.
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
-    from app.utils.streaming import _apply_structured_output
+    from app.modules.agents.privacy.ledger import CallKind, model_call_scope
+    from app.utils.streaming import _apply_structured_output, answer_error_class
 
     messages = [
         SystemMessage(content=_GREP_GENERATION_SYSTEM_PROMPT),
@@ -672,10 +696,12 @@ async def generate_grep_command_via_llm(
         if attempt > 1 and remaining < _LLM_GREP_MIN_RETRY_SECS:
             break
         try:
-            response = await asyncio.wait_for(
-                structured_llm.ainvoke(messages, config=config),
-                timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
-            )
+            # Given only the tool query and the asker's words.
+            with model_call_scope("grep_generation", CallKind.INSIDE_TOOL):
+                response = await asyncio.wait_for(
+                    structured_llm.ainvoke(messages, config=config),
+                    timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
+                )
         except asyncio.TimeoutError:
             logger_instance.info(
                 "generate_grep_command_via_llm: attempt %d timed out after %.1fs",
@@ -683,8 +709,9 @@ async def generate_grep_command_via_llm(
             )
             continue
         except Exception as exc:
-            logger_instance.warning(
-                "generate_grep_command_via_llm: attempt %d, LLM call failed: %s", attempt, exc,
+            log_failure(
+                logger_instance, "grep_generation.failed", exc, include_error_text=False,
+                error_class=answer_error_class(exc), attempt=attempt,
             )
             continue
         _report_llm_usage(response, on_llm_usage, logger_instance)
@@ -818,9 +845,10 @@ def _parse_grep_response(
         if parsed is not None:
             return _parse_grep_response(parsed, logger_instance)
         recovered = _recover_raw_grep_commands(response.get("raw"))
+        error_type = type(response.get("parsing_error")).__name__
         logger_instance.info(
             "generate_grep_command_via_llm: unparseable output (%s), recovered %d command(s)",
-            str(response.get("parsing_error"))[:200], len(recovered),
+            error_type, len(recovered), extra={"error_type": error_type},
         )
         return recovered or None
 
@@ -867,7 +895,10 @@ async def _grep_generation_llm(
     The chat's own model runs at the conversation's effort, often high, and its
     completions were often cut off before any command was written.
     """
-    cached = _grep_llm_cache.get(org_id)
+    # A harness run's model is that run's (its ledger account, its provider slot class, its conversation's level):
+    # cached, a later run or a classic chat would call it.
+    shared = not run_model_scope_bound()
+    cached = _grep_llm_cache.get(org_id) if shared else None
     if cached is not None:
         return cached
     try:
@@ -884,7 +915,8 @@ async def _grep_generation_llm(
     except Exception as exc:
         logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", exc)
         return fallback
-    _grep_llm_cache[org_id] = llm
+    if shared:
+        _grep_llm_cache[org_id] = llm
     return llm
 
 
@@ -930,9 +962,19 @@ async def resolve_connector_ids_for_search(
         return list(scope)
     if filters and filters.get(STRICT_SCOPE_FILTER_KEY):
         return []
-    try:
+    async def org_app_ids() -> list[str]:
         org_apps = await graph_provider.get_org_apps(org_id, active_only=False)
-        return [app["_key"] for app in org_apps if app.get("_key")]
+        ids = [app["_key"] for app in org_apps if app.get("_key")]
+        if not ids:
+            # A failed listing also answers []: not remembered, asked again.
+            raise LookupError("no org apps")
+        return ids
+
+    try:
+        # Once per chat turn: each grep command of each search resolves this.
+        return list(await memo(("pattern_match_org_app_ids", org_id), org_app_ids))
+    except LookupError:
+        return []
     except Exception:
         logger.warning("pattern_match: org app lookup failed, grep searches nothing", exc_info=True)
         return []
@@ -1024,7 +1066,7 @@ async def _resolve_search_paths(
     for rg, chain in zip(accessible_rgs, chains):
         if isinstance(chain, BaseException) or not chain:
             # Unknown ancestry: a flat guess could name a different group's directory.
-            logger_instance.info(
+            logger_instance.debug(
                 "pattern_match: no path for record group %s, not scoping: %s",
                 rg.get("id"), chain,
             )
@@ -1036,7 +1078,7 @@ async def _resolve_search_paths(
         if await asyncio.to_thread(os.path.isdir, os.path.join(connector_dir, rel)):
             rel_paths.add(rel)
         else:
-            logger_instance.info(
+            logger_instance.debug(
                 "pattern_match: no directory for record group %s at %r, skipping",
                 rg.get("id"), rel,
             )
@@ -1195,7 +1237,10 @@ def _cap_grep_output(command: str) -> str:
 
     ``grep -c`` prints a line for every file it reads, matching or not. Unless
     those are dropped first, they fill the output caps in directory-walk order
-    and real matches later in the walk are never seen.
+    and real matches later in the walk are never seen. A final grep stage that
+    counts or lists files gets ``-l`` instead, which GNU grep lets override
+    ``-c``: it prints matching files only, without a second filtering process.
+    Each record file is one line, so the count was 0 or 1 and ranked nothing.
 
     find_records refuses a head/tail cut (records the user cannot read could
     fill it and push readable ones out) and bounds the output itself, ranking
@@ -1203,6 +1248,16 @@ def _cap_grep_output(command: str) -> str:
     """
     stages = [s.strip() for s in _split_pipeline(command)]
     stages = [s for i, s in enumerate(stages) if i == 0 or not re.match(r"(head|tail)\b", s)]
+    last = _grep_stage_flags(stages[-1])
+    if (
+        last and last[0] != "rg"
+        and ({"c", "l"} & last[1] or {"--count", "--files-with-matches"} & last[2])
+        and not ({"L", "Z"} & last[1] or {"--files-without-match", "--null"} & last[2])
+    ):
+        listed = _add_grep_flag(stages[-1], "l", "--files-with-matches")
+        parsed = _grep_stage_flags(listed)
+        if parsed and ("l" in parsed[1] or "--files-with-matches" in parsed[2]):
+            return " | ".join([*stages[:-1], listed])
     return " | ".join(stages + [_ZERO_COUNT_FILTER])
 
 
@@ -1708,6 +1763,10 @@ async def run_pattern_match(
       the ones they can.
     - Anything else (RECORD_LEVEL, or groups needing verification) → grep
       the whole connector directory.
+
+    One run of the command searches every connector's directories
+    (``find_records_batch``) whenever that gives what a run per connector
+    would; otherwise each connector with a records directory gets its own run.
     """
     if not connector_ids or not command:
         return []
@@ -1755,6 +1814,17 @@ async def run_pattern_match(
     # Per connector, the outcome of its last grep; read once into *coverage*.
     outcomes: dict[str, str] = {}
 
+    # The same rows serve every connector, so they are fetched once, and only
+    # when some connector could be narrowed to its groups.
+    group_rows: list[dict[str, Any]] | None = None
+    if containers is not None and rg_ids_trusted and not has_direct_grants and any(
+        cid not in app_level_ids for cid in connector_ids
+    ):
+        try:
+            group_rows = await _fetch_container_group_rows(graph_provider, containers)
+        except Exception:
+            logger_instance.debug("RG lookup failed, falling back to full grep", exc_info=True)
+
     async def _run_grep(
         connector_id: str, cmd: str, *, allowed_vrids: frozenset[str] | None = None,
     ) -> list[dict] | None:
@@ -1800,115 +1870,105 @@ async def run_pattern_match(
         outcomes[connector_id] = "capped" if capped else "ok"
         return [{**rec, "connector_id": connector_id} for rec in records]
 
-    async def _search_connector(connector_id: str) -> list[dict]:
-        # APP_LEVEL: full grep, all records accessible
-        if connector_id in app_level_ids:
-            logger_instance.info(
-                "pattern_match _search_connector: cid=%s APP_LEVEL, full grep",
-                connector_id,
-            )
-            records = await _run_grep(connector_id, command) or []
-            logger_instance.info(
-                "pattern_match _search_connector: cid=%s records=%d",
-                connector_id, len(records),
-            )
-            return records
-
-        # Record groups of this connector the user reaches: the grants semantic
-        # search uses. Looked up only when scoping could use them.
-        accessible_rgs: list[dict[str, str]] = []
-        if containers is not None and rg_ids_trusted and not has_direct_grants:
-            try:
-                group_rows = await _fetch_container_group_rows(graph_provider, containers)
-                accessible_rgs = _accessible_groups_for_connector(
-                    containers, group_rows, org_id=org_id, connector_id=connector_id,
-                )
-            except Exception:
-                logger_instance.debug(
-                    "RG lookup failed for connector %s, falling back to full grep",
-                    connector_id, exc_info=True,
-                )
-
-        if accessible_rgs:
-            rg_ids = {rg["id"] for rg in accessible_rgs if "id" in rg}
-            all_rgs_trusted = bool(rg_ids) and rg_ids <= rg_ids_trusted
-
-            if readable_only and all_rgs_trusted and not has_direct_grants and len(rg_ids) <= _MAX_SCOPED_SEARCH_PATHS:
-                # The readable view is flat (by record id), so a group cannot be a
-                # path in it; the view is limited to the group's records instead.
-                try:
-                    per_group = await asyncio.gather(
-                        *(graph_provider.get_record_group_virtual_record_ids(rg_id) for rg_id in rg_ids),
-                    )
-                    scoped_records = await _run_grep(
-                        connector_id, command,
-                        allowed_vrids=frozenset(v for group in per_group for v in group),
-                    )
-                    if scoped_records is not None:
-                        return scoped_records
-                except Exception:
-                    logger_instance.warning(
-                        "pattern_match: scoping the readable view failed for cid=%s, "
-                        "falling back to full grep", connector_id, exc_info=True,
-                    )
-
-            search_paths: list[str] | None = None
-            if not readable_only and all_rgs_trusted and not has_direct_grants:
-                try:
-                    connector_dir, _ = await storage_tool._resolve_connector_path(connector_id)
-                    if connector_dir:
-                        search_paths = await _resolve_search_paths(
-                            graph_provider=graph_provider,
-                            connector_id=connector_id,
-                            connector_dir=connector_dir,
-                            accessible_rgs=accessible_rgs,
-                            logger_instance=logger_instance,
-                        )
-                except Exception:
-                    logger_instance.warning(
-                        "pattern_match: resolving group paths failed for cid=%s, "
-                        "falling back to full grep", connector_id, exc_info=True,
-                    )
-            if search_paths:
-                scoped_cmd = _scope_grep_to_paths(command, search_paths)
-                # Unchanged means the rewrite did not apply; the full grep below runs.
-                if scoped_cmd != command:
-                    logger_instance.info(
-                        "pattern_match _search_connector: cid=%s RECORD_GROUP_LEVEL, "
-                        "scoped grep paths=%d cmd=%r",
-                        connector_id, len(search_paths), scoped_cmd[:200],
-                    )
-                    scoped_records = await _run_grep(connector_id, scoped_cmd)
-                    if scoped_records is not None:
-                        logger_instance.info(
-                            "pattern_match _search_connector: cid=%s records=%d",
-                            connector_id, len(scoped_records),
-                        )
-                        return scoped_records
-                    # e.g. a group name the command validator rejects; the full
-                    # grep below searches more but is adjudicated the same way.
-                    logger_instance.info(
-                        "pattern_match _search_connector: cid=%s scoped grep failed, "
-                        "falling back to full grep",
-                        connector_id,
-                    )
-
-        # RECORD_LEVEL (or scoping unavailable): full grep
-        logger_instance.info(
-            "pattern_match _search_connector: cid=%s RECORD_LEVEL, full grep",
-            connector_id,
+    def _trusted_groups(connector_id: str) -> list[dict[str, str]] | None:
+        """The record groups of *connector_id* the user reaches (the grants
+        semantic search uses), or None to grep all of it: an APP_LEVEL
+        connector, or groups that are not all trusted."""
+        if connector_id in app_level_ids or group_rows is None:
+            return None
+        accessible_rgs = _accessible_groups_for_connector(
+            containers, group_rows, org_id=org_id, connector_id=connector_id,
         )
+        rg_ids = {rg["id"] for rg in accessible_rgs if "id" in rg}
+        if not rg_ids or not rg_ids <= rg_ids_trusted:
+            return None
+        return accessible_rgs
+
+    async def _scoped_vrids(connector_id: str) -> frozenset[str] | None:
+        """With *readable_only*, the records of the groups the user reaches, or
+        None to grep the whole view: the view is flat (by record id), so a group
+        cannot be a path in it."""
+        try:
+            accessible_rgs = _trusted_groups(connector_id)
+            rg_ids = {rg["id"] for rg in accessible_rgs or [] if "id" in rg}
+            if not rg_ids or len(rg_ids) > _MAX_SCOPED_SEARCH_PATHS:
+                return None
+            per_group = await asyncio.gather(
+                *(graph_provider.get_record_group_virtual_record_ids(rg_id) for rg_id in rg_ids),
+            )
+            return frozenset(v for group in per_group for v in group)
+        except Exception:
+            logger_instance.warning(
+                "pattern_match: scoping the readable view failed for cid=%s, "
+                "falling back to full grep", connector_id, exc_info=True,
+            )
+            return None
+
+    async def _scoped_paths(connector_id: str, connector_dir: str | None) -> list[str] | None:
+        """The directories of the record groups of *connector_id* the user
+        reaches, or None to grep all of it (see ``_trusted_groups``)."""
+        if readable_only:
+            return None
+        try:
+            accessible_rgs = _trusted_groups(connector_id)
+            if accessible_rgs is None:
+                return None
+            if connector_dir is None:
+                connector_dir, _ = await storage_tool._resolve_connector_path(connector_id)
+            if not connector_dir:
+                return None
+            return await _resolve_search_paths(
+                graph_provider=graph_provider,
+                connector_id=connector_id,
+                connector_dir=connector_dir,
+                accessible_rgs=accessible_rgs,
+                logger_instance=logger_instance,
+            )
+        except Exception:
+            logger_instance.warning(
+                "pattern_match: resolving group paths failed for cid=%s, "
+                "falling back to full grep", connector_id, exc_info=True,
+            )
+            return None
+
+    async def _search_connector(connector_id: str, connector_dir: str | None) -> list[dict]:
+        if readable_only:
+            vrids = await _scoped_vrids(connector_id)
+            if vrids is not None:
+                scoped_records = await _run_grep(connector_id, command, allowed_vrids=vrids)
+                if scoped_records is not None:
+                    return scoped_records
+        search_paths = await _scoped_paths(connector_id, connector_dir)
+        if search_paths:
+            scoped_cmd = _scope_grep_to_paths(command, search_paths)
+            # Unchanged means the rewrite did not apply; the full grep below runs.
+            if scoped_cmd != command:
+                logger_instance.debug(
+                    "pattern_match _search_connector: cid=%s RECORD_GROUP_LEVEL, "
+                    "scoped grep paths=%d cmd=%r",
+                    connector_id, len(search_paths), scoped_cmd[:200],
+                )
+                scoped_records = await _run_grep(connector_id, scoped_cmd)
+                if scoped_records is not None:
+                    return scoped_records
+                # e.g. a group name the command validator rejects; the full
+                # grep below searches more but is adjudicated the same way.
+                logger_instance.debug(
+                    "pattern_match _search_connector: cid=%s scoped grep failed, "
+                    "falling back to full grep",
+                    connector_id,
+                )
         records = await _run_grep(connector_id, command) or []
-        logger_instance.info(
-            "pattern_match _search_connector: cid=%s records=%d",
+        logger_instance.debug(
+            "pattern_match _search_connector: cid=%s full grep, records=%d",
             connector_id, len(records),
         )
         return records
 
     # Per connector, so one slow connector cannot discard everyone else's results.
-    async def _search_connector_bounded(connector_id: str) -> list[dict]:
+    async def _search_connector_bounded(connector_id: str, connector_dir: str | None, budget: float) -> list[dict]:
         try:
-            return await asyncio.wait_for(_search_connector(connector_id), timeout=timeout)
+            return await asyncio.wait_for(_search_connector(connector_id, connector_dir), timeout=budget)
         except asyncio.TimeoutError:
             logger_instance.warning(
                 "Pattern match timed out after %ds for cid=%s", timeout, connector_id,
@@ -1916,26 +1976,68 @@ async def run_pattern_match(
             outcomes[connector_id] = "timed_out"
             return []
 
-    try:
-        results = await asyncio.gather(
-            *(_search_connector_bounded(cid) for cid in connector_ids),
-            return_exceptions=True,
+    async def _search_batched(dirs: dict[str, str]) -> list[dict] | None:
+        """Every connector in one run of the command, or None to run it per connector."""
+        plans = await asyncio.gather(*(_scoped_paths(cid, d) for cid, d in dirs.items()))
+        capped: set[str] = set()
+        found = await storage_tool.find_records_batch(
+            {cid: (d, paths or ["."]) for (cid, d), paths in zip(dirs.items(), plans)},
+            command,
+            max_results=max_records_per_connector,
+            max_stdout_bytes=_MAX_GREP_STDOUT_BYTES,
+            max_output_chars=_MAX_GREP_OUTPUT_CHARS,
+            timeout=min(timeout, _BATCH_GREP_TIMEOUT),
+            capped=capped,
         )
+        # Anything but a result map means the batch did not run.
+        if not isinstance(found, dict):
+            return None
+        for cid in dirs:
+            outcomes[cid] = "capped" if cid in capped else "ok"
+        return [{**rec, "connector_id": cid} for cid in dirs for rec in found.get(cid) or []]
+
+    # A connector without a records directory has nothing to grep.
+    # A batch that gave up leaves the per-connector runs only the time that remains.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    dirs: dict[str, str | None] = dict.fromkeys(connector_ids)
+    batched: list[dict] | None = None
+    try:
+        try:
+            resolved = await asyncio.gather(*(storage_tool._resolve_connector_path(cid) for cid in connector_ids))
+            dirs = {cid: d for cid, (d, _err) in zip(connector_ids, resolved) if d}
+            for cid in connector_ids:
+                if cid not in dirs:
+                    outcomes[cid] = "failed"
+            # The batch greps stored files; the readable view is built per connector.
+            if dirs and not readable_only:
+                batched = await asyncio.wait_for(_search_batched(dirs), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger_instance.warning("Pattern match timed out after %ds", timeout)
+            return []
+        except Exception:
+            logger_instance.debug("pattern_match: batched grep unavailable", exc_info=True)
+
+        if batched is not None:
+            all_records = batched
+        else:
+            results = await asyncio.gather(
+                *(_search_connector_bounded(cid, d, max(1.0, deadline - loop.time())) for cid, d in dirs.items()),
+                return_exceptions=True,
+            )
+            all_records = []
+            for cid, result in zip(dirs, results):
+                if isinstance(result, Exception):
+                    logger_instance.info("Pattern match connector %s error: %s", cid, result)
+                    outcomes[cid] = "failed"
+                    continue
+                logger_instance.debug(
+                    "Pattern match connector %s returned %d records", cid, len(result),
+                )
+                all_records.extend(result)
     finally:
         if coverage is not None:
             _record_outcomes(coverage, connector_ids, outcomes)
-
-    all_records: list[dict] = []
-    for i, result in enumerate(results):
-        if isinstance(result, Exception):
-            logger_instance.info("Pattern match connector %d error: %s", i, result)
-            if coverage is not None:
-                coverage.failed.add(connector_ids[i])
-            continue
-        logger_instance.info(
-            "Pattern match connector %d returned %d records", i, len(result),
-        )
-        all_records.extend(result)
     logger_instance.info("Pattern match total raw records: %d", len(all_records))
     return all_records
 
@@ -2178,7 +2280,9 @@ async def merge_pattern_match_results(
     and filtered before the expensive blob fetch.
     """
     scope = requested_scope_ids(filters)
-    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY):
+    # Strict with no app named means nothing, unless a selection below app level
+    # stands in for the apps: its scope (resolved below) then bounds every hit.
+    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY) and not has_selection(filters):
         return []
 
     # Rank across connectors before the cap; each connector's list is already
@@ -2208,8 +2312,7 @@ async def merge_pattern_match_results(
     try:
         scopes: list[SelectionScope] = []
         if has_selection(filters) or allowed_filters(filters):
-            user = await graph_provider.get_user_by_user_id(user_id=user_id)
-            user_key = (user.get("_key") or user.get("id")) if user else None
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if not user_key:
                 return []
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
@@ -2297,7 +2400,7 @@ async def merge_pattern_match_results(
         accessible_records = accessible_records[:max_records]
 
     matches = _best_match_by_vrid(raw_records)
-    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, logger_instance)
+    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
     results: list[dict] = []
     for rec in accessible_records:
@@ -2337,9 +2440,10 @@ async def _viewer_email_for(
     graph_records: Iterable[dict],
     graph_provider: IGraphDBProvider,
     user_id: str,
+    org_id: str,
     logger_instance: logging.Logger,
 ) -> str | None:
-    """The searcher's email, read only when a record's link waits on it.
+    """The searcher's email (their user node in ``org_id``), read only when a record's link waits on it.
 
     These records come from the graph, not from search, so a shared Gmail
     link still holds the placeholder search fills in for the viewer.
@@ -2347,7 +2451,7 @@ async def _viewer_email_for(
     if not any(USER_EMAIL_PLACEHOLDER in (r.get("webUrl") or "") for r in graph_records):
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception:
         logger_instance.warning("Pattern match: user unreadable; mail links keep the placeholder", exc_info=True)
         return None

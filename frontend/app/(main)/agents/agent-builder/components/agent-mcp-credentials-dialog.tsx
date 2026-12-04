@@ -6,6 +6,7 @@ import { Badge, Box, Button, Callout, Dialog, Flex, IconButton, Separator, Text,
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
 import {
   buildMultiEnvAuthPayload,
@@ -25,9 +26,11 @@ import {
   toolsetDialogPrimaryActionsStyle,
 } from './toolset-config-dialog-styles';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
+/** The server's reason when it wrote one for a reader; never our own code's error text or a stack-trace line. */
 function extractErrorDetail(e: unknown): string | undefined {
-  return isProcessedError(e) ? e.message : e instanceof Error ? e.message : undefined;
+  return (isProcessedError(e) && getUserFacingErrorMessage(e, '')) || undefined;
 }
 
 export interface McpCredentialsDialogProps {
@@ -254,9 +257,8 @@ export function McpCredentialsDialog({
                     <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
                       {t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
                     </Text>
-                    <TextField.Root
+                    <SecretTextField
                       size="2"
-                      type="password"
                       value={headerValue}
                       onChange={(e) => setHeaderValue(e.target.value)}
                       disabled={busy}
@@ -270,9 +272,9 @@ export function McpCredentialsDialog({
                         {envKey}
                         {!requiredEnv.includes(envKey) ? ' (optional)' : ''}
                       </Text>
-                      <TextField.Root
+                      <SecretTextField
                         size="2"
-                        type={isSecretFieldName(envKey) ? 'password' : 'text'}
+                        masked={isSecretFieldName(envKey)}
                         value={envValues[envKey] ?? ''}
                         onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
                         disabled={busy}
@@ -285,9 +287,8 @@ export function McpCredentialsDialog({
                     <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
                       {t('workspace.mcpServers.form.apiToken')}
                     </Text>
-                    <TextField.Root
+                    <SecretTextField
                       size="2"
-                      type="password"
                       value={apiToken}
                       onChange={(e) => setApiToken(e.target.value)}
                       disabled={busy}

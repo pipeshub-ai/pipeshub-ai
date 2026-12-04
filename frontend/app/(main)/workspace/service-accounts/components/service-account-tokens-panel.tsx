@@ -15,8 +15,9 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { CheckedState } from '@radix-ui/react-checkbox';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { ConfirmationDialog, FormField, WorkspaceRightPanel } from '../../components';
+import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceTokensApi } from '../api';
 import type {
   ServiceAccount,
@@ -115,12 +116,7 @@ export function ServiceAccountTokensPanel({
       setTokens(tokenList.tokens ?? []);
       setAvailableScopes(scopeList.scopes ?? []);
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.tokens.loadErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 4000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.tokens.loadErrorTitle'));
     } finally {
       setIsLoading(false);
     }
@@ -167,12 +163,7 @@ export function ServiceAccountTokensPanel({
       setSelectedScopes([]);
       void refresh();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.tokens.mintErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 5000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.tokens.mintErrorTitle'));
     } finally {
       setIsMinting(false);
     }
@@ -192,12 +183,7 @@ export function ServiceAccountTokensPanel({
         setRevokeTarget(null);
         void refresh();
       } catch (err: unknown) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.serviceAccounts.tokens.revokeErrorTitle'),
-          description: err instanceof Error ? err.message : undefined,
-          duration: 4000,
-        });
+        toastApiFailure(err, t('workspace.serviceAccounts.tokens.revokeErrorTitle'));
       } finally {
         setIsRevoking(false);
       }
@@ -287,7 +273,7 @@ export function ServiceAccountTokensPanel({
     >
       <Flex direction="column" gap="4">
         {account && (
-          <Text size="1" style={{ color: 'var(--slate-10)', ...CREDENTIAL_MONO }}>
+          <Text size="1" style={{ color: 'var(--slate-11)', ...CREDENTIAL_MONO }}>
             {account.email}
           </Text>
         )}
@@ -372,7 +358,7 @@ export function ServiceAccountTokensPanel({
         )}
 
         {account?.isDisabled === true && (
-          <Text size="1" style={{ color: 'var(--slate-10)' }}>
+          <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {t('workspace.serviceAccounts.tokens.disabledNote')}
           </Text>
         )}
@@ -388,7 +374,7 @@ export function ServiceAccountTokensPanel({
             }}
           >
             <FormField label={t('workspace.serviceAccounts.tokens.nameLabel')} required>
-              <TextField.Root
+              <FormFieldTextField
                 value={tokenName}
                 placeholder={t('workspace.serviceAccounts.tokens.namePlaceholder')}
                 onChange={(e) => setTokenName(e.target.value)}
@@ -397,7 +383,7 @@ export function ServiceAccountTokensPanel({
 
             <FormField label={t('workspace.serviceAccounts.tokens.scopesLabel')} required>
               <Flex align="start" justify="between" gap="3">
-                <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
                   {t('workspace.serviceAccounts.tokens.scopesHelp')}
                 </Text>
                 {availableScopes.length > 0 && (
@@ -445,7 +431,7 @@ export function ServiceAccountTokensPanel({
                               <Text
                                 as="p"
                                 size="1"
-                                style={{ color: 'var(--slate-10)', margin: 0 }}
+                                style={{ color: 'var(--slate-11)', margin: 0 }}
                               >
                                 {scope.description}
                               </Text>
@@ -507,7 +493,7 @@ export function ServiceAccountTokensPanel({
                     id={customDaysMessageId}
                     size="1"
                     role={customDaysInvalid ? 'alert' : undefined}
-                    style={{ color: customDaysInvalid ? 'var(--red-11)' : 'var(--slate-10)' }}
+                    style={{ color: customDaysInvalid ? 'var(--red-11)' : 'var(--slate-11)' }}
                   >
                     {customDaysInvalid
                       ? t('workspace.serviceAccounts.tokens.expiryCustomInvalid', {
@@ -557,13 +543,13 @@ export function ServiceAccountTokensPanel({
           </Text>
 
           {isLoading && (
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.tokens.loading')}
             </Text>
           )}
 
           {!isLoading && tokens.length === 0 && (
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.tokens.none')}
             </Text>
           )}
@@ -599,10 +585,10 @@ export function ServiceAccountTokensPanel({
                       </Badge>
                     )}
                   </Flex>
-                  <Text size="1" style={{ color: 'var(--slate-10)', ...CREDENTIAL_MONO }}>
+                  <Text size="1" style={{ color: 'var(--slate-11)', ...CREDENTIAL_MONO }}>
                     {asArray(token.scopes).join(', ')}
                   </Text>
-                  <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
                     {lastUsed
                       ? t('workspace.serviceAccounts.tokens.lastUsed', { date: lastUsed })
                       : t('workspace.serviceAccounts.tokens.neverUsed')}
@@ -636,7 +622,7 @@ export function ServiceAccountTokensPanel({
             padding: 'var(--space-3)',
           }}
         >
-          <MaterialIcon name="autorenew" size={16} color="var(--slate-10)" />
+          <MaterialIcon name="autorenew" size={16} color="var(--slate-11)" />
           <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {t('workspace.serviceAccounts.tokens.rotationHelp')}
           </Text>

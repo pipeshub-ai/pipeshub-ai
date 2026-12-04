@@ -1,5 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { ObjectId } from 'mongodb'
 import { importActivityDocs } from '../../../src/libs/repositories/activity/pg-import'
 import { importAuthConfigDocs } from '../../../src/libs/repositories/org-auth-config/pg-import'
 import { importOrgDocs, orgLogoRow, orgRow } from '../../../src/libs/repositories/org/pg-import'
@@ -69,6 +70,22 @@ describe('identity importers: documents become rows', () => {
     expect(await refused(importOrgDocs(tx, 'other', []))).to.contain("does not import 'other'")
   })
 
+  it('org: each chosen slug is claimed in the unit that writes the rows; counter slugs and none are not', async () => {
+    const claims: unknown[][] = []
+    const { tx, writes } = capture((sql, p) => {
+      if (sql.includes('identity.copied_org_slug_claim')) claims.push(p)
+      return { rows: [{ copied_org_slug_claim: true }] }
+    })
+    const base = { domain: 'x.test', contactEmail: 'a@x.test', accountType: 'business', createdAt: T }
+    await importOrgDocs(tx, 'org', [{ ...base, _id: O, slug: 'org-abcdefghijklmnop' }, { ...base, _id: U, slug: 'org-1001' }, { ...base, _id: I }])
+    expect(claims).to.deep.equal([[O, 'org-abcdefghijklmnop']])
+    claims.length = 0
+    // an empty slug is imported unclaimed (the claim refuses '' with 22023, which would fail the whole unit)
+    await importOrgDocs(tx, 'org', [{ ...base, _id: O, slug: '' }])
+    expect(claims).to.deep.equal([])
+    expect(writes['identity.orgs']!.map((r) => r.org_id)).to.include(O.toLowerCase())
+  })
+
   it('counters: Org seeds the sequence, a known name seeds per-organisation counters, another is reported', async () => {
     const { tx } = capture((sql) => (sql.includes('slug_counters') ? { rowCount: 3 } : {}))
     const st = await importCounterDocs(tx, [{ _id: I, name: 'User', seq: 40 }, { _id: U, name: 'Mystery', seq: 1 }, { _id: O }])
@@ -78,7 +95,12 @@ describe('identity importers: documents become rows', () => {
 
   it('user: lower-cased address, defaults, and the documents that cannot be stored', async () => {
     const d = { _id: U, orgId: O, slug: 'user-1', email: 'Ada@X.Example', createdAt: T }
-    expect(userRow(d)).to.include({ email: 'ada@x.example', kind: 'human', role: 'member', has_logged_in: false, version: 0, updated_at: T })
+    // A user stored without `hasLoggedIn` is one every MongoDB list reads as signed in (`$ne: false`): the share picker lists
+    // them. The copy keeps that, so the picker lists them on PostgreSQL too; an explicit false stays false.
+    expect(userRow(d)).to.include({ email: 'ada@x.example', kind: 'human', role: 'member', has_logged_in: true, version: 0, updated_at: T })
+    expect(userRow({ ...d, hasLoggedIn: false })).to.include({ has_logged_in: false })
+    const mapped = MAPPINGS.find((m) => m.collection === 'users')!.fields.find((f) => f.col === 'has_logged_in')!
+    expect(mapped.readAbsentAs, 'verify reads an absent field as the copy wrote it').to.equal(true)
     expect(() => userRow({ ...d, orgId: undefined })).to.throw('no usable orgId')
     expect(() => userRow({ ...d, slug: 1 })).to.throw('no slug')
     const { tx, writes } = capture()
@@ -134,6 +156,17 @@ describe('docstore-migrate source preparation', () => {
     expect(rep.applied.size).to.be.greaterThan(0)
   })
 
+  it('a Compare models branch is not copied, so it never lists as an ordinary chat; the chat it branched from is', () => {
+    const m = MAPPINGS.find((x) => x.collection === 'chatSessions')!
+    const rep = new SourceReport()
+    const chat = { _id: new ObjectId(I), orgId: new ObjectId(O), userId: new ObjectId(U), sessionType: 'chat', title: 't' }
+    expect(prepareSource(m, chat, rep)).to.not.equal(null)
+    expect(prepareSource(m, { ...chat, _id: new ObjectId(U), compareOf: new ObjectId(I), compareFromMessageId: new ObjectId(O) }, rep)).to.equal(null)
+    expect([...rep.skipped.keys()]).to.deep.equal([
+      'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
+    ])
+  })
+
   it('a report adds up and prints as JSON', () => {
     const a = new SourceReport()
     a.bump('x')
@@ -166,6 +199,9 @@ describe('docstore-migrate source preparation', () => {
   it('the configuration names the variable that is missing; json is stored with keys in one order; hashes are SHA-256', () => {
     expect(() => loadConfig({})).to.throw('MONGO_URI is not set')
     expect(loadConfig({ MONGO_URI: 'mongodb://x' }).mongoUri).to.equal('mongodb://x')
+    // the tool signs in with its own login when given one; the application's URI still bounds the fence wait
+    expect(loadConfig({ MONGO_URI: 'mongodb://app', MIGRATE_MONGO_URI: 'mongodb://tool' })).to.include({ mongoUri: 'mongodb://tool', appMongoUri: 'mongodb://app' })
+    expect(loadConfig({ MONGO_URI: 'mongodb://app', MIGRATE_MONGO_URI: '' }).mongoUri).to.equal('mongodb://app')
     expect(canon({ b: 1, a: { d: 1, c: 2 } })).to.equal(canon({ a: { c: 2, d: 1 }, b: 1 }))
     expect(sha256('abc')).to.equal('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
   })

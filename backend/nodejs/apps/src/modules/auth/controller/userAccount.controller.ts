@@ -1,6 +1,5 @@
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
-import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
 
 import {
@@ -10,7 +9,6 @@ import {
   jwtGeneratorForForgotPasswordLink,
   mailJwtGenerator,
   passwordResetLinkLifetime,
-  refreshTokenJwtGenerator,
 } from '../../../libs/utils/createJwt';
 import { asAccount, forOrg } from '../../../libs/context/orgContext';
 import { generateOtp } from '../utils/generateOtp';
@@ -39,6 +37,7 @@ import type { UserDto } from '../../../libs/repositories/user';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import {
   activityEndsSession,
+  hasSessionStart,
   userActivitiesType,
 } from '../../../libs/utils/userActivities.utils';
 import {
@@ -54,11 +53,15 @@ import {
   microsoftAccountIdentity,
   validateAzureAdUser,
 } from '../utils/azureAdTokenValidation';
-import { verifyGoogleIdToken } from '../utils/googleIdTokenValidation';
+import {
+  GOOGLE_SIGN_IN_FAILED,
+  verifyGoogleIdToken,
+} from '../utils/googleIdTokenValidation';
 import { IamService } from '../services/iam.service';
 import { MailService } from '../services/mail.service';
 
 import {
+  BadGatewayError,
   BadRequestError,
   ConflictError,
   ForbiddenError,
@@ -86,8 +89,29 @@ import {
   generateAuthToken,
   SERVICE_ACCOUNT_SIGN_IN_MESSAGE,
 } from '../utils/generateAuthToken';
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer';
-import { domainFromEmail } from '../../../libs/services/telemetry/identity';
+import {
+  adoptIntoCookieRequested,
+  refreshRotationWanted,
+  SESSION_DELIVERY_COOKIE,
+  sessionCameFromCookie,
+  setSessionCookie,
+  signedOutSessionTokens,
+  wantsCookieDelivery,
+} from '../session-cookie';
+import { SessionReuseDetected, SessionRotation } from '../session-rotation';
+import {
+  ensureSessionClock,
+  sessionNow,
+} from '../../../libs/utils/session-clock';
+import {
+  chainSessionReplayAudit,
+  type SessionReplayAudit,
+} from '../session-replay-audit';
+import { orgLifecycle } from '../../../libs/org-lifecycle';
+import {
+  domainFromEmail,
+  recordEvent,
+} from '../../../libs/services/telemetry/telemetry-impl';
 import {
   ConfigurationManagerService,
   GOOGLE_AUTH_CONFIG_PATH,
@@ -109,6 +133,11 @@ import {
   IOrgAuthConfigLike,
 } from '../utils/authMethodGuard';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
+import {
+  recordAuthAttempt,
+  refusalOutcome,
+  signInMethod,
+} from '../../../libs/services/telemetry/telemetry-impl';
 import {
   executeConnectorCommand,
   handleBackendError,
@@ -159,6 +188,8 @@ export const EMAIL_MISMATCH =
   "You signed in with a different account than the email you entered. Sign in with the matching account, or go back and enter that account's email.";
 export const PROVIDER_SHARED_NO_EMAIL =
   "Your sign-in provider didn't share an email address, so we couldn't sign you in. Ask your admin to allow the email permission for PipesHub.";
+export const GOOGLE_ID_TOKEN_MISSING =
+  "Sign-in with Google didn't include an ID token. Send the token as credentials, or as credentials.credential.";
 export const ADMIN_ONLY_SIGN_IN_SETTINGS =
   'Only workspace admins can view or change sign-in settings.';
 export const SIGN_IN_ACCOUNT_CHANGED =
@@ -173,6 +204,21 @@ export const PASSWORD_RESET_REQUESTED = {
 };
 export const SIGN_IN_CODE_REQUESTED =
   'If that email can sign in with a code, one is being sent. It works for 10 minutes. If nothing arrives, check your spam folder or try again later.';
+
+/** The Google ID token from either documented form of `credentials`: the token itself, or `{ credential }` as Google's button returns it. */
+export const googleIdTokenOf = (credentials: unknown): string => {
+  const idToken =
+    typeof credentials === 'string'
+      ? credentials
+      : (credentials as { credential?: unknown } | null)?.credential;
+  if (typeof idToken !== 'string' || idToken === '') {
+    throw authRefusal(
+      new BadRequestError(GOOGLE_ID_TOKEN_MISSING),
+      'sso_token_invalid',
+    );
+  }
+  return idToken;
+};
 
 let decoyHash: Promise<string> | undefined;
 
@@ -200,6 +246,14 @@ export class UserAccountController {
     @inject('EntitiesEventProducer')
     protected eventService: EntitiesEventProducer,
   ) {}
+
+  /** Refresh-token families (ADR-WEB-02 D9): started at sign-in, rotated on every refresh. */
+  protected readonly sessions = new SessionRotation(
+    () => this.config.scopedJwtSecret,
+  );
+
+  /** Where an ended sign-in is recorded: the org's audit chain. */
+  protected sessionReplayAudit: SessionReplayAudit = chainSessionReplayAudit();
 
   /**
    * If the verified token contains an 'email' claim (e.g. the mail attribute in Entra ID)
@@ -606,8 +660,12 @@ export class UserAccountController {
     try {
       const email = req.body?.email || '';
 
-      const org = await getOrgRepository().getFirstLive({ hydrate: true });
       // the organisation was found by the server itself (the install's first), so its configuration is read as that organisation
+      // With no live organisation, the lifecycle hook may still name one whose people can prove who they are.
+      const org =
+        (await getOrgRepository().getFirstLive({ hydrate: true })) ??
+        (await orgLifecycle().orgLifecycleHook?.signInPageOrg()) ??
+        null;
       const orgAuthConfig = org
         ? await forOrg(org._id, 'sign-in-page', () =>
             getOrgAuthConfigRepository().getLive(org._id),
@@ -760,6 +818,7 @@ export class UserAccountController {
     newPassword: string,
     ipAddress: string,
     onPasswordSaved?: () => void,
+    beforeSave?: () => Promise<void>,
   ) {
     try {
       const isPasswordValid = passwordValidator(newPassword);
@@ -800,6 +859,8 @@ export class UserAccountController {
       }
 
       const hashedPassword = await bcrypt.hash(newPassword, SALT_ROUNDS);
+      // Whatever must still hold when the work is done and only the write is left (the caller's session, for a change by its owner).
+      await beforeSave?.();
 
       await getCredentialRepository().savePassword(
         userId,
@@ -916,8 +977,9 @@ export class UserAccountController {
       const result = await this.iamService.createOrg(orgData, '');
 
       if (!result?.data) {
-        res.status(500).json({ message: 'Internal server error' });
-        return;
+        throw markClientSafe(
+          new BadGatewayError(serverFailureMessage('create the organisation')),
+        );
       }
 
       const { _id: orgId, domain } = result.data;
@@ -1178,7 +1240,7 @@ export class UserAccountController {
         );
         if (!isTurnstileValid) {
           throw authRefusal(
-            new WrongCredentialError(
+            new BadRequestError(
               'Invalid CAPTCHA verification. Please try again.',
             ),
             'captcha_failed',
@@ -1204,15 +1266,31 @@ export class UserAccountController {
       );
       if (!isPasswordCorrect) {
         throw authRefusal(
-          new WrongCredentialError('Current password is incorrect.'),
+          new BadRequestError('Current password is incorrect.'),
           'bad_current_password',
         );
       }
+      // A sign-out, lock or removal that landed while the current password was being checked ends this session: it must not
+      // change the password either, so the session is looked at again right before the change is saved.
+      const sessionBefore = req.user as Record<string, unknown> | undefined;
+      await this.refuseIfSessionEnded(
+        sessionBefore?.userId as string | undefined,
+        sessionBefore?.orgId as string | undefined,
+        sessionBefore?.sst as number | undefined,
+      );
       await this.updatePassword(
         req.user?.userId,
         req.user?.orgId,
         newPassword,
         req.ip || ' ',
+        undefined,
+        // Looked at again once the new password is hashed (the slow part), so a sign-out that lands meanwhile still stops the save.
+        () =>
+          this.refuseIfSessionEnded(
+            sessionBefore?.userId as string | undefined,
+            sessionBefore?.orgId as string | undefined,
+            sessionBefore?.sst as number | undefined,
+          ),
       );
       // The password is changed now, whatever happens to the new token below.
       audit('auth.password.change', { outcome: 'success' });
@@ -1231,7 +1309,21 @@ export class UserAccountController {
       }
 
       const user = userFindResult.data;
+      const session = req.user as Record<string, unknown> | undefined;
+      await this.refuseIfSessionEndedBesidesOwnPasswordChange(
+        session?.userId as string | undefined,
+        session?.orgId as string | undefined,
+        session?.sst as number | undefined,
+      );
       const accessToken = await generateAuthToken(user, this.config.jwtSecret);
+      // The new token's session starts after the account reads in generateAuthToken. A session ending recorded
+      // between the check above and that start is earlier than the new token's start, so check once more. The new
+      // password stays saved either way; a refused caller signs in again.
+      await this.refuseIfSessionEndedBesidesOwnPasswordChange(
+        session?.userId as string | undefined,
+        session?.orgId as string | undefined,
+        session?.sst as number | undefined,
+      );
 
       res.status(200).send({
         data: 'password reset',
@@ -1268,7 +1360,11 @@ export class UserAccountController {
       userId,
       orgId,
     );
-    const org = await getOrgRepository().getLive(orgId);
+    // The account's own org, never another; one that is not live is named only through the lifecycle hook.
+    const org =
+      (await getOrgRepository().getLive(orgId)) ??
+      (await orgLifecycle().orgLifecycleHook?.notLiveOrgOf(orgId)) ??
+      null;
 
     if (
       userCredentialData &&
@@ -1418,7 +1514,11 @@ export class UserAccountController {
       const orgId = req.tokenPayload?.orgId;
       const userId = req.tokenPayload?.userId;
 
-      await this.refuseIfSessionEnded(userId, orgId, req.tokenPayload?.iat);
+      await this.refuseIfSessionEnded(
+        userId,
+        orgId,
+        req.tokenPayload?.sst as number | undefined,
+      );
 
       await getActivityRepository().record({
         orgId,
@@ -1458,14 +1558,121 @@ export class UserAccountController {
 
       // Again, right before minting: a deletion recorded while this refresh ran
       // would otherwise get a token newer than the deletion.
-      await this.refuseIfSessionEnded(userId, orgId, req.tokenPayload?.iat);
-      const accessToken = await generateAuthToken(user, this.config.jwtSecret);
+      await this.refuseIfSessionEnded(
+        userId,
+        orgId,
+        req.tokenPayload?.sst as number | undefined,
+      );
+      const intoCookie =
+        sessionCameFromCookie(res) || adoptIntoCookieRequested(res);
+      if (!intoCookie && !refreshRotationWanted(req)) {
+        // R51-COMPAT (ADR-OPS-07): a body-token client that did not ask for rotation keeps its token, as before D9;
+        // a token its family already replaced is still judged a replay.
+        await this.keepSession(req);
+        const accessToken = await generateAuthToken(
+          user,
+          this.config.jwtSecret,
+          req.tokenPayload?.sst as number | undefined,
+        );
+        res.status(200).json({ user: user, accessToken: accessToken });
+        return;
+      }
+      const session = await this.rotateSession(req);
+      const accessToken = await generateAuthToken(
+        user,
+        this.config.jwtSecret,
+        req.tokenPayload?.sst as number | undefined,
+      );
 
-      res.status(200).json({ user: user, accessToken: accessToken });
+      // The replacement goes where the presented token came from: the cookie (or into it, for the
+      // localStorage move), else the body, which a bearer client must keep in place of the one it sent.
+      if (intoCookie) {
+        setSessionCookie(req, res, session);
+        res.status(200).json({ user: user, accessToken: accessToken });
+        return;
+      }
+      res
+        .status(200)
+        .json({ user: user, accessToken: accessToken, refreshToken: session });
       return;
     } catch (error) {
       auditAuthRefusal('auth.session.refresh', error);
       next(error);
+    }
+  }
+
+  /** Checks the presented refresh token without replacing it; a replayed token ends its family, recorded here. */
+  protected async keepSession(req: AuthenticatedServiceRequest): Promise<void> {
+    const payload = req.tokenPayload ?? {};
+    try {
+      await this.sessions.keep(req.verifiedToken ?? '', {
+        userId: String(payload.userId),
+        orgId: String(payload.orgId),
+        sid: payload.sid,
+        jti: payload.jti,
+        exp: payload.exp,
+        sst: payload.sst,
+      });
+    } catch (error) {
+      if (error instanceof SessionReuseDetected && error.endedNow) {
+        await this.recordSessionReplay(req, error);
+      }
+      throw error;
+    }
+  }
+
+  /** The refresh token that replaces the presented one; a replayed token ends its family, recorded here. */
+  protected async rotateSession(
+    req: AuthenticatedServiceRequest,
+  ): Promise<string> {
+    const payload = req.tokenPayload ?? {};
+    try {
+      const rotated = await this.sessions.rotate(req.verifiedToken ?? '', {
+        userId: String(payload.userId),
+        orgId: String(payload.orgId),
+        sid: payload.sid,
+        jti: payload.jti,
+        exp: payload.exp,
+        sst: payload.sst,
+      });
+      return rotated.refreshToken;
+    } catch (error) {
+      if (error instanceof SessionReuseDetected && error.endedNow) {
+        await this.recordSessionReplay(req, error);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * A replaced refresh token came back: the person's sign-in on that device has been ended. Logged and recorded as
+   * a security event of the account; never with the token.
+   */
+  protected async recordSessionReplay(
+    req: AuthenticatedServiceRequest,
+    error: SessionReuseDetected,
+  ): Promise<void> {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    const userId = req.tokenPayload?.userId as string | undefined;
+    this.logger.warn('auth.session_replay_detected', {
+      orgId,
+      userId,
+      familyId: error.familyId,
+      ip: req.ip,
+    });
+    try {
+      await this.sessionReplayAudit({
+        orgId: String(orgId),
+        userId: String(userId),
+        familyId: error.familyId,
+      });
+    } catch (auditError) {
+      this.logger.error('Recording a replayed session failed', {
+        orgId,
+        userId,
+        error:
+          auditError instanceof Error ? auditError.message : String(auditError),
+      });
     }
   }
 
@@ -1476,25 +1683,24 @@ export class UserAccountController {
   protected async refuseIfSessionEnded(
     userId: string | undefined,
     orgId: string | undefined,
-    issuedAtSeconds: number | undefined,
+    sessionStart: number | undefined,
   ): Promise<void> {
     if (!userId || !orgId) {
       return;
     }
-    let activity: { activityType?: string; createdAt?: Date } | null = null;
-    try {
-      activity = await getActivityRepository().latestSessionEnding(
-        userId,
-        orgId,
+    // A token that does not say when its session began is from before it did: it fails closed.
+    if (!hasSessionStart(sessionStart)) {
+      throw authRefusal(
+        new UnauthorizedError('Session expired, please login again'),
+        'session_ended',
       );
-    } catch (activityError) {
-      this.logger.error(
-        'Failed to fetch session-invalidating activity on refresh',
-        { error: activityError },
-      );
-      return;
     }
-    if (activity && activityEndsSession(activity, issuedAtSeconds)) {
+    // A failed read propagates (the route answers with a server error and mints
+    // nothing): treating it as no sign-out would hand a new access token to a
+    // refresh token issued before the sign-out.
+    const activity: { activityType?: string; createdAt?: Date } | null =
+      await getActivityRepository().latestSessionEnding(userId, orgId);
+    if (activity && activityEndsSession(activity, sessionStart)) {
       const deleted = activity.activityType === ACCOUNT_DELETED;
       throw authRefusal(
         new UnauthorizedError(
@@ -1503,6 +1709,46 @@ export class UserAccountController {
             : 'Session expired, please login again',
         ),
         deleted ? 'account_inactive' : 'session_ended',
+      );
+    }
+  }
+
+  /**
+   * Called after a password change, before and again after the answer's new session token is minted. The change ended the caller's session
+   * (it is a session-ending event), and the new token starts a new one, which is right only when nothing else ended the
+   * old one meanwhile: a sign-out, lock, role change or removal that landed during the change, or another password change.
+   * Otherwise the new token would outlive it, so the caller is refused (the password stays changed; they sign in with it).
+   */
+  protected async refuseIfSessionEndedBesidesOwnPasswordChange(
+    userId: string | undefined,
+    orgId: string | undefined,
+    sessionStart: number | undefined,
+  ): Promise<void> {
+    if (
+      userId === undefined ||
+      userId === '' ||
+      orgId === undefined ||
+      orgId === ''
+    ) {
+      return;
+    }
+    if (!hasSessionStart(sessionStart)) {
+      throw authRefusal(
+        new UnauthorizedError('Session expired, please login again'),
+        'session_ended',
+      );
+    }
+    const ending = (
+      await getActivityRepository().listSessionEndingSince(
+        [userId],
+        new Date(sessionStart),
+      )
+    ).filter((a) => String(a.orgId) === orgId && String(a.userId) === userId);
+    const own = ending.filter((a) => a.activityType === PASSWORD_CHANGED);
+    if (ending.length !== own.length || own.length > 1) {
+      throw authRefusal(
+        new UnauthorizedError('Session expired, please login again'),
+        'session_ended',
       );
     }
   }
@@ -1562,6 +1808,22 @@ export class UserAccountController {
         activityType: LOGOUT,
         ipAddress: req.ip,
       });
+      if (orgId && userId)
+        await this.sessions.endSignedOut(
+          orgId,
+          userId,
+          signedOutSessionTokens(res),
+        );
+      // The session has ended; its tabs elsewhere would otherwise keep their live socket.
+      // Loaded here: a static import closes a require cycle through config.ts.
+      const { NotificationContainer } =
+        await import('../../notification/container/notification.container');
+      if (userId) {
+        NotificationContainer.getNotificationService()?.emitForceLogout(
+          String(userId),
+          'signed_out',
+        );
+      }
       audit('auth.sign_out', { outcome: 'success' });
 
       res.status(200).end();
@@ -1613,7 +1875,10 @@ export class UserAccountController {
     );
 
     if (!isPasswordCorrect) {
+      // The account is known here: with its ids the row goes with the person's or the organisation's erasure.
       await getActivityRepository().record({
+        userId: userId,
+        orgId: orgId,
         email: email,
         activityType: WRONG_PASSWORD,
         ipAddress: ip,
@@ -1718,9 +1983,7 @@ export class UserAccountController {
     const payload = ticket.getPayload();
     if (!payload) {
       throw authRefusal(
-        new WrongCredentialError(
-          "Sign-in with Google didn't complete. Try again, or use another sign-in method.",
-        ),
+        new WrongCredentialError(GOOGLE_SIGN_IN_FAILED),
         'sso_token_invalid',
       );
     }
@@ -1804,7 +2067,11 @@ export class UserAccountController {
         await this.authenticateWithOtp(user, credentials.otp, req.ip!);
         break;
       case AuthMethodType.GOOGLE:
-        await this.authenticateWithGoogle(user, credentials, req.ip!);
+        await this.authenticateWithGoogle(
+          user,
+          googleIdTokenOf(credentials),
+          req.ip!,
+        );
         break;
       case AuthMethodType.MICROSOFT:
         await this.authenticateWithMicrosoft(user, credentials, req.ip!);
@@ -1864,9 +2131,26 @@ export class UserAccountController {
     } else {
       // 5. FINAL SUCCESS
       await this.sessionService.completeAuthentication(sessionInfo);
+      // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
+      const refusal =
+        (await orgLifecycle().orgLifecycleHook?.signInRefusal(
+          String(user._id),
+          {
+            frontendUrl: this.config.frontendUrl,
+            scopedJwtSecret: this.config.scopedJwtSecret,
+          },
+        )) ?? null;
+      if (refusal !== null) {
+        res.status(refusal.status).json(refusal.body);
+        return;
+      }
+      // One session start for both credentials of this sign-in: a session ending between the two ends both.
+      await ensureSessionClock();
+      const sessionStart = sessionNow();
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
+        sessionStart,
       ).catch((error: unknown) => {
         // Tagged here: the same refusals mean something else on refresh or password change.
         if (error instanceof Error) {
@@ -1898,16 +2182,26 @@ export class UserAccountController {
         );
       }
 
+      const { refreshToken } = await this.sessions.start(
+        String(user._id),
+        String(user.orgId),
+        sessionStart,
+      );
       setContextIdentity({ orgId: who.org, userId: who.actor });
       audit('auth.sign_in', { ...who, outcome: 'success' });
+      if (wantsCookieDelivery(req)) {
+        setSessionCookie(req, res, refreshToken);
+        res.status(200).json({
+          message: 'Fully authenticated',
+          accessToken,
+          session: SESSION_DELIVERY_COOKIE,
+        });
+        return;
+      }
       res.status(200).json({
         message: 'Fully authenticated',
         accessToken,
-        refreshToken: refreshTokenJwtGenerator(
-          user._id,
-          user.orgId,
-          this.config.scopedJwtSecret,
-        ),
+        refreshToken,
       });
     }
   }
@@ -1917,6 +2211,9 @@ export class UserAccountController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
+    const attempted = signInMethod(
+      (req.body as { method?: unknown } | undefined)?.method,
+    );
     // Read by the catch: a refusal is audited for the account it was for, when known.
     let user: Record<string, any> | undefined;
     try {
@@ -2000,7 +2297,7 @@ export class UserAccountController {
             const { clientId } = configManagerResponse.data;
             const ticket = await verifyGoogleIdToken(
               clientId,
-              String(credentials.credential || credentials),
+              googleIdTokenOf(credentials),
             );
             const payload = ticket.getPayload();
             if (!payload?.email)
@@ -2148,7 +2445,9 @@ export class UserAccountController {
             sessionInfo,
           ),
       );
+      recordAuthAttempt(attempted, 'success');
     } catch (error) {
+      recordAuthAttempt(attempted, refusalOutcome(error));
       const method: unknown = (req.body as { method?: unknown } | undefined)
         ?.method;
       auditAuthRefusal('auth.sign_in', error, {
@@ -2182,6 +2481,12 @@ export class UserAccountController {
       await this.updatePassword(userId, orgId, password, req.ip || '');
 
       const { firstName, lastName, designation } = req.body;
+      // The update goes through the user API's session check, so it carries a session token like a sign-in's (role and
+      // session start), minted after the password change that just ended the earlier sessions.
+      const account = await getUserRepository().getLiveById(String(userId));
+      if (!account) {
+        throw new NotFoundError('User not found');
+      }
       const updateUserResult = await this.iamService.updateUser(
         userId,
         {
@@ -2191,9 +2496,7 @@ export class UserAccountController {
           designation,
           fullName,
         },
-        jwt.sign({ userId, orgId }, this.config.jwtSecret, {
-          expiresIn: '24h',
-        }),
+        await generateAuthToken(account, this.config.jwtSecret),
       );
 
       if (updateUserResult.statusCode !== 200) {
@@ -2236,7 +2539,7 @@ export class UserAccountController {
       // the event, which is how a failed event write is retried.
       if (await getUserRepository().emailTakenElsewhere(email, userId)) {
         throw authRefusal(
-          new BadRequestError(`Email already in use: ${newEmail}`),
+          new BadRequestError('Email already in use'),
           'email_taken',
         );
       }
@@ -2332,7 +2635,9 @@ export class UserAccountController {
     }
     const statusCode = response?.statusCode;
     if (!statusCode || statusCode < 200 || statusCode >= 300) {
-      throw handleBackendError(response, 'sync verified email to graph');
+      throw handleBackendError(response, 'finish changing your email address', {
+        credential: 'service',
+      });
     }
   }
 }

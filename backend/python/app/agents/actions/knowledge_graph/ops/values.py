@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
-    _named_entities_enabled,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     limited_scope_note,
@@ -36,6 +35,7 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_iso_to_epoch_ms
 from app.agents.actions.knowledge_graph.views import _read_hint
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
 from app.modules.agents.qna.chat_state import remember_record_ids
@@ -63,6 +63,8 @@ from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
 )
+from app.utils.error_class import innermost_type
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -136,7 +138,7 @@ async def execute_find_records_by_value(
 ) -> tuple[bool, str]:
     if not state or not state.get("graph_provider"):
         return False, "Knowledge graph tool state not initialized."
-    if not await _named_entities_enabled(state):
+    if not knowledge_graph_policy_in(state).named_entities:
         return False, NAMED_ENTITIES_DISABLED_MSG
     # A blank currency is none: the filter strips it, so the note must too.
     currency, dimension = (currency or "").strip(), (dimension or "").strip()
@@ -202,7 +204,7 @@ async def execute_find_records_by_value(
     except ValueError as exc:
         return False, str(exc)
     org_id = state.get("org_id") or ""
-    user_id = state.get("user_id") or ""
+    user_id = knowledge_user_id_of(state)
     graph = state["graph_provider"]
     shortener = get_record_id_shortener_if_enabled(state)
     ids = [shortener.resolve(item) if shortener is not None else item for item in asked_ids]
@@ -265,8 +267,11 @@ async def execute_find_records_by_value(
             graph, context, hits, user_id, org_id, start, bounded_limit,
         )
         records = await _details(graph, org_id, page)
-    except (EntityAccessError, EntityFilterUnavailableError, PermissionVerificationUnavailableError):
-        logger.warning("find_records_by_value failed", exc_info=True)
+    except (EntityAccessError, EntityFilterUnavailableError, PermissionVerificationUnavailableError) as exc:
+        logger.warning(
+            "find_records_by_value failed",
+            extra={"error_type": type(exc).__name__, "cause_type": innermost_type(exc)},
+        )
         return False, LOOKUP_FAILED_MSG
     values = await _matched_values(graph, org_id, raw, records)
     # Unconverted amounts both over- and under-match ("EUR 48,000" is not over 50,000),

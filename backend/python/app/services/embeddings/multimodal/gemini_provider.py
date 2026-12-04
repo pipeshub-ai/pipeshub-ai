@@ -24,6 +24,8 @@ from app.services.llm_gateway.embedding_gateway import (
     get_embedding_gateway,
 )
 from app.services.llm_gateway.wire import refused_by_allowance
+from app.utils.aimodels import vetted_model_configuration
+from app.utils.error_class import failure_reason
 from app.utils.image_utils import get_mime_type_from_base64
 
 _CONCURRENCY_LIMIT = 5
@@ -48,9 +50,12 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
         normalize_fn: Callable[[str], Any] | None = None,
         logger: logging.Logger | None = None,
         sdk_retries: int | None = None,
+        *,
+        allow_ambient: bool = False,
     ) -> None:
         self.sdk_retries = sdk_retries
-        self.api_key = api_key
+        # When refused, the SDK must not read a key from the server environment.
+        self.api_key = api_key if allow_ambient else vetted_model_configuration("gemini", {"apiKey": api_key})["apiKey"]
         self.model_name = self._normalize_model_name(model_name)
         # Consumed by IMultimodalEmbeddingProvider.normalize().
         self._normalize_fn = normalize_fn
@@ -120,9 +125,10 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
                 except Exception as e:
                     if refused_by_allowance(e):
                         raise  # the job's send allowance is spent: not one image's failure
+                    reason = failure_reason(e)
                     if self.logger:
-                        self.logger.warning(f"Gemini image embed failed for index {i}: {e}")
-                    return ImageEmbeddingResult(index=i, error=str(e))
+                        self.logger.warning(f"Gemini image embed failed for index {i}: {reason}")
+                    return ImageEmbeddingResult(index=i, error=reason)
 
         return await gather_or_cancel(
             [embed_single(i, ref) for i, ref in enumerate(image_base64s)]

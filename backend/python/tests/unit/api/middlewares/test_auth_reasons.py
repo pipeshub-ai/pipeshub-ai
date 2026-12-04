@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from app.api.middlewares import auth as auth_module
@@ -24,17 +25,19 @@ from app.api.middlewares.auth import (
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.config.constants.service import TokenScopes
 from app.utils import logging_fields
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 JWT_SECRET = "session-secret-for-reason-tests"
 SCOPED_SECRET = "scoped-secret-for-reason-tests"
 LOGGER = "test-auth-reasons"
 BEARER = {"WWW-Authenticate": "Bearer"}
-NOW = int(time.time())
-USER_CLAIMS = {"userId": "u1", "orgId": "o1", "role": "member", "iat": NOW, "exp": NOW + 600}
+USER_CLAIMS = {"userId": "u1", "orgId": "o1", "role": "member"}
 
 
-def _token(claims: dict, secret: str = JWT_SECRET) -> str:
-    return jwt.encode(claims, secret, "HS256")
+def _token(claims: dict, secret: str = JWT_SECRET, ttl_seconds: int = 600) -> str:
+    """Signed when the test runs: a token made at collection expires if a long CI job reaches this file late."""
+    now = int(time.time())
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, "HS256")
 
 
 class _Config:
@@ -47,10 +50,13 @@ class _Config:
         return self.keys
 
 
-def _request(authorization: str | None, *, keys: object = None, path: str = "/api/v1/x") -> Request:
+def _request(
+    authorization: str | None, *, keys: object = None, path: str = "/api/v1/x", more: tuple[tuple[str, str], ...] = (),
+) -> Request:
     config = _Config({"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET} if keys is None else keys)
     app = SimpleNamespace(container=SimpleNamespace(logger=lambda: logging.getLogger(LOGGER), config_service=lambda: config))
     headers = [(b"authorization", authorization.encode())] if authorization is not None else []
+    headers += [(name.encode(), value.encode()) for name, value in more]
     return Request({"type": "http", "method": "GET", "path": path, "headers": headers, "query_string": b"", "app": app})
 
 
@@ -77,32 +83,57 @@ def _same_as_main(exc: AuthRejected, status: int, detail: str, headers: dict | N
 @pytest.mark.parametrize(
     ("authorization", "status", "detail", "headers", "reason"),
     [
-        (None, 401, "Authorization header is missing", BEARER, "missing_header"),
-        ("Basic dXNlcjpwYXNz", 401, "Authorization header must start with 'Bearer '", BEARER, "bad_scheme"),
-        ("Bearer    ", 401, "Token is missing in Authorization header", BEARER, "missing_token"),
-        (f"Bearer {_token({**USER_CLAIMS, 'exp': NOW - 60})}", 401, "Could not validate credentials", BEARER, "expired"),
-        (f"Bearer {_token(USER_CLAIMS, 'not-the-secret-0123456789')}", 401, "Could not validate credentials", BEARER,
-         "invalid_token"),
-        (f"Bearer {_token({**USER_CLAIMS, 'tokenType': 'oauth', 'scope': ''})}", 401, "Could not validate credentials",
-         BEARER, "no_scopes"),
-        (f"Bearer {_token({'orgId': 'o1', 'scopes': ['not:accepted'], 'exp': NOW + 600}, SCOPED_SECRET)}", 401,
+        (lambda: None, 401, "Authorization header is missing", BEARER, "missing_header"),
+        (lambda: "Basic dXNlcjpwYXNz", 401, "Authorization header must start with 'Bearer '", BEARER, "bad_scheme"),
+        (lambda: "Bearer    ", 401, "Token is missing in Authorization header", BEARER, "missing_token"),
+        (lambda: f"Bearer {_token(USER_CLAIMS, ttl_seconds=-60)}", 401, "Could not validate credentials", BEARER,
+         "expired"),
+        (lambda: f"Bearer {_token(USER_CLAIMS, 'not-the-secret-0123456789')}", 401, "Could not validate credentials",
+         BEARER, "invalid_token"),
+        (lambda: f"Bearer {_token({**USER_CLAIMS, 'tokenType': 'oauth', 'scope': ''})}", 401,
+         "Could not validate credentials", BEARER, "no_scopes"),
+        (lambda: f"Bearer {_token({'orgId': 'o1', 'scopes': ['not:accepted']}, SCOPED_SECRET)}", 401,
          "Could not validate credentials", BEARER, "scope_not_accepted"),
-        (f"Bearer {_token({'scopes': [TokenScopes.FETCH_CONFIG.value], 'exp': NOW + 600}, SCOPED_SECRET)}", 401,
+        (lambda: f"Bearer {_token({'scopes': [TokenScopes.FETCH_CONFIG.value]}, SCOPED_SECRET)}", 401,
          "Token missing orgId", None, "missing_org"),
     ],
     ids=["missing_header", "bad_scheme", "missing_token", "expired", "invalid_token", "no_scopes", "scope_not_accepted",
-         "missing_org"],  # the tokens hold the time they were made
+         "missing_org"],  # the values are header factories: each token is signed when its test runs
 )
 async def test_token_refusals_carry_a_reason_and_answer_as_before(authorization, status, detail, headers, reason) -> None:
-    _same_as_main(await _refusal(authorization), status, detail, headers, reason)
+    _same_as_main(await _refusal(authorization()), status, detail, headers, reason)
 
 
 async def test_expired_with_only_the_session_secret_is_still_expired() -> None:
-    expired = f"Bearer {_token({**USER_CLAIMS, 'exp': NOW - 60})}"
+    expired = f"Bearer {_token(USER_CLAIMS, ttl_seconds=-60)}"
 
     exc = await _refusal(expired, keys={"jwtSecret": JWT_SECRET})
 
     _same_as_main(exc, 401, "Could not validate credentials", BEARER, "expired")
+
+
+@pytest.mark.parametrize(
+    ("first", "more"),
+    [
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}x"),)),
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}"),)),
+        (lambda: "junk", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}"),)),
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("x-pipeshub-mcp-relay", "a"), ("x-pipeshub-mcp-relay", "b"))),
+    ],
+    ids=["two_different_values", "two_identical_values", "malformed_first_copy", "repeated_relay_header"],
+)
+async def test_a_request_that_repeats_a_credential_header_is_repeated_header(first, more) -> None:
+    exc = await _refusal(first(), more=more())
+
+    _same_as_main(exc, 401, "Send each credential header only once.", BEARER, "repeated_header")
+
+
+async def test_a_secret_read_failure_is_still_auth_config_when_a_credential_header_repeats() -> None:
+    token = f"Bearer {_token(USER_CLAIMS)}"
+
+    exc = await _refusal(token, keys={}, more=(("authorization", token),))
+
+    _same_as_main(exc, 500, "Authentication configuration error", None, "auth_config")
 
 
 @pytest.mark.parametrize(
@@ -129,17 +160,51 @@ async def test_missing_secrets_are_a_500_raised_from_the_configuration_error() -
     assert isinstance(exc.__context__, ValueError)
 
 
-async def test_an_unexpected_validation_error_is_auth_error() -> None:
-    exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys=RuntimeError("store down"))
+async def test_a_secret_read_that_fails_for_another_reason_than_an_outage_is_auth_config() -> None:
+    cause = RuntimeError("cannot read")
+    exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys=cause)
 
-    _same_as_main(exc, 401, "Could not validate credentials", BEARER, "auth_error")
+    _same_as_main(exc, 500, "Authentication configuration error", None, "auth_config")
+    assert isinstance(exc.__cause__, ValueError) and exc.__cause__.__cause__ is cause
 
 
-async def test_an_unexpected_middleware_error_is_auth_error() -> None:
-    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=RuntimeError("bug")):
+async def test_an_unexpected_validation_error_is_the_500_auth_error() -> None:
+    exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys="not-a-mapping")
+
+    _same_as_main(exc, 500, "Internal server error", None, "auth_error")
+    assert isinstance(exc.__cause__, AttributeError)
+
+
+@pytest.mark.parametrize("outage", [ConnectionError("kv down"), TimeoutError("kv slow")], ids=["refused", "timeout"])
+async def test_a_store_outage_on_the_secret_read_is_the_user_lookup_503(outage) -> None:
+    with pytest.raises(HTTPException) as caught:
+        await authMiddleware(_request(f"Bearer {_token(USER_CLAIMS)}", keys=outage))
+
+    _assert_database_unreachable(caught.value, outage)
+
+
+@pytest.mark.parametrize("outage", [ConnectionError("node down"), TimeoutError("node slow")], ids=["refused", "timeout"])
+async def test_an_outage_raised_by_the_role_lookup_is_the_user_lookup_503(outage) -> None:
+    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=outage):
+        with pytest.raises(HTTPException) as caught:
+            await authMiddleware(_request(f"Bearer {_token(USER_CLAIMS)}"))
+
+    _assert_database_unreachable(caught.value, outage)
+
+
+def _assert_database_unreachable(exc: HTTPException, outage: Exception) -> None:
+    assert not isinstance(exc, AuthRejected)
+    assert (exc.status_code, exc.detail, exc.headers) == (503, DATABASE_UNREACHABLE, {"Retry-After": "5"})
+    assert exc.__cause__ is outage
+
+
+async def test_an_unexpected_middleware_error_is_the_500_auth_error() -> None:
+    bug = RuntimeError("bug")
+    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=bug):
         exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}")
 
-    _same_as_main(exc, 401, "Not authenticated", BEARER, "auth_error")
+    _same_as_main(exc, 500, "Internal server error", None, "auth_error")
+    assert exc.__cause__ is bug
 
 
 def _with_user(user: object) -> Request:
@@ -195,9 +260,9 @@ async def test_a_non_admin_is_refused_with_a_reason() -> None:
 @pytest.mark.parametrize(
     "authorization",
     [
-        None,
-        f"Bearer {_token({**USER_CLAIMS, 'exp': NOW - 60})}",
-        f"Bearer {_token(USER_CLAIMS, 'not-the-secret-0123456789')}",
+        lambda: None,
+        lambda: f"Bearer {_token(USER_CLAIMS, ttl_seconds=-60)}",
+        lambda: f"Bearer {_token(USER_CLAIMS, 'not-the-secret-0123456789')}",
     ],
     ids=["missing_header", "expired", "invalid_token"],
 )
@@ -205,7 +270,7 @@ async def test_routine_refusals_log_no_warning_here(authorization, caplog: pytes
     """The request's ``http.request.end`` line says it, once."""
     caplog.set_level(logging.DEBUG, logger=LOGGER)
 
-    await _refusal(authorization)
+    await _refusal(authorization())
 
     assert [r.getMessage() for r in caplog.records if r.name == LOGGER and r.levelno >= logging.WARNING] == []
 
@@ -213,7 +278,7 @@ async def test_routine_refusals_log_no_warning_here(authorization, caplog: pytes
 async def test_control_a_refused_service_scope_still_names_the_scopes(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger=LOGGER)
 
-    await _refusal(f"Bearer {_token({'orgId': 'o1', 'scopes': ['not:accepted'], 'exp': NOW + 600}, SCOPED_SECRET)}")
+    await _refusal(f"Bearer {_token({'orgId': 'o1', 'scopes': ['not:accepted']}, SCOPED_SECRET)}")
 
     warnings = [r.getMessage() for r in caplog.records if r.name == LOGGER and r.levelno == logging.WARNING]
     assert len(warnings) == 1 and "not:accepted" in warnings[0]

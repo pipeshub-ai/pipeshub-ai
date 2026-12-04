@@ -28,6 +28,7 @@ import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import type { FilterSchemaField } from '../../types';
 import { isMeaningfulFilterRow } from '../../utils/sync-filter-save-guards';
+import { withServerReason } from '../../utils/failure-messages';
 import {
   FOLDER_PATH_PROBLEM_KEYS,
   folderPathProblems,
@@ -45,6 +46,10 @@ const MANUAL_INDEXING_FIELD_NAME = 'enable_manual_sync';
 const INITIAL_LIMIT = 20;
 const PAGE_LIMIT = 20;
 const MAX_OPTIONS_IN_MEMORY = 5000;
+/** Empty pages followed in a row before giving up on a load (each is one bounded request). */
+const EMPTY_PAGE_HOPS = 50;
+/** Saved values one label lookup sends (the connector service refuses more). */
+const MAX_LABEL_LOOKUP = 100;
 
 const inputLike: React.CSSProperties = {
   height: 32,
@@ -260,18 +265,19 @@ function summarizeCommittedFilter(
   field: FilterSchemaField,
   row: FilterRowValue,
   section: FilterSection,
-  t: TFunction
+  t: TFunction,
+  lookedUp: Record<string, string> = {}
 ): string {
   const op = formatOperatorLabel(row.operator, t);
   const ft = String(field.filterType ?? '').toLowerCase();
   if (ft === 'select') {
     const id = listFilterIds(row.value)[0];
-    return id ? (listFilterLabelsById(row.value)[id] ?? id) : '';
+    return id ? (lookedUp[id] ?? listFilterLabelsById(row.value)[id] ?? id) : '';
   }
   if (ft === 'list' || ft === 'multiselect' || isListLikeField(field)) {
     const ids = listFilterIds(row.value);
     if (ids.length === 0) return op;
-    const byId = listFilterLabelsById(row.value);
+    const byId = { ...listFilterLabelsById(row.value), ...lookedUp };
     const parts = ids.map((id) => byId[id] || id);
     const joined = parts.join(', ');
     const max = 80;
@@ -542,8 +548,18 @@ function useDynamicFilterOptions(
           params.excludeContextGroupPath = optionExcludeContextGroupPaths;
         }
 
-        const res = await ConnectorsApi.getFilterFieldOptions(connectorId, field.name, params);
+        let res = await ConnectorsApi.getFilterFieldOptions(connectorId, field.name, params);
         if (requestSeq !== requestSeqRef.current) return;
+        // A connector may answer a page with nothing yet and a cursor (it bounds the work of one request, e.g.
+        // a folder search across many users). Nothing would appear to scroll, so follow the cursor here.
+        let sentCursor = params.cursor;
+        for (let hop = 0; hop < EMPTY_PAGE_HOPS; hop += 1) {
+          if ((res.options ?? []).length > 0 || !res.hasMore || !res.cursor || res.cursor === sentCursor) break;
+          sentCursor = res.cursor;
+          const { page: _firstPage, ...rest } = params;
+          res = await ConnectorsApi.getFilterFieldOptions(connectorId, field.name, { ...rest, cursor: sentCursor });
+          if (requestSeq !== requestSeqRef.current) return;
+        }
 
         const rows = res.options ?? [];
         cursorRef.current = res.cursor;
@@ -566,12 +582,12 @@ function useDynamicFilterOptions(
         } else if (!prevCursorForAppend) {
           pageRef.current = res.page || pageRef.current + 1;
         }
-      } catch {
+      } catch (error) {
         if (requestSeq !== requestSeqRef.current) return;
         if (!append) {
           setOptions([]);
           setHasMore(false);
-          setEmptyMessage(t('workspace.connectors.filters.optionsLoadFailed'));
+          setEmptyMessage(withServerReason(t('workspace.connectors.filters.optionsLoadFailed'), error));
         }
       } finally {
         if (append) appendFetchingRef.current = false;
@@ -607,6 +623,84 @@ function useDynamicFilterOptions(
   return { isDynamic, options, hasMore, loadingMore, initialLoading, emptyMessage, reload, search, loadMore };
 }
 
+/**
+ * Labels the pickers looked up for saved values, by filter name, so the section's summary shows the same names as the
+ * pickers. Provided by FilterCategoryBlock.
+ */
+const LookedUpLabelsContext = React.createContext<((fieldName: string, labels: Record<string, string>) => void) | null>(
+  null
+);
+
+function sameLabels(a: Record<string, string> | undefined, b: Record<string, string>): boolean {
+  if (!a) return Object.keys(b).length === 0;
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every((k) => a[k] === b[k]);
+}
+
+/**
+ * The labels to show for a dynamic filter's saved values. Each saved value is looked up once while the form shows it,
+ * so a value saved as a bare ID, or typed in before the filter had a picker, shows a name; a renamed item shows its
+ * new name; and a value that names nothing any more says so. Display only: what is saved keeps its own label. A
+ * connector that cannot look its values up answers no `missing` list, and the saved labels stay as they are. Values
+ * just picked from the list (`freshIds`) already carry a current label and are not looked up.
+ */
+function useSavedValueLabels(
+  field: FilterSchemaField,
+  connectorId: string | null,
+  savedIds: string[],
+  savedLabels: Record<string, string>,
+  freshIds: Set<string>
+): Record<string, string> {
+  const { t } = useTranslation();
+  const isDynamic = field.optionSourceType === 'dynamic';
+  const askedRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
+  const [found, setFound] = useState<Record<string, string>>({});
+  const [missing, setMissing] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDynamic || !connectorId) return;
+    const todo = savedIds
+      .filter((id) => !askedRef.current.has(id) && !freshIds.has(id))
+      .slice(0, MAX_LABEL_LOOKUP);
+    if (todo.length === 0) return;
+    for (const id of todo) askedRef.current.add(id);
+    ConnectorsApi.getFilterFieldOptions(connectorId, field.name, { ids: todo, limit: PAGE_LIMIT })
+      .then((res) => {
+        const gone = res.missing;
+        if (!mountedRef.current || !Array.isArray(gone)) return;
+        setFound((prev) => ({ ...prev, ...Object.fromEntries((res.options ?? []).map((o) => [o.id, o.label])) }));
+        setMissing((prev) => new Set([...prev, ...gone]));
+      })
+      .catch(() => {
+        // The saved labels stay; the lookup is tried again the next time the form shows these values.
+        for (const id of todo) askedRef.current.delete(id);
+      });
+  }, [isDynamic, connectorId, field.name, savedIds, freshIds]);
+
+  const lookedUp = useMemo(() => {
+    const out = { ...found };
+    for (const id of missing) {
+      out[id] = t('workspace.connectors.filters.savedValueNotFound', { value: savedLabels[id] ?? id });
+    }
+    return out;
+  }, [savedLabels, found, missing, t]);
+
+  const report = useContext(LookedUpLabelsContext);
+  useEffect(() => {
+    report?.(field.name, lookedUp);
+  }, [report, field.name, lookedUp]);
+
+  return useMemo(() => ({ ...savedLabels, ...lookedUp }), [savedLabels, lookedUp]);
+}
+
 // ========================================
 // Multi-select (legacy filters parity)
 // ========================================
@@ -632,13 +726,15 @@ function ConnectorFilterMultiSelect({
 }) {
   const { t } = useTranslation();
   const selectedIds = useMemo(() => listFilterIds(value), [value]);
-  const labelsById = useMemo(() => listFilterLabelsById(value), [value]);
+  const savedLabels = useMemo(() => listFilterLabelsById(value), [value]);
   const dyn = useDynamicFilterOptions(
     field,
     connectorId,
     optionContextGroupPaths,
     optionExcludeContextGroupPaths
   );
+  const freshIds = useMemo(() => new Set(dyn.options.map((o) => o.id)), [dyn.options]);
+  const labelsById = useSavedValueLabels(field, connectorId, selectedIds, savedLabels, freshIds);
   const { reload } = dyn;
 
   const handlePopoverOpen = useCallback(
@@ -742,14 +838,17 @@ function ConnectorFilterSelect({
   optionExcludeContextGroupPaths?: string[];
 }) {
   const { t } = useTranslation();
-  const selectedId = useMemo(() => listFilterIds(value)[0] ?? null, [value]);
-  const labelsById = useMemo(() => listFilterLabelsById(value), [value]);
+  const selectedIds = useMemo(() => listFilterIds(value).slice(0, 1), [value]);
+  const selectedId = selectedIds[0] ?? null;
+  const savedLabels = useMemo(() => listFilterLabelsById(value), [value]);
   const dyn = useDynamicFilterOptions(
     field,
     connectorId,
     optionContextGroupPaths,
     optionExcludeContextGroupPaths
   );
+  const freshIds = useMemo(() => new Set(dyn.options.map((o) => o.id)), [dyn.options]);
+  const labelsById = useSavedValueLabels(field, connectorId, selectedIds, savedLabels, freshIds);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -838,12 +937,12 @@ function ConnectorFilterSelect({
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              color: selectedLabel ? 'var(--gray-12)' : 'var(--gray-10)',
+              color: selectedLabel ? 'var(--gray-12)' : 'var(--gray-11)',
             }}
           >
             {selectedLabel ?? t('workspace.connectors.filters.selectFieldPlaceholder', { field: field.displayName })}
           </Text>
-          <MaterialIcon name="expand_more" size={16} color="var(--gray-9)" style={{ flexShrink: 0 }} />
+          <MaterialIcon name="expand_more" size={16} color="var(--gray-11)" style={{ flexShrink: 0 }} />
         </Button>
       </Popover.Trigger>
       <Popover.Content
@@ -876,7 +975,7 @@ function ConnectorFilterSelect({
               </Text>
             </Flex>
           ) : visibleOptions.length === 0 ? (
-            <Text size="2" style={{ color: 'var(--slate-9)', display: 'block', padding: '8px 12px' }}>
+            <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', padding: '8px 12px' }}>
               {dyn.emptyMessage ?? t('workspace.connectors.filters.noResults')}
             </Text>
           ) : (
@@ -927,7 +1026,7 @@ function ConnectorFilterSelect({
           {dyn.loadingMore ? (
             <Flex align="center" justify="center" gap="2" style={{ padding: 8 }}>
               <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {t('workspace.connectors.filters.loadingMore')}
               </Text>
             </Flex>
@@ -955,7 +1054,7 @@ const FOLDER_PATHS_FIELD = 'folder_paths';
 function FolderPatternHelp({ field }: { field: FilterSchemaField }) {
   const { t } = useTranslation();
   if (field.name !== FOLDER_PATHS_FIELD || !field.folderWildcards) return null;
-  const muted = { color: 'var(--gray-10)', lineHeight: 1.55 };
+  const muted = { color: 'var(--gray-11)', lineHeight: 1.55 };
   return (
     <Flex direction="column" gap="1" data-testid="folder-pattern-help">
       <Text size="1" style={muted}>
@@ -1048,7 +1147,7 @@ function ConnectorFilterTagInput({
         error={error}
       />
       {fileTypeHint && !error ? (
-        <Text size="1" style={{ color: 'var(--gray-10)' }}>
+        <Text size="1" style={{ color: 'var(--gray-11)' }}>
           {t('workspace.connectors.filters.folderPaths.notFiles')}
         </Text>
       ) : null}
@@ -1123,13 +1222,13 @@ function ManualIndexingSection({
                   aria-label={t('workspace.connectors.filters.manualIndexingInfo')}
                   style={{ cursor: 'help', flexShrink: 0 }}
                 >
-                  <MaterialIcon name="info" size={16} color="var(--gray-10)" />
+                  <MaterialIcon name="info" size={16} color="var(--gray-11)" />
                 </IconButton>
               </HelpTooltip>
             </Flex>
           </Flex>
           {field.description ? (
-            <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+            <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
               {field.description}
             </Text>
           ) : null}
@@ -1285,7 +1384,7 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
           <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
             {t('workspace.connectors.filters.title')}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.connectors.filters.description')}
           </Text>
         </Flex>
@@ -1353,6 +1452,10 @@ function FilterCategoryBlock({
 }) {
   const { t } = useTranslation();
   const panelBodyPortal = useContext(WorkspaceRightPanelBodyPortalContext);
+  const [lookedUpLabels, setLookedUpLabels] = useState<Record<string, Record<string, string>>>({});
+  const reportLookedUpLabels = useCallback((fieldName: string, labels: Record<string, string>) => {
+    setLookedUpLabels((prev) => (sameLabels(prev[fieldName], labels) ? prev : { ...prev, [fieldName]: labels }));
+  }, []);
   /** Indexing filters are always-on (legacy); sync filters stay add/remove. */
   const allowRemoveFilter = section === 'sync' && !readOnly;
 
@@ -1423,7 +1526,7 @@ function FilterCategoryBlock({
         const row = getRow(field, raw);
         if (isListLikeField(field)) {
           const ids = listFilterIds(row.value);
-          const byId = listFilterLabelsById(row.value);
+          const byId = { ...listFilterLabelsById(row.value), ...(lookedUpLabels[name] ?? {}) };
           const valueLabels = ids.map((id) => byId[id] || id);
           return {
             name,
@@ -1436,13 +1539,13 @@ function FilterCategoryBlock({
         return {
           name,
           kind: 'single' as const,
-          chipLine: `${field.displayName}: ${summarizeCommittedFilter(field, row, section, t)}`,
+          chipLine: `${field.displayName}: ${summarizeCommittedFilter(field, row, section, t, lookedUpLabels[name])}`,
         };
       })
       .filter((x): x is FilterPreviewItem => x !== null);
-  }, [activeFieldNames, fields, section, values, t]);
+  }, [activeFieldNames, fields, section, values, t, lookedUpLabels]);
 
-  return (
+  const block = (
     <Box
       style={{
         border: '1px solid var(--olive-3)',
@@ -1581,7 +1684,7 @@ function FilterCategoryBlock({
                 })}
               </Badge>
               {field.description ? (
-                <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+                <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
                   {field.description}
                 </Text>
               ) : null}
@@ -1615,6 +1718,8 @@ function FilterCategoryBlock({
       </Flex>
     </Box>
   );
+
+  return <LookedUpLabelsContext.Provider value={reportLookedUpLabels}>{block}</LookedUpLabelsContext.Provider>;
 }
 
 function FilterFieldRow({
@@ -1707,7 +1812,7 @@ function FilterFieldRow({
             ) : null}
           </Flex>
           {field.description ? (
-            <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
               {field.description}
             </Text>
           ) : null}
@@ -1750,7 +1855,7 @@ function FilterFieldRow({
               {field.displayName}
             </Text>
             {field.description ? (
-              <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+              <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
                 {field.description}
               </Text>
             ) : null}
@@ -1775,7 +1880,7 @@ function FilterFieldRow({
           ) : null}
         </Flex>
         {field.description ? (
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
             {field.description}
           </Text>
         ) : null}
@@ -1923,20 +2028,23 @@ function FilterValueEditor({
   if (ft === 'number') {
     return (
       <FormField label={t('workspace.connectors.filters.value')}>
-        <input
-          type="number"
-          value={value === undefined || value === null || value === '' ? '' : String(value)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw === '') {
-              onValueChange(null);
-              return;
-            }
-            const n = parseFloat(raw);
-            onValueChange(Number.isNaN(n) ? null : n);
-          }}
-          style={inputLike}
-        />
+        {(control) => (
+          <input
+            {...control}
+            type="number"
+            value={value === undefined || value === null || value === '' ? '' : String(value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (raw === '') {
+                onValueChange(null);
+                return;
+              }
+              const n = parseFloat(raw);
+              onValueChange(Number.isNaN(n) ? null : n);
+            }}
+            style={inputLike}
+          />
+        )}
       </FormField>
     );
   }
@@ -1998,12 +2106,15 @@ function FilterValueEditor({
 
   return (
     <FormField label={t('workspace.connectors.filters.value')}>
-      <input
-        type="text"
-        value={value === undefined || value === null ? '' : String(value)}
-        onChange={(e) => onValueChange(e.target.value)}
-        style={inputLike}
-      />
+      {(control) => (
+        <input
+          {...control}
+          type="text"
+          value={value === undefined || value === null ? '' : String(value)}
+          onChange={(e) => onValueChange(e.target.value)}
+          style={inputLike}
+        />
+      )}
     </FormField>
   );
 }

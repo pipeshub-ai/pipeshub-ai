@@ -26,13 +26,15 @@ import {
 import type { MentionNode } from '@/chat/utils/node-mentions';
 import { CollectionStatsPanel } from './components/collection-stats-panel';
 import type { UploadFileItem } from './components';
-import { SelectionActionBar } from '@/config';
+import { SelectionActionBar, useKbUploadExtras } from '@/config';
 import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
 import { KnowledgeBaseApi, KnowledgeHubApi, type FileMetadata } from './api';
 import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
+import { uploadStreamErrorMessage } from './utils/upload-stream-error';
+import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
 import { preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
 import type {
@@ -62,6 +64,14 @@ import { buildFilterParams, buildAllRecordsFilterParams, hasKnowledgeHubFlatteni
 import { ShareSidebar } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
 import { createKBShareAdapter } from './share-adapter';
+import { PublicationsPanel } from './publications/publications-panel';
+import { canPublishCollection } from './publications/api';
+import {
+  useFeatureFlagsStore,
+  selectKnowledgePublicationsEnabled,
+  selectSoftDeleteEnabled,
+} from '@/lib/store/feature-flags-store';
+import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import {
   serializeCollectionsParams,
   serializeAllRecordsParams,
@@ -109,21 +119,21 @@ import {
   shouldSilentlyRecoverHubNotFound,
 } from './utils/post-delete-navigation';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { FilePreviewSidebar, FilePreviewFullscreen } from '@/app/components/file-preview';
 import {
-  isPresentationFile,
+  acquireRecordForPreview,
   isDocxFile,
-  isLegacyWordDocFile,
   resolvePreviewMimeAfterStream,
 } from '@/app/components/file-preview/utils';
 import { useDebouncedSearch } from './hooks/use-debounced-search';
 import { toPendingChatNode, useTickedRows } from './hooks/use-ticked-rows';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { MAX_SELECTED_NODES } from '@/chat/utils/tree-selection';
+import { chatContentColumnStyle } from '@/chat/constants';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError, isRequestCancelledError, parseRetryAfter } from '@/lib/api/api-error';
 import { isRejectedCursorError } from './utils/cursor-recovery';
 import { useUserPermission } from '@/config';
-import { useFeatureFlagsStore, selectSoftDeleteEnabled } from '@/lib/store/feature-flags-store';
 import { canOpenRecentlyDeleted } from './recently-deleted/utils';
 
 /** Empty pages in a row that All Records goes on from before it shows the empty state (a page the server stopped scanning early has no rows and a cursor to go on with). */
@@ -302,6 +312,8 @@ function KnowledgeBasePageContent() {
       ? Infinity
       : Math.max(maxFolderDepth - folderDepthOf(tableData?.breadcrumbs, selectedKbId), 0);
   const canAddFolderHere = remainingFolderLevels > 0;
+  // At the root this creates a collection; inside one it creates a folder, which is an edit of that collection.
+  const canCreateHere = tableData?.currentNode ? canEditCollection : canCreateCollection;
 
   // Get table items directly from API response (no client-side filtering)
   const tableItems = useMemo(() => {
@@ -554,9 +566,7 @@ function KnowledgeBasePageContent() {
         await loadRootAppListFirstPage();
       } catch (error) {
         console.error('Error fetching app nodes:', error);
-        toast.error('Failed to load sidebar', {
-          description: 'Could not load app sections. Please refresh the page.',
-        });
+        toastApiFailure(error, 'Failed to load sidebar', 'Could not load app sections. Please refresh the page.');
       } finally {
         setLoadingFlatCollections(false);
       }
@@ -568,9 +578,7 @@ function KnowledgeBasePageContent() {
         await loadRootAppListFirstPage();
       } catch (error) {
         console.error('Error fetching KB app nodes:', error);
-        toast.error('Failed to load Collections', {
-          description: 'Could not load collections. Please refresh the page.',
-        });
+        toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
         setAppNodes([]);
         setAppRootListPagination(null);
       } finally {
@@ -1561,7 +1569,7 @@ function KnowledgeBasePageContent() {
 
   // Handle create folder - context-aware
   const handleCreateFolder = useCallback(() => {
-    if (!canCreateCollection) return;
+    if (!canCreateHere) return;
     const currentNode = tableData?.currentNode;
 
     if (currentNode?.nodeType === 'app') {
@@ -1596,7 +1604,7 @@ function KnowledgeBasePageContent() {
         description: `A folder cannot be created inside "${currentNode.name}" (${currentNode.nodeType}).`,
       });
     }
-  }, [tableData, canCreateCollection]);
+  }, [tableData, canCreateHere]);
 
   const validateCreateName = useCallback(
     (name: string) =>
@@ -1682,12 +1690,7 @@ function KnowledgeBasePageContent() {
         console.error('Failed to create folder:', error);
         setIsCreatingFolder(false);
 
-        toast.error('Failed to create folder', {
-          description: getUserFacingErrorMessage(
-            error,
-            "We couldn't create it. Check the name and try again.",
-          ),
-        });
+        toastApiFailure(error, 'Failed to create folder', "We couldn't create it. Check the name and try again.");
         // Keep dialog open so user can retry
       }
     },
@@ -1704,8 +1707,11 @@ function KnowledgeBasePageContent() {
     setIsUploadSidebarOpen(true);
   }, [canEditCollection]);
 
-  // Handle upload save - add items to upload store and start uploading
-  const handleUploadSave = useCallback(
+  const uploadExtras = useKbUploadExtras(selectedKbId);
+  const { onUploadStart, onFileSucceeded, onUploadEnd } = uploadExtras;
+
+  // Add items to the upload store and upload them
+  const uploadFiles = useCallback(
     async (items: UploadFileItem[]) => {
       if (!selectedKbId) return;
 
@@ -1870,6 +1876,7 @@ function KnowledgeBasePageContent() {
                 const id = findStoreId(data);
                 if (id) completeUpload(id);
                 anySuccess = true;
+                if (typeof data?.recordId === 'string') onFileSucceeded?.(data.recordId);
               } else if (evt.event === 'file:failed') {
                 const id = findStoreId(data);
                 if (id) {
@@ -1887,11 +1894,12 @@ function KnowledgeBasePageContent() {
               } else if (evt.event === 'done') {
                 gotDone = true;
               } else if (evt.event === 'error') {
-                gotError =
-                  (data && typeof data.message === 'string' && data.message) ||
+                gotError = uploadStreamErrorMessage(
+                  data,
                   t('uploadProgress.serverError', {
                     defaultValue: 'Upload failed on the server',
-                  });
+                  }),
+                );
               }
             },
             onError: (err) => {
@@ -1981,12 +1989,12 @@ function KnowledgeBasePageContent() {
           try {
             await sendBatch(batch);
           } catch (error) {
-            const errorMessage =
-              error instanceof Error
-                ? error.message
-                : t('uploadProgress.uploadFailedDefault', {
-                    defaultValue: 'Upload failed',
-                  });
+            const errorMessage = getUserFacingErrorMessage(
+              error,
+              t('uploadProgress.uploadFailedDefault', {
+                defaultValue: 'Upload failed',
+              }),
+            );
             batch.forEach((entry) => failUpload(entry.storeId, errorMessage));
             const folder = getTopLevelFolder(batch[0].filePath);
             if (folder) failedFolders.add(folder);
@@ -2019,12 +2027,12 @@ function KnowledgeBasePageContent() {
             try {
               await sendBatch(viableBatches[idx]);
             } catch (error) {
-              const errorMessage =
-                error instanceof Error
-                  ? error.message
-                  : t('uploadProgress.uploadFailedDefault', {
-                      defaultValue: 'Upload failed',
-                    });
+              const errorMessage = getUserFacingErrorMessage(
+                error,
+                t('uploadProgress.uploadFailedDefault', {
+                  defaultValue: 'Upload failed',
+                }),
+              );
               viableBatches[idx].forEach((entry) => failUpload(entry.storeId, errorMessage));
             }
           }
@@ -2054,7 +2062,21 @@ function KnowledgeBasePageContent() {
         await refreshData();
       }
     },
-    [selectedKbId, isAllRecordsMode, allRecordsTableData, tableData, addUploadItems, startUpload, completeUpload, failUpload, refreshData, maxFileSizeBytes, maxFileSizeMB, t]
+    [selectedKbId, isAllRecordsMode, allRecordsTableData, tableData, addUploadItems, startUpload, completeUpload, failUpload, refreshData, maxFileSizeBytes, maxFileSizeMB, t, onFileSucceeded]
+  );
+
+  // Handle upload save. The hook's start and end callbacks bracket every exit, early returns and errors included.
+  const handleUploadSave = useCallback(
+    async (items: UploadFileItem[]) => {
+      if (!selectedKbId) return;
+      onUploadStart?.();
+      try {
+        await uploadFiles(items);
+      } finally {
+        onUploadEnd?.();
+      }
+    },
+    [selectedKbId, uploadFiles, onUploadStart, onUploadEnd]
   );
 
   // Returns false so the upload panel keeps the picked files when there is
@@ -2080,19 +2102,13 @@ function KnowledgeBasePageContent() {
 
   const openCollectionStatsPanel = useKnowledgeBaseStore((s) => s.openCollectionStatsPanel);
 
-  const showCollectionIndexingStatus = !isAllRecordsMode && !!nodeId && !!selectedKbId;
-
-  const collectionStatsTarget = useMemo(() => {
-    if (!selectedKbId) return null;
-    const crumbs = tableData?.breadcrumbs;
-    const collectionCrumb =
-      crumbs?.find((b) => b.id === selectedKbId) ??
-      crumbs?.find((b) => b.nodeType === 'app' || b.nodeType === 'kb');
-    return {
-      id: selectedKbId,
-      name: collectionCrumb?.name ?? tableData?.currentNode?.name ?? 'Collection',
-    };
-  }, [selectedKbId, tableData?.breadcrumbs, tableData?.currentNode?.name]);
+  const collectionStatsTarget = useMemo(
+    () => collectionStatsTargetOf(tableData?.breadcrumbs, selectedKbId, tableData?.currentNode?.name),
+    [selectedKbId, tableData?.breadcrumbs, tableData?.currentNode?.name],
+  );
+  // The table keeps the last node's data while the next one loads: the target is the open node's only once the table is that node's.
+  const tableIsOpenNode = !!nodeId && tableData?.currentNode?.id === nodeId;
+  const showCollectionIndexingStatus = !isAllRecordsMode && tableIsOpenNode && !!collectionStatsTarget;
 
   const softDeleteEnabled = useFeatureFlagsStore(selectSoftDeleteEnabled);
   const showRecentlyDeleted =
@@ -2137,6 +2153,17 @@ function KnowledgeBasePageContent() {
     if (!canShareCollection) return;
     setIsShareSidebarOpen(true);
   }, [canShareCollection]);
+
+  // Publications (P2.13): owners and admins of a collection; the query service decides again.
+  const publicationsEnabled = useFeatureFlagsStore(selectKnowledgePublicationsEnabled);
+  const isOrgAdmin = useUserStore(selectIsAdmin);
+  const [isPublicationsOpen, setIsPublicationsOpen] = useState(false);
+  const canPublishSelectedKb = canPublishCollection({
+    flagOn: publicationsEnabled,
+    isRootCollection: !!shareAdapter,
+    isOwner: isSelectedKbOwner,
+    isAdmin: isOrgAdmin,
+  });
 
   useEffect(() => {
     if (!canManageSelectedKbSharing && isShareSidebarOpen) {
@@ -2256,12 +2283,13 @@ function KnowledgeBasePageContent() {
         // Prefer fresh record metadata for conversion; list-item fields are fallbacks.
         const previewMime = record.mimeType || item.mimeType;
         const previewName = record.recordName || item.name;
-        const streamAsPdf =
-          isPresentationFile(previewMime, previewName) ||
-          isLegacyWordDocFile(previewMime, previewName);
-        const streamOptions = streamAsPdf ? { convertTo: 'application/pdf' } : undefined;
-        const lease = await acquirePreviewLease(item.id, streamAsPdf ? 'pdf' : 'original', grant);
-        if (!lease) return;
+        const opened = await acquireRecordForPreview(
+          (variant) => acquirePreviewLease(item.id, variant, grant),
+          previewMime,
+          previewName,
+        );
+        if (!opened) return;
+        const { lease, asPdf } = opened;
         const blob = lease.blob;
 
         // 3. For DOCX we hand the Blob straight through to DocxRenderer.
@@ -2271,7 +2299,7 @@ function KnowledgeBasePageContent() {
           recordMime,
           previewName,
           blob,
-          !!streamOptions,
+          asPdf,
         );
         const fr = record.fileRecord;
         const isDocx = isDocxFile(
@@ -2355,12 +2383,13 @@ function KnowledgeBasePageContent() {
 
         const previewMime = record.mimeType || item.fileType;
         const previewName = record.recordName || item.name;
-        const legacyStreamAsPdf =
-          isPresentationFile(previewMime, previewName) ||
-          isLegacyWordDocFile(previewMime, previewName);
-        const legacyStreamOptions = legacyStreamAsPdf ? { convertTo: 'application/pdf' } : undefined;
-        const lease = await acquirePreviewLease(item.id, legacyStreamAsPdf ? 'pdf' : 'original', grant);
-        if (!lease) return;
+        const opened = await acquireRecordForPreview(
+          (variant) => acquirePreviewLease(item.id, variant, grant),
+          previewMime,
+          previewName,
+        );
+        if (!opened) return;
+        const { lease, asPdf: legacyAsPdf } = opened;
         const blob = lease.blob;
 
         // DOCX uses the Blob directly; other types stay on URLs.
@@ -2369,7 +2398,7 @@ function KnowledgeBasePageContent() {
           legacyRecordMime,
           previewName,
           blob,
-          !!legacyStreamOptions,
+          legacyAsPdf,
         );
         const frLegacy = record.fileRecord;
         const isDocx = isDocxFile(
@@ -2541,9 +2570,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toast.error('Failed to rename', {
-        description: getUserFacingErrorMessage(error, "We couldn't rename it. Please try again in a moment."),
-      });
+      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
       throw error;
     }
   }, [selectedKbId, refreshData, canEditCollection, assertRenameAllowed]);
@@ -2586,9 +2613,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toast.error('Failed to rename', {
-        description: getUserFacingErrorMessage(error, "We couldn't rename it. Please try again in a moment."),
-      });
+      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
       throw error;
     }
   }, [selectedKbId, refreshData, assertRenameAllowed]);
@@ -2873,9 +2898,7 @@ function KnowledgeBasePageContent() {
       } catch (error: unknown) {
         console.error('Failed to move item:', error);
 
-        toast.error('Failed to move item', {
-          description: getUserFacingErrorMessage(error, "We couldn't move it. Please try again in a moment."),
-        });
+        toastApiFailure(error, 'Failed to move item', "We couldn't move it. Please try again in a moment.");
       } finally {
         setIsMoving(false);
       }
@@ -2920,12 +2943,7 @@ function KnowledgeBasePageContent() {
       } catch (error: unknown) {
         console.error('Failed to replace file:', error);
 
-        toast.error('Failed to replace file', {
-          description: getUserFacingErrorMessage(
-            error,
-            "We couldn't replace the file. Please try again in a moment.",
-          ),
-        });
+        toastApiFailure(error, 'Failed to replace file', "We couldn't replace the file. Please try again in a moment.");
       } finally {
         setIsReplacing(false);
       }
@@ -2938,12 +2956,7 @@ function KnowledgeBasePageContent() {
     try {
       await KnowledgeBaseApi.streamDownloadRecord(item.id, item.name);
     } catch (error: unknown) {
-      toast.error('Failed to download', {
-        description: getUserFacingErrorMessage(
-          error,
-          "We couldn't download the file. Check your connection and try again.",
-        ),
-      });
+      toastApiFailure(error, 'Failed to download', "We couldn't download the file. Check your connection and try again.");
     }
   }, []);
 
@@ -2989,8 +3002,9 @@ function KnowledgeBasePageContent() {
         rootKbId: itemToDelete.rootKbId,
       });
     } catch (error: unknown) {
-      const err = error as { response?: { data?: { message?: string } }; message?: string };
-      toast.error(err?.response?.data?.message || `Failed to delete ${kind}`);
+      // The delete is quiet: the server's reason (a ProcessedError's `message`) goes under the title. A refusal
+      // raised here before any request (an unknown node type) names ids, so it gets the generic line instead.
+      toastApiFailure(isProcessedError(error) ? error : null, `Failed to delete ${kind}`);
       setIsDeleting(false);
       return;
     }
@@ -3226,8 +3240,10 @@ function KnowledgeBasePageContent() {
               onCreateFolder={isAllRecordsMode || !canAddFolderHere ? undefined : handleCreateFolder}
               onUpload={isAllRecordsMode || !selectedKbId ? undefined : handleUpload}
               onShare={shareAdapter && isSelectedKbOwner ? handleShare : undefined}
-              createPermissionDenied={!isAllRecordsMode && !canCreateCollection && !canEditCollection}
-              folderPermissionDenied={!isAllRecordsMode && !canCreateCollection}
+              onPublish={canPublishSelectedKb ? () => setIsPublicationsOpen(true) : undefined}
+              // Locked only when nothing it offers is allowed: no create here, and no upload (which needs an open collection).
+              createPermissionDenied={!isAllRecordsMode && !canCreateHere && (!selectedKbId || !canEditCollection)}
+              folderPermissionDenied={!isAllRecordsMode && !canCreateHere}
               uploadPermissionDenied={!isAllRecordsMode && !canEditCollection}
               sharePermissionDenied={Boolean(shareAdapter && isSelectedKbOwner && !canShareCollection)}
               sharedMembers={sharedMembers}
@@ -3333,7 +3349,7 @@ function KnowledgeBasePageContent() {
           onMove={!isAllRecordsMode ? handleMoveClick : undefined}
           onDelete={!isAllRecordsMode ? handleDelete : undefined}
           onDownload={handleDownload}
-          onCreateFolder={!isAllRecordsMode && canCreateCollection && canAddFolderHere ? handleCreateFolder : undefined}
+          onCreateFolder={!isAllRecordsMode && canCreateHere && canAddFolderHere ? handleCreateFolder : undefined}
           onUpload={!isAllRecordsMode && canEditCollection && selectedKbId ? handleUpload : undefined}
           onGoToCollection={handleGoToCollection}
           refreshData={refreshDataAfterDelete}
@@ -3355,18 +3371,25 @@ function KnowledgeBasePageContent() {
           onDelete={!isAllRecordsMode && !bulkDeleteNeedsCollection ? handleBulkDeleteClick : undefined}
           deletePermissionDenied={bulkDeleteDenied}
           pageViewMode={isAllRecordsMode ? 'all-records' : 'collections'}
+          selectedItems={tickedRows}
+          onChanged={refreshData}
         />
 
         {selectedCount === 0 && (
           <>
+            {/* The chat composer's own column (its width and 16px side gutter) so the dock, once open, lines up with
+                it; it sits above the pagination row. */}
             <Flex
               justify="center"
+              className="chat-column-gutter"
               style={{
+                ...chatContentColumnStyle(),
+                paddingLeft: undefined,
+                paddingRight: undefined,
                 position: 'absolute',
-                bottom: 64,
+                bottom: 'var(--space-9)',
                 left: '50%',
                 transform: 'translateX(-50%)',
-                width: 'min(800px, calc(100% - 48px))',
                 zIndex: 20,
                 pointerEvents: 'none',
               }}
@@ -3475,6 +3498,7 @@ function KnowledgeBasePageContent() {
             isSaving={isUploading}
             remainingFolderLevels={remainingFolderLevels}
             maxFolderDepth={maxFolderDepth}
+            extras={uploadExtras.panel}
           />
 
           {/* Replace File Dialog */}
@@ -3581,6 +3605,15 @@ function KnowledgeBasePageContent() {
               setSharedMembers([]);
             });
           }}
+        />
+      )}
+
+      {canPublishSelectedKb && selectedNode?.nodeId && (
+        <PublicationsPanel
+          open={isPublicationsOpen}
+          onOpenChange={setIsPublicationsOpen}
+          kbId={selectedNode.nodeId}
+          kbName={collectionStatsTarget?.name ?? currentTitle ?? ''}
         />
       )}
 

@@ -13,13 +13,17 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from neo4j.exceptions import ServiceUnavailable
 
+from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.config.constants.arangodb import OriginTypes
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
+from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
 from app.utils.error_class import mark_error
+from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY, IssuedFile, issued_file
+from tests.support.record_access import InMemoryRecordAccess
 
 
 def _make_metadata(**overrides) -> ArtifactMetadata:
@@ -308,12 +312,20 @@ class TestGetArtifactDownloadUrl:
         assert "permission" in json.loads(payload)["error"]
 
 
-def _record_graph(*, record: SimpleNamespace | None, has_edge: bool = False, acl_access: bool = False) -> MagicMock:
+def _record_graph(
+    *, record: SimpleNamespace | None, has_edge: bool = False, acl_access: bool = False,
+    access: InMemoryRecordAccess | None = None,
+) -> MagicMock:
     graph = MagicMock()
     graph.get_record_by_id = AsyncMock(return_value=record)
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "ukey-1"})
     graph.get_edge = AsyncMock(return_value={"role": "READER"} if has_edge else None)
-    graph.check_record_access_with_details = AsyncMock(return_value={"access": "KB"} if acl_access else None)
+    access = (access or InMemoryRecordAccess()).user("user-1", "org-1")
+    if record is not None:
+        access.record(record.id, record.org_id, isDeleted=getattr(record, "is_deleted", False))
+        if acl_access:
+            access.grant(record.id, org=record.org_id)
+    access.serve(graph)
     return graph
 
 
@@ -321,7 +333,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
     fields = {
         "id": "rec-1", "org_id": "org-1", "origin": OriginTypes.UPLOAD,
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
-        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x",
+        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -332,7 +344,8 @@ class TestGetRecordDownloadUrl:
         # A signed URL needs no bearer token, so org membership alone must not mint one.
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
-        graph = _record_graph(record=_upload_record())
+        access = InMemoryRecordAccess()
+        graph = _record_graph(record=_upload_record(), access=access)
         manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
 
         success, payload = await manager.get_record_download_url(record_id="rec-1")
@@ -340,7 +353,7 @@ class TestGetRecordDownloadUrl:
         assert success is False
         assert "No record found" in json.loads(payload)["error"]
         blob.get_download_url.assert_not_awaited()
-        graph.check_record_access_with_details.assert_awaited_once_with("user-1", "org-1", "rec-1")
+        assert access.asked_about == [("user-1", "org-1", "rec-1")]
 
     async def test_connector_record_details_hidden_without_access(self) -> None:
         graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR))
@@ -449,6 +462,92 @@ class TestGetRecordDownloadUrl:
         blob.get_record_stream_url.assert_awaited_once_with("rec-1")
 
 
+
+class TestRecordDownloadLinksAreRemembered:
+    """fetch_url sends the model back to the record for a link handed out here, so the answer cites the file."""
+
+    async def test_signed_link_is_remembered(self) -> None:
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value="https://s3.example/signed?X-Amz-Signature=abc")
+        manager, _ = _make_manager(graph_provider=_record_graph(record=_upload_record(), acl_access=True), blob_store=blob)
+
+        await manager.get_record_download_url(record_id="rec-1")
+
+        issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
+        assert issued_file(issued, "https://s3.example/signed?X-Amz-Signature=abc") == IssuedFile("rec-1", "salaries.xlsx")
+
+    async def test_stream_link_is_remembered(self) -> None:
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value=None)
+        blob.get_record_stream_url = AsyncMock(return_value="https://app.example/api/v1/knowledgeBase/stream/record/rec-1")
+        manager, _ = _make_manager(graph_provider=_record_graph(record=_upload_record(), acl_access=True), blob_store=blob)
+
+        await manager.get_record_download_url(record_id="rec-1")
+
+        issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
+        assert issued_file(issued, "https://app.example/api/v1/knowledgeBase/stream/record/rec-1").record_id == "rec-1"
+
+    async def test_links_from_several_calls_are_all_remembered(self) -> None:
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(side_effect=["https://s3.example/a?sig=1", "https://s3.example/b?sig=2"])
+        manager, _ = _make_manager(graph_provider=_record_graph(record=_upload_record(), acl_access=True), blob_store=blob)
+
+        await manager.get_record_download_url(record_id="rec-1")
+        await manager.get_record_download_url(record_id="rec-1")
+
+        issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
+        assert issued_file(issued, "https://s3.example/a?sig=1") and issued_file(issued, "https://s3.example/b?sig=2")
+
+    async def test_connector_record_link_is_not_remembered(self) -> None:
+        """Its source link (a live web page for the web connector) stays readable through fetch_url."""
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph)
+
+        await manager.get_record_download_url(record_id="rec-1")
+
+        assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
+
+    async def test_connector_record_gives_its_source_link(self) -> None:
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph)
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert json.loads(payload)["source_url"] == "https://drive.example/x"
+
+    async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
+        """A link the record hides (an object-store console link) never reaches the model."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, hide_weburl=True)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert "drive.example" not in payload
+        assert json.loads(payload)["source_url"] is None
+
+    async def test_refused_request_remembers_nothing(self) -> None:
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
+        manager, _ = _make_manager(graph_provider=_record_graph(record=_upload_record()), blob_store=blob)
+
+        await manager.get_record_download_url(record_id="rec-1")
+
+        assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
+
+    async def test_returned_payload_is_unchanged(self) -> None:
+        """Artifacts embed `download_url`; remembering it must not change what the model gets."""
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
+        manager, _ = _make_manager(graph_provider=_record_graph(record=_upload_record(), acl_access=True), blob_store=blob)
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert json.loads(payload) == {
+            "success": True, "record_id": "rec-1", "download_url": "https://s3.example/signed",
+            "file_name": "salaries.xlsx", "mime_type": "application/vnd.ms-excel", "url_type": "direct_download",
+            "note": "Short-lived signed URL for an uploaded file. Can be embedded directly in artifacts.",
+        }
+
 class TestListArtifacts:
     async def test_lists_artifacts_with_lineage(self) -> None:
         metadata = _make_metadata(
@@ -466,6 +565,20 @@ class TestListArtifacts:
         assert entry["artifact_id"] == "art-1"
         assert entry["derived_from_code_artifact_id"] == "code-1"
         assert entry["derived_from_code_version"] == 2
+
+    async def test_the_listing_is_told_which_files_the_run_may_be_told_about(self) -> None:
+        """In a run others read, the tool lists only the files every member may open and the ones the request
+        picked, as the run's state says (`told_files`); outside a run, every file its asker may open."""
+        told = ToldFiles(every_member_only=True, picked=frozenset({"art-1"}))
+        registry = MagicMock()
+        registry.list_for_conversation = AsyncMock(return_value=[])
+        manager, _ = _make_manager(registry=registry, **{TOLD_FILES_KEY: told})
+        await manager.list_artifacts()
+        assert registry.list_for_conversation.await_args.kwargs["told"] is told
+
+        manager, _ = _make_manager(registry=registry)
+        await manager.list_artifacts()
+        assert registry.list_for_conversation.await_args.kwargs["told"] is None
 
     async def test_empty_conversation_returns_empty_list(self) -> None:
         registry = MagicMock()
@@ -687,7 +800,9 @@ class TestRecordDownloadUrlChecksAccess:
         )
         graph = MagicMock()
         graph.get_record_by_id = AsyncMock(return_value=record)
-        graph.check_record_access_with_details = AsyncMock(return_value=allowed)
+        access = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1", origin="UPLOAD")
+        (access.grant("rec-1", user="user-1") if allowed else access).serve(graph)
+        graph.access = access
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value="https://signed/url")
         manager = ArtifactManager({"org_id": "org-1", "user_id": "user-1",
@@ -699,7 +814,7 @@ class TestRecordDownloadUrlChecksAccess:
         manager, graph, blob = self._manager(allowed=None)
         ok, payload = await manager.get_record_download_url("rec-1")
         assert not ok
-        graph.check_record_access_with_details.assert_awaited_once_with("user-1", "org-1", "rec-1")
+        assert graph.access.asked_about == [("user-1", "org-1", "rec-1")]
         blob.get_download_url.assert_not_called()
         denied = json.loads(payload)["error"]
 
@@ -746,8 +861,8 @@ class TestRecordDownloadUrlChecksAccess:
             try:
                 raise ServiceUnavailable("Couldn't connect to 10.0.0.7:7687")
             except ServiceUnavailable as cause:
-                raise RuntimeError("Neo4j reconnection failed") from cause
-        except RuntimeError as err:
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
+        except Neo4jUnavailableError as err:
             down = err
         _, cls, _, hide = describe_neo4j_error(down)  # the stamp the db layer gives it: unavailable, text not hidden
         mark_error(down, cls, hide_text=hide)

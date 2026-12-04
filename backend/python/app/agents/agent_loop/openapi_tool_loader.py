@@ -76,7 +76,7 @@ class OpenAPIToolProvider:
     ) -> None:
         failure_key = f"{instance.name} (API action; {connect_hint(instance)})"
         needs_own_credential = not instance.use_shared_credential and instance.auth_scheme.type is not AuthType.NONE
-        if context.is_service_account and needs_own_credential:
+        if (context.is_service_account or context.service_agent) and needs_own_credential:
             # Caught when the agent is saved; an older attachment can still get here.
             context.toolset_load_failures[failure_key] = "not_authenticated"
             return

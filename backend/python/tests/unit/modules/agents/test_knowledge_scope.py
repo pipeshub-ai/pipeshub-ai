@@ -168,7 +168,7 @@ def _graph(*, apps: dict, roles: dict, user_key: str | None = "caller-key") -> M
         return_value={"_key": user_key} if user_key else None
     )
 
-    async def _role(kb_id: str, user: str) -> str | None:
+    async def _role(kb_id: str, user: str, **_: object) -> str | None:
         return roles.get((kb_id, user))
 
     graph.get_user_kb_permission = AsyncMock(side_effect=_role)
@@ -188,7 +188,7 @@ class TestAdmitCallerProjectCollections:
     async def test_callers_hidden_project_collection_is_admitted(self) -> None:
         graph = _graph(apps={"proj-kb": HIDDEN}, roles={("proj-kb", "caller-key"): "READER"})
         assert await _admit(graph, ["proj-kb"]) == ["proj-kb"]
-        graph.get_user_by_user_id.assert_awaited_once_with("caller-user")
+        graph.get_user_by_user_id.assert_awaited_once_with("caller-user", org_id=ORG)
 
     async def test_visible_kb_is_not_admitted_even_with_access(self) -> None:
         graph = _graph(apps={"kb-v": {**HIDDEN, "isHidden": False}}, roles={("kb-v", "caller-key"): "OWNER"})
@@ -231,7 +231,7 @@ class TestAdmitCallerProjectCollections:
     async def test_permission_error_skips_only_that_collection(self, caplog) -> None:
         graph = _graph(apps={"a": HIDDEN, "b": HIDDEN}, roles={("b", "caller-key"): "READER"})
 
-        async def _role(kb_id: str, user: str) -> str | None:
+        async def _role(kb_id: str, user: str, **_: object) -> str | None:
             if kb_id == "a":
                 raise RuntimeError("boom")
             return "READER"
@@ -501,3 +501,46 @@ class TestServiceAccountKnowledge:
             await self._kept(self._graph(self.INSTANCES), bound=False)
         assert "4 knowledge source(s)" in caplog.text
         assert "drive-mine" not in caplog.text
+
+
+class TestSourceReach:
+    """What a source lets an agent search, compared across the stored and the sent form."""
+
+    @pytest.mark.parametrize("filters", [None, "", {}, [], {"recordGroups": [], "records": []}, '{"recordGroups": []}'])
+    def test_every_spelling_of_a_whole_source_is_the_same(self, filters) -> None:
+        from app.modules.agents.knowledge_scope import source_reach
+
+        assert source_reach([{"connectorId": "c1", "filters": filters}]) == {"c1": None}
+
+    def test_stored_text_and_sent_object_with_ids_in_another_order_are_the_same(self) -> None:
+        from app.modules.agents.knowledge_scope import source_reach
+
+        stored = [{"connectorId": "c1", "filters": '{"recordGroups": ["g2", "g1"]}'}]
+        sent = [{"connectorId": " c1 ", "filters": {"recordGroups": ["g1", "g2"], "records": []}}]
+        assert source_reach(stored) == source_reach(sent)
+
+    def test_a_collection_listed_as_its_own_limit_is_the_whole_collection(self) -> None:
+        from app.modules.agents.knowledge_scope import source_reach
+
+        assert source_reach([{"connectorId": "kb-1", "filters": {"recordGroups": ["kb-1"]}}]) == {"kb-1": None}
+
+    def test_narrowing_a_source_is_a_different_reach(self) -> None:
+        from app.modules.agents.knowledge_scope import source_reach
+
+        assert source_reach([{"connectorId": "c1", "filters": {"records": ["r1"]}}]) != source_reach([{"connectorId": "c1"}])
+
+    def test_a_source_listed_twice_keeps_its_limit_as_search_does(self) -> None:
+        from app.modules.agents.knowledge_scope import (
+            resolve_agent_filters,
+            source_reach,
+        )
+
+        stored = [{"connectorId": "c1", "filters": {"recordGroups": ["g1"]}}, {"connectorId": "c1"}]
+        assert resolve_agent_filters(stored, None, is_universal_agent=False).sources["recordGroups"] == ["g1"]
+        assert source_reach(stored) == {"c1": (("g1",), ())}
+        assert source_reach(stored) != source_reach([{"connectorId": "c1"}])
+
+    def test_an_unreadable_limit_searches_nothing_not_everything(self) -> None:
+        from app.modules.agents.knowledge_scope import source_reach
+
+        assert source_reach([{"connectorId": "c1", "filters": "{not json"}]) == {"c1": ((), ())}

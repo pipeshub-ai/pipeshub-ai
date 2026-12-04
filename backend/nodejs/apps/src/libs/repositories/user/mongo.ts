@@ -1,19 +1,28 @@
-import mongoose from 'mongoose';
-import { Users } from '../../../modules/user_management/schema/users.schema';
+import { randomUUID } from 'crypto';
+import mongoose, { type UpdateQuery } from 'mongoose';
+import {
+  Users,
+  type User,
+} from '../../../modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../modules/user_management/schema/userGroup.schema';
 import { Org } from '../../../modules/user_management/schema/org.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+import { asQueryFilter } from '../../utils/mongo-filter';
 import { mapMongoError, sessionOf } from '../mongo';
+import { ServiceUnavailableError } from '../../errors/http.errors';
+import { Logger } from '../../services/logger.service';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import type {
+  AdminLease,
   DirectoryQuery,
   MemberSummaryDto,
   RestoreServiceAccountInput,
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  UserPurgeState,
   UserFields,
   UserRepository,
   UserRoleSnapshot,
@@ -37,6 +46,127 @@ const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
  * existed have no value there at all.
  */
 const NOT_A_SERVICE_ACCOUNT = { kind: { $ne: 'service' } } as const;
+
+/** Who the people picker may offer: never another org's, removed, disabled or service users. */
+const activeMembersOf = (orgId: string) =>
+  ({
+    orgId: oid(orgId),
+    isDeleted: false,
+    isDisabled: { $ne: true },
+    kind: { $in: ['human', null] },
+  }) as const;
+
+const DIRECTORY_FIELDS =
+  'fullName firstName middleName lastName email kind isDisabled';
+
+/**
+ * How long a standalone-Mongo admin-role lease lasts, and how long a change waits for
+ * a held one before answering busy. Read at call time, so tests can shorten them.
+ */
+export const adminLeaseTiming = { leaseMs: 30_000, waitMs: 5_000 };
+
+const ADMIN_LEASE_BUSY_MESSAGE =
+  'Another administrator change for this organisation is in progress. Try again in a moment.';
+
+/** Takes the lease when it is free or expired; expiry is judged by the server's clock. */
+const tryTakeAdminLease = async (
+  orgId: string,
+  holder: string,
+): Promise<boolean> =>
+  !!(await Org.findOneAndUpdate(
+    // A missing `until` sorts below any date, so a free lease matches too.
+    {
+      _id: orgId,
+      isDeleted: { $ne: true },
+      $expr: { $lt: ['$adminRoleLease.until', '$$NOW'] },
+    },
+    [
+      {
+        $set: {
+          adminRoleLease: {
+            holder,
+            until: { $add: ['$$NOW', adminLeaseTiming.leaseMs] },
+          },
+        },
+      },
+    ],
+    { projection: { _id: 1 }, lean: true, updatePipeline: true },
+  ));
+
+/** True once taken; false when the organisation is gone (nothing left to serialise). */
+const takeAdminLease = async (
+  orgId: string,
+  holder: string,
+): Promise<boolean> => {
+  const deadline = Date.now() + adminLeaseTiming.waitMs;
+  let pauseMs = 25;
+  for (;;) {
+    if (await tryTakeAdminLease(orgId, holder)) return true;
+    if (!(await Org.exists({ _id: orgId, isDeleted: { $ne: true } }))) {
+      return false;
+    }
+    if (Date.now() >= deadline) {
+      throw new ServiceUnavailableError(ADMIN_LEASE_BUSY_MESSAGE, {
+        retryAfter: '5',
+      });
+    }
+    await new Promise((resolve) =>
+      setTimeout(resolve, pauseMs * (0.8 + Math.random() * 0.4)),
+    );
+    pauseMs = Math.min(pauseMs * 2, 200);
+  }
+};
+
+/** True, and renewed for a full term, while `holder` still holds the lease by the server's clock. */
+const renewAdminLease = async (
+  orgId: string,
+  holder: string,
+): Promise<boolean> =>
+  !!(await Org.findOneAndUpdate(
+    {
+      _id: orgId,
+      'adminRoleLease.holder': holder,
+      $expr: { $gt: ['$adminRoleLease.until', '$$NOW'] },
+    },
+    [
+      {
+        $set: {
+          'adminRoleLease.until': {
+            $add: ['$$NOW', adminLeaseTiming.leaseMs],
+          },
+        },
+      },
+    ],
+    { projection: { _id: 1 }, lean: true, updatePipeline: true },
+  ));
+
+/** Gives back only our own lease; a lease that expired under us was the overrun to report. */
+const releaseAdminLease = async (
+  orgId: string,
+  holder: string,
+): Promise<void> => {
+  try {
+    const { matchedCount } = await Org.updateOne(
+      { _id: orgId, 'adminRoleLease.holder': holder },
+      { $unset: { adminRoleLease: 1 } },
+    );
+    if (matchedCount === 0) {
+      Logger.getInstance().warn(
+        'Admin-role lease expired before the change finished; another admin change may have overlapped it',
+        { orgId },
+      );
+    }
+  } catch (error) {
+    // The change itself is done or failed already; an unreleased lease expires on its own.
+    Logger.getInstance().warn(
+      'Admin-role lease could not be released; it will expire',
+      {
+        orgId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
+  }
+};
 
 export class MongoUserRepository implements UserRepository {
   async getLive(orgId: string, id: string): Promise<UserDto | null> {
@@ -279,9 +409,82 @@ export class MongoUserRepository implements UserRepository {
     return rows.map(dto);
   }
 
+  async searchActiveMembers(
+    orgId: string,
+    tokens: string[],
+    q: { tier: 0 | 1 | 2; excludeIds: string[]; limit: number },
+  ): Promise<UserDto[]> {
+    if (tokens.length === 0 || q.limit <= 0) return [];
+    const prefix = (t: string): RegExp =>
+      new RegExp(`^${escapeRegExp(t)}`, 'i');
+    const first = prefix(tokens[0] as string);
+    const tier = [
+      { $or: [{ firstName: first }, { fullName: first }] },
+      {
+        $or: [
+          { middleName: first },
+          { lastName: first },
+          {
+            fullName: new RegExp(
+              `\\s${escapeRegExp(tokens[0] as string)}`,
+              'i',
+            ),
+          },
+        ],
+      },
+      {},
+    ][q.tier];
+    const rows = await Users.find({
+      ...activeMembersOf(orgId),
+      $and: tokens.map((t) => ({
+        $or: [
+          { firstName: prefix(t) },
+          { middleName: prefix(t) },
+          { lastName: prefix(t) },
+          { email: prefix(t) },
+          { fullName: new RegExp(`(^|\\s)${escapeRegExp(t)}`, 'i') },
+        ],
+      })),
+      ...tier,
+      ...(q.excludeIds.length > 0 && { _id: { $nin: q.excludeIds.map(oid) } }),
+    })
+      .select(DIRECTORY_FIELDS)
+      .sort({ fullName: 1, _id: 1 })
+      .limit(q.limit)
+      .lean()
+      .exec();
+    return rows.map(dto);
+  }
+
+  async listNamedActiveMembers(
+    orgId: string,
+    limit: number,
+    excludeIds: string[],
+  ): Promise<UserDto[]> {
+    if (limit <= 0) return [];
+    const rows = await Users.find({
+      ...activeMembersOf(orgId),
+      // `$gt: ''` matches non-empty strings only, as a range on the org's name index.
+      hasLoggedIn: { $ne: false },
+      fullName: { $gt: '' },
+      ...(excludeIds.length > 0 && { _id: { $nin: excludeIds.map(oid) } }),
+    })
+      .select(DIRECTORY_FIELDS)
+      .sort({ fullName: 1, _id: 1 })
+      .limit(limit)
+      .lean()
+      .exec();
+    return rows.map(dto);
+  }
+
   async listAllLive(orgId: string): Promise<UserDto[]> {
     const rows = await Users.find({ orgId, isDeleted: false });
     return rows.map(dto);
+  }
+
+  async listIdsInOrg(orgId: string): Promise<string[]> {
+    const rows = await Users.find({ orgId }, { _id: 1 }).lean().exec();
+    return rows.map((r) => String(r._id));
   }
 
   async listSummariesByIds(
@@ -596,19 +799,30 @@ export class MongoUserRepository implements UserRepository {
     return !!(await Users.findOne({ email, orgId, isDeleted: true }));
   }
 
-  async create(orgId: string, fields: UserFields): Promise<UserDto> {
+  async create(orgId: string, fields: UserFields, tx?: Tx): Promise<UserDto> {
+    const session = sessionOf(tx);
     const user = new Users({ ...fields, orgId });
     try {
-      await user.save();
+      if (session) await user.save({ session });
+      else await user.save();
     } catch (error) {
       throw mapMongoError(error);
     }
     return dto(user);
   }
 
-  async createMany(orgId: string, rows: UserFields[]): Promise<UserDto[]> {
+  async createMany(
+    orgId: string,
+    rows: UserFields[],
+    tx?: Tx,
+  ): Promise<UserDto[]> {
+    const session = sessionOf(tx);
+    const docs = rows.map((r) => ({ ...r, orgId }));
     try {
-      const created = await Users.create(rows.map((r) => ({ ...r, orgId })));
+      // In a transaction the saves must not run in parallel on one session.
+      const created = session
+        ? await Users.create(docs, { session, ordered: true })
+        : await Users.create(docs);
       return created.map(dto);
     } catch (error) {
       throw mapMongoError(error);
@@ -625,10 +839,13 @@ export class MongoUserRepository implements UserRepository {
     const user = await Users.findOne({ orgId, _id: id, isDeleted: false });
     if (!user) return null;
     Object.assign(user, fields);
+    // The account can be removed between the read and the save; the write must not land on it then.
+    user.$where = { isDeleted: false };
     try {
       if (session) await user.save({ session });
       else await user.save();
     } catch (error) {
+      if (error instanceof mongoose.Error.DocumentNotFoundError) return null;
       throw mapMongoError(error);
     }
     return dto(user);
@@ -637,38 +854,178 @@ export class MongoUserRepository implements UserRepository {
   async markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string },
+    extra?: {
+      signedOut?: boolean;
+      deletedBy?: string;
+      onlyMember?: boolean;
+      onlyLive?: boolean;
+      heirUserId?: string | null;
+      handedOverProjects?: string[];
+      deleteData?: boolean;
+    },
   ): Promise<UserDto | null> {
-    const user = await Users.findOne({ orgId, _id: id });
-    if (!user) return null;
-    user.isDeleted = true;
-    if (extra?.signedOut) user.hasLoggedIn = false;
-    if (extra && 'deletedBy' in extra) user.deletedBy = extra.deletedBy;
-    await user.save();
-    return dto(user);
+    const $set: Partial<User> = { isDeleted: true };
+    if (extra?.signedOut) $set.hasLoggedIn = false;
+    const update: UpdateQuery<User> = { $set };
+    if (extra && 'deletedBy' in extra) {
+      if (extra.deletedBy === undefined) update.$unset = { deletedBy: '' };
+      else $set.deletedBy = extra.deletedBy;
+    }
+    // Only the removal of a live account starts the grace window and stores the heir: a retried or concurrent removal
+    // keeps both, and so a purge already under way.
+    const stamp: Partial<User> = { deletedAt: new Date() };
+    if (extra && 'heirUserId' in extra)
+      stamp.purge = extra.heirUserId
+        ? {
+            heirUserId: extra.heirUserId,
+            ...(extra.handedOverProjects?.length
+              ? { handedOverProjects: extra.handedOverProjects }
+              : {}),
+          }
+        : {};
+    if (extra?.deleteData && stamp.purge) stamp.purge.deleteData = true;
+    // One conditional write: the role is judged by the store at the moment it removes the account.
+    // `$ne` rather than 'member': a row from before the role backfill has no role and reads as a member.
+    const filter = {
+      orgId,
+      _id: id,
+      ...(extra?.onlyMember ? { role: { $ne: 'admin' } } : {}),
+    };
+    const first = await Users.findOneAndUpdate(
+      asQueryFilter<User>({ ...filter, isDeleted: { $ne: true } }),
+      { ...update, $set: { ...$set, ...stamp } },
+      { returnDocument: 'after' },
+    ).exec();
+    if (first) return dto(first);
+    if (extra?.onlyLive) return null;
+    const row = await Users.findOneAndUpdate(
+      asQueryFilter<User>({ ...filter, isDeleted: true }),
+      update,
+      {
+        returnDocument: 'after',
+      },
+    ).exec();
+    return row ? dto(row) : null;
   }
 
-  async restoreByEmails(orgId: string, emails: string[]): Promise<UserDto[]> {
-    await Users.updateMany(
-      { email: { $in: emails }, isDeleted: true, orgId },
-      { $set: { isDeleted: false } },
-    );
-    const rows = await Users.find({
+  async restoreByEmails(
+    orgId: string,
+    emails: string[],
+    tx?: Tx,
+  ): Promise<UserDto[]> {
+    const session = sessionOf(tx);
+    const filter = {
+      email: { $in: emails },
+      isDeleted: true,
+      orgId,
+      'purge.requestedAt': { $exists: false },
+    };
+    // A restore grants nothing: an admin invite promotes afterwards, cap-checked.
+    const restore = {
+      $set: { isDeleted: false, role: 'member' as const },
+      $unset: { deletedAt: '', purge: '' },
+    };
+    if (session) await Users.updateMany(filter, restore, { session });
+    else await Users.updateMany(filter, restore);
+    const query = Users.find({
       email: { $in: emails },
       orgId,
       isDeleted: false,
     });
+    const rows = session ? await query.session(session) : await query;
     return rows.map(dto);
   }
 
-  async promoteToAdmin(orgId: string, ids: string[]): Promise<void> {
-    // Narrowed to people. The schema refuses to promote a service account, so
-    // without this a batch that happened to include one would fail as a whole
-    // and take the genuine invites with it.
-    await Users.updateMany(
-      { _id: { $in: ids }, orgId, kind: { $ne: 'service' } },
-      { $set: { role: 'admin' } },
+  async stampDeletedAt(
+    orgId: string,
+    at: Date,
+    limit: number,
+  ): Promise<number> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $exists: false },
+    })
+      .select('_id')
+      .limit(limit)
+      .lean();
+    if (rows.length === 0) return 0;
+    const res = await Users.updateMany(
+      {
+        _id: { $in: rows.map((r) => r._id) },
+        isDeleted: true,
+        deletedAt: { $exists: false },
+      },
+      { $set: { deletedAt: at } },
     );
+    return res.modifiedCount;
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: { deletedAt: Date; id: string },
+  ): Promise<UserDto[]> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $lte: cutoff },
+      ...(after
+        ? {
+            $or: [
+              { deletedAt: { $gt: after.deletedAt } },
+              { deletedAt: after.deletedAt, _id: { $gt: after.id } },
+            ],
+          }
+        : {}),
+    })
+      .sort({ deletedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map(dto);
+  }
+
+  async setPurgeState(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+  ): Promise<boolean> {
+    const res = await Users.updateOne(
+      { _id: id, orgId, isDeleted: true, deletedAt },
+      purge ? { $set: { purge } } : { $unset: { purge: '' } },
+    );
+    return res.matchedCount > 0;
+  }
+
+  async hardDeleteIfStillDeleted(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+  ): Promise<boolean> {
+    const res = await Users.deleteOne({
+      _id: id,
+      orgId,
+      isDeleted: true,
+      deletedAt,
+    });
+    return res.deletedCount > 0;
+  }
+
+  async promoteToAdmin(orgId: string, ids: string[], tx?: Tx): Promise<void> {
+    const session = sessionOf(tx);
+    const filter = {
+      _id: { $in: ids },
+      orgId,
+      // Skips service accounts in the write; the schema hook still refuses a batch that names one.
+      kind: { $ne: 'service' as const },
+      // Live accounts only: one removed since the caller read it stays a removed member.
+      isDeleted: { $ne: true },
+    };
+    const promote = { $set: { role: 'admin' as const } };
+    if (session) await Users.updateMany(filter, promote, { session });
+    else await Users.updateMany(filter, promote);
   }
 
   async setRole(orgId: string, id: string, role: UserRole): Promise<void> {
@@ -689,6 +1046,41 @@ export class MongoUserRepository implements UserRepository {
       { $set: { adminRoleGuardAt: new Date() } },
       { session: sessionOf(tx) },
     );
+  }
+
+  async holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean> {
+    if (!mongoose.isValidObjectId(orgId) || !mongoose.isValidObjectId(id))
+      return false;
+    // A write in the transaction: a concurrent demotion of the same document conflicts with it.
+    const fenced = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        role: 'admin',
+        kind: { $ne: 'service' },
+        isDeleted: { $ne: true },
+      },
+      { $inc: { approvalDecisionFence: 1 } },
+      { session: sessionOf(tx), strict: false },
+    ).exec();
+    return fenced.matchedCount > 0;
+  }
+
+  async withAdminLease<T>(
+    orgId: string,
+    fn: (lease: AdminLease) => Promise<T>,
+  ): Promise<T> {
+    const holder = randomUUID();
+    const held = await takeAdminLease(orgId, holder);
+    // An organisation that is gone has no admins left to protect.
+    const lease: AdminLease = {
+      confirm: async () => !held || renewAdminLease(orgId, holder),
+    };
+    try {
+      return await fn(lease);
+    } finally {
+      if (held) await releaseAdminLease(orgId, holder);
+    }
   }
 
   async deleteById(id: string): Promise<void> {
@@ -733,6 +1125,39 @@ export class MongoUserRepository implements UserRepository {
     return result.modifiedCount;
   }
 
+  async disableEnabledAccounts(orgId: string): Promise<string[]> {
+    if (!mongoose.Types.ObjectId.isValid(orgId)) return [];
+    const filter = { orgId, isDeleted: false, isDisabled: { $ne: true } };
+    const ids = (await Users.find(filter).select('_id').lean().exec()).map(
+      (u) => String(u._id),
+    );
+    if (ids.length === 0) return [];
+    await Users.updateMany(
+      { ...filter, _id: { $in: ids } },
+      { $set: { isDisabled: true } },
+    );
+    return ids.sort();
+  }
+
+  async setAccountsDisabled(
+    orgId: string,
+    ids: string[],
+    disabled: boolean,
+  ): Promise<number> {
+    const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (valid.length === 0 || !mongoose.Types.ObjectId.isValid(orgId)) return 0;
+    const result = await Users.updateMany(
+      {
+        _id: { $in: valid },
+        orgId,
+        isDeleted: false,
+        isDisabled: disabled ? { $ne: true } : true,
+      },
+      { $set: { isDisabled: disabled } },
+    );
+    return result.modifiedCount;
+  }
+
   async changeEmail(id: string, email: string): Promise<UserDto | null> {
     const row = await Users.findByIdAndUpdate(
       id,
@@ -754,7 +1179,14 @@ export class MongoUserRepository implements UserRepository {
     const restored = await Users.findOneAndUpdate(
       // Narrowed so the update cannot land on another org's row even if the
       // record changed underneath us.
-      { _id: id, orgId, kind: 'service', isDeleted: true },
+      // Never once its erasure has started.
+      {
+        _id: id,
+        orgId,
+        kind: 'service',
+        isDeleted: true,
+        'purge.requestedAt': { $exists: false },
+      },
       {
         $set: {
           fullName: input.fullName,
@@ -771,6 +1203,8 @@ export class MongoUserRepository implements UserRepository {
         },
         $unset: {
           deletedBy: '',
+          deletedAt: '',
+          purge: '',
           // One they did not. Setting a field to undefined is a no-op in
           // Mongoose, so writing `description: undefined` would leave the
           // deleted account's old text in place.

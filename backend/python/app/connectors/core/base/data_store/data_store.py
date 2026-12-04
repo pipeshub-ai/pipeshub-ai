@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -45,6 +46,12 @@ class DataStoreProvider(ABC):
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether a transaction that failed with *error* rolled back cleanly
         and can simply be run again (a deadlock or a write-write conflict)."""
+        return False
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether a transaction that failed with *error* ran out of time and
+        rolled back whole, so it can be run again on a timeout's smaller budget.
+        *explicit* is what the failed block passed to ``transaction``."""
         return False
 
     @abstractmethod
@@ -195,6 +202,19 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        """The live MESSAGE records of a Slack channel or thread group whose span
+        (first to last message, in ms) lies inside ``[start_ms, end_ms]``. Raises
+        when the records cannot be read."""
+        pass
+
+    @abstractmethod
     async def create_record_groups_relation(self, child_id: str, parent_id: str) -> None:
         pass
 
@@ -240,7 +260,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         pass
 
     @abstractmethod
@@ -346,9 +366,38 @@ class BaseDataStore(ABC):
         Returns how many were deleted."""
         raise NotImplementedError
 
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into this connector's records that are these owners' content, whoever holds it: a
+        record whose stored owner is one of these users or people (node ids), or that belongs to one of the connector's
+        record groups with an external id in ``owned_group_ids``. Returns how many were deleted."""
+        raise NotImplementedError
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them, as ``{"externalRecordId", "mimeType"}`` items. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        """``{email: [person id, ...]}`` of the org's people with these lowercased emails, every match, each by the (org,
+        email) key. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        """The ids of the users holding a grant on each of the connector's record groups with these external ids. A failed
+        read raises."""
+        raise NotImplementedError
+
     async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
         """Delete every user's own PERMISSION edges to this connector's nodes when the user is not linked to the connector
         (no USER_APP_RELATION edge), checked in the same statement. Returns how many were deleted."""
+        raise NotImplementedError
+
+    async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
+        """The connector's records the user holds a direct USER grant on (``id``, ``externalRecordId``, ``recordType``)."""
         raise NotImplementedError
 
     @abstractmethod
@@ -501,6 +550,7 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
+        *, keep_edge_types: Collection[str] = (),
     ) -> None:
         """Replace the record's ``entityRelations`` edges of ``origin`` to
         ``to_collections`` with ``edges``, atomically; see
@@ -571,6 +621,10 @@ class TransactionStore(BaseDataStore):
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""
+        return False
+
+    async def publish_with_commit(self, producer: Any, topic: str, messages: list[tuple[str | None, dict]]) -> bool:  # noqa: ANN401
+        """Publish *messages* inside this transaction; False when the store cannot, and the caller publishes after the commit."""
         return False
 
     @abstractmethod

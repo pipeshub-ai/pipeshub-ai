@@ -24,6 +24,7 @@ import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { joinRedirectUri } from '@/lib/api/frontend-public-url';
 import { ConnectorsApi } from '../../api';
 import { FormField, useFormFieldControl } from '@/app/(main)/workspace/components/form-field';
+import { whenPressEnds } from '@/app/(main)/workspace/components/use-form-validation';
 import {
   nestedConfigFromOAuthRegistrationDoc,
   readAuthValueFromFlatRecord,
@@ -35,10 +36,13 @@ import {
   personalConnectorHref,
 } from '../../utils/admin-access-helpers';
 import { useTranslation } from 'react-i18next';
+import { useCanEditLinkedOAuthApp, useCanEnterOAuthClient } from './use-can-enter-oauth-client';
 
 export function AuthenticateTab() {
   const panelBodyPortal = useContext(WorkspaceRightPanelBodyPortalContext);
   const isAdmin = useUserStore(selectIsAdmin);
+  const mayEnterOAuthClient = useCanEnterOAuthClient();
+  const mayEditLinkedOAuthApp = useCanEditLinkedOAuthApp();
   const revealedOAuthAppId = useConnectorsStore((s) => s.revealedOAuthAppId);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const addToast = useToastStore((s) => s.addToast);
@@ -58,6 +62,7 @@ export function AuthenticateTab() {
     instanceNameError,
     setAuthFormValue,
     setInstanceName,
+    setInstanceNameError,
     setSelectedAuthType,
     oauthCredentialBaselineTick,
     connectionCheck,
@@ -94,8 +99,14 @@ export function AuthenticateTab() {
     [connectorSchema, selectedAuthType]
   );
   const { linkedOAuthAppId, oauthFieldVisibility } = useMemo(
-    () => resolveOAuthFieldVisibility(formData.auth, connectorConfig, isCreateMode, isAdmin, disableCredentialEditWhenLinked),
-    [formData.auth, connectorConfig, isCreateMode, isAdmin, disableCredentialEditWhenLinked]
+    () => resolveOAuthFieldVisibility(
+        formData.auth,
+        connectorConfig,
+        isCreateMode,
+        { mayEditLinkedOAuthApp, mayEnterOAuthClient },
+        disableCredentialEditWhenLinked
+      ),
+    [formData.auth, connectorConfig, isCreateMode, mayEditLinkedOAuthApp, mayEnterOAuthClient, disableCredentialEditWhenLinked]
   );
 
   const authFieldsForForm = useMemo(() => {
@@ -251,7 +262,11 @@ export function AuthenticateTab() {
   const isCheckingConnection = connectionCheck.status === 'checking';
   // Locked while a check runs, so what gets saved is what was tested.
   const authFieldsDisabled =
-    (isProfileInitialized && !isCreateMode && isAdmin === false) || isCheckingConnection;
+    // A person may change the OAuth client of their own personal connector: it is their own app.
+    (isProfileInitialized &&
+      !isCreateMode &&
+      (selectedAuthType === 'OAUTH' ? mayEnterOAuthClient === false : isAdmin === false)) ||
+    isCheckingConnection;
 
   const redirectPath =
     (authConfig?.schemas?.[selectedAuthType] as { redirectUri?: string } | undefined)?.redirectUri ||
@@ -297,7 +312,7 @@ export function AuthenticateTab() {
             <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
               {t('workspace.connectors.authTab.redirectCallbackUrlLabel')}
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
               {t('workspace.connectors.authTab.redirectUrlDescription')}
             </Text>
           </Flex>
@@ -349,6 +364,7 @@ export function AuthenticateTab() {
                       duration: 2500,
                     });
                   } catch {
+                    // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
                     addToast({
                       variant: 'error',
                       title: 'Could not copy',
@@ -372,12 +388,12 @@ export function AuthenticateTab() {
       {selectedAuthType === 'OAUTH' && (
         <>
           <OAuthAppSelector />
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
             {isCreateMode
-              ? isAdmin === true
+              ? mayEnterOAuthClient === true
                 ? t('workspace.connectors.authTab.oauthCreateHelperAdmin')
                 : t('workspace.connectors.authTab.oauthCreateHelperNonAdmin')
-              : isAdmin === true
+              : mayEnterOAuthClient === true
                 ? t('workspace.connectors.authTab.oauthEditHelperAdmin')
                 : t('workspace.connectors.authTab.oauthEditHelperNonAdmin')}
           </Text>
@@ -385,7 +401,7 @@ export function AuthenticateTab() {
       )}
 
       {selectedAuthType !== 'OAUTH' && callbackUrl && displayRedirect !== false && (
-        <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+        <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
           {t('workspace.connectors.authTab.redirectUrlHelperNonOauth')}
         </Text>
       )}
@@ -394,12 +410,12 @@ export function AuthenticateTab() {
 
   const credentialsSubtext = (() => {
     if (isOAuthType(selectedAuthType) && isProfileInitialized) {
-      if (isAdmin === true) {
+      if (mayEnterOAuthClient === true) {
         return t('workspace.connectors.authTab.oauthCredentialsSubtextAdmin', {
           name: panelConnector.name,
         });
       }
-      if (isAdmin === false || isAdmin === null) {
+      if (mayEnterOAuthClient === false || mayEnterOAuthClient === null) {
         return t('workspace.connectors.authTab.oauthCredentialsSubtextNonAdmin');
       }
     }
@@ -415,7 +431,7 @@ export function AuthenticateTab() {
               name: formatAuthTypeName(selectedAuthType),
             })}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
             {credentialsSubtext}
           </Text>
         </Flex>
@@ -516,6 +532,12 @@ export function AuthenticateTab() {
               value={instanceName}
               disabled={isCheckingConnection}
               onChange={(e) => setInstanceName(e.target.value)}
+              onBlur={() => {
+                if (!instanceName.trim()) {
+                  // Shown once the press that left the field is over, so the press still lands.
+                  whenPressEnds(() => setInstanceNameError(t('workspace.actions.errors.instanceNameRequired')));
+                }
+              }}
               placeholder={t('workspace.actions.instanceNamePlaceholder', { name: connectorTypeName })}
               aria-invalid={instanceNameError ? true : undefined}
               style={{
@@ -542,7 +564,7 @@ export function AuthenticateTab() {
             <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
               Authentication method
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
               Choose how this connector instance will authenticate to {panelConnector.name}.
             </Text>
           </Flex>

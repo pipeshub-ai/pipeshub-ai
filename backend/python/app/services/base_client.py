@@ -21,6 +21,7 @@ import httpx
 from app.services.model_identity.propagation import PCP_CLAIM, encode_pcp
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils.jwt import generate_jwt
+from app.utils.logging_fields import log_event
 from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
@@ -42,6 +43,8 @@ DEFAULT_RETRY_DELAY = 1.0           # seconds; doubled on each retry (exponentia
 TRANSIENT_STATUS_CODES = (set(range(500, 600)) - {501}) | {429}
 HTTP_TOO_MANY_REQUESTS = 429
 AUTH_REFUSED_STATUS_CODES = {401, 403}
+# A connection dropped mid-answer: the service's outage, though the request may have done its work.
+DROPPED_MID_ANSWER = (httpx.ReadError, httpx.RemoteProtocolError)
 
 # Backpressure (429 + Retry-After) gets its own, longer attempt budget so a
 # saturated-but-healthy downstream service is waited out instead of being
@@ -126,6 +129,9 @@ class ServiceBackpressureError(ServiceCallError):
     breaker must not see this as a failure (or a success), so callers should
     treat it as a retryable/transient outcome on their own longer schedule
     (e.g. re-queue the message) rather than opening the breaker.
+
+    ``delivered``: an earlier attempt of the same call reached the service (it answered 5xx, or broke after the request
+    was written) before the backpressure; as on :class:`ServiceUnavailableError`.
     """
 
     def __init__(
@@ -134,9 +140,21 @@ class ServiceBackpressureError(ServiceCallError):
         retry_after: float,
         service_name: str = "",
         details: dict[str, Any] | None = None,
+        *,
+        delivered: bool = False,
     ) -> None:
         super().__init__(message, status_code=HTTP_TOO_MANY_REQUESTS, service_name=service_name, details=details)
         self.retry_after = retry_after
+        self.delivered = delivered
+
+
+# Set on every response ``_request_with_retry`` returns: whether an earlier attempt of the same call reached the service.
+EARLIER_ATTEMPT_DELIVERED = "pipeshub_earlier_attempt_delivered"
+
+
+def earlier_attempt_delivered(response: httpx.Response) -> bool:
+    """Whether an attempt of the call before this response reached the service; True when unknown."""
+    return bool(response.extensions.get(EARLIER_ATTEMPT_DELIVERED, True))
 def _extract_service_error_message(response: httpx.Response) -> str | None:
     """Pull a useful error message from a failed service JSON/text body."""
     try:
@@ -543,6 +561,7 @@ class BaseServiceClient:
                     async with self._attempt_slot():
                         response = await client.request(method, url, **kwargs)
                     last_status = response.status_code
+                    response.extensions[EARLIER_ATTEMPT_DELIVERED] = delivered
                     # A 429 with Retry-After is the service declining before any work; every other answer may
                     # have done some.
                     delivered = delivered or not (
@@ -596,6 +615,7 @@ class BaseServiceClient:
                                 f"after {backpressure_attempts} attempts",
                                 retry_after=retry_after,
                                 service_name=self.service_name,
+                                delivered=delivered,
                             )
                         if budget_seconds is not None:
                             spent = time.monotonic() - started_at
@@ -608,6 +628,7 @@ class BaseServiceClient:
                                     f"the remaining budget cannot fit another attempt",
                                     retry_after=retry_after,
                                     service_name=self.service_name,
+                                    delivered=delivered,
                                 )
                         self.logger.debug(
                             "[%s] %s backpressured (429, Retry-After=%.1fs), waiting %.1fs (%d/%d)",
@@ -648,15 +669,16 @@ class BaseServiceClient:
                         # reported once, as unavailable, if the retries run out.
                         get_default_downstream_feedback().report_timeout(self.service_name)
                 except httpx.RequestError as exc:
-                    # Everything else under RequestError (InvalidURL,
-                    # UnsupportedProtocol, ProtocolError, ...) is a
-                    # client-side/config bug, not a signal that the
-                    # downstream service is unhealthy — raise immediately
-                    # without retrying or counting it against the circuit
-                    # breaker (which would otherwise open on our own bug).
-                    self.logger.error(
-                        "[%s] %s client-side request error (not retried): %s",
-                        self.service_name, operation, exc,
+                    # Raised at once: not retried, not counted against the circuit breaker. A connection
+                    # dropped mid-answer is the service's outage, but the request may have done its work,
+                    # so the caller decides. The rest (UnsupportedProtocol, LocalProtocolError, ...) are
+                    # client-side errors of ours. log_event, not log_failure: the caller's own failure
+                    # line keeps its level. No text: httpx's can quote the URL or a header.
+                    outage = isinstance(exc, DROPPED_MID_ANSWER)
+                    log_event(
+                        self.logger, "service.call_failed", level=logging.WARNING if outage else logging.ERROR,
+                        outcome="failure", error_class="unavailable" if outage else "internal",
+                        error_type=type(exc).__name__, upstream=self.service_name, operation=operation,
                     )
                     raise ServiceCallError(
                         f"{self.service_name} {operation} failed due to a "
@@ -804,5 +826,9 @@ class BaseServiceClient:
                     )
                 return healthy
         except Exception as exc:
-            self.logger.error("[%s] health check failed: %s", self.service_name, exc)
+            # Imported here: error_class imports this module.
+            from app.utils.error_class import log_failure
+
+            # An outage is WARNING (unavailable, timeout), our bug ERROR; httpx's text can quote the URL.
+            log_failure(self.logger, "service.health_check_failed", exc, include_error_text=False, upstream=self.service_name)
             return False

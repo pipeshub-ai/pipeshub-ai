@@ -6,8 +6,12 @@ import {
   ConnectorServiceCommandOptions,
 } from '../../../../src/libs/commands/connector_service/connector.service.command'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 
 describe('ConnectorServiceCommand', () => {
+  beforeEach(() => registerUpstreams({ connector: ['http://connector.local'] }))
+  afterEach(() => registerUpstreams({}))
+
   let fetchStub: sinon.SinonStub
 
   beforeEach(() => {
@@ -271,169 +275,6 @@ describe('ConnectorServiceCommand', () => {
       expect(result.headers).to.deep.include({
         'content-type': 'application/json',
         'x-ratelimit-remaining': '99',
-      })
-    })
-  })
-
-  describe('executeStream', () => {
-    it('should return a readable stream from a successful streaming response', async () => {
-      const encoder = new TextEncoder()
-      let readCount = 0
-      const chunks = [encoder.encode('chunk1'), encoder.encode('chunk2')]
-
-      const mockReader = {
-        read: sinon.stub().callsFake(async () => {
-          if (readCount < chunks.length) {
-            return { done: false, value: chunks[readCount++] }
-          }
-          return { done: true, value: undefined }
-        }),
-      }
-
-      const mockBody = {
-        getReader: () => mockReader,
-      }
-
-      const mockResponse = {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        headers: new Headers(),
-        body: mockBody,
-        json: sinon.stub().resolves({}),
-        text: sinon.stub().resolves(''),
-      } as unknown as Response
-
-      fetchStub.resolves(mockResponse)
-
-      const cmd = new ConnectorServiceCommand({
-        uri: 'http://connector.local/api/stream',
-        method: HttpMethod.POST,
-        body: { query: 'test' },
-      })
-
-      const readable = await cmd.executeStream()
-      expect(readable).to.exist
-
-      const receivedChunks: string[] = []
-      readable.setEncoding('utf8')
-      await new Promise<void>((resolve) => {
-        readable.on('data', (chunk: string) => {
-          receivedChunks.push(chunk)
-        })
-        readable.on('end', () => {
-          resolve()
-        })
-      })
-
-      expect(receivedChunks).to.deep.equal(['chunk1', 'chunk2'])
-    })
-
-    it('should throw when response is not ok', async () => {
-      const mockResponse = {
-        ok: false,
-        status: 500,
-        statusText: 'Internal Server Error',
-        headers: new Headers(),
-        body: null,
-        json: sinon.stub().resolves({}),
-        text: sinon.stub().resolves(''),
-      } as unknown as Response
-
-      fetchStub.resolves(mockResponse)
-
-      const cmd = new ConnectorServiceCommand({
-        uri: 'http://connector.local/api/stream',
-        method: HttpMethod.GET,
-      })
-
-      try {
-        await cmd.executeStream()
-        expect.fail('Should have thrown')
-      } catch (err: any) {
-        expect(err.message).to.include('HTTP error')
-      }
-    })
-
-    it('should throw when response body is null', async () => {
-      const mockResponse = {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        headers: new Headers(),
-        body: null,
-        json: sinon.stub().resolves({}),
-        text: sinon.stub().resolves(''),
-      } as unknown as Response
-
-      fetchStub.resolves(mockResponse)
-
-      const cmd = new ConnectorServiceCommand({
-        uri: 'http://connector.local/api/stream',
-        method: HttpMethod.GET,
-      })
-
-      try {
-        await cmd.executeStream()
-        expect.fail('Should have thrown')
-      } catch (err: any) {
-        expect(err.message).to.equal('Response body is null')
-      }
-    })
-
-    it('should throw on fetch failure during streaming', async () => {
-      fetchStub.rejects(new Error('stream network error'))
-
-      const cmd = new ConnectorServiceCommand({
-        uri: 'http://connector.local/api/stream',
-        method: HttpMethod.GET,
-      })
-
-      try {
-        await cmd.executeStream()
-        expect.fail('Should have thrown')
-      } catch (err: any) {
-        expect(err.message).to.equal('stream network error')
-      }
-    })
-
-    it('should destroy readable stream when reader.read() throws', async () => {
-      const readError = new Error('read error')
-      const mockReader = {
-        read: sinon.stub().rejects(readError),
-      }
-
-      const mockBody = {
-        getReader: () => mockReader,
-      }
-
-      const mockResponse = {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        headers: new Headers(),
-        body: mockBody,
-        json: sinon.stub().resolves({}),
-        text: sinon.stub().resolves(''),
-      } as unknown as Response
-
-      fetchStub.resolves(mockResponse)
-
-      const cmd = new ConnectorServiceCommand({
-        uri: 'http://connector.local/api/stream',
-        method: HttpMethod.POST,
-        body: { query: 'test' },
-      })
-
-      const readable = await cmd.executeStream()
-      expect(readable).to.exist
-
-      // Wait for the pump to encounter the error and destroy the stream
-      await new Promise<void>((resolve) => {
-        readable.on('error', (err: Error) => {
-          expect(err.message).to.equal('read error')
-          resolve()
-        })
       })
     })
   })

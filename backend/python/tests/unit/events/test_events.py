@@ -6,9 +6,10 @@ these tests provide additional coverage for edge cases and boundary conditions.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
@@ -35,6 +36,7 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.parsing.interface import ParseErrorCode, UnsupportedFormatError
 from app.utils.user_errors import to_user_reason, unsupported_file_type
+from tests.support.raised import raised_from
 from tests.unit.attempt_start import attempt_start_via
 
 # ---------------------------------------------------------------------------
@@ -58,7 +60,30 @@ def _make_event_processor():
     config_service = MagicMock()
 
     ep = EventProcessor(logger, processor, graph_provider, config_service)
+    _twin_reads_as_selected(ep)
     return ep, logger, processor, graph_provider
+
+
+def _twin_reads_as_selected(ep) -> None:
+    """The twin re-read under the guard sees it as selected, with its points in place (both are covered by test_dedup_guard)."""
+
+    async def as_selected(match, _doc) -> dict:
+        return dict(match.record)
+
+    ep._reread_twin = as_selected
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
+
+
+@pytest.fixture(autouse=True)
+def _unguarded_dedup() -> Iterator[None]:
+    """Most records here name no org, which the guard needs; the guard itself is covered by test_dedup_guard."""
+
+    @contextlib.asynccontextmanager
+    async def no_guard(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
+        yield None
+
+    with patch("app.events.events.guard_virtual_record", no_guard):
+        yield
 
 
 def _make_event_payload(
@@ -557,6 +582,7 @@ def _make_multi_collection_event_processor():
         config_service,
         collection_strategy=_PerConnectorNameStrategy(),
     )
+    _twin_reads_as_selected(ep)
     return ep, graph_provider
 
 
@@ -693,6 +719,43 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         assert result.skip_indexing is True
         assert result.virtual_record_id is None
         assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+
+    @pytest.mark.asyncio
+    async def test_a_parked_upload_counts_an_attempt_so_the_stranded_sweep_can_release_it(self) -> None:
+        """A twin trashed or deleted before it completes never promotes its copies; the stranded sweep is then the only
+        release, and it re-sends an upload only once an attempt of it began."""
+        from app.modules.indexing.record_republish import republish_eligible
+
+        ep, gp = _make_multi_collection_event_processor()
+        in_progress = {
+            "_key": "dup-ip",
+            "connectorName": "GOOGLE_DRIVE",
+            "indexingStatus": ProgressStatus.IN_PROGRESS.value,
+        }
+        gp.find_duplicate_records.return_value = [in_progress]
+        doc = {
+            "_key": "r1",
+            "connectorName": "GOOGLE_DRIVE",
+            "origin": "UPLOAD",
+            "isDeleted": False,
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "md5Checksum": "abc",
+            "recordType": "FILE",
+            "sizeInBytes": 10,
+        }
+        twin_read = _rereads_as_still_in_flight(in_progress, doc)
+
+        async def reads(key: str, *args: object, **kwargs: object) -> object:
+            return dict(doc) if key == "r1" else await twin_read(key, *args, **kwargs)
+
+        gp.get_document = AsyncMock(side_effect=reads)
+
+        result = await ep._check_duplicate_by_md5(b"x", doc)
+
+        assert result.skip_indexing is True
+        assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert doc["indexingAttempts"] == 1
+        assert republish_eligible(doc, ProgressStatus.QUEUED.value) == (True, False)
 
     @pytest.mark.asyncio
     async def test_different_collection_in_progress_duplicate_proceeds(self):
@@ -1237,6 +1300,44 @@ class TestOnEventEdgeCases:
         assert len(events) == 3
         processor.process_pdf_with_pdf_plumber.assert_called_once()
         processor.process_pdf_document_with_ocr.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_duplicate_skip_names_its_twin_on_the_end_line(self, caplog) -> None:
+        import logging
+
+        from app.utils import indexing_timing as timing
+
+        ep, _, _, gp = _make_event_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
+        timeline, token = timing.begin_record("rec-1")
+        with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                          return_value=DedupDecision(virtual_record_id="vr-twin", skip_indexing=True)), \
+             patch("app.events.events.notify_record_indexed", AsyncMock()), \
+             caplog.at_level(logging.INFO, logger="test.p6.dup"):
+            await _drain(ep.on_event(_make_event_payload()))
+            timing.end_record(timeline, token, outcome="ok", logger=logging.getLogger("test.p6.dup"))
+
+        (end,) = [r for r in caplog.records if r.getMessage() == "index.end"]
+        assert (end.outcome, end.reason, end.duplicate_of) == ("skipped", "duplicate", "vr-twin")
+
+    @pytest.mark.asyncio
+    async def test_a_duplicate_whose_follow_up_fails_is_not_noted_as_skipped(self) -> None:
+        from app.utils import indexing_timing as timing
+
+        ep, _, _, gp = _make_event_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
+        timeline, token = timing.begin_record("rec-1")
+        injected = RuntimeError("cache down")
+        notify = AsyncMock(side_effect=injected)
+        with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                          return_value=DedupDecision(virtual_record_id="vr-twin", skip_indexing=True)), \
+             patch("app.events.events.notify_record_indexed", notify), \
+             pytest.raises(RuntimeError) as raised:
+            await _drain(ep.on_event(_make_event_payload()))
+        assert raised.value is injected
+        notify.assert_awaited_once()
+        assert not {"outcome", "reason", "duplicate_of"} & timeline.facts.keys()
+        timing.end_record(timeline, token, outcome="failed")
 
     @pytest.mark.asyncio
     async def test_docling_lost_after_it_began_indexing_is_not_parsed_twice(self) -> None:
@@ -1809,25 +1910,25 @@ class TestOnEventUpdateEvent:
 
     @pytest.mark.asyncio
     async def test_update_non_reconciliation_type_generates_new_vrid(self):
-        """Non-reconciliation types (e.g. XLSX) get a new UUID on update."""
+        """Non-reconciliation types (e.g. PPTX) get a new UUID on update."""
         ep, _, processor, gp = _make_event_processor()
         gp.get_document.return_value = {
             "_key": "rec-1",
             "recordType": "FILE",
             "virtualRecordId": "old-vr-id",
         }
-        processor.process_excel_document = MagicMock(side_effect=_mock_processor_gen)
+        processor.process_pptx_document = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
             event_data = _make_event_payload(
-                extension=ExtensionTypes.XLSX.value,
+                extension=ExtensionTypes.PPTX.value,
                 event_type=EventTypes.UPDATE_RECORD.value,
                 virtual_record_id="old-vr-id",
             )
             events = await _drain(ep.on_event(event_data))
 
-        call_kwargs = processor.process_excel_document.call_args[1]
+        call_kwargs = processor.process_pptx_document.call_args[1]
         assert call_kwargs["virtual_record_id"] != "old-vr-id"
         assert len(call_kwargs["virtual_record_id"]) == 36
 
@@ -1856,6 +1957,38 @@ class TestOnEventUpdateEvent:
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] == "existing-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "existing-vrid"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("extension", "mime_type", "handler"),
+        [
+            (ExtensionTypes.CSV.value, MimeTypes.CSV.value, "process_delimited_document"),
+            (ExtensionTypes.TSV.value, MimeTypes.TSV.value, "process_delimited_document"),
+            (ExtensionTypes.XLSX.value, MimeTypes.XLSX.value, "process_excel_document"),
+            (ExtensionTypes.XLS.value, MimeTypes.XLS.value, "process_xls_document"),
+        ],
+    )
+    async def test_a_spreadsheet_update_keeps_its_vrid_and_diffs_against_it(
+        self, extension: str, mime_type: str, handler: str,
+    ) -> None:
+        # Kills: a spreadsheet update minting a new vrid and deleting the old copy before the parse, so neither its
+        # stored row text nor its unchanged rows' points could be kept.
+        ep, _, processor, gp = _make_event_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "virtualRecordId": "existing-vrid"}
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"_key": "rec-1"}])
+        setattr(processor, handler, MagicMock(side_effect=_mock_processor_gen))
+
+        with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),              patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+            await _drain(ep.on_event(_make_event_payload(
+                mime_type=mime_type, extension=extension,
+                event_type=EventTypes.UPDATE_RECORD.value, virtual_record_id="existing-vrid",
+            )))
+
+        call_kwargs = getattr(processor, handler).call_args[1]
+        assert call_kwargs["virtual_record_id"] == "existing-vrid"
+        assert call_kwargs["prev_virtual_record_id"] == "existing-vrid"
+        cleanup.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_retry_stays_on_the_vrid_it_saved_instead_of_taking_the_twins(self) -> None:
@@ -1899,21 +2032,21 @@ class TestOnEventUpdateEvent:
             "recordType": "FILE",
             "virtualRecordId": "saved-by-attempt-1",
         }
-        processor.process_excel_document = MagicMock(side_effect=_mock_processor_gen)
+        processor.process_pptx_document = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
              patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock), \
              patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
             await _drain(ep.on_event(_make_event_payload(
-                mime_type=MimeTypes.XLSX.value,
-                extension=ExtensionTypes.XLSX.value,
+                mime_type=MimeTypes.PPTX.value,
+                extension=ExtensionTypes.PPTX.value,
                 event_type=EventTypes.REINDEX_RECORD.value,
                 virtual_record_id="vrid-in-the-message",
             )))
 
         cleanup.assert_called_once_with("org-1", "saved-by-attempt-1")
-        minted = processor.process_excel_document.call_args[1]["virtual_record_id"]
+        minted = processor.process_pptx_document.call_args[1]["virtual_record_id"]
         assert minted not in ("saved-by-attempt-1", "vrid-in-the-message")
 
     @pytest.mark.asyncio
@@ -2133,6 +2266,143 @@ class TestOnEventDoclingFallback:
 
         processor.process_pdf_with_pdf_plumber.assert_called_once()
         processor.process_pdf_document_with_ocr.assert_not_called()
+
+    @staticmethod
+    async def _layout_fails_after(docling_error: Exception, layout_error: Exception, *, parsed: bool) -> Exception:
+        """What on_event raises when Docling raised *docling_error* and the layout parser then raised *layout_error*,
+        after its PARSING_COMPLETE when *parsed*."""
+        ep, _, processor, gp = _make_event_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
+
+        async def docling(*_args: object, **_kwargs: object) -> AsyncIterator[PipelineEvent]:
+            raise docling_error
+            yield  # noqa: unreachable
+
+        async def layout(*_args: object, **_kwargs: object) -> AsyncIterator[PipelineEvent]:
+            if parsed:
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="rec-1"))
+            raise layout_error
+
+        processor.process_pdf_with_docling = MagicMock(side_effect=docling)
+        processor.process_pdf_with_pdf_plumber = MagicMock(side_effect=layout)
+        processor.process_pdf_document_with_ocr = MagicMock(side_effect=_mock_processor_gen)
+
+        with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
+             _pdf_inspection(needs_ocr=False), \
+             patch.dict("os.environ", {"ENABLE_PDFPLUMBER_PROCESSOR": "false"}), \
+             pytest.raises(Exception) as raised:
+            await _drain(ep.on_event(_make_event_payload(extension=ExtensionTypes.PDF.value)))
+
+        processor.process_pdf_with_pdf_plumber.assert_called_once()
+        processor.process_pdf_document_with_ocr.assert_not_called()
+        return raised.value
+
+    @pytest.mark.asyncio
+    async def test_docling_down_and_the_layout_parser_failing_retries_the_record(self) -> None:
+        """Not failed as unreadable: Docling may read it once it is back. Built without a cause, so only the
+        exception itself (not the layout error as its context) can make it transient."""
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.services.docling.client import DoclingUnavailableError
+
+        down = DoclingUnavailableError("Docling is not serving")
+        raised = await self._layout_fails_after(
+            down, DocumentProcessingError("Failed to process document"), parsed=False
+        )
+
+        assert raised is down
+        assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TRANSIENT
+
+    @pytest.mark.asyncio
+    async def test_docling_never_receiving_the_file_is_raised_as_the_same_hand_back(self) -> None:
+        """The consumer hands the record back (no attempt counted) only if the subtype survives the fallback."""
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.services.docling.client import DoclingNotServing
+        from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+
+        down = DoclingNotServing("Docling is not serving")
+        raised = await self._layout_fails_after(
+            down, DocumentProcessingError("Failed to process document"), parsed=False
+        )
+
+        assert raised is down
+        assert isinstance(raised, RequeueWithoutAttempt)
+
+    @pytest.mark.asyncio
+    async def test_a_layout_failure_after_its_parse_completed_keeps_its_own_error(self) -> None:
+        """Past PARSING_COMPLETE the failure is block building or indexing, not a parse Docling could redo."""
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.services.docling.client import DoclingUnavailableError
+
+        failure = DocumentProcessingError("Failed to process document")
+        raised = await self._layout_fails_after(DoclingUnavailableError("down"), failure, parsed=True)
+
+        assert raised is failure
+
+    @pytest.mark.asyncio
+    async def test_a_pdf_docling_and_the_layout_parser_both_fail_on_stays_failed(self) -> None:
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.services.docling.client import DoclingParseError
+
+        failure = DocumentProcessingError("Failed to process document")
+        raised = await self._layout_fails_after(DoclingParseError("Docling answered 422"), failure, parsed=False)
+
+        assert raised is failure
+        assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TERMINAL
+
+    @pytest.mark.asyncio
+    async def test_a_password_protected_pdf_with_docling_down_stays_password_protected(self) -> None:
+        from app.exceptions.indexing_exceptions import PasswordProtectedError
+        from app.services.docling.client import DoclingUnavailableError
+
+        locked = PasswordProtectedError("needs a password")
+        raised = await self._layout_fails_after(DoclingUnavailableError("down"), locked, parsed=False)
+
+        assert raised is locked
+
+    @pytest.mark.asyncio
+    async def test_the_retried_error_keeps_the_client_error_it_was_raised_from(self) -> None:
+        """The cause decides the stored reason: "a temporary problem", not "couldn't index this file"."""
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.services.base_client import ServiceCallError
+        from app.services.docling.client import DoclingUnavailableError
+
+        cause = ServiceCallError("Docling parse failed", status_code=503)
+        down = raised_from(DoclingUnavailableError("Docling is not serving"), cause)
+        raised = await self._layout_fails_after(
+            down, DocumentProcessingError("Failed to process document"), parsed=False
+        )
+
+        assert raised is down
+        assert raised.__cause__ is cause
+
+    @pytest.mark.asyncio
+    async def test_a_parse_abandoned_by_shutdown_is_raised_unchanged(self) -> None:
+        """Already retried as it is; it is not Docling's unavailability."""
+        from app.modules.parsers.parse_pool import ParseAbandonedError
+        from app.services.docling.client import DoclingUnavailableError
+
+        abandoned = ParseAbandonedError("parse abandoned while it was running")
+        raised = await self._layout_fails_after(DoclingUnavailableError("down"), abandoned, parsed=False)
+
+        assert raised is abandoned
+
+    @pytest.mark.parametrize(("worker_cause", "retried"), [("timed_out", False), ("crashed", False), ("unavailable", True)])
+    @pytest.mark.asyncio
+    async def test_a_layout_worker_that_ran_out_of_time_or_memory_still_fails_the_file(
+        self, worker_cause: str, retried: bool
+    ) -> None:
+        """Reading it again would cost the same (up to the PDF record budget each time)."""
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.modules.parsers.parse_pool import ParseWorkerError
+        from app.services.docling.client import DoclingUnavailableError
+
+        down = DoclingUnavailableError("down")
+        # As process_pdf_with_pdf_plumber wraps what the pool raised.
+        failure = raised_from(DocumentProcessingError("Failed to process document"), ParseWorkerError("msg", worker_cause))
+        raised = await self._layout_fails_after(down, failure, parsed=False)
+
+        assert raised is (down if retried else failure)
 
 
 # ===========================================================================
@@ -2464,12 +2734,12 @@ class TestNormalizeContentForDedup:
         result = ep._normalize_content_for_dedup(html, record_type="INLINE_COMMENT")
         assert b"Inline" in result
 
-    def test_html_with_empty_text_returns_original(self):
-        """HTML that produces empty text returns original content."""
+    def test_html_with_empty_text_normalizes_to_nothing(self):
+        """HTML with no text has nothing to compare: its markup alone would make every blank page a duplicate."""
         ep, _, _, _ = _make_event_processor()
         html = b"<script>only scripts</script>"
         result = ep._normalize_content_for_dedup(html, mime_type="text/html")
-        assert result == html
+        assert result == b""
 
     def test_json_with_block_groups_extracts_data(self):
         """JSON with block_groups extracts data fields."""
@@ -2501,13 +2771,13 @@ class TestNormalizeContentForDedup:
         result = ep._normalize_content_for_dedup(content)
         assert b'"x": 1' in result
 
-    def test_json_block_groups_all_null_data_returns_original(self):
-        """Block groups where all data is None returns original content."""
+    def test_json_block_groups_all_null_data_normalizes_to_nothing(self):
+        """Block groups where all data is None have nothing to compare, as a blank page."""
         ep, _, _, _ = _make_event_processor()
         payload = {"block_groups": [{"data": None}]}
         content = json.dumps(payload).encode("utf-8")
         result = ep._normalize_content_for_dedup(content)
-        assert result == content
+        assert result == b""
 
     def test_plain_json_dict_sorted(self):
         """Plain JSON dict is re-serialized with sorted keys."""
@@ -3342,7 +3612,29 @@ class TestProcessedTwinAttachOrdering:
         with patch.object(ep, "sync_vector_membership", new_callable=AsyncMock):
             await ep._check_duplicate_by_md5(b"x", _copy())
 
-        assert seen == {"status": ProgressStatus.COMPLETED.value}
+        # Before the status: a redelivery is acknowledged for a COMPLETED record, so the sync must be able to run again.
+        assert seen["status"] != ProgressStatus.COMPLETED.value
+
+    @pytest.mark.asyncio
+    async def test_a_flip_in_the_entity_sync_leaves_the_record_not_completed_and_its_redelivery_syncs_again(self) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        ep, _, _, gp = _make_event_processor()
+        steps, fields_of, _ = _record_attach(ep, gp, [[_twin()], [_twin()]])
+        ep.sink_orchestrator = MagicMock()
+        ep.sink_orchestrator.sync_entities_for_duplicate = AsyncMock(side_effect=[PrecisionFlip("index holds fp32"), True])
+        doc = _copy()
+
+        with patch.object(ep, "sync_vector_membership", new_callable=AsyncMock):
+            with pytest.raises(PrecisionFlip):
+                await ep._check_duplicate_by_md5(b"x", doc)
+            assert ("status", "r1") not in steps
+            assert doc["indexingStatus"] != ProgressStatus.COMPLETED.value
+            result = await ep._check_duplicate_by_md5(b"x", doc)
+
+        assert result.skip_indexing is True
+        assert ep.sink_orchestrator.sync_entities_for_duplicate.await_count == 2
+        assert steps[-1] == ("status", "r1")
 
     @pytest.mark.asyncio
     async def test_a_redelivery_after_a_failed_sync_attaches(self):
@@ -3715,3 +4007,74 @@ class TestAbandonedVridCleanupRunsInBackground:
             await task
         assert task.exception() is None
         assert processor.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid.await_count == 3
+
+
+class TestMetadataFileSkipNote:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("write_fails", [False, True])
+    async def test_the_skip_is_noted_only_once_its_status_is_written(self, write_fails) -> None:
+        from app.utils import indexing_timing as timing
+
+        ep, _, _processor, gp = _make_event_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
+        injected = RuntimeError("graph down")
+        mark = AsyncMock(side_effect=injected if write_fails else None)
+        timeline, token = timing.begin_record("rec-1")
+        try:
+            with patch.object(ep, "mark_record_status", mark), \
+                 patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+                              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+                if write_fails:
+                    with pytest.raises(RuntimeError) as raised:
+                        await _drain(ep.on_event(_make_event_payload(buffer=b"bplist00 not a document")))
+                    assert raised.value is injected
+                else:
+                    await _drain(ep.on_event(_make_event_payload(buffer=b"bplist00 not a document")))
+            noted = dict(timeline.facts)
+        finally:
+            timing.end_record(timeline, token, outcome="ok")
+        mark.assert_awaited_once()
+        assert mark.await_args.args[1] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED
+        if write_fails:
+            assert noted.get("reason") != "metadata_file"
+        else:
+            assert (noted.get("outcome"), noted.get("reason")) == ("skipped", "metadata_file")
+
+
+class TestDedupNormalizeFailure:
+    def test_a_decode_failure_logs_no_document_bytes(self, caplog) -> None:
+        import logging
+
+        ep, _, _processor, _gp = _make_event_processor()
+        ep.logger = logging.getLogger("test.p6.events")
+        content = b"<p>Quarterly-Secret-Plan \xff\xfe</p>"
+        with caplog.at_level(logging.DEBUG, logger="test.p6.events"), \
+             patch("app.events.events.BeautifulSoup", side_effect=UnicodeDecodeError(
+                 "utf-8", content, 25, 26, "invalid start byte")):
+            assert ep._normalize_content_for_dedup(content, mime_type="text/html") == content
+        (line,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert (line.getMessage(), line.error_type) == ("index.dedup_normalize_failed", "UnicodeDecodeError")
+        assert all("Quarterly-Secret-Plan" not in r.getMessage() + str(vars(r)) for r in caplog.records)
+
+
+class TestDoclingSentinelFallback:
+    @pytest.mark.asyncio
+    async def test_docling_returning_nothing_warns_once_in_the_processor_not_again_here(self, caplog) -> None:
+        import logging
+
+        ep, _, processor, gp = _make_event_processor()
+        ep.logger = logging.getLogger("test.p6.events")
+        gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
+
+        async def docling_failed(*_args: object, **_kwargs: object) -> AsyncIterator[PipelineEvent]:
+            yield PipelineEvent(event=IndexingEvent.DOCLING_FAILED, data=PipelineEventData(record_id="rec-1"))
+
+        processor.process_pdf_with_docling = MagicMock(side_effect=docling_failed)
+        processor.process_pdf_with_pdf_plumber = MagicMock(side_effect=_mock_processor_gen)
+        with patch.dict("os.environ", {"ENABLE_PDFPLUMBER_PROCESSOR": "false"}), \
+             patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
+             _pdf_inspection(needs_ocr=False), caplog.at_level(logging.DEBUG, logger="test.p6.events"):
+            await _drain(ep.on_event(_make_event_payload(extension=ExtensionTypes.PDF.value)))
+        processor.process_pdf_with_pdf_plumber.assert_called_once()
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

@@ -4,6 +4,11 @@ import type { Logger } from '../services/logger.service';
 import type { TopicDefinition } from '../types/messaging.types';
 import type { AppConfig } from '../../modules/tokens_manager/config/config';
 import type { ConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
+import type {
+  JanitorDeps,
+  JanitorKv,
+  JanitorTask,
+} from '../services/janitor/types';
 
 /** Extra Content-Security-Policy sources an edition's pages load from. */
 export interface EditionCspSources {
@@ -16,6 +21,8 @@ export interface EditionCspSources {
 export interface EditionContainers {
   entityManager?: Container;
   auth?: Container;
+  mcpServers?: Container;
+  skills?: Container;
 }
 
 /**
@@ -25,8 +32,10 @@ export interface EditionContainers {
 export interface EditionBoot {
   /** Extra broker topics created with the required ones. */
   topics: TopicDefinition[];
-  /** Added to the built-in lists when STRICT_MODE turns the CSP on. */
+  /** Added to the built-in source lists of the pages' CSP (ADR-WEB-01). */
   cspSources: EditionCspSources;
+  /** The edition's consent and decision pages: never framed, like the sign-in pages (UNFRAMEABLE_PAGE_PATHS). */
+  unframeablePaths: string[];
   initialize(
     configurationManagerConfig: ConfigurationManagerConfig,
     appConfig: AppConfig,
@@ -41,11 +50,16 @@ export interface EditionBoot {
   afterListen(logger: Logger, containers: EditionContainers): Promise<void>;
   stop(logger: Logger, containers: EditionContainers): Promise<void>;
   dispose(): Promise<void>;
+  /** Janitor tasks the edition runs after the shared ones (`libs/services/janitor/registry.ts`). */
+  janitorTasks?(deps: JanitorDeps): JanitorTask[];
+  /** Where the janitor reads `dataRetention`; by default the unscoped store. */
+  janitorSettingsStore?(deps: JanitorDeps): Promise<Pick<JanitorKv, 'get'>>;
 }
 
 export const noopEditionBoot: EditionBoot = {
   topics: [],
   cspSources: { connectSrc: [], scriptSrc: [], frameSrc: [] },
+  unframeablePaths: [],
   initialize: async () => {},
   mountRawRoutes: () => {},
   mountRoutes: () => {},

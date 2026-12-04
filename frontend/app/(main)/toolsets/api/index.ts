@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { observeInstanceToolIds } from './tool-identity';
 import { REVEAL_PARAMS } from '@/lib/hooks/use-secret-reveal-available';
 import { desktopAuthorizeParams } from '@/lib/electron';
 import type { DocumentationLink } from '@/app/(main)/workspace/connectors/types';
@@ -54,6 +55,9 @@ export interface BuilderSidebarToolset {
   supportedAuthTypes?: string[];
   /** From merged list / registry metadata (toolset type docs). */
   documentationLinks?: DocumentationLink[];
+  /** WP-64: why the person's sign-in is no longer there (`sign_in_rejected`: the service rejected it), and since when (ms). */
+  deauthReason?: string;
+  deauthAt?: number;
 }
 
 export type ToolsetInstanceScope = 'org' | 'personal';
@@ -182,7 +186,7 @@ function normalizeToolsetOauthConfigListRow(raw: Record<string, unknown>): Tools
   };
 }
 
-function mapToSidebar(inst: Record<string, unknown>): BuilderSidebarToolset {
+export function mapToSidebar(inst: Record<string, unknown>): BuilderSidebarToolset {
   const toolsRaw = (inst.tools as Record<string, unknown>[]) || [];
   const toolsetType = (inst.toolsetType as string) || (inst.instanceName as string) || '';
   /** Registry / toolset human name from API — never the per-instance label (use `instanceName` for that). */
@@ -206,6 +210,8 @@ function mapToSidebar(inst: Record<string, unknown>): BuilderSidebarToolset {
     })),
     isConfigured: Boolean(inst.isConfigured ?? inst.is_configured),
     isAuthenticated: Boolean(inst.isAuthenticated ?? inst.is_authenticated ?? false),
+    ...(typeof inst.deauthReason === 'string' ? { deauthReason: inst.deauthReason } : {}),
+    ...(typeof inst.deauthAt === 'number' ? { deauthAt: inst.deauthAt } : {}),
     isFromRegistry: Boolean(inst.isFromRegistry),
     instanceId: inst.instanceId as string | undefined,
     instanceName: inst.instanceName as string | undefined,
@@ -317,6 +323,8 @@ export const ToolsetsApi = {
     authStatus?: 'authenticated' | 'not-authenticated';
     /** `org`: the organization's instances only, without the caller's personal ones. */
     scope?: 'org';
+    /** For lookups that only enrich a screen: a failure must not raise the global error toast. */
+    quiet?: boolean;
   }): Promise<{ toolsets: BuilderSidebarToolset[]; filterCounts?: ToolsetsFilterCounts }> {
     const limit = params?.limitPerPage ?? PAGE_SIZE;
     return fetchAllToolsetPages((page) =>
@@ -327,6 +335,7 @@ export const ToolsetsApi = {
         includeRegistry: params?.includeRegistry ?? false,
         authStatus: params?.authStatus,
         scope: params?.scope,
+        quiet: params?.quiet,
       })
     );
   },
@@ -358,6 +367,7 @@ export const ToolsetsApi = {
     toolsetType?: string;
     /** `org`: the organization's instances only, without the caller's personal ones. */
     scope?: 'org';
+    quiet?: boolean;
   }): Promise<ToolsetsPageResponse> {
     const limit = Math.min(params.limit ?? PAGE_SIZE, MAX_TOOLSETS_LIST_LIMIT);
     const { data } = await apiClient.get<{
@@ -381,7 +391,9 @@ export const ToolsetsApi = {
         toolsetType: params.toolsetType?.trim() || undefined,
         scope: params.scope,
       },
+      suppressErrorToast: params.quiet,
     });
+    observeInstanceToolIds(data);
     const rows = data?.toolsets ?? [];
     const fc = data?.filterCounts;
     const { pagination, hasNext } = paginationFromListPayload(data?.pagination, limit, rows.length);
@@ -430,6 +442,7 @@ export const ToolsetsApi = {
         toolsetType: params.toolsetType?.trim() || undefined,
       },
     });
+    observeInstanceToolIds(data);
     const rows = data?.toolsets ?? [];
     const { pagination, hasNext } = paginationFromListPayload(data?.pagination, limit, rows.length);
     return {
@@ -440,13 +453,17 @@ export const ToolsetsApi = {
   },
 
   /** Pages through my-toolsets until `instanceId` is found (OAuth verify after popup). */
-  async findMyToolsetByInstanceId(instanceId: string): Promise<BuilderSidebarToolset | undefined> {
+  async findMyToolsetByInstanceId(
+    instanceId: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<BuilderSidebarToolset | undefined> {
     let page = 1;
     for (let guard = 0; guard < 100; guard += 1) {
       const res = await this.getMyToolsets({
         page,
         limit: MAX_TOOLSETS_LIST_LIMIT,
         includeRegistry: false,
+        quiet,
       });
       const hit = res.toolsets.find((t) => t.instanceId === instanceId);
       if (hit) return hit;

@@ -52,12 +52,24 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // when the vector store timed out or could not be reached, after a retry.
   'The search index took too long to respond, so no results are shown. Please try again in a minute.',
   "We couldn't reach the search index just now, so no results are shown. Please try again in a minute.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_OUT_OF_CREDIT_MESSAGE) — the 503 when the embedding provider
+  // refuses a search query because its account has no credit left.
+  "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_RATE_LIMITED_MESSAGE) — the 503 when the embedding provider
+  // keeps rate limiting a search query.
+  "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
   // backend/python/app/api/routes/search.py (SEARCH_TIMED_OUT_MESSAGE) — the
   // 503 when a search runs past SEARCH_DEADLINE_SECONDS and is stopped.
   'This search took too long, so it was stopped and no results are shown. Try again, or narrow it with filters or a shorter date range.',
   // backend/python/app/utils/user_messages.py (DATABASE_UNREACHABLE) — the 503
   // when a route cannot read the calling user's record.
   "We couldn't reach PipesHub's database just now. Please try again in a few seconds.",
+  // backend/python/app/connectors/core/registry/connector_registry.py
+  // (_CAP_CHECK_FAILED) — the 503 when a personal connector is not added
+  // because the per-source limit could not be checked.
+  "We couldn't check the limit on personal connectors just now, so this one was not added. Please try again in a moment.",
   // backend/nodejs/apps/src/modules/mail/types/mail-event.types.ts
   // (SMTP_PROBLEM_MESSAGES) — the 502 from the mail route when the SMTP server
   // rejected the sign-in or could not be reached.

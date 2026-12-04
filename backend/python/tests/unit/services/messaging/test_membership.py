@@ -92,7 +92,7 @@ class TestChecks:
     async def test_kafka_lists_live_members_without_the_tag(self, version: int) -> None:
         """QA-05cb-1. The input is aiokafka's own response type, not an object with ``members``."""
         admin = self._admin([
-            self._described(version, (0, "g1", ["indexing/sp3-backlog", "indexing", "indexing/sp3"])),
+            self._described(version, (0, "g1", ["indexing/sp4-backlog", "indexing", "indexing/sp4"])),
             self._described(version, (0, "g2", ["older-pod-1"])),
         ])
 
@@ -130,7 +130,7 @@ class TestChecks:
         old = m.REDIS_IDLE_LIVE_MS + 1
         redis = MagicMock()
         redis.xinfo_consumers = AsyncMock(return_value=[
-            {"name": "indexing/sp3-abc", "pending": 0, "idle": 0},
+            {"name": "indexing/sp4-abc", "pending": 0, "idle": 0},
             {"name": "old-busy", "pending": 3, "idle": old},
             {"name": "old-parked", "pending": 0, "idle": 1_000},
             {"name": "old-stopped", "pending": 0, "idle": old},
@@ -308,7 +308,7 @@ class TestExpectedGroups:
         """The broker's own check, with a live member without the tag in the stage group only."""
         if broker == "kafka":
             def described(groups: list[str]) -> list[Any]:
-                members = {"records_consumer_group": ["records/sp3-1"], "pipeline_classify_group": ["old-stage"]}
+                members = {"records_consumer_group": ["records/sp4-1"], "pipeline_classify_group": ["old-stage"]}
                 return [TestChecks._described(1, *[(0, g, members[g]) for g in groups])]
 
             admin = MagicMock()
@@ -316,7 +316,7 @@ class TestExpectedGroups:
             admin.describe_consumer_groups = AsyncMock(side_effect=described)
             return lambda groups: m.kafka_untagged(lambda: admin, list(groups))
         redis = MagicMock()
-        consumers = {"record-events": [{"name": "records/sp3-1", "pending": 0, "idle": 0}],
+        consumers = {"record-events": [{"name": "records/sp4-1", "pending": 0, "idle": 0}],
                      "pipeline-classify": [{"name": "old-stage", "pending": 1, "idle": 0}]}
         redis.xinfo_consumers = AsyncMock(side_effect=lambda stream, group: consumers[stream])
         return lambda groups: m.redis_untagged(redis, groups)
@@ -347,3 +347,152 @@ class TestExpectedGroups:
         assert await publisher.publish_once() is None
         assert puts == []
         check.assert_not_awaited()
+
+
+class _CountingRedis:
+    """A fakeredis client (real ``SCAN ... TYPE`` filtering) that records every ``scan_iter`` call."""
+
+    def __init__(self) -> None:
+        import fakeredis
+
+        self.redis = fakeredis.FakeAsyncRedis()
+        self.scans: list[dict[str, Any]] = []
+
+    def scan_iter(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        self.scans.append(kwargs)
+        return self.redis.scan_iter(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.redis, name)
+
+
+async def _seeded_redis() -> _CountingRedis:
+    client = _CountingRedis()
+    await client.redis.mset({f"messaging:indexed:{{r{i}}}": "1" for i in range(5_000)})
+    for stream in [*(f"record-events.{n}" for n in range(8)), "record-events.9", "pipeline.classify", "pipeline.classify.1", "pipeline.classifyX.1"]:
+        await client.redis.xadd(stream, {"k": "v"})
+    await client.redis.set("record-events.5x", "not a stream")
+    return client
+
+
+class TestStreamDiscovery:
+    GROUPS = {
+        "records": ["record-events"],
+        "priority": ["record-events-priority"],
+        "classify": ["pipeline.classify"],
+    }
+
+    @pytest.mark.asyncio
+    async def test_one_scan_over_the_stream_keys_finds_every_lane_of_every_group(self) -> None:
+        """One SCAN walk with a large COUNT, filtered to streams by the server: lanes of another lane count are found, a
+        string key that looks like a lane and a topic that merely shares a prefix are not, a topic with no key is kept."""
+        client = await _seeded_redis()
+
+        streams = await m.redis_group_streams(client, self.GROUPS)
+
+        assert streams == {
+            "records": ["record-events", *(f"record-events.{n}" for n in range(8)), "record-events.9"],
+            "priority": ["record-events-priority"],
+            "classify": ["pipeline.classify", "pipeline.classify.1"],
+        }
+        assert len(client.scans) == 1
+        assert client.scans[0].get("count", 0) >= 1000 and client.scans[0].get("_type") == "stream"
+
+    @pytest.mark.asyncio
+    async def test_an_unrelated_key_that_is_not_utf8_does_not_fail_the_check(self) -> None:
+        """Key names are arbitrary bytes. On a client that decodes replies (how the services connect), an unrelated stream
+        named with invalid UTF-8 must not fail every check: only the keys a group matches are decoded."""
+        import fakeredis
+
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        for stream in (b"\xff", b"other.\xfe", b"record-events.1", b"record-events"):
+            await redis.xadd(stream, {"k": "v"})
+
+        assert await m.redis_group_streams(redis, {"records": ["record-events"]}) == {
+            "records": ["record-events", "record-events.1"],
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_lane_of_a_group_that_is_not_utf8_fails_the_check(self) -> None:
+        """A stream a group matches whose name cannot be read is not skipped: the check fails and nothing is published."""
+        import fakeredis
+
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        await redis.xadd(b"record-events.\xff", {"k": "v"})
+
+        with pytest.raises(UnicodeDecodeError):
+            await m.redis_group_streams(redis, {"records": ["record-events"]})
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_refuses_the_type_filter_publishes_nothing(self) -> None:
+        """Redis before 6.0 has no ``SCAN ... TYPE``: the check fails, nothing is written, and readers stay stale."""
+        from redis.exceptions import ResponseError
+
+        class Refusing:
+            def scan_iter(self, **kwargs: Any) -> Any:  # noqa: ANN401
+                async def gen() -> Any:  # noqa: ANN401
+                    raise ResponseError("syntax error")
+                    yield  # pragma: no cover
+
+                return gen()
+
+        async def check(groups: dict[str, list[str]]) -> list[str]:
+            return await m.redis_untagged(Refusing(), await m.redis_group_streams(Refusing(), groups))
+
+        puts: list = []
+        publisher = TestPublisher._publisher(check, puts)
+
+        assert await publisher.publish_once() is None
+        assert puts == []
+
+
+class TestSlowCheck:
+    @pytest.mark.asyncio
+    async def test_a_check_longer_than_the_period_is_reported_and_the_entry_keeps_its_start_time(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        clock = {"now": NOW}
+        puts: list = []
+
+        async def slow_check(groups: dict[str, list[str]]) -> list[str]:
+            clock["now"] += int(m.CHECK_PERIOD_SECONDS * 1000) + 1_000
+            return []
+
+        publisher = m.MembershipPublisher(
+            logging.getLogger("slow"), slow_check, TestPublisher._put_into(puts), holder="h1",
+            now_ms=lambda: clock["now"], groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
+        )
+        with caplog.at_level(logging.WARNING, logger="slow"):
+            await publisher.publish_once()
+
+        assert puts and puts[0][1]["checkedAt"] == NOW
+        assert any("check took" in r.message and "stale" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_a_check_within_the_period_says_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        clock = {"now": NOW}
+
+        async def check(groups: dict[str, list[str]]) -> list[str]:
+            clock["now"] += 1_000
+            return []
+
+        publisher = m.MembershipPublisher(
+            logging.getLogger("quick"), check, TestPublisher._put_into([]), holder="h1",
+            now_ms=lambda: clock["now"], groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
+        )
+        with caplog.at_level(logging.WARNING, logger="quick"):
+            await publisher.publish_once()
+
+        assert not any("check took" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_of_the_idle_inclusive_check_alone_still_publishes_without_untagged_any() -> None:
+    """The idle-inclusive result is then unmeasured (absent), which the strict verdict reads as stale."""
+    puts: list = []
+    publisher = TestPublisher._publisher(AsyncMock(return_value=[]), puts, check_any=AsyncMock(side_effect=RuntimeError("down")))
+
+    await publisher.publish_once()
+
+    assert len(puts) == 1 and "untaggedAny" not in puts[0][1]
+    assert not m.evaluate_strict([puts[0][1]], NOW).ok

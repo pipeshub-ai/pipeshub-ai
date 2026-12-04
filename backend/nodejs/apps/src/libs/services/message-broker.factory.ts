@@ -18,6 +18,7 @@ import {
   BaseRedisStreamsProducerConnection,
   BaseRedisStreamsConsumerConnection,
   RedisStreamsAdminService,
+  RedisStreamsBroadcastConsumer,
 } from './redis-streams.service';
 import {
   BasePgQueueProducerConnection,
@@ -191,13 +192,67 @@ export function createMessageConsumer(
   return createMessageConsumerByParts(brokerType, kafka, redis, logger);
 }
 
-const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
-const NOTIFICATION_CLIENT_ID = 'notification-consumer';
+/**
+ * A subscriber that sees every message of its topics, whatever else
+ * subscribes (a work-queue consumer shares them with its group instead).
+ * Redis Streams: it holds no consumer group, so a process that dies leaves
+ * nothing on the server. Kafka: a group of its own, `identity`, which must
+ * differ per process; the broker removes it once the process is gone and its
+ * offsets expire. PostgreSQL: an ephemeral group `identity`, which the queue's
+ * sweep removes once its consumer stops polling.
+ */
+export function createBroadcastMessageConsumer(
+  resolved: ResolvedMessageBrokerConfig,
+  logger: Logger,
+  identity: string,
+): IMessageConsumer {
+  if (resolved.type === MessageBrokerType.KAFKA) {
+    return new ConcreteKafkaConsumer(
+      { ...resolved.kafka, clientId: identity, groupId: identity },
+      logger,
+    );
+  }
+  if (resolved.type === MessageBrokerType.POSTGRES) {
+    // An ephemeral group of its own: it starts at the tail and the queue drops it once the process stops polling.
+    return new ConcretePgConsumer(
+      { clientId: identity, groupId: identity, ephemeral: true },
+      logger,
+    );
+  }
+  return new RedisStreamsBroadcastConsumer(
+    { ...resolved.redis, clientId: identity },
+    logger,
+  );
+}
 
-/** Dedicated consumer group/stream group for the notification topic (Kafka + Redis). */
-export function createNotificationMessageConsumer(
+export function createMessageAdmin(
+  resolved: ResolvedMessageBrokerConfig,
+  logger: Logger,
+): IMessageAdmin {
+  const { brokerType, kafka, redis } = resolvedToParts(resolved);
+  return createMessageAdminByParts(brokerType, kafka, redis, logger);
+}
+
+/** The notification consumer's group on every broker; the consumer opens a message sent as text under it too. */
+export const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
+const NOTIFICATION_CLIENT_ID = 'notification-consumer';
+// Above the longest one message can take: the consumer retries a failed
+// delivery for about 30 s, then tries once more and re-queues it.
+const NOTIFICATION_CONSUMER_LIVENESS_MS = 120_000;
+
+/** Settings a dedicated consumer adds to its broker's (none by default). */
+export interface DedicatedConsumerTuning {
+  kafka?: Partial<KafkaConfig>;
+  redis?: Partial<RedisBrokerConfig>;
+}
+
+/** A consumer in its own consumer group (Kafka) / stream group (Redis), so it sees every message. */
+export function createDedicatedMessageConsumer(
   appConfig: AppConfig,
   logger: Logger,
+  clientId: string,
+  groupId: string,
+  tuning: DedicatedConsumerTuning = {},
 ): IMessageConsumer {
   const resolved = resolveMessageBrokerConfig(appConfig);
   if (resolved.type === MessageBrokerType.POSTGRES) {
@@ -215,8 +270,9 @@ export function createNotificationMessageConsumer(
   if (resolved.type === MessageBrokerType.KAFKA) {
     const kafka: KafkaConfig = {
       ...resolved.kafka,
-      clientId: NOTIFICATION_CLIENT_ID,
-      groupId: NOTIFICATION_CONSUMER_GROUP,
+      clientId,
+      groupId,
+      ...tuning.kafka,
     };
     return createMessageConsumerByParts(
       MessageBrokerType.KAFKA,
@@ -225,15 +281,40 @@ export function createNotificationMessageConsumer(
       logger,
     );
   }
-  const redis = buildRedisBrokerConfig(appConfig.redis, {
-    clientId: NOTIFICATION_CLIENT_ID,
-    groupId: NOTIFICATION_CONSUMER_GROUP,
-  });
+  const redis: RedisBrokerConfig = {
+    ...buildRedisBrokerConfig(appConfig.redis, { clientId, groupId }),
+    ...tuning.redis,
+  };
   return createMessageConsumerByParts(
     MessageBrokerType.REDIS,
     undefined,
     redis,
     logger,
+  );
+}
+
+/** Dedicated consumer group/stream group for the notification topic (Kafka + Redis). */
+export function createNotificationMessageConsumer(
+  appConfig: AppConfig,
+  logger: Logger,
+): IMessageConsumer {
+  return createDedicatedMessageConsumer(
+    appConfig,
+    logger,
+    NOTIFICATION_CLIENT_ID,
+    NOTIFICATION_CONSUMER_GROUP,
+    {
+      kafka: {
+        manualCommit: true,
+        sessionTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        rebalanceTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+      },
+      redis: {
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        // As for mail: a batch would idle later entries into a reclaim while one is retried.
+        readCount: 1,
+      },
+    },
   );
 }
 
@@ -356,9 +437,9 @@ export async function ensureMessageTopicsExist(
   logger: Logger,
   topics?: TopicDefinition[],
 ): Promise<void> {
-  const { brokerType, kafka, redis } = resolvedToParts(resolved);
-  const admin = createMessageAdminByParts(brokerType, kafka, redis, logger);
-  await admin.ensureTopicsExist(topics ?? REQUIRED_TOPICS);
+  await createMessageAdmin(resolved, logger).ensureTopicsExist(
+    topics ?? REQUIRED_TOPICS,
+  );
 }
 
 export async function ensureMessageTopicsExistFromConfig(

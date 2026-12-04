@@ -15,6 +15,7 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     RecordDeletedError,
 )
+from app.services.docling.client import DoclingParseError
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -147,7 +148,8 @@ class TestProcessHtmlDocument:
 
         with pytest.raises(DocumentProcessingError, match="parse failure"):
             await _collect_events(
-                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>", "vr1")
+                # NUL bytes: not text, so the parse error stands instead of the plain-text fallback.
+                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>\x00\x00\x00" * 8, "vr1")
             )
 
 
@@ -715,16 +717,15 @@ class TestProcessPdfWithDocling:
         assert any(e.event == "indexing_complete" for e in events)
 
     @pytest.mark.asyncio
-    async def test_parse_returns_none(self):
-        """When docling parse_pdf_batched returns None, yields docling_failed."""
+    async def test_parse_error_propagates(self):
+        """A parse error from parse_pdf_batched reaches the caller, which falls back."""
         proc = _make_processor()
-        proc.docling_client.parse_pdf_batched = AsyncMock(return_value=None)
+        proc.docling_client.parse_pdf_batched = AsyncMock(side_effect=DoclingParseError("Docling could not parse the document", status_code=422, reason="parse_failed"))
 
-        events = await _collect_events(
-            proc.process_pdf_with_docling("test.pdf", "r1", b"pdfdata", "vr1")
-        )
-
-        assert any(e.event == "docling_failed" for e in events)
+        with pytest.raises(DoclingParseError):
+            await _collect_events(
+                proc.process_pdf_with_docling("test.pdf", "r1", b"pdfdata", "vr1")
+            )
 
     @pytest.mark.asyncio
     async def test_create_blocks_returns_none_yields_docling_failed(self):

@@ -5,6 +5,8 @@
  * a way to make an organisation row. Each scenario uses its own organisation(s)
  * so tests do not depend on each other.
  */
+import { adminLeaseTiming } from '../../../src/libs/repositories/user/mongo';
+import { BadRequestError, ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
 import { expect } from 'chai';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
@@ -30,6 +32,8 @@ export interface IdentityFixture {
   uow: ScopedUnitOfWork;
   /** True when a failed run rolls back (replica set). */
   transactional: boolean;
+  /** True when the store serves the admin-role lease (MongoDB); PostgreSQL refuses it. */
+  adminLease?: boolean;
   /** Makes an organisation row and returns its id. */
   newOrg(): Promise<string>;
   /** A well-formed id nothing refers to. */
@@ -279,9 +283,53 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await activities.record({ ...base, activityType: 'PASSWORD CHANGED' });
       expect((await activities.latestPasswordChange(uid, org))!.activityType).to.equal('PASSWORD CHANGED');
     });
+
+    it('the retention primitives page past the cutoff by id, name the newest live row of a person and type, and delete by id', async () => {
+      const org = await fx.newOrg();
+      const uid = fx.newId();
+      const base = { userId: uid, orgId: org, ipAddress: 'ip' };
+      for (const activityType of ['LOGIN', 'LOGOUT', 'LOGIN']) {
+        await activities.record({ ...base, activityType });
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const before = await activities.latestSessionEnding(uid, org);
+      const cutoff = new Date(Date.now() + 60_000);
+      const first = await activities.pageOlderThan(org, { cutoff, limit: 2 });
+      const rest = await activities.pageOlderThan(org, { cutoff, after: first[1]!.id, limit: 2 });
+      const rows = [...first, ...rest];
+      expect(rows.map((r) => r.activityType)).to.deep.equal(['LOGIN', 'LOGOUT', 'LOGIN']);
+      expect(await activities.pageOlderThan(org, { cutoff: new Date(Date.now() - 60_000), limit: 2 })).to.deep.equal([]);
+      const newest = await activities.newestLiveIds(org, [
+        { userId: uid, activityType: 'LOGIN' },
+        { userId: uid, activityType: 'LOGOUT' },
+      ]);
+      expect(newest.sort()).to.deep.equal([rows[1]!.id, rows[2]!.id].sort());
+      expect(await activities.deleteByIds(org, [rows[0]!.id])).to.equal(1);
+      expect(await activities.deleteByIds(org, [rows[0]!.id])).to.equal(0);
+      expect((await activities.latestSessionEnding(uid, org))?._id).to.equal(before?._id);
+    });
+
+    it('nextVanishedOrgId never names an organisation that has a record', async () => {
+      const org = await fx.newOrg();
+      await activities.record({ userId: fx.newId(), orgId: org, ipAddress: 'ip', activityType: 'LOGIN' });
+      const seen: string[] = [];
+      for (let id = await activities.nextVanishedOrgId(null); id !== null && seen.length < 1000; id = await activities.nextVanishedOrgId(id))
+        seen.push(id);
+      expect(seen).to.not.include(org);
+    });
   });
 
   describe('activity logging', () => {
+    it('deleteForUser removes every entry of that person in the organisation only', async () => {
+      const [org, other] = [await fx.newOrg(), await fx.newOrg()];
+      const u = fx.newId();
+      await activities.record({ orgId: org, userId: u, email: email(), activityType: 'LOGOUT', ipAddress: 'ip' });
+      await activities.record({ orgId: other, userId: u, email: email(), activityType: 'LOGOUT', ipAddress: 'ip' });
+      expect(await activities.deleteForUser(org, u)).to.equal(1);
+      expect(await activities.latestSessionEnding(u, org)).to.equal(null);
+      expect(await activities.latestSessionEnding(u, other)).to.not.equal(null);
+    });
+
     it('record and recordMany write rows the reads can see', async () => {
       const org = await fx.newOrg();
       const [a, b] = [fx.newId(), fx.newId()];
@@ -386,6 +434,18 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await identity.oldestOrgId()).to.not.equal(o);
     });
 
+    it('nextOrgId walks the organisations in id order, each once', async () => {
+      const o = await fx.newOrg();
+      const seen: string[] = [];
+      for (let id = await identity.nextOrgId(null, true); id !== null && seen.length < 100_000; id = await identity.nextOrgId(id, true))
+        seen.push(id);
+      expect(seen).to.include(o);
+      expect([...seen].sort()).to.deep.equal(seen);
+      expect(new Set(seen).size).to.equal(seen.length);
+      const after = await identity.nextOrgId(o, false);
+      expect(after === null || after > o).to.equal(true);
+    });
+
     it('recordPreOrgActivity takes an address, a known type and an address of origin', async () => {
       await identity.recordPreOrgActivity({ email: email(), activityType: 'LOGIN ATTEMPT', loginMode: 'OTP', ipAddress: 'ip' });
       let err: unknown;
@@ -474,6 +534,20 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getLive(o1, live._id))!._id).to.equal(live._id);
     });
 
+    it('restoreByEmails brings a removed admin back as a member and leaves live accounts as they are', async () => {
+      const org = await fx.newOrg();
+      const goneAdmin = await person(org, { role: 'admin' });
+      const goneMember = await person(org);
+      const liveAdmin = await person(org, { role: 'admin' });
+      await users.markDeleted(org, goneAdmin._id);
+      await users.markDeleted(org, goneMember._id);
+      const restored = await users.restoreByEmails(org, [goneAdmin.email, goneMember.email, liveAdmin.email]);
+      const roleOf = (id: string) => restored.find((r) => r._id === id)?.role;
+      expect([roleOf(goneAdmin._id), roleOf(goneMember._id), roleOf(liveAdmin._id)]).to.deep.equal(['member', 'member', 'admin']);
+      expect((await users.getLive(org, goneAdmin._id))!.role).to.equal('member');
+      expect((await users.getLive(org, liveAdmin._id))!.role).to.equal('admin');
+    });
+
     it('promoteToAdmin promotes people; a batch that reaches a service account is refused by the schema', async () => {
       const org = await fx.newOrg();
       const p = await person(org);
@@ -488,8 +562,23 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       } catch (e) {
         err = e;
       }
+      // A BadRequestError, so the caller answers 400 rather than the middleware's 500.
+      expect(err).to.be.instanceOf(BadRequestError);
       expect((err as Error).message).to.equal('A service account cannot be an administrator');
       expect((await users.getLive(org, s._id))!.role).to.equal('member');
+    });
+
+    it('promoteToAdmin leaves removed accounts as they are, and a removed service account does not refuse the batch', async () => {
+      const org = await fx.newOrg();
+      const live = await person(org);
+      const gone = await person(org);
+      const goneService = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });
+      await users.markDeleted(org, gone._id);
+      await users.markDeleted(org, goneService._id);
+      await users.promoteToAdmin(org, [live._id, gone._id, goneService._id]);
+      expect((await users.getLive(org, live._id))!.role).to.equal('admin');
+      expect(await users.getAny(org, gone._id)).to.include({ role: 'member', isDeleted: true });
+      expect(await users.getAny(org, goneService._id)).to.include({ role: 'member', isDeleted: true });
     });
 
     it('group membership: addToEveryone, addMemberToGroups, removeFromEveryone, removeFromAll', async () => {
@@ -520,6 +609,35 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await groups.get(org, every._id))!.users).to.deep.equal([]);
       await groups.addToEveryone(org, p._id);
       expect((await groups.get(org, every._id))!.users).to.deep.equal([p._id]);
+    });
+
+    it('membership writes to a deleted group leave its purge clock', async () => {
+      const org = await fx.newOrg();
+      const g = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const p = await person(org);
+      await groups.addMembers(org, [g._id], [p._id]);
+      await groups.softDelete(org, g._id);
+      const deletedAt = (await groups.get(org, g._id))!.updatedAt!;
+      await new Promise((r) => setTimeout(r, 5));
+      await groups.removeFromAll(org, p._id);
+      await groups.addMemberToGroups(org, [g._id], p._id);
+      expect(new Date((await groups.get(org, g._id))!.updatedAt!).getTime()).to.equal(new Date(deletedAt).getTime());
+      expect(await groups.listPurgeDue(org, new Date(new Date(deletedAt).getTime() + 1), 10)).to.have.length(1);
+    });
+
+    it('a deleted group carries its delete time and deleter, and the purge clocks on that time', async () => {
+      const org = await fx.newOrg();
+      const by = (await person(org))._id;
+      const g = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const before = Date.now();
+      await groups.softDelete(org, g._id, by);
+      const gone = (await groups.get(org, g._id))!;
+      expect(gone).to.include({ isDeleted: true, deletedBy: by });
+      expect(gone.deletedAt).to.be.a('number').within(before, Date.now());
+      expect(await groups.listPurgeDue(org, new Date(gone.deletedAt! - 1), 10)).to.have.length(0);
+      expect((await groups.listPurgeDue(org, new Date(gone.deletedAt!), 10)).map((x) => x._id)).to.deep.equal([g._id]);
+      expect(await groups.purgeDeleted(org, g._id, new Date(gone.deletedAt! - 1))).to.equal(false);
+      expect(await groups.purgeDeleted(org, g._id, new Date(gone.deletedAt!))).to.equal(true);
     });
 
     it('addMemberToGroups reaches deleted groups too; addMembers does not', async () => {
@@ -555,6 +673,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(r.filter(Boolean)).to.have.length(1);
     });
 
+    it("deleteForUser removes only that person's used links", async () => {
+      const userId = fx.newId();
+      const mine = hashResetLink(uniq('tok'));
+      const theirs = hashResetLink(uniq('tok'));
+      expect(await resetLinks.claim({ linkHash: mine, userId, orgId: linkOrg, expiresAt: new Date(Date.now() + 60000) })).to.equal(true);
+      expect(await claim(theirs)).to.equal(true);
+      expect(await resetLinks.deleteForUser(linkOrg, userId)).to.equal(1);
+      expect(await claim(mine)).to.equal(true);
+      expect(await claim(theirs)).to.equal(false);
+    });
+
     it('release hands the link back for another claim', async () => {
       const h = hashResetLink(uniq('tok'));
       expect(await claim(h)).to.equal(true);
@@ -583,6 +712,24 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await groups.create(await fx.newOrg(), { name, type: 'custom' });
       await groups.softDelete(org, g._id);
       await groups.create(org, { name, type: 'custom' });
+    });
+
+    it('lists deleted custom groups due for purge and purges them, never a built-in group', async () => {
+      const org = await fx.newOrg();
+      const g = await groups.create(org, { name: uniq('gone'), type: 'custom' });
+      const live = await groups.create(org, { name: uniq('live'), type: 'custom' });
+      const standard = await groups.create(org, { name: uniq('std'), type: 'standard' });
+      await groups.softDelete(org, g._id);
+      await groups.softDelete(org, standard._id);
+      const later = new Date(Date.now() + 60_000);
+      const due = await groups.listPurgeDue(org, later, 10);
+      expect(due.map((x) => x._id)).to.include(g._id).and.not.include(live._id).and.not.include(standard._id);
+      expect(due.every((x) => x.type === 'custom')).to.equal(true);
+      expect(await groups.purgeDeleted(org, standard._id, later)).to.equal(false);
+      expect(await groups.listPurgeDue(org, new Date(0), 10)).to.deep.equal([]);
+      expect(await groups.purgeDeleted(org, live._id, later)).to.equal(false);
+      expect(await groups.purgeDeleted(org, g._id, later)).to.equal(true);
+      expect(await groups.get(org, g._id)).to.equal(null);
     });
 
     it('rename changes the name, refuses a taken name, and returns null for a deleted group', async () => {
@@ -642,6 +789,33 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await groups.addMembers(await fx.newOrg(), [g1._id], [u1])).to.equal(0);
     });
 
+    it('holdLiveMembership holds a membership of one of the live groups named; false otherwise', async () => {
+      const org = await fx.newOrg();
+      const g1 = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const g2 = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const gone = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const [u, outsider] = [fx.newId(), fx.newId()];
+      await groups.addMembers(org, [g2._id, gone._id], [u]);
+      await groups.softDelete(org, gone._id);
+      const other = await fx.newOrg();
+      const held = await fx.uow.run(
+        async (tx) => [
+          await groups.holdLiveMembership(org, [g1._id, g2._id], u, tx),
+          await groups.holdLiveMembership(org, [g1._id], u, tx),
+          await groups.holdLiveMembership(org, [gone._id], u, tx),
+          await groups.holdLiveMembership(org, [g1._id, g2._id], outsider, tx),
+          await groups.holdLiveMembership(org, [], u, tx),
+          await groups.holdLiveMembership(org, ['not-an-id'], u, tx),
+        ],
+        { org },
+      );
+      expect(held).to.deep.equal([true, false, false, false, false, false]);
+      expect(
+        await fx.uow.run((tx) => groups.holdLiveMembership(other, [g2._id], u, tx), { org: other }),
+      ).to.equal(false);
+      expect((await groups.getLive(org, g2._id))!.users).to.deep.equal([u]);
+    });
+
     it('groupsOfUser returns id, name and type of live groups', async () => {
       const org = await fx.newOrg();
       const g = await groups.create(org, { name: uniq('g'), type: 'standard' });
@@ -651,6 +825,24 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await groups.softDelete(org, gone._id);
       const r = await groups.groupsOfUser(org, u);
       expect(r).to.deep.equal([{ _id: g._id, name: g.name, type: 'standard' }]);
+    });
+
+    it('listLiveByIds returns id, name and type of the live groups among the ids, in one read', async () => {
+      const org = await fx.newOrg();
+      const g1 = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      const g2 = await groups.create(org, { name: uniq('g'), type: 'standard' });
+      const gone = await groups.create(org, { name: uniq('g'), type: 'custom' });
+      await groups.softDelete(org, gone._id);
+      const other = await fx.newOrg();
+      const theirs = await groups.create(other, { name: uniq('g'), type: 'custom' });
+      const r = await groups.listLiveByIds(org, [g2._id, gone._id, theirs._id, 'not-an-id', g1._id, g2._id]);
+      expect([...r].sort((a, b) => a._id.localeCompare(b._id))).to.deep.equal(
+        [
+          { _id: g1._id, name: g1.name, type: 'custom' },
+          { _id: g2._id, name: g2.name, type: 'standard' },
+        ].sort((a, b) => a._id.localeCompare(b._id)),
+      );
+      expect(await groups.listLiveByIds(org, [])).to.deep.equal([]);
     });
 
     it('summariesForUsers returns live groups containing any of the people, with member ids as strings', async () => {
@@ -819,6 +1011,34 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.updateProfile(org, u._id, { fullName: 'x' })).to.equal(null);
     });
 
+    it('updateProfile refuses an admin role on a service account with a BadRequestError, and writes nothing', async () => {
+      const org = await fx.newOrg();
+      const s = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });
+      let err: unknown;
+      try {
+        await users.updateProfile(org, s._id, { role: 'admin', fullName: 'Promoted' });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).to.be.instanceOf(BadRequestError);
+      expect((err as Error).message).to.equal('A service account cannot be an administrator');
+      expect((await users.getLive(org, s._id))!).to.include({ role: 'member', fullName: 'svc' });
+    });
+
+    it('updateProfile to an address another account in the organisation holds is a UniqueConstraintError on email', async () => {
+      const org = await fx.newOrg();
+      const [u, other] = [await person(org), await person(org)];
+      let err: unknown;
+      try {
+        await users.updateProfile(org, u._id, { email: other.email });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).to.be.instanceOf(UniqueConstraintError);
+      expect(String((err as UniqueConstraintError).metadata?.key)).to.include('email');
+      expect((await users.getLive(org, u._id))!.email).to.equal(u.email);
+    });
+
     it('markDeleted keeps the row, optionally signs the person out and records who deleted', async () => {
       const org = await fx.newOrg();
       const actor = fx.newId();
@@ -829,6 +1049,118 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const d2 = await users.markDeleted(org, v._id);
       expect(d2).to.include({ isDeleted: true, hasLoggedIn: true });
       expect(await users.markDeleted(await fx.newOrg(), v._id)).to.equal(null);
+    });
+
+    it('markDeleted stamps deletedAt and the heir; a restore clears both, except once the purge is requested', async () => {
+      const org = await fx.newOrg();
+      const heir = fx.newId();
+      const u = await person(org);
+      const d = await users.markDeleted(org, u._id, { heirUserId: heir });
+      expect(d!.deletedAt).to.be.instanceOf(Date);
+      expect(d!.purge).to.deep.include({ heirUserId: heir });
+      const [back] = await users.restoreByEmails(org, [u.email]);
+      expect(back!.deletedAt ?? undefined).to.equal(undefined);
+      expect(back!.purge ?? undefined).to.equal(undefined);
+      const again = await users.markDeleted(org, u._id);
+      expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
+      expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
+      expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
+    });
+
+    it('markDeleted with onlyLive: of two removals, the second answers null and changes nothing', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const first = await users.markDeleted(org, u._id, { onlyLive: true, heirUserId: fx.newId() });
+      expect(first).to.include({ isDeleted: true });
+      expect(await users.markDeleted(org, u._id, { onlyLive: true, signedOut: true })).to.equal(null);
+      const stored = await users.getAny(org, u._id);
+      expect(new Date(stored!.deletedAt!).getTime()).to.equal(new Date(first!.deletedAt!).getTime());
+    });
+
+    it('markDeleted of a removed account keeps its deletedAt and a running purge', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const first = await users.markDeleted(org, u._id, { heirUserId: fx.newId() });
+      const at = first!.deletedAt!;
+      expect(await users.setPurgeState(org, u._id, at, { requestedAt: 1, attempts: 1 })).to.equal(true);
+      const again = await users.markDeleted(org, u._id, { heirUserId: fx.newId(), signedOut: true });
+      expect(again).to.include({ isDeleted: true, hasLoggedIn: false });
+      expect(new Date(again!.deletedAt!).getTime()).to.equal(new Date(at).getTime());
+      expect(again!.purge).to.deep.include({ requestedAt: 1, attempts: 1 });
+    });
+
+    it('listPurgeDue pages oldest first past a (deletedAt, id) position', async () => {
+      const org = await fx.newOrg();
+      for (let i = 0; i < 3; i += 1) {
+        const p = await person(org);
+        await users.markDeleted(org, p._id);
+      }
+      const later = new Date(Date.now() + 60_000);
+      const all = await users.listPurgeDue(org, later, 10);
+      expect(all).to.have.length(3);
+      const first = await users.listPurgeDue(org, later, 2);
+      const rest = await users.listPurgeDue(org, later, 2, { deletedAt: new Date(first[1]!.deletedAt!), id: first[1]!._id });
+      expect([...first, ...rest].map((u) => u._id)).to.deep.equal(all.map((u) => u._id));
+    });
+
+    it('listPurgeDue includes removed service accounts', async () => {
+      const org = await fx.newOrg();
+      const s = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });
+      await users.markDeleted(org, s._id);
+      const due = await users.listPurgeDue(org, new Date(Date.now() + 60_000), 10);
+      expect(due.map((r) => r._id)).to.include(s._id);
+    });
+
+    it('purge reads and writes: stampDeletedAt, listPurgeDue, setPurgeState, hardDeleteIfStillDeleted', async () => {
+      const org = await fx.newOrg();
+      const legacy = await person(org, { isDeleted: true });
+      const at = new Date(Date.now() - 1000);
+      expect(await users.stampDeletedAt(org, at, 10)).to.equal(1);
+      expect(await users.stampDeletedAt(org, at, 10)).to.equal(0);
+      const due = await users.listPurgeDue(org, new Date(), 10);
+      expect(due.map((r) => r._id)).to.deep.equal([legacy._id]);
+      expect(await users.listPurgeDue(org, new Date(at.getTime() - 1), 10)).to.deep.equal([]);
+      const stamped = due[0]!.deletedAt!;
+      expect(await users.setPurgeState(org, legacy._id, new Date(stamped.getTime() + 1), { attempts: 1 })).to.equal(false);
+      expect(await users.setPurgeState(org, legacy._id, stamped, null)).to.equal(true);
+      expect(await users.hardDeleteIfStillDeleted(org, legacy._id, new Date(stamped.getTime() + 1))).to.equal(false);
+      expect(await users.hardDeleteIfStillDeleted(org, legacy._id, stamped)).to.equal(true);
+      expect(await users.getAny(org, legacy._id)).to.equal(null);
+    });
+
+    it('markDeleted with onlyMember removes a member, and leaves an admin exactly as it was', async () => {
+      const org = await fx.newOrg();
+      const actor = fx.newId();
+      const m = await person(org, { hasLoggedIn: true });
+      const d = await users.markDeleted(org, m._id, { signedOut: true, deletedBy: actor, onlyMember: true });
+      expect(d).to.include({ isDeleted: true, hasLoggedIn: false, deletedBy: actor, role: 'member' });
+      const a = await person(org, { role: 'admin', hasLoggedIn: true });
+      expect(await users.markDeleted(org, a._id, { signedOut: true, deletedBy: actor, onlyMember: true })).to.equal(null);
+      const kept = await users.getAny(org, a._id);
+      expect(kept).to.include({ isDeleted: false, hasLoggedIn: true, role: 'admin' });
+      expect(kept!.deletedBy ?? undefined).to.equal(undefined);
+      expect(await users.countActiveAdmins(org)).to.equal(1);
+      expect(await users.markDeleted(await fx.newOrg(), m._id, { onlyMember: true })).to.equal(null);
+      // Without the flag an admin is still removed: the other callers keep their behaviour.
+      expect(await users.markDeleted(org, a._id)).to.include({ isDeleted: true, role: 'admin' });
+    });
+
+    it('markDeleted with deletedBy undefined clears who deleted the account', async () => {
+      const org = await fx.newOrg();
+      const m = await person(org);
+      await users.markDeleted(org, m._id, { deletedBy: fx.newId() });
+      const cleared = await users.markDeleted(org, m._id, { deletedBy: undefined });
+      expect(cleared!.deletedBy ?? undefined).to.equal(undefined);
+      expect((await users.getAny(org, m._id))!.deletedBy ?? undefined).to.equal(undefined);
+    });
+
+    it('markDeleted with onlyMember matches a member removed before, so a retried deletion finishes', async () => {
+      const org = await fx.newOrg();
+      const actor = fx.newId();
+      const m = await person(org, { hasLoggedIn: true });
+      await users.markDeleted(org, m._id, { signedOut: true, deletedBy: actor, onlyMember: true });
+      const again = await users.markDeleted(org, m._id, { signedOut: true, deletedBy: actor, onlyMember: true });
+      expect(again).to.include({ _id: m._id, isDeleted: true, hasLoggedIn: false, deletedBy: actor });
     });
 
     it('countActiveAdmins and listAdminIds exclude removed accounts and service accounts', async () => {
@@ -864,6 +1196,29 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(seen).to.equal(1);
     });
 
+    it('holdLiveAdmin holds a live human admin inside a unit of work; false for anyone else', async () => {
+      const org = await fx.newOrg();
+      const admin = await person(org, { role: 'admin' });
+      const member = await person(org);
+      const removed = await person(org, { role: 'admin' });
+      await users.markDeleted(org, removed._id);
+      const other = await fx.newOrg();
+      const held = await fx.uow.run(
+        async (tx) => [
+          await users.holdLiveAdmin(org, admin._id, tx),
+          await users.holdLiveAdmin(org, member._id, tx),
+          await users.holdLiveAdmin(org, removed._id, tx),
+          await users.holdLiveAdmin(org, fx.newId(), tx),
+          await users.holdLiveAdmin(org, 'not-an-id', tx),
+        ],
+        { org },
+      );
+      expect(held).to.deep.equal([true, false, false, false, false]);
+      expect(await fx.uow.run((tx) => users.holdLiveAdmin(other, admin._id, tx), { org: other })).to.equal(false);
+      // Holding writes nothing a reader sees: the account is unchanged.
+      expect((await users.getLive(org, admin._id))!.role).to.equal('admin');
+    });
+
     it('updateProfile inside a failing unit of work rolls back only when transactional', async () => {
       const org = await fx.newOrg();
       const u = await person(org);
@@ -879,6 +1234,81 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((err as Error).message).to.equal('abort');
       const d = (await users.getLive(org, u._id))!.designation;
       expect(d).to.equal(fx.transactional ? undefined : 'tx');
+    });
+
+    it('create inside a failing unit of work rolls back only when transactional', async () => {
+      const org = await fx.newOrg();
+      const address = email();
+      let err: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          await users.create(org, { email: address, fullName: 'In Tx' }, tx);
+          throw new Error('abort');
+        }, { org });
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).to.equal('abort');
+      const rows = await users.listByEmails(org, [address]);
+      expect(rows).to.have.length(fx.transactional ? 0 : 1);
+    });
+
+    it('createMany, restoreByEmails and promoteToAdmin inside a failing unit of work roll back only when transactional', async () => {
+      const org = await fx.newOrg();
+      const removed = await person(org, { isDeleted: true });
+      const member = await person(org);
+      const [a, b] = [email(), email()];
+      let err: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          await users.restoreByEmails(org, [removed.email], tx);
+          await users.createMany(org, [{ email: a, fullName: 'A' }, { email: b, fullName: 'B' }], tx);
+          await users.promoteToAdmin(org, [member._id], tx);
+          throw new Error('abort');
+        }, { org });
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).to.equal('abort');
+      const after = {
+        restored: !(await users.getAny(org, removed._id))!.isDeleted,
+        created: (await users.listByEmails(org, [a, b])).length,
+        promoted: (await users.getAny(org, member._id))!.role === 'admin',
+      };
+      expect(after).to.deep.equal(
+        fx.transactional
+          ? { restored: false, created: 0, promoted: false }
+          : { restored: true, created: 2, promoted: true },
+      );
+    });
+
+    it('withAdminLease: one holder per organisation on MongoDB, refused by PostgreSQL', async () => {
+      const org = await fx.newOrg();
+      if (!fx.adminLease) {
+        let refused: unknown;
+        try { await users.withAdminLease(org, async () => 'ran'); } catch (e) { refused = e; }
+        expect((refused as Error)?.message).to.match(/standalone MongoDB/);
+        return;
+      }
+      const other = await fx.newOrg();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let entered!: () => void;
+      const inside = new Promise<void>((resolve) => { entered = resolve; });
+      const first = users.withAdminLease(org, async () => { entered(); await held; return 'first'; });
+      await inside;
+      // Another organisation is not held up; the same one is refused once the wait runs out.
+      expect(await users.withAdminLease(other, async () => 'other')).to.equal('other');
+      const saved = { ...adminLeaseTiming };
+      adminLeaseTiming.waitMs = 50;
+      let busy: unknown;
+      try { await users.withAdminLease(org, async () => 'second'); } catch (e) { busy = e; } finally { Object.assign(adminLeaseTiming, saved); }
+      expect(busy).to.be.instanceOf(ServiceUnavailableError);
+      expect((busy as ServiceUnavailableError).metadata?.retryAfter).to.equal('5');
+      release();
+      expect(await first).to.equal('first');
+      // Released: the next holder gets it at once.
+      expect(await users.withAdminLease(org, async () => 'third')).to.equal('third');
     });
 
     it('listDirectory: search, service accounts, hasLoggedIn, paging and sort by name', async () => {
@@ -906,6 +1336,50 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(page.rows.map((r) => r._id)).to.deep.equal([b._id]);
       expect(page.total).to.equal(3);
       expect(await users.listDirectory(await fx.newOrg(), base)).to.deep.equal({ rows: [], total: 0 });
+    });
+
+    it('searchActiveMembers: every token prefixes a name part, a full-name word or the address; tiers, exclusions, live humans only', async () => {
+      const org = await fx.newOrg();
+      const tag = uniq('q').toLowerCase();
+      const mk = (fields: Record<string, unknown>) => users.create(org, { email: email(), ...fields });
+      const first = await mk({ firstName: `${tag}a`, fullName: `${tag}a Zed` });
+      const lastWord = await mk({ fullName: `Ann ${tag}b`, lastName: `${tag}b` });
+      const byMail = await users.create(org, { email: `${tag}c@example.com`, fullName: 'Mail Only' });
+      await mk({ firstName: `${tag}d`, isDisabled: true });
+      await mk({ firstName: `${tag}e`, kind: 'service', email: svcEmail(org) });
+      await mk({ firstName: `${tag}f` }).then((g) => users.markDeleted(org, g._id));
+      await users.create(await fx.newOrg(), { email: email(), firstName: `${tag}g` });
+      const ids = async (tokens: string[], tier: 0 | 1 | 2, excludeIds: string[] = [], limit = 10) =>
+        (await users.searchActiveMembers(org, tokens, { tier, excludeIds, limit })).map((u) => u._id);
+      expect(await ids([tag], 0)).to.deep.equal([first._id]);
+      expect(await ids([tag], 1)).to.deep.equal([lastWord._id]);
+      expect(await ids([tag], 2)).to.have.members([first._id, lastWord._id, byMail._id]);
+      expect(await ids([tag], 2, [first._id])).to.have.members([lastWord._id, byMail._id]);
+      expect(await ids([tag], 2, [], 1)).to.have.length(1);
+      expect(await ids([tag, 'zed'], 2)).to.deep.equal([first._id]);
+      expect(await ids([tag, 'nomatch'], 2)).to.deep.equal([]);
+      // Typed text is literal, never a pattern.
+      expect(await ids(['.*'], 2)).to.deep.equal([]);
+      expect(await ids(['%'], 2)).to.deep.equal([]);
+      expect(await ids([], 2)).to.deep.equal([]);
+    });
+
+    it('listNamedActiveMembers: signed-in named live humans by name, without the excluded', async () => {
+      const org = await fx.newOrg();
+      const mk = (fields: Record<string, unknown>) => users.create(org, { email: email(), hasLoggedIn: true, ...fields });
+      const b = await mk({ fullName: 'Bea' });
+      const a = await mk({ fullName: 'Abe' });
+      const c = await mk({ fullName: 'Cy' });
+      await mk({ fullName: 'Invitee', hasLoggedIn: false });
+      await mk({});
+      await mk({ fullName: 'Off', isDisabled: true });
+      await users.create(org, { email: svcEmail(org), kind: 'service', fullName: 'Bot', hasLoggedIn: true });
+      const ids = async (limit: number, excludeIds: string[] = []) =>
+        (await users.listNamedActiveMembers(org, limit, excludeIds)).map((u) => u._id);
+      expect(await ids(10)).to.deep.equal([a._id, b._id, c._id]);
+      expect(await ids(2)).to.deep.equal([a._id, b._id]);
+      expect(await ids(10, [a._id])).to.deep.equal([b._id, c._id]);
+      expect(await ids(0)).to.deep.equal([]);
     });
 
     it('listDirectory: people with the same name keep one order (by id) and pages neither repeat nor skip one', async () => {
@@ -983,6 +1457,8 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const o = await person(other);
       expect((await users.listLiveByIds(org, [a._id, gone._id, o._id])).map((r) => r._id)).to.deep.equal([a._id]);
       expect((await users.listAllLive(org)).map((r) => r._id).sort()).to.deep.equal([a._id, b._id].sort());
+      // Removed accounts too: a deleted org's deactivation revokes their tokens as well.
+      expect((await users.listIdsInOrg(org)).sort()).to.deep.equal([a._id, b._id, gone._id].sort());
       const sums = await users.listSummariesByIds(org, [a._id, gone._id, o._id]);
       expect(sums.map((r) => r._id).sort()).to.deep.equal([a._id, gone._id].sort());
       isStr(sums[0]!._id);
@@ -1081,6 +1557,25 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getAny(org, x._id)).to.equal(null);
       await users.deleteById(caller._id);
       expect(await users.getAny(org, caller._id)).to.equal(null);
+    });
+
+    it("an org deletion's accounts: disableEnabledAccounts answers whom it disabled; setAccountsDisabled turns them back", async () => {
+      const org = await fx.newOrg();
+      const on = await person(org);
+      const off = await person(org);
+      const gone = await person(org);
+      await users.setAccountsDisabled(org, [off._id], true);
+      await users.markDeleted(org, gone._id);
+      const other = await fx.newOrg();
+      const stranger = await person(other);
+      expect(await users.disableEnabledAccounts(org)).to.deep.equal([on._id]);
+      expect(await users.disableEnabledAccounts(org)).to.deep.equal([]);
+      expect((await users.getLive(other, stranger._id))!.isDisabled).to.equal(false);
+      expect(await users.setAccountsDisabled(org, [on._id, gone._id, stranger._id], false)).to.equal(1);
+      expect((await users.getLive(org, on._id))!.isDisabled).to.equal(false);
+      expect((await users.getLive(org, off._id))!.isDisabled).to.equal(true);
+      expect(await users.setAccountsDisabled(org, [on._id], false)).to.equal(0);
+      expect(await users.setAccountsDisabled(org, ['not-an-id'], true)).to.equal(0);
     });
 
     it('changeEmail moves the account; correctEmail rewrites the address', async () => {

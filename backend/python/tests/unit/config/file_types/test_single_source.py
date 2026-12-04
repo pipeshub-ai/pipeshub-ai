@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.config import file_types
+from tests.support.app_tree import sources as app_sources
 
 _APP = Path(__file__).resolve().parents[4] / "app"
 _REGISTRY = _APP / "config" / "file_types.py"
@@ -41,7 +42,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "connectors/sources/gitlab/constants.py": (1, _IMAGES),
     "connectors/sources/google/drive/utils/drive_mime.py": (1, "Google Drive export formats"),
     "connectors/sources/linear/connector.py": (1, _SOURCE),
-    "connectors/sources/localKB/push/contract.py": (1, _SOURCE),
+    "connectors/sources/localKB/push/contract.py": (2, _SOURCE),
     "connectors/sources/localKB/push/images.py": (1, _IMAGES),
     "connectors/sources/localKB/push/materialiser_child.py": (1, _IMAGES),
     "connectors/sources/notion/block_parser.py": (2, _MEDIA),
@@ -57,14 +58,13 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "modules/code_graph/module_refs.py": (2, _CODE_GRAPH),
     "modules/code_graph/resolvers/c_family.py": (2, _CODE_GRAPH),
     "modules/parsers/code_parser/engine.py": (3, _CODE_GRAPH),
-    "modules/parsers/code_parser/file_role.py": (1, _CODE_GRAPH),
+    "modules/parsers/code_parser/file_role.py": (2, _CODE_GRAPH),
     "modules/parsers/code_parser/lang_config.py": (3, _CODE_GRAPH),
     "modules/parsers/epub/epub_reader.py": (2, "members inside an EPUB container"),
     "modules/parsers/image_parser/image_parser.py": (1, _IMAGES),
     "modules/transformers/document_extraction.py": (1, _IMAGES),
     "parsing_main.py": (1, _PINNED),
     "sandbox/artifact_upload.py": (2, _IMAGES),
-    "sandbox/models.py": (1, _IMAGES),
     "services/artifact_registry/registry.py": (1, _IMAGES),
     "services/storage_documents.py": (1, _IMAGES),
     "sources/external/microsoft/sharepoint/sharepoint.py": (1, _SOURCE),
@@ -109,10 +109,10 @@ def hand_kept_lists(source: str) -> list[tuple[int, list[str]]]:
 
 def _scan() -> Counter[str]:
     counts: Counter[str] = Counter()
-    for path in sorted(_APP.rglob("*.py")):
+    for path, source in app_sources(_APP):
         if path == _REGISTRY:
             continue
-        hits = hand_kept_lists(path.read_text(encoding="utf-8-sig"))
+        hits = hand_kept_lists(source)
         if hits:
             counts[path.relative_to(_APP).as_posix()] = len(hits)
     return counts

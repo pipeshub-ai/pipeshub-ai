@@ -26,9 +26,11 @@ from app.config.constants.arangodb import (
     PermissionModel,
     RecordRelations,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
+    ConnectorInitError,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -38,7 +40,10 @@ from app.connectors.core.base.error.sql_stream_errors import (
     to_sql_response_error,
     to_sql_stream_error,
 )
-from app.connectors.core.base.error.stream_errors import connector_not_ready
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    is_source_outage,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -77,9 +82,11 @@ from app.connectors.core.sql.record_moves import Moves
 from app.connectors.core.sql.sync_lifecycle import (
     LOOKUP_ATTEMPTS,
     SqlSyncLifecycleMixin,
+    note_tables_kept,
     restructured_fqns,
 )
 from app.connectors.core.sql.sync_outcome import SyncOutcome
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.mariadb.apps import MariaDBApp
 from app.connectors.sources.mariadb.catalog_state import (
     MariaDBTableState,
@@ -133,6 +140,7 @@ from app.sources.external.mariadb.profiling import (
 )
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.url_fetcher import HostCheckError
 
 MAX_ROWS_PER_TABLE_LIMIT = 10000
 
@@ -360,6 +368,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         # What the last sync changed, for whatever runs after it.
         self.sync_outcome: SyncOutcome = SyncOutcome()
         self._written_tables: set[str] = set()
+        self._skipped_part = False
         self.profiler: MariaDBProfiler | None = None
         self._profiling_budget = ProfilingBudget()
         # Tables whose column records were written with a profile this sync.
@@ -454,6 +463,11 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
                 return False
 
             self.database_name = database
+            # A personal connector may be saved by any user, so it dials public addresses only.
+            # Either record naming it personal is enough.
+            public_only = public_only_for_scope(self.scope) or public_only_for_scope(
+                config.get("scope", self.scope)
+            )
             self.scope = config.get("scope", self.scope or ConnectorScope.TEAM.value)
             self.connector_scope = self.scope
             self.created_by = config.get("created_by", self.created_by)
@@ -465,9 +479,15 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
                 user=user,
                 password=password,
                 ssl_ca_pem=auth_config.get("sslCa") or None,
+                public_only=public_only,
             )
             client = mariadb_config.create_client()
-            await client.connect()
+            try:
+                await client.connect()
+            except ConnectionError as e:
+                if isinstance(e.__cause__, HostCheckError):
+                    raise ConnectorInitError(str(e.__cause__)) from e
+                raise
 
             self.data_source = MariaDBDataSource(client)
             self.profiler = MariaDBProfiler(client)
@@ -475,6 +495,8 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             self.logger.info("MariaDB connector initialized successfully")
             return True
 
+        except ConnectorInitError:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize MariaDB connector: {e}", exc_info=True)
             return False
@@ -490,6 +512,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             self._profiling_budget = ProfilingBudget()
             self._profiled = set()
             self._written_tables = set()
+            self._skipped_part = False
 
             if not self.data_source:
                 raise ConnectionError("MariaDB connector not initialized")
@@ -512,6 +535,16 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
             raise
+
+    full_sync_deletes_unseen = True
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """Incomplete only when the stored records of a table left as stored could not be looked up.
+
+        A table that could not be read or written is still at the source: its
+        stored records are noted kept, so a full sync unlinks the rest.
+        """
+        return FullSyncCoverage(complete=not self._skipped_part)
 
     async def run_incremental_sync(self) -> None:
         """Every sync compares the catalog with the saved state; there is one path."""
@@ -575,6 +608,17 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         written = await self._write_tables([by_fqn[fqn] for fqn in sorted(changed | relinked)])
         self._written_tables = written
         self.sync_stats.tables_new += len(written & set(diff.added))
+        unwritten = unread | ((changed | relinked) - written)
+        if not await note_tables_kept(
+            self.data_entities_processor, self.data_store_provider, self.connector_id, unwritten,
+            logger=self.logger,
+        ):
+            self._skipped_part = True
+            self.sync_stats.errors += 1
+            self.logger.warning(
+                f"Could not look up the stored records of {len(unwritten)} table(s) not written; "
+                "a full sync unlinks nothing this sync"
+            )
 
         # Unchanged tables whose column records are behind: not profiled, or
         # holding values that are no longer allowed (or not those now allowed).
@@ -792,7 +836,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         """Top values and extremes are row data: stored only while table indexing is on."""
         return not self.indexing_filters or self.indexing_filters.is_enabled(IndexingFilterKey.TABLES.value)
 
-    async def _get_permissions(self) -> list[Permission]:
+    async def _get_permissions(self) -> list[Permission] | None:
         return await database_permissions(self)
 
     async def _build_record(self, table: MariaDBTable) -> tuple[SQLTableRecord, Record | None]:
@@ -1232,8 +1276,10 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         )
 
     @classmethod
-    async def check_connection(cls, auth_config: dict[str, Any], logger: Logger) -> ConnectionCheckResult:
-        return await check_mariadb_connection(auth_config, logger)
+    async def check_connection(
+        cls, auth_config: dict[str, Any], logger: Logger, *, public_only: bool = True
+    ) -> ConnectionCheckResult:
+        return await check_mariadb_connection(auth_config, logger, public_only=public_only)
 
     async def test_connection_and_access(self) -> bool:
         if not self.data_source:
@@ -1246,6 +1292,8 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             self.logger.error(f"Connection test failed: {response.error}")
             return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
@@ -1380,62 +1428,50 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         search: str | None = None,
         cursor: str | None = None,
     ) -> FilterOptionsResponse:
-        try:
-            page  = max(1, page)
-            limit = max(1, min(limit, 100))
-            if filter_key != "tables":
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message=f"Unknown filter key: {filter_key}",
-                )
-
-            # Warm cache on first call or when no search term is provided
-            if not self._table_filter_cache or not search or not search.strip():
-                await self._populate_filter_cache()
-
-            items = list(self._table_filter_cache)
-
-            if search and search.strip():
-                sl = search.strip().lower()
-                items = [i for i in items if sl in i.label.lower()]
-
-            if cursor:
-                try:
-                    offset = max(0, int(cursor))
-                except ValueError:
-                    offset = 0
-            else:
-                offset = (page - 1) * limit
-
-            page_items  = items[offset : offset + limit]
-            options     = list(page_items)
-            next_offset = offset + len(page_items)
-            has_more    = next_offset < len(items)
-            next_cursor = str(next_offset) if has_more else None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=options,
-                page=page,
-                limit=limit,
-                has_more=has_more,
-                cursor=next_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error getting filter options for {filter_key}: {e}", exc_info=True)
+        page  = max(1, page)
+        limit = max(1, min(limit, 100))
+        if filter_key != "tables":
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=str(e),
+                message=f"Unknown filter key: {filter_key}",
             )
+
+        # Warm cache on first call or when no search term is provided
+        if not self._table_filter_cache or not search or not search.strip():
+            await self._populate_filter_cache()
+
+        items = list(self._table_filter_cache)
+
+        if search and search.strip():
+            sl = search.strip().lower()
+            items = [i for i in items if sl in i.label.lower()]
+
+        if cursor:
+            try:
+                offset = max(0, int(cursor))
+            except ValueError:
+                offset = 0
+        else:
+            offset = (page - 1) * limit
+
+        page_items  = items[offset : offset + limit]
+        options     = list(page_items)
+        next_offset = offset + len(page_items)
+        has_more    = next_offset < len(items)
+        next_cursor = str(next_offset) if has_more else None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=options,
+            page=page,
+            limit=limit,
+            has_more=has_more,
+            cursor=next_cursor,
+        )
 
     @classmethod
     async def create_connector(
