@@ -20,7 +20,7 @@ def test_a_database_that_took_the_temporary_chat_step_as_0007_gets_the_lifecycle
     url = cluster.url(name, "pipeshub_migrate")
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
-    r = run_migrate(url, "downgrade", "conversation_0011", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    r = run_migrate(url, "downgrade", "conversation_0007", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         # what that database holds: the temporary chat columns and index, and none of the lifecycle ones

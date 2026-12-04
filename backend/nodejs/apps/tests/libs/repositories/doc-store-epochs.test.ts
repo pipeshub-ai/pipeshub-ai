@@ -49,4 +49,28 @@ describe('doc-store schema epochs follow the migrations', () => {
       branchOf('conversation').head,
     );
   });
+
+  it('the conversation epoch covers every column the PostgreSQL store reads, by the revision that adds it', () => {
+    const dir = join(VERSIONS, 'conversation');
+    const addedBy = new Map<string, number>();
+    for (const f of readdirSync(dir).filter((x) => /^\d{4}_.*\.sql$/.test(x))) {
+      const text = readFileSync(join(dir, f), 'utf8');
+      for (const m of text.matchAll(/ADD COLUMN(?: IF NOT EXISTS)?\s+([a-z_]+)/gi)) {
+        addedBy.set(m[1], Math.max(addedBy.get(m[1]) ?? 0, Number(f.slice(0, 4))));
+      }
+    }
+    const pg = readFileSync(
+      join(__dirname, '../../../src/libs/repositories/conversation/pg.ts'),
+      'utf8',
+    );
+    const required = schemaRequirements().conversation?.requires ?? 0;
+    for (const col of ['is_temporary', 'expires_at', 'deleted_at', 'access_revoked_at']) {
+      expect(addedBy.has(col), `${col} is added by a conversation revision`).to.equal(true);
+      if (new RegExp(`\\b${col}\\b`).test(pg)) {
+        expect(required, `a store that reads ${col} needs epoch ${addedBy.get(col)}`).to.be.at.least(
+          addedBy.get(col) as number,
+        );
+      }
+    }
+  });
 });
