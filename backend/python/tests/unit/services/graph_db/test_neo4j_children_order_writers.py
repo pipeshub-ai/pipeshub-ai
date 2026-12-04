@@ -17,7 +17,7 @@ import inspect
 import re
 
 from app.services.graph_db.neo4j import neo4j_provider
-from tests.support.function_sources import functions_of_source, segment
+from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
 # What a statement that keeps the stamps is built with: the state rewrites, the stamps themselves, or a refusal of the inputs.
@@ -248,7 +248,7 @@ NO_DOCUMENT_HANDED_OUT = {
 def _readers_handing_out_documents() -> set[str]:
     source = inspect.getsource(neo4j_provider)
     tree = ast.parse(source)
-    lines = [line.encode() for line in source.splitlines(keepends=True)]
+    lines = split_lines(source)
     provider = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Neo4jProvider")
     out = set()
     for fn in provider.body:
