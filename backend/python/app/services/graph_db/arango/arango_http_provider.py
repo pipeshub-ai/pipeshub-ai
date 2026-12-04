@@ -314,6 +314,7 @@ from app.services.graph_db.entity_index_queries import (
 )
 from app.services.graph_db.errors import (
     UniqueConstraintViolation,
+    error_text_matches,
     violates_unique_constraint,
 )
 from app.services.graph_db.interface.graph_db_provider import (
@@ -504,17 +505,17 @@ class _TaxonomyNodeNotVisible(Exception):
 
 def _is_write_conflict(exc: Exception) -> bool:
     """ArangoDB errorNum 1200: a write-write conflict or a lock timeout."""
-    return bool(_WRITE_CONFLICT_RE.search(str(exc)))
+    return error_text_matches(exc, _WRITE_CONFLICT_RE)
 
 
 def _is_lock_timeout(exc: Exception) -> bool:
     """ArangoDB errorNum 18: a transaction's collection locks were not granted within its lockTimeout."""
-    return bool(_LOCK_TIMEOUT_RE.search(str(exc)))
+    return error_text_matches(exc, _LOCK_TIMEOUT_RE)
 
 
 def _is_deadlock(exc: Exception) -> bool:
     """ArangoDB errorNum 29: the server found a deadlock between transactions and aborted this one."""
-    return bool(_DEADLOCK_RE.search(str(exc)))
+    return error_text_matches(exc, _DEADLOCK_RE)
 
 
 EDGE_COLLECTIONS = [
@@ -4457,7 +4458,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception as e:
             if violates_unique_constraint(str(e)):
                 # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
-                raise UniqueConstraintViolation(str(e)) from e
+                raise UniqueConstraintViolation("A write hit a unique constraint") from e
             raise
 
     async def _upsert_record_nodes(self, arango_nodes: list[dict], transaction: str | None) -> bool:
@@ -4479,7 +4480,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception as e:
             if violates_unique_constraint(str(e)):
                 # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
-                raise UniqueConstraintViolation(str(e)) from e
+                raise UniqueConstraintViolation("A write hit a unique constraint") from e
             raise
 
     async def _upsert_record_base_docs(
@@ -4677,7 +4678,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception as e:
             if violates_unique_constraint(str(e)):
                 # Whoever writes decides what this means: a taken handle is retried or answered, so it is no fault here.
-                raise UniqueConstraintViolation(str(e)) from e
+                raise UniqueConstraintViolation("A write hit a unique constraint") from e
             raise
 
     async def write_attempt_start(
@@ -6669,7 +6670,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             return [Record.from_arango_base_record(self._translate_node_from_arango(doc)) for doc in results or []]
         except Exception as e:
-            raise GraphQueryError(f"Could not look up records at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up records at path {path}") from e
 
     async def get_record_by_external_id(
         self,
@@ -6707,7 +6708,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if raise_on_error:
                 raise
             raise GraphQueryError(
-                f"Could not look up record {external_id}: {e}"
+                "Could not look up a record by its external id"
             ) from e
 
     async def get_records_by_external_ids(
@@ -7475,7 +7476,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return result[0]
             return None
         except Exception as e:
-            raise GraphQueryError(f"Could not look up the record at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up the record at path {path}") from e
 
     async def get_records_by_status(
         self,
@@ -7610,7 +7611,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             results = await self.http_client.execute_aql(query, bind_vars, transaction)
         except Exception as e:
             raise GraphQueryError(
-                f"Could not list records for connector {connector_id}: {e}"
+                f"Could not list records for connector {connector_id}"
             ) from e
 
         # Convert raw DB results to properly typed Record instances
@@ -9206,7 +9207,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
         except Exception as e:
             raise GraphQueryError(
-                f"Could not look up record group {external_id}: {e}"
+                "Could not look up a record group by its external id"
             ) from e
 
         if results:
@@ -9265,7 +9266,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
             return None
         except Exception as e:
-            raise GraphQueryError(f"Could not read file record {record_id}: {e}") from e
+            raise GraphQueryError(f"Could not read file record {record_id}") from e
 
     async def get_users_by_emails(
         self,
@@ -19300,7 +19301,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception as exc:
             if not (_is_lock_timeout(exc) or _is_write_conflict(exc)):
                 raise
-            raise GraphLockUnavailableError(f"Could not lock {exclusive} for the purge: {exc}") from exc
+            raise GraphLockUnavailableError(f"Could not lock {exclusive} for the purge") from exc
 
     async def get_purgeable_trashed_records(
         self,
