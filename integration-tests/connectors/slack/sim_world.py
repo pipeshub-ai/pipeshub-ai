@@ -225,7 +225,10 @@ def compare(source: Source, expected: dict[str, Any], records: list[dict[str, An
     persons = sorted({email for email, _ in opened})
     for r in records:
         if r["recordType"] == "FILE":
-            readers = {e for e, u in users.items() if r["externalRecordId"] in u.get("files", [])}
+            # Readers of a synced conversation that carries it: a share in a DM or a channel the bot cannot read
+            # is out of the connector's reach.
+            carriers = source.files.get(r["externalRecordId"], set())
+            readers = {e for e, u in users.items() if carriers & set(u["channels"])}
         else:
             readers = {e for e, u in users.items() if place_of(r)[0] in u["channels"]}
         for email in persons:
@@ -253,7 +256,7 @@ def fmt(ts_us: int) -> str:
     return f"{ts_us // 1_000_000}.{ts_us % 1_000_000:06d}"
 
 
-def access_table(expected: dict[str, Any], records: list[dict[str, Any]],
+def access_table(source: Source, expected: dict[str, Any], records: list[dict[str, Any]],
                  opened: dict[tuple[str, str], int]) -> list[str]:
     """Per person: conversations, message records, thread records and files they open, against what they should."""
     users = {u["email"].lower(): u for u in expected["users"].values()}
@@ -266,7 +269,8 @@ def access_table(expected: dict[str, Any], records: list[dict[str, Any]],
         for r in records:
             place = place_of(r)
             kind = "files" if r["recordType"] == "FILE" else "threads" if len(place) == 2 else "messages"
-            may = bool(u) and (r["externalRecordId"] in u.get("files", []) if kind == "files" else place[0] in u["channels"])
+            may = bool(u) and bool(source.files.get(r["externalRecordId"], set()) & set(u["channels"]) if kind == "files"
+                                   else place[0] in u["channels"])
             can = opened.get((email, r["id"])) == 200
             got[kind] += can
             want[kind] += may
@@ -579,7 +583,7 @@ class SlackWorld:
         records = await self.records(linked_only=False)
         opened = await self.opened(records)
         linked = [r for r in records if r.get("linked", True)]
-        return compare(source, expected, records, opened), access_table(expected, linked, opened)
+        return compare(source, expected, records, opened), access_table(source, expected, linked, opened)
 
     async def assert_matches_source(self, label: str, *, known: bool = False) -> None:
         """Every probed person opens exactly what Slack lets them read, and nothing in scope is missing, stale or
