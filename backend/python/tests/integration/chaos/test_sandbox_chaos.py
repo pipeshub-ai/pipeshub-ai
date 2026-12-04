@@ -143,6 +143,7 @@ def test_each_storm_gets_its_own_hold(tmp_path: Path, monkeypatch: pytest.Monkey
 @pytest.mark.parametrize("phase_script", [
     pytest.param([(0, "storm")], id="last-phase-ends-with-the-run"),
     pytest.param([(0, "storm"), (0, "calm")], id="ends-in-the-pass-it-begins"),
+    pytest.param([(0, "storm"), (5, "calm")], id="run-ends-before-the-next-phase"),
 ])
 def test_every_scripted_storm_end_is_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase_script: list[tuple[float, str]],
@@ -154,6 +155,35 @@ def test_every_scripted_storm_end_is_held(
               tmp_path / "run")
     held = _storm_held(tmp_path / "run")
     assert [(f["seconds"] >= 1.0, f["alerted"]) for f in held] == [(True, False)], held
+
+
+def test_an_alert_on_the_last_check_of_a_hold_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An alert published by the check that finds the budget spent is still logged as alerted."""
+    checks: list[bool] = []
+
+    def alerted_from_the_second_check(self: Controller) -> bool:
+        checks.append(True)
+        return len(checks) > 1
+
+    monkeypatch.setattr(Controller, "alerted", alerted_from_the_second_check)
+    # A budget shorter than one pass: the second check is the one that finds it spent.
+    run_chaos(_hold_config(duration_s=1.0, drain_s=2.0, storm_alert_hold_s=0.001), tmp_path / "run")
+    held = _storm_held(tmp_path / "run")
+    assert [(f["seconds"] > 0, f["alerted"]) for f in held] == [(True, True)], held
+
+
+def test_no_scripted_fault_after_a_storm_end_runs_before_its_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fault due at the storm's end waits for the hold even when the storm and its end are due in one pass."""
+    monkeypatch.setattr(Controller, "alerted", lambda self: False)
+    cfg = _hold_config(duration_s=1.0, drain_s=2.0, storm_alert_hold_s=1.0,
+                       phase_script=[(0, "storm"), (0, "calm")], fault_script=[(0, "clock_fwd")])
+    run_chaos(cfg, tmp_path / "run")
+    faults = _faults(tmp_path / "run")
+    held = next(f for f in faults if f["e"] == "storm_held")
+    clock = next(f for f in faults if f["e"] == "clock")
+    assert clock["t"] >= held["t"], (held, clock)
 
 
 def _hold_config(**overrides: object) -> ChaosConfig:
