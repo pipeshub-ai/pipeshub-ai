@@ -90,9 +90,12 @@ async def test_a_second_ppt_reuses_the_kept_profile(pool: None) -> None:
 
 
 @needs_libreoffice
-async def test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe(pool: None) -> None:
+async def test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe(
+    pool: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     damaged = decks.ole2("PowerPoint Document", "Current User")
-    libreoffice_convert._format_probe_results.clear()
+    monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+    monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
 
     with pytest.raises(PresentationAttachmentError) as refused:
         await read_presentation(damaged, "old.ppt", deadline=_deadline(), record_id="r-1")
