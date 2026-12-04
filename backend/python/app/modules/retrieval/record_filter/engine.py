@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.record_filter import budget
 from app.services.graph_db.interface.graph_db_provider import (
@@ -152,6 +153,11 @@ async def choose_driver(graph: IGraphDBProvider, inp: EngineInput) -> RecordFilt
     if len(inp.kinds) == 1:
         return inp.kinds[0]
     return _smallest(inp, await _estimates(graph, inp, budget.estimate_ceiling()))
+
+
+async def _next_page(pages: Any) -> Any:  # noqa: ANN401
+    """The next page of ``pages``, as a coroutine for a request-scoped task."""
+    return await pages.__anext__()
 
 
 async def _discard(head: asyncio.Future[Any], pages: Any) -> None:  # noqa: ANN401
@@ -291,7 +297,7 @@ class Engine:
         if len(self.inp.kinds) == 1:
             kind = self.inp.kinds[0]
             pages = kind.pages(self.graph, self.inp.org_id, self.inp.connectors, size=size)
-            head = asyncio.ensure_future(pages.__anext__())
+            head = spawn_in_request(_next_page(pages))
             try:
                 count = await self._timed(kind.estimate(self.graph, self.inp.org_id, self.inp.connectors, ceiling=ceiling))
                 walk = await self._walk(ceiling) if count >= ceiling else None
