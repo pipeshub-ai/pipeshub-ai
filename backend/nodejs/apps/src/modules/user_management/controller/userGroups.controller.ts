@@ -112,10 +112,7 @@ export class UserGroupController {
     if (typeof type !== 'string') {
       throw new BadRequestError('type must be a string');
     }
-    if (
-      isReservedGroupName(name) ||
-      RESERVED_GROUP_NAMES.includes(type)
-    ) {
+    if (isReservedGroupName(name) || RESERVED_GROUP_NAMES.includes(type)) {
       throw new BadRequestError(
         'Group name or type "admin", "everyone", or "standard" cannot be created',
       );
@@ -267,7 +264,9 @@ export class UserGroupController {
         outcome: 'failure',
         reason: 'protected_group',
       });
-      throw new ForbiddenError("The admin and everyone groups can't be renamed");
+      throw new ForbiddenError(
+        "The admin and everyone groups can't be renamed",
+      );
     }
 
     if (normalizedName !== group.name) {
