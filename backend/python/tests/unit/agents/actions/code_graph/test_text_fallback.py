@@ -352,19 +352,23 @@ class _PatternProxy:
 
 def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[int, int]:
     """``(windows, characters read)`` for cutting *text* into windows with *cut* (the parser's by default), counting reads
-    by string operations (including ``format``, ``str`` and ``repr``), ``re`` functions, compiled patterns (the parser
-    module's own and any ``re.compile`` made during the call, through a proxy that charges the subject's ``pos:endpos``),
+    by string operations (including ``format``, ``str`` and ``repr``), ``re`` functions, compiled patterns (in every
+    loaded module of the parser's package, and any ``re.compile`` made during the call, through a proxy that charges the subject's ``pos:endpos``),
     ``unicodedata`` and ``operator.contains``; an instrument that watches data, not call sites or opcodes.
 
     Known blind spots. Reads in C that skip the string: an unbound ``str.method(line)`` call, ``bytes(line, encoding)`` and
     ``memoryview``. Patterns this cannot reach: one held in a class attribute, nested more than one level, or closed over
     by a function; the test guards one parser module, not every route to a scan."""
+    import importlib
     import operator
     import re
+    import sys
     import unicodedata
     from unittest.mock import patch
 
     from app.modules.parsers.text import plain_text_parser as parser
+
+    importlib.import_module("app.modules.parsers.text.capped_text")  # loaded, so the walk below sees its patterns
 
     cut = cut or parser._numbered_windows
     compile_pattern = re.compile
@@ -393,9 +397,10 @@ def _chars_read(text: str, cut: Callable[[str], object] | None = None) -> tuple[
     targets += [(unicodedata, "normalize"), (unicodedata, "is_normalized"), (operator, "contains")]
     patches = [patch.object(module, name, counting(getattr(module, name))) for module, name in targets]
     patches.append(patch.object(re, "compile", lambda pattern, *a, **k: _PatternProxy(compile_pattern(unwrap(pattern), *a, **k))))
-    # The parser's module and the modules it imports from this package: a pattern compiled at import lives in one of them.
-    modules = [parser] + [m for m in vars(parser).values() if getattr(m, "__name__", "").startswith("app.modules.parsers")
-                          and hasattr(m, "__dict__") and type(m).__name__ == "module"]
+    # The parser's module and every loaded module of its package (``sys.modules``), so a pattern the parser reaches by
+    # ``from ...capped_text import _CONTROL_CHARS`` or by attribute is proxied wherever it lives.
+    modules = [parser] + [m for name, m in list(sys.modules.items())
+                          if name.startswith("app.modules.parsers.text.") and m is not None and m is not parser]
     for module in modules:
         for name, value in list(vars(module).items()):
             replaced = proxied(value)
@@ -481,7 +486,7 @@ def test_bounded_regex_use_and_prefix_checks_are_not_charged_as_whole_line_scans
 
 
 def test_patterns_kept_in_a_sibling_module_or_a_module_level_dict_are_counted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The parser's module, the parser-package modules it imports, and a dict or tuple of patterns in them are proxied."""
+    """Every loaded module of the parser's package, and a dict or tuple of patterns in them, are proxied."""
     import re
 
     from app.modules.parsers.text import capped_text
@@ -489,11 +494,10 @@ def test_patterns_kept_in_a_sibling_module_or_a_module_level_dict_are_counted(mo
 
     monkeypatch.setattr(parser, "_PATS", {"b": re.compile(r"\S")}, raising=False)
     monkeypatch.setattr(parser, "_TUPLE", (re.compile(r"\S"),), raising=False)
-    monkeypatch.setattr(parser, "capped_text", capped_text, raising=False)
     for scan in (
         lambda line, start: parser._PATS["b"].search(line),
         lambda line, start: parser._TUPLE[0].search(line),
-        lambda line, start: parser.capped_text._CONTROL_CHARS.sub("", line),
+        lambda line, start: capped_text._CONTROL_CHARS.sub("", line),  # the sibling module, not an attribute of the parser
     ):
         grown = _growth(lambda text, scan=scan: _each_window(text, scan))
         assert grown[100] > grown[25] * 1.5, grown
