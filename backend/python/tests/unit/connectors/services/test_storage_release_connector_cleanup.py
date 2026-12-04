@@ -141,3 +141,18 @@ class TestConnectorFinisherHook:
 
         assert await finish(ORG, KB) == {"success": False}
         hook.assert_not_awaited()
+
+
+class TestReleaseRetiresThePermissionEpoch:
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_retire_the_epoch_keeps_the_intent_and_the_next_release_retires_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The delete retires the epoch best-effort; a store failure there or here keeps the intent, so the reconciler retries until the counter has its TTL."""
+        config = await _config_with_schemas()
+        retire = AsyncMock(side_effect=[False, True])
+        monkeypatch.setattr(storage_release, "retire_connector_epoch", retire)
+
+        assert await release_connector_storage(MagicMock(), _helper(), config, org_id=ORG, connector_id=KB, now_ms=lambda: NOW) is False
+        assert len(await list_pending_storage_releases(config)) == 1
+        assert await release_connector_storage(MagicMock(), _helper(), config, org_id=ORG, connector_id=KB, now_ms=lambda: NOW) is True
+        assert await list_pending_storage_releases(config) == []
+        assert [c.args for c in retire.await_args_list] == [(KB, ORG), (KB, ORG)]

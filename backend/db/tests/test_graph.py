@@ -1630,7 +1630,7 @@ _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b",
 
 
 def _populate(c, n: int = 3000) -> str:
-    """Rows every online index of graph_0014..0031 holds; returns the leaf they are in."""
+    """Rows every online index of graph_0014..0032 holds; returns the leaf they are in."""
     as_role(c, "pipeshub_connectors", A)
     c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'recordType', 'TICKET', "
               "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i, "
@@ -1664,7 +1664,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0031 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index of graph_0014..0032 is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event
@@ -2209,11 +2209,14 @@ def test_the_virtual_records_in_use_read_probes_both_indexes_per_id_where_the_pl
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'virtualRecordId', 'v' || i, 'indexingStatus', 'COMPLETED') "
                   "|| CASE WHEN i %% 100 = 0 THEN jsonb_build_object('pendingVirtualRecordId', 'p' || i, 'indexingStatus', 'QUEUED') ELSE '{}'::jsonb END "
-                  "FROM generate_series(1, 12000) i", (A, A))
+                  "FROM generate_series(1, 100000) i", (A, A))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
-        for stats in ("true", "a large org's"):      # the leaf's own statistics (where a hashed arm would read the leaf once), then those of a big leaf
-            if stats != "true":
+        # the leaf's own statistics (where a hashed arm would read the leaf once); then with plain index scans off, as on a leaf whose order does not
+        # follow the key's, where a probe by bitmap starts dearer than a scan priced to stop at the first of the default 0.5 % of matches; then a big leaf's
+        for stats in ("true", "bitmap probes only", "a large org's"):
+            c.execute(f"SET enable_indexscan = {'off' if stats == 'bitmap probes only' else 'on'}")
+            if stats == "a large org's":
                 _big_leaf(c, A)
             for ids in (["v7"], [f"v{i}" for i in range(0, 12000, 12)], [f"p{i}" for i in range(0, 12000, 100)] + ["nope"]):
                 for vis in (0, 1, 2):

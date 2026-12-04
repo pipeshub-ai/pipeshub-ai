@@ -11,6 +11,8 @@ import type { NodeId } from './types';
  */
 interface GraphState extends GraphUrlState {
   selection: NodeId | null;
+  /** The link the details panel is about. A node and a link are never selected together. */
+  edgeSelection: string | null;
   /** The ids visited, oldest first, and where the person is in them. */
   trail: NodeId[];
   trailIndex: number;
@@ -24,6 +26,7 @@ interface GraphState extends GraphUrlState {
   back: () => void;
   forward: () => void;
   select: (id: NodeId | null) => void;
+  selectEdge: (id: string | null) => void;
   setFilters: (filters: Partial<Pick<GraphUrlState, 'direction' | 'edgeTypes' | 'includeTests'>>) => void;
   /** Revoked or unavailable ids leave the selection, the trail and the focus. */
   forget: (ids: readonly NodeId[]) => void;
@@ -37,6 +40,7 @@ interface GraphState extends GraphUrlState {
 const initial = {
   ...DEFAULT_URL_STATE,
   selection: null as NodeId | null,
+  edgeSelection: null as string | null,
   trail: [] as NodeId[],
   trailIndex: -1,
   qualityStep: 0,
@@ -53,27 +57,29 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     if (node === id) return;
     // A new focus drops the forward entries, as a browser does.
     const kept = [...trail.slice(0, trailIndex + 1), id].slice(-MAX_TRAIL);
-    set({ node: id, selection: id, trail: kept, trailIndex: kept.length - 1 });
+    set({ node: id, selection: id, edgeSelection: null, trail: kept, trailIndex: kept.length - 1 });
   },
 
   jumpTo: (index) => {
     const { trail } = get();
-    if (index >= 0 && index < trail.length) set({ trailIndex: index, node: trail[index], selection: trail[index] });
+    if (index >= 0 && index < trail.length) set({ trailIndex: index, node: trail[index], selection: trail[index], edgeSelection: null });
   },
 
   back: () => {
     const { trail, trailIndex } = get();
-    if (trailIndex > 0) set({ trailIndex: trailIndex - 1, node: trail[trailIndex - 1], selection: trail[trailIndex - 1] });
+    if (trailIndex > 0) set({ trailIndex: trailIndex - 1, node: trail[trailIndex - 1], selection: trail[trailIndex - 1], edgeSelection: null });
   },
 
   forward: () => {
     const { trail, trailIndex } = get();
     if (trailIndex < trail.length - 1) {
-      set({ trailIndex: trailIndex + 1, node: trail[trailIndex + 1], selection: trail[trailIndex + 1] });
+      set({ trailIndex: trailIndex + 1, node: trail[trailIndex + 1], selection: trail[trailIndex + 1], edgeSelection: null });
     }
   },
 
-  select: (selection) => set({ selection }),
+  select: (selection) => set({ selection, edgeSelection: null }),
+
+  selectEdge: (edgeSelection) => set(edgeSelection ? { edgeSelection, selection: null } : { edgeSelection }),
 
   setFilters: (filters) => set(filters as Partial<GraphState>),
 

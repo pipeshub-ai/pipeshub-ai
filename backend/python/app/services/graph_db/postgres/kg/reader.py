@@ -219,7 +219,7 @@ async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_childre
         edges_from.setdefault(e.frm, []).append(e)
     existing = {k for k in (focus | ends) if k in nodes}
     sk = await allocate(existing)
-    sk.update(await load_sks(tx, org, (focus | ends) - set(sk)))      # keys of nodes that are gone stay (never deleted)
+    sk.update(await load_sks(tx, org, (focus | ends) - set(sk)))      # keys of nodes that are gone stay while a kg row names them (kg.gone)
     kids = await (load_known_children(tx, org, set(nodes), focus, nodes, edges_to, sk) if known_children else load_has_children(tx, org, set(nodes)))
     granting = sorted({e.frm[1] for e in to if e.coll == "permission" and e.frm[0] == "sourceAccounts"})
     accounts = {("sourceAccounts", r["id"]) for r in await tx.fetch("""/* pipeshub:kg.read_granting_accounts */ SELECT id FROM graph.nodes
