@@ -109,6 +109,27 @@ class TestArangoQuery:
         offsets = [c.kwargs["bind_vars"]["offset"] for c in p.execute_query.await_args_list]
         assert offsets == [20, 120]
 
+    async def test_every_chunk_is_planned_once(self) -> None:
+        """Comparing alternative plans of the role check took most of each chunk's time (half a second to
+        milliseconds of execution), which a person with many unreadable records multiplied past the lookup's
+        deadline: every chunk asks the server for its first plan only."""
+        p = _arango([])
+        p.execute_query = AsyncMock(side_effect=[
+            [{"id": "t1", "hits": [], "window_size": 100, "capped": False}],
+            [{"id": "t1", "hits": [], "window_size": 30, "capped": False}],
+        ])
+        await p.get_permitted_entity_records([TOPIC_REF], "org1", "ukey", **{**KWARGS, "window": 400})
+        assert [c.kwargs["options"] for c in p.execute_query.await_args_list] == [{"maxNumberOfPlans": 1}] * 2
+
+    async def test_execute_query_hands_its_options_to_the_cursor(self) -> None:
+        p = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+        p.http_client = AsyncMock()
+        p.http_client.execute_aql = AsyncMock(return_value=[])
+        await p.execute_query("RETURN 1", {}, timeout_seconds=2.0, options={"maxNumberOfPlans": 1})
+        assert p.http_client.execute_aql.await_args.kwargs == {"txn_id": None, "max_runtime": 2.0, "options": {"maxNumberOfPlans": 1}}
+        await p.execute_query("RETURN 1", {})
+        assert p.http_client.execute_aql.await_args.kwargs == {"txn_id": None}
+
     async def test_short_chunk_ends_the_walk_with_the_true_window_size(self) -> None:
         p = _arango([])
         p.execute_query = AsyncMock(side_effect=[

@@ -601,6 +601,11 @@ _KH_V3_BATCH = 50_000
 # flatten statements: the same results and execution time without it.
 _KH_V3_QUERY_OPTIONS = {"maxRuntime": 120.0, "optimizer": {"rules": ["-move-calculations-up", "-move-calculations-up-2"]}}
 
+# The permitted-records walk runs one statement per window, each a new plan. Its per-record role check is large enough
+# that comparing alternative plans is nearly all of a statement's time (about 0.55 s of planning to 8 ms of execution
+# for a 100-record window over 1,000 candidates); the first plan answers the same rows in the same time.
+_PERMITTED_WALK_QUERY_OPTIONS = {"maxNumberOfPlans": 1}
+
 # How much longer than the server's own limit the client waits for a statement of the access check:
 # a statement the server stops fails with the server's error, and a server that stops answering still
 # lets the check go.
@@ -5665,6 +5670,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars: dict | None = None,
         transaction: str | None = None,
         timeout_seconds: float | None = None,
+        options: dict[str, Any] | None = None,
     ) -> list[dict] | None:
         """
         Execute AQL query - FULLY ASYNC.
@@ -5674,6 +5680,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars: Query bind variables
             transaction: Optional transaction ID
             timeout_seconds: Server-side limit (cursor ``maxRuntime``)
+            options: Cursor options for this query (optimizer settings)
 
         Returns:
             Optional[List[Dict]]: Query results
@@ -5682,6 +5689,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return await self.http_client.execute_aql(
                 query, bind_vars, txn_id=transaction,
                 **({"max_runtime": timeout_seconds} if timeout_seconds is not None else {}),
+                **({"options": options} if options else {}),
             )
         except Exception:
             raise
@@ -24409,7 +24417,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     )
                 remaining = max(0.1, remaining)
             rows = await self.execute_query(
-                query, bind_vars=binds,
+                query, bind_vars=binds, options=_PERMITTED_WALK_QUERY_OPTIONS,
                 **({"timeout_seconds": remaining} if remaining is not None else {}),
             )
             # No row for a ref (an unknown user returns none) ends its walk.
