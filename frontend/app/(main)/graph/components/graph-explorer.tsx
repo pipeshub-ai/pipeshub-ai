@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Box, Button, Callout, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, Heading, Spinner, Text } from '@radix-ui/themes';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
+import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { GraphApi } from '../api';
 import { ExplorerController } from '../controller';
 import { probeCapabilities } from '../engine/capabilities';
@@ -403,6 +404,10 @@ export function GraphExplorer() {
       <div role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
         {announcement}
       </div>
+      <Flex align="center" gap="2">
+        <Heading as="h1" size="4">{t('graph.title')}</Heading>
+        <BetaBadge />
+      </Flex>
       <SearchBox
         includeTests={store.includeTests}
         initialRepo={repoScope}

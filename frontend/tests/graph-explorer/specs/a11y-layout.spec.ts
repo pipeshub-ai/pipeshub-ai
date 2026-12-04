@@ -81,7 +81,10 @@ test.describe('keyboard, screen readers and layout', () => {
   test('the persona switch and labels never produce a console error, and the page title and headings are stable', async ({ page }) => {
     const { errors } = await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
-    expect(await page.locator('h1').count()).toBe(0);
+    // One page title, marked Beta beside it; the panel's headings stay below it.
+    await expect(page.locator('h1')).toHaveCount(1);
+    await expect(page.getByRole('heading', { level: 1, name: UI.title })).toBeVisible();
+    await expect(page.getByText(UI.beta, { exact: true })).toBeVisible();
     expect(errors).toEqual([]);
     await fake(page, (f) => (f.persona = 'bob'));
   });

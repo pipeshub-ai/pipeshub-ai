@@ -4834,7 +4834,8 @@ export const search =
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
     try {
-      const { query, limit, filters, rewriteQuery, timeline } = req.body;
+      const { query, limit, filters, rewriteQuery, timeline, codeVectorScope } =
+        req.body;
       // Only the bounds the caller set, so a search without dates sends what it always did.
       const body = req.body as Record<string, unknown>;
       const dateBounds: Record<string, string> = {};
@@ -4871,6 +4872,7 @@ export const search =
           // Sent only when the caller set it, so other searches send what they always did.
           ...(typeof rewriteQuery === 'boolean' ? { rewriteQuery } : {}),
           ...(typeof timeline === 'string' ? { timeline } : {}),
+          ...(typeof codeVectorScope === 'string' ? { codeVectorScope } : {}),
         },
       });
 
@@ -5051,6 +5053,7 @@ export const retrieve =
         'limit',
         'maxChunksPerRecord',
         'rewriteQuery',
+        'codeVectorScope',
         ...SEARCH_DATE_BOUNDS,
       ]) {
         if (body[key] !== undefined) forwarded[key] = body[key];

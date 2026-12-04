@@ -59,6 +59,10 @@ TASK_NAME = re.compile(r"^[a-z][A-Za-z0-9]{1,63}$")
 _EXTRA_AGE_KEYS: dict[str, tuple[int, int, int]] = {}
 
 
+class JanitorNotSetUpError(Exception):
+    """Raised while reading the settings when no organisation exists yet: the runner skips quietly, not as an error."""
+
+
 def register_age_key(key: str, *, default: int, low: int, high: int) -> None:
     """Let ``age_ms`` resolve an age key that is not one of the shared ones (``...Days`` or ``...Hours``)."""
     if key in DATA_RETENTION_DEFAULTS or not key.endswith(("Days", "Hours")):

@@ -1183,10 +1183,19 @@ function ManualIndexingSection({
 
   const row = getRow(field, raw);
   const checked = row.value === true || row.value === 'true';
+  const setChecked = (next: boolean) =>
+    setFilterFormValue('indexing', field.name, {
+      operator: defaultFilterOperator(field),
+      value: next,
+      type: field.filterType ?? 'boolean',
+    });
 
   return (
     <Box
+      className={readOnly ? undefined : 'filter-card-hover'}
+      onClick={readOnly ? undefined : () => setChecked(!checked)}
       style={{
+        cursor: readOnly ? undefined : 'pointer',
         padding: 16,
         backgroundColor: 'var(--olive-2)',
         borderRadius: 'var(--radius-2)',
@@ -1220,7 +1229,8 @@ function ManualIndexingSection({
                   variant="ghost"
                   color="gray"
                   aria-label={t('workspace.connectors.filters.manualIndexingInfo')}
-                  style={{ cursor: 'help', flexShrink: 0 }}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{ cursor: 'help', flexShrink: 0, marginLeft: 'var(--space-1)' }}
                 >
                   <MaterialIcon name="info" size={16} color="var(--gray-11)" />
                 </IconButton>
@@ -1240,13 +1250,9 @@ function ManualIndexingSection({
           aria-describedby={field.description ? `${toggleId}-help` : undefined}
           checked={checked}
           disabled={readOnly}
-          onCheckedChange={(next) => {
-            setFilterFormValue('indexing', field.name, {
-              operator: defaultFilterOperator(field),
-              value: next,
-              type: field.filterType ?? 'boolean',
-            });
-          }}
+          onClick={(e) => e.stopPropagation()}
+          style={{ cursor: readOnly ? undefined : 'pointer' }}
+          onCheckedChange={setChecked}
         />
       </Flex>
     </Box>
@@ -1280,6 +1286,15 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
 
   const [activeSync, setActiveSync] = useState<string[]>([]);
   const [activeIndexing, setActiveIndexing] = useState<string[]>([]);
+
+  // With manual indexing on, records are indexed only when chosen, so the per-type switches do not apply
+  const manualIndexingRaw = manualIndexingField ? formData.filters.indexing[manualIndexingField.name] : undefined;
+  const manualIndexingOn = manualIndexingField
+    ? (() => {
+        const v = getRow(manualIndexingField, manualIndexingRaw).value;
+        return v === true || v === 'true';
+      })()
+    : false;
 
   useEffect(() => {
     if (!panelConnectorId || !connectorSchema) {
@@ -1380,7 +1395,8 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
       }}
     >
       <Flex direction="column" gap="5">
-        <Flex direction="column" gap="1">
+        {/* Indented to line up with the text inside the cards below */}
+        <Flex direction="column" gap="1" style={{ padding: '0 17px' }}>
           <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
             {t('workspace.connectors.filters.title')}
           </Text>
@@ -1389,13 +1405,10 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
           </Text>
         </Flex>
 
-        {manualIndexingField ? (
-          <ManualIndexingSection field={manualIndexingField} readOnly={readOnly} />
-        ) : null}
-
         {syncFields.length > 0 && (
           <FilterCategoryBlock
             title={t('workspace.connectors.filters.syncTitle')}
+            description={t('workspace.connectors.filters.syncDescription')}
             section="sync"
             fields={syncFields}
             values={formData.filters.sync}
@@ -1410,6 +1423,7 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
         {indexingFields.length > 0 && (
           <FilterCategoryBlock
             title={t('workspace.connectors.filters.indexingTitle')}
+            description={t('workspace.connectors.filters.indexingDescription')}
             section="indexing"
             fields={indexingFields}
             values={formData.filters.indexing}
@@ -1419,8 +1433,15 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
             onChange={setFilterFormValue}
             showConfiguredPreview={false}
             readOnly={readOnly}
+            rowsDisabled={manualIndexingOn}
+            topSlot={manualIndexingField ? <ManualIndexingSection field={manualIndexingField} readOnly={readOnly} /> : undefined}
           />
         )}
+
+        {/* No indexing filters to put it in: keep the toggle on its own */}
+        {manualIndexingField && indexingFields.length === 0 ? (
+          <ManualIndexingSection field={manualIndexingField} readOnly={readOnly} />
+        ) : null}
       </Flex>
     </fieldset>
   );
@@ -1437,8 +1458,13 @@ function FilterCategoryBlock({
   onChange: onChangeRaw,
   showConfiguredPreview = true,
   readOnly = false,
+  topSlot,
+  rowsDisabled = false,
+  description,
 }: {
   title: string;
+  /** One line under the title saying what this group does. */
+  description?: string;
   section: FilterSection;
   fields: FilterSchemaField[];
   values: Record<string, unknown>;
@@ -1449,6 +1475,10 @@ function FilterCategoryBlock({
   /** Green summary chips; hidden for indexing filters (legacy + less clutter). */
   showConfiguredPreview?: boolean;
   readOnly?: boolean;
+  /** Rendered first inside the card, above the filter rows. */
+  topSlot?: React.ReactNode;
+  /** Greys out and locks the filter rows (not topSlot). */
+  rowsDisabled?: boolean;
 }) {
   const { t } = useTranslation();
   const panelBodyPortal = useContext(WorkspaceRightPanelBodyPortalContext);
@@ -1456,6 +1486,8 @@ function FilterCategoryBlock({
   const reportLookedUpLabels = useCallback((fieldName: string, labels: Record<string, string>) => {
     setLookedUpLabels((prev) => (sameLabels(prev[fieldName], labels) ? prev : { ...prev, [fieldName]: labels }));
   }, []);
+  const [expanded, setExpanded] = useState(true);
+  const bodyId = useId();
   /** Indexing filters are always-on (legacy); sync filters stay add/remove. */
   const allowRemoveFilter = section === 'sync' && !readOnly;
 
@@ -1554,11 +1586,53 @@ function FilterCategoryBlock({
         backgroundColor: 'var(--olive-2)',
       }}
     >
-      <Flex align="center" justify="between" gap="3" wrap="wrap" style={{ marginBottom: 14 }}>
-        <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {title}
-        </Text>
-        {availableToAdd.length > 0 ? (
+      <Flex
+        align="center"
+        justify="between"
+        gap="3"
+        className="filter-header-hover"
+        onClick={() => setExpanded((v) => !v)}
+        style={{
+          cursor: 'pointer',
+          padding: '6px 8px',
+          margin: expanded ? '-6px -8px 8px' : '-6px -8px -6px',
+          transition: 'margin 200ms ease, background-color 150ms ease',
+        }}
+      >
+        <Flex
+          align="start"
+          gap="2"
+          role="button"
+          tabIndex={0}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setExpanded((v) => !v);
+            }
+          }}
+          style={{ flex: 1, minWidth: 0, userSelect: 'none' }}
+        >
+          <MaterialIcon
+            name="expand_more"
+            size={20}
+            color="var(--gray-11)"
+            style={{ flexShrink: 0, marginTop: 1, transition: 'transform 200ms ease', transform: expanded ? 'none' : 'rotate(-90deg)' }}
+          />
+          <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            {title}
+          </Text>
+          {description ? (
+            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+              {description}
+            </Text>
+          ) : null}
+          </Flex>
+        </Flex>
+        {availableToAdd.length > 0 && expanded ? (
+          <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
               <Button type="button" size="1" variant="soft" color="green" style={{ cursor: 'pointer' }}>
@@ -1579,9 +1653,12 @@ function FilterCategoryBlock({
               ))}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
+          </span>
         ) : null}
       </Flex>
 
+      <div id={bodyId} style={{ display: 'grid', gridTemplateRows: expanded ? '1fr' : '0fr', transition: 'grid-template-rows 220ms ease' }}>
+      <div style={{ overflow: expanded ? 'visible' : 'hidden', minHeight: 0, visibility: expanded ? 'visible' : 'hidden', transition: expanded ? 'none' : 'visibility 0s 220ms' }}>
       {showConfiguredPreview ? (
         configuredPreviewItems.length > 0 ? (
           <Flex direction="column" gap="3" style={{ marginBottom: 14 }}>
@@ -1644,7 +1721,7 @@ function FilterCategoryBlock({
             )}
           </Flex>
         ) : activeFieldNames.length > 0 ? (
-          <Text size="1" color="gray" style={{ marginBottom: 14 }}>
+          <Text size="1" color="gray" style={{ marginBottom: 14, paddingLeft: 28 }}>
             {t('workspace.connectors.filters.incomplete')}
           </Text>
         ) : unsetFallbackFields.length > 0 ? (
@@ -1652,7 +1729,7 @@ function FilterCategoryBlock({
           // what the connector syncs instead.
           null
         ) : (
-          <Text size="1" color="gray" style={{ marginBottom: 14 }}>
+          <Text size="1" color="gray" style={{ marginBottom: 14, paddingLeft: 28 }}>
             {t('workspace.connectors.filters.empty')}
           </Text>
         )
@@ -1694,8 +1771,24 @@ function FilterCategoryBlock({
       ) : null}
 
       <Flex direction="column" gap="4">
+        {topSlot}
         {activeFieldNames.length === 0 ? null : (
-          <>
+          // A disabled fieldset locks every control inside; pointer events too, as Radix triggers open on pointerdown
+          <fieldset
+            disabled={rowsDisabled}
+            style={{
+              border: 0,
+              margin: 0,
+              padding: 0,
+              minWidth: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--space-4)',
+              opacity: rowsDisabled ? 0.5 : 1,
+              pointerEvents: rowsDisabled ? 'none' : undefined,
+              transition: 'opacity 150ms ease',
+            }}
+          >
             {activeFieldNames.map((name) => {
               const field = fields.find((f) => f.name === name);
               if (!field) return null;
@@ -1713,9 +1806,11 @@ function FilterCategoryBlock({
                 />
               );
             })}
-          </>
+          </fieldset>
         )}
       </Flex>
+      </div>
+      </div>
     </Box>
   );
 
@@ -1835,9 +1930,16 @@ function FilterFieldRow({
   if (isBooleanField) {
     const checked = row.value === true || row.value === 'true';
     return (
-      <Box style={cardShell}>
+      <Box
+        className="filter-card-hover"
+        style={{ ...cardShell, cursor: 'pointer' }}
+        onClick={() =>
+          commit({ ...row, operator: defaultFilterOperator(field), value: !checked })
+        }
+      >
         <Flex align="start" gap="3" style={{ width: '100%' }}>
           <Checkbox
+            onClick={(e) => e.stopPropagation()}
             checked={checked}
             onCheckedChange={(v) =>
               commit({

@@ -298,6 +298,22 @@ async def test_settings_unreadable_runs_nothing(lock, metrics) -> None:
     assert metrics["runs"] == [("fakeTask", "settings_unreadable")]
 
 
+async def test_settings_before_setup_skip_without_an_error(lock, metrics) -> None:
+    from app.services.janitor.settings import JanitorNotSetUpError
+
+    task = _Task()
+    runner = _runner(task)
+
+    async def _not_set_up() -> _Config:
+        raise JanitorNotSetUpError
+
+    runner.settings_config = _not_set_up
+    assert await runner.tick(task) == Outcome.SETTINGS_UNREADABLE
+    assert task.contexts == []
+    runner.logger.error.assert_not_called()
+    runner.logger.debug.assert_called()
+
+
 async def test_a_paused_walk_skipped_on_unreadable_settings_resumes_after_a_short_retry(lock, metrics) -> None:
     """The skip left the walk's start as its last run, so it waited the whole interval (a day) to go on."""
     task = _Task([BatchResult(more=True, cursor={"page": 1}), BatchResult(cursor={"page": 2})])
