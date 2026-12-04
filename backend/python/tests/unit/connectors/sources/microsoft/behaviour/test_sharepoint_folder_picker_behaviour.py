@@ -1164,6 +1164,31 @@ class TestReviewBudget:
 
         assert raised.value.retry_after_seconds == 2.0
 
+    async def test_a_throttle_whose_retry_ran_out_of_time_answers_the_throttle(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        reads = folder_picker._Reads(MagicMock(rate_limiter=contextlib.nullcontext()),
+                                     folder_picker._Budget.start(60, 5))
+
+        async def the_wait_outlasts_the_page(_delay: float, *_: object) -> None:
+            # Waiting for the throttle (or for a free read slot after it) took the rest of the page's time.
+            reads.budget.deadline = folder_picker._now() - 1
+
+        monkeypatch.setattr(folder_picker, "asyncio", types.SimpleNamespace(
+            **{**vars(folder_picker.asyncio), "sleep": the_wait_outlasts_the_page}))
+        calls = 0
+
+        async def throttled(_config: object) -> int:
+            nonlocal calls
+            calls += 1
+            raise _api_error(429, {"Retry-After": "2"})
+
+        with pytest.raises(folder_picker.PickerThrottled) as raised:
+            await reads(throttled)
+
+        assert raised.value.retry_after_seconds == 2.0
+        assert calls == 1, "no retry is sent once the page's time is spent"
+
     async def test_a_library_list_longer_than_one_request_goes_on_where_it_stopped(self) -> None:
         connector = MagicMock(rate_limiter=contextlib.nullcontext())
         connector._picker_cache = folder_picker.PickerCache()
@@ -1202,6 +1227,51 @@ class TestReviewBudget:
         assert found is not None, "later requests reach the listing's later pages"
         assert len(found.libraries) == pages * per_page
         assert sorted(read) == list(range(pages)), "each page is read once"
+
+    async def test_a_library_list_read_whole_is_kept_when_the_subsite_list_after_it_is_cut_short(self) -> None:
+        connector = MagicMock(rate_limiter=contextlib.nullcontext())
+        connector._picker_cache = folder_picker.PickerCache()
+        site = connector.client.sites.by_site_id.return_value
+        cap = folder_picker.EXPANDED_CAP
+
+        def drive(n: int) -> Any:  # noqa: ANN401
+            return types.SimpleNamespace(id=f"drive-{n:05d}", name=f"L{n}", web_url=f"https://x/L{n}")
+
+        def sub(n: int) -> Any:  # noqa: ANN401
+            return types.SimpleNamespace(id=f"sub-{n:05d}", display_name=f"S{n}", name=f"S{n}",
+                                         web_url=f"{TENANT_URL}/sites/s/S{n}")
+
+        # Both expansions are full, so both lists are read on their own, two pages each.
+        site.with_url.return_value.get = AsyncMock(return_value=types.SimpleNamespace(
+            id=site_id(2), display_name="s", name="s", web_url=f"{TENANT_URL}/sites/s",
+            drives=[drive(n) for n in range(cap)], sites=[sub(n) for n in range(cap)]))
+        read: list[str] = []
+
+        def listing(kind: str, make: Any) -> Any:  # noqa: ANN401
+            def page(url: str) -> Any:  # noqa: ANN401
+                n = int(parse_qs(urlparse(url).query).get("$skiptoken", ["0"])[0])
+
+                async def get(_config: object) -> Any:  # noqa: ANN401
+                    read.append(f"{kind}{n}")
+                    link = f"https://graph.microsoft.com/v1.0/sites/s/{kind}?$skiptoken={n + 1}" if n == 0 else None
+                    return types.SimpleNamespace(value=[make(n * 100 + i) for i in range(100)], odata_next_link=link)
+
+                return types.SimpleNamespace(get=get)
+            return page
+
+        site.drives.with_url.side_effect = listing("drives", drive)
+        site.sites.with_url.side_effect = listing("sites", sub)
+
+        # The first request: the site read and both library pages, then no call is left for the subsites.
+        with pytest.raises(folder_picker._OutOfCalls):
+            await folder_picker._read_site(connector, folder_picker._Reads(connector, folder_picker._Budget.start(60, 3)),
+                                           site_id(2))
+        # The next, with as many calls: the site read and both subsite pages; the libraries are not read again.
+        found = await folder_picker._read_site(
+            connector, folder_picker._Reads(connector, folder_picker._Budget.start(60, 3)), site_id(2))
+
+        assert found is not None and len(found.libraries) == 200 and len(found.subsites or ()) == 200
+        assert sorted(read) == ["drives0", "drives1", "sites0", "sites1"], "each page is read once"
 
     async def test_the_first_search_hit_keeps_a_call_for_its_site_read_without_subsites(
         self, tenant: Tenant, monkeypatch: pytest.MonkeyPatch,

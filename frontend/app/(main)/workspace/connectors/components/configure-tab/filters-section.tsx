@@ -899,13 +899,6 @@ function ConnectorFilterSelect({
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40) dyn.loadMore();
   };
 
-  // A list too short to scroll never fires the scroll handler, so it needs a button to ask for the rest.
-  const [listScrolls, setListScrolls] = useState(false);
-  useEffect(() => {
-    const el = listRef.current;
-    setListScrolls(!!el && el.scrollHeight > el.clientHeight);
-  }, [open, visibleOptions.length, dyn.loadingMore]);
-
   const pick = (opt: PickerOption) => {
     clearSearchTimer();
     onValueChange(buildListPersistedValue([opt.id], value, [{ value: opt.id, label: opt.label }]));
@@ -1055,7 +1048,8 @@ function ConnectorFilterSelect({
                 {t('workspace.connectors.filters.loadingMore')}
               </Text>
             </Flex>
-          ) : !dyn.initialLoading && visibleOptions.length > 0 && dyn.hasMore && !listScrolls ? (
+          ) : !dyn.initialLoading && visibleOptions.length > 0 && dyn.hasMore ? (
+            // Always offered while more remain: a list too short to scroll never fires the scroll handler.
             <Flex justify="center" style={{ padding: 8 }}>
               <Button size="1" variant="soft" className="touch-hit" onClick={dyn.loadMore}>
                 {t('filterDropdown.loadMore')}

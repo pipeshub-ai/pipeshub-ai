@@ -227,13 +227,6 @@ export function FilterDropdown({
     }
   }, [onLoadMore, hasMore, isLoadingMore]);
 
-  // A list too short to scroll never fires the scroll handler, so it needs a button to ask for the rest.
-  const [listScrolls, setListScrolls] = useState(false);
-  useEffect(() => {
-    const el = listRef.current;
-    setListScrolls(!!el && el.scrollHeight > el.clientHeight);
-  }, [isOpen, filteredOptions.length, isLoadingMore]);
-
   // Reset search when dropdown closes (not on first mount — avoids spurious server fetches)
   useEffect(() => {
     if (prevOpenRef.current && !isOpen) {
@@ -659,8 +652,8 @@ export function FilterDropdown({
               {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
             </Text>
           )}
-          {/* A list that does not scroll (empty or short) never fires the scroll handler for the pages to come. */}
-          {(filteredOptions.length === 0 || !listScrolls) && hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
+          {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}
+          {hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
             <Flex justify="center" style={{ padding: '0 8px 8px' }}>
               <Button size="1" variant="soft" className="touch-hit" onClick={onLoadMore}>
                 {t('filterDropdown.loadMore')}

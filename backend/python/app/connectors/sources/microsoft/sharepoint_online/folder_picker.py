@@ -258,14 +258,17 @@ class _Reads:
                     # interval are still what the caller answers, not a spent budget.
                     raise PickerThrottled(_retry_after(throttled)) from throttled
                 raise _OutOfCalls()
-            throttled = None
             self.budget.calls_left -= 1
             self.calls += 1
             try:
                 async with self.gate:
                     left = self.budget.left()
                     if left <= 0:
+                        if throttled is not None:
+                            # The page's time ran out before the retry could start: the throttle is the answer.
+                            raise PickerThrottled(_retry_after(throttled)) from throttled
                         raise _OutOfTime()
+                    throttled = None  # the retry starts: its own outcome is the answer from here
                     return await asyncio.wait_for(self._limited(call), left)
             except TimeoutError as e:  # asyncio.wait_for's: the page's time is spent
                 raise _OutOfTime() from e
@@ -479,7 +482,7 @@ async def _read_site(connector: SharePointConnector, reads: _Reads, site_id: str
 async def _all_pages(
     reads: _Reads, builder: Any, url: str, cache: PickerCache | None = None,  # noqa: ANN401
 ) -> list[Any]:
-    """Every page of a listing. With ``cache``, a listing the page's budget cut short is held where it stopped, so
+    """Every page of a listing. With ``cache``, a listing is held where it stopped (or whole, once read to its end), so
     the next request goes on from the first unread page instead of reading the listing from its start again."""
     key = f"pages|{url}"
     items: list[Any] = []
@@ -501,6 +504,10 @@ async def _all_pages(
         if cache is not None:
             cache.put(key, (tuple(items), frozenset(followed), link))
         raise
+    if cache is not None:
+        # Kept whole too: when a later read of the same request is cut short, the next request reuses this listing
+        # (no next link, so no Graph call) instead of spending its budget on it again.
+        cache.put(key, (tuple(items), frozenset(followed), None))
     return items
 
 

@@ -743,6 +743,28 @@ describe('FiltersSection — single choice from a live list', () => {
     expect(syncValue('space')).toEqual({ operator: 'is', value: [{ id: 's2', label: 'Finance' }], type: 'select' });
   });
 
+  it('keeps "Load more" when only its own row makes the list overflow', async () => {
+    getFilterFieldOptions
+      .mockResolvedValueOnce(page([{ id: 's1', label: 'Design' }], { hasMore: true, cursor: 'next-1' }))
+      .mockResolvedValueOnce(page([{ id: 's2', label: 'Finance' }]));
+    // The rows fit; the rows and the footer do not: a list measured this way overflows only by its footer.
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(260);
+    const box = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
+    try {
+      setup({ sync: [space], syncValues: { space: { operator: 'is', value: [] } } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select space' }));
+      await screen.findByText('Design');
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+      expect(await screen.findByText('Finance')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    } finally {
+      tall.mockRestore();
+      box.mockRestore();
+    }
+  });
+
   it('says the options could not be loaded when the request fails', async () => {
     getFilterFieldOptions.mockRejectedValue(new Error('timeout of 300000ms exceeded'));
     setup({ sync: [space], syncValues: { space: { operator: 'is', value: [] } } });
