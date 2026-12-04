@@ -943,9 +943,9 @@ class RetrievalService:
                 first_run.cancel()
                 await asyncio.gather(first_run, return_exceptions=True)
         if first_run.cancelled():
-            # The first chunk did not finish inside the deadline: nothing was found in time, and the answer says so.
+            # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
             return {**self._create_empty_response(
-                "No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE,
+                "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
             ), "narrowingIncomplete": True}
         first = first_run.result()
         plan = sink.get("narrowing")
@@ -968,7 +968,8 @@ class RetrievalService:
                 break
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
-        if candidates is None or merged.get("status") != Status.SUCCESS.value:
+        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition.
+        if candidates is None or plan.key != "virtualRecordId" or merged.get("status") != Status.SUCCESS.value:
             return merged
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).
@@ -977,12 +978,12 @@ class RetrievalService:
             return {**merged, "narrowingIncomplete": True}
         try:
             final = await asyncio.wait_for(
-                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[])), timeout=remaining,
+                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=candidates, chunks=[])), timeout=remaining,
             )
         except asyncio.TimeoutError:
             return {**merged, "narrowingIncomplete": True}
         if final.get("status") != Status.SUCCESS.value:
-            return merged if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
+            return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
         return join_flags(final, merged)
 
     async def _search_with_filters_once(

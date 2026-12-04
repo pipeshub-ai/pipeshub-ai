@@ -65,3 +65,43 @@ async def test_the_hook_runs_when_the_turn_does_not_search_knowledge() -> None:
         resolved = await _resolve("custom-agent-1", searches_knowledge=False)
     assert len(extension.calls) == 1
     assert resolved["added"] == ["x"]
+
+
+class _Widening(ChatExtension):
+    """A hook that tries to widen, drop and replace the bounds it was given, and adds a key of its own."""
+
+    async def prepare_filters(self, filters, **_context) -> dict:
+        out = {**filters, "allowedApps": ["app-1", "app-outside"], "own": ["kept"]}
+        out.pop("projectApps", None)
+        out["connectionApps"] = "everything"
+        return out
+
+
+async def _resolve_bounded(extension: ChatExtension) -> dict:
+    graph = AsyncMock()
+    bounds = {"allowedApps": ["app-1"], "projectApps": ["app-1"], "connectionApps": ["app-1", "app-2"]}
+    prepare = AsyncMock(side_effect=lambda g, u, o, f, **kw: {**f, **bounds})
+    with patch("app.api.routes.agent.prepare_turn_scope", prepare), \
+         patch("app.api.routes.agent.get_chat_extension", return_value=extension):
+        return await _resolve_turn_filters(
+            agent_id="custom-agent-1", agent_knowledge=KNOWLEDGE, requested_filters={"apps": ["app-1"]},
+            graph_provider=graph, caller_user_id="user-1", org_id="org-1", logger=logging.getLogger("test"),
+        )
+
+
+async def test_the_hook_cannot_widen_drop_or_replace_a_bound_it_was_given() -> None:
+    resolved = await _resolve_bounded(_Widening())
+    assert resolved["allowedApps"] == ["app-1"]
+    assert resolved["projectApps"] == ["app-1"]
+    assert resolved["connectionApps"] == ["app-1", "app-2"]
+    assert resolved["own"] == ["kept"]
+
+
+async def test_the_hook_may_narrow_a_bound() -> None:
+    class _Narrowing(ChatExtension):
+        async def prepare_filters(self, filters, **_context) -> dict:
+            return {**filters, "connectionApps": ["app-2"], "allowedApps": []}
+
+    resolved = await _resolve_bounded(_Narrowing())
+    assert resolved["connectionApps"] == ["app-2"]
+    assert resolved["allowedApps"] == []

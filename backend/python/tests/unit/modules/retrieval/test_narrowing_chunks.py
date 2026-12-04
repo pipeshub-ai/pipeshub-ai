@@ -419,7 +419,8 @@ class TestReviewFixes:
         assert join_flags(_answer([_hit("p1", 0.5, "r1")]), merged)["searchIncomplete"] is True
 
     @pytest.mark.asyncio
-    async def test_the_final_search_names_its_candidates_by_virtual_record_id_whatever_the_narrowing_key_is(self, service) -> None:
+    async def test_a_narrowing_on_another_key_is_answered_by_its_chunks_without_a_final_search(self, service) -> None:
+        # Fusing by the records the chunks found would drop the narrowing's own condition on its key.
         plan = VectorNarrowing(key="recordGroupIds", values=["x"], chunks=[["g1"], ["g2"]])
         seen = []
 
@@ -427,12 +428,28 @@ class TestReviewFixes:
             if _chunk_sink is not None:
                 _chunk_sink["narrowing"] = plan
             seen.append(_narrowing)
-            return _answer([_hit("p1", 0.5, "r1")])
+            return _answer([_hit("p1", 0.5, "r1")]) if _narrowing is None else _answer([_hit("p2", 0.8, "r2")])
 
         service._search_with_filters_once = once
-        await _search(service)
-        final = seen[-1]
-        assert final.key == "virtualRecordId" and final.values == ["v-r1"]
+        out = await _search(service)
+        assert len(seen) == 2 and all(n is None or n.key == "recordGroupIds" for n in seen)
+        assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["p2", "p1"]
+
+    @pytest.mark.asyncio
+    async def test_a_final_search_that_finds_nothing_keeps_its_flags(self, service) -> None:
+        plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
+
+        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+            if _chunk_sink is not None:
+                _chunk_sink["narrowing"] = plan
+            vals = tuple(_narrowing.values) if _narrowing else ("c1",)
+            if vals in (("c1",), ("c2",)):
+                return _answer([_hit(f"p-{vals[0]}", 0.5, f"r-{vals[0]}")])
+            return {**_nothing(), "searchIncomplete": True}
+
+        service._search_with_filters_once = once
+        out = await _search(service)
+        assert out["searchIncomplete"] is True and len(out["searchResults"]) == 2
 
     @pytest.mark.asyncio
     async def test_a_first_chunk_that_runs_past_the_deadline_is_cut_and_the_answer_says_so(self, service) -> None:
@@ -450,6 +467,7 @@ class TestReviewFixes:
         with patch.object(mod, "_NARROWING_REQUEST_SECONDS", 0.2):
             out = await asyncio.wait_for(_search(service), timeout=10)
         assert out["narrowingIncomplete"] is True and out["searchResults"] == []
+        assert "in time" in out["message"] and "different keywords" not in out["message"]
 
     @pytest.mark.asyncio
     async def test_an_unchunked_search_is_not_put_under_the_deadline(self, service) -> None:

@@ -73,7 +73,9 @@ class ChatExtension:
         caller_user_id: str, graph_provider: IGraphDBProvider, logger: Logger,
     ) -> dict[str, Any]:
         """The turn's source filters, as `_resolve_turn_filters` resolved them for any agent (the assistant or a
-        custom one), before the turn runs. `requested_filters` are the request's own. Default: as they are."""
+        custom one), before the turn runs. `requested_filters` are the request's own. The result may narrow a bound it was given
+        (a saved agent's, a project's, a connected app's) but never widen, drop or replace one: the caller keeps each as it was.
+        Default: as they are."""
         return filters
 
     def offers_unconnected_tools(self, chat_query: BaseModel) -> bool:

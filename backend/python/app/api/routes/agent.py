@@ -165,6 +165,9 @@ from app.services.graph_db.common.utils import (
     encode_agent_json_fields,
 )
 from app.services.graph_db.interface.graph_db_provider import (
+    AGENT_BOUND_FILTER_KEYS,
+    CONNECTION_BOUND_FILTER_KEYS,
+    PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     IGraphDBProvider,
 )
@@ -942,10 +945,31 @@ async def _resolve_turn_filters(
         )
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
-    return await get_chat_extension().prepare_filters(
+    prepared = await get_chat_extension().prepare_filters(
         filters, requested_filters=requested_filters, agent_id=agent_id, org_id=org_id,
         caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
     )
+    return _keep_bounds(filters, prepared)
+
+
+#: The bounds this turn was given: the hook may narrow them, never widen, drop or replace one.
+_HELD_BOUNDS = (*AGENT_BOUND_FILTER_KEYS, *PROJECT_BOUND_FILTER_KEYS, *CONNECTION_BOUND_FILTER_KEYS)
+
+
+def _keep_bounds(bounded: dict[str, Any], prepared: dict[str, Any]) -> dict[str, Any]:
+    """``prepared`` with each bound of ``bounded`` kept: a bound may lose ids, but an id it did not hold, or a missing or
+    reshaped bound, is replaced by the bound as it was."""
+    out = dict(prepared)
+    for key in _HELD_BOUNDS:
+        if key not in bounded:
+            continue
+        held, given = bounded[key], out.get(key)
+        if isinstance(held, list) and isinstance(given, list):
+            kept = set(held)
+            out[key] = [v for v in given if v in kept]
+        else:
+            out[key] = held
+    return out
 
 
 async def _knowledge_within_connection(
