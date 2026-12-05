@@ -91,7 +91,8 @@ class ActionItem(BaseModel):
     """
 
     code: str
-    severity: Literal["warning", "error"] = "warning"
+    # "info" is a soft, self-healing note (no action needed); the UI shows only "error" items as an error.
+    severity: Literal["info", "warning", "error"] = "warning"
     title: str
     message: str
     action: Literal["authenticate"] | None = None

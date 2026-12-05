@@ -337,6 +337,9 @@ def box_person(user: dict | None) -> SourcePerson | None:
 # Stored folders above a record are followed this far at most: a loop in stored parents ends there, not placed.
 _MAX_DEPTH = 256
 SCOPE_HELD_ITEM = "box_scope_not_found"
+# A soft, self-healing note (severity "info"): chosen folders whose only problem is an owner not yet signed in to
+# PipesHub. Kept apart from SCOPE_HELD_ITEM so a folder that will sync on its own is never shown as "not found".
+PENDING_OWNER_ITEM = "box_folder_filter_pending_owner"
 
 
 class _Placement:
@@ -740,6 +743,14 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._chosen_folder_owners: dict[str, str] = {}
         # Chosen folders found this run whose owner the owner filter leaves out: they add nothing (by folder ID).
         self._chosen_left_out: set[str] = set()
+        # Chosen folders whose only problem is that their owner is not an active PipesHub user yet: folder ID to the
+        # owner's login. Readable in Box and in scope, but no account acts as a user with no active PipesHub account,
+        # so the folder waits. Reported as a soft, self-healing note, not as a folder "not found" (``_report_held``).
+        self._chosen_pending_owners: dict[str, str] = {}
+        # The active PipesHub users' emails this run, lower-cased, and whether they could be read: a chosen folder's
+        # owner is "pending" only when positively known to have none (``_locate_chosen_folders``).
+        self._active_pipeshub_emails: frozenset[str] = frozenset()
+        self._active_emails_known = False
         # Who owns a chosen folder that is not stored, by folder ID: learned by earlier runs and by this run's walk.
         self._chosen_owner_hints: dict[str, str] = {}
         # The hints as this run read them, so its save writes only what it learned.
@@ -3172,9 +3183,11 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         forgotten first, so the whole pass runs once it is found and takes what was written meanwhile."""
         self._chosen_folder_owners, self._chosen_left_out, self._chosen_owner_hints = {}, set(), {}
         self._chosen_owner_hints_read = {}
+        self._chosen_pending_owners = {}
         folders = scope.folders
         if folders.exclude or folders.is_everything:
             return scope
+        await self._read_active_pipeshub_emails()
         self._chosen_owner_hints = await self._read_chosen_owner_hints(folders.folder_ids)
         self._chosen_owner_hints_read = dict(self._chosen_owner_hints)
         found: dict[str, Ancestry | None] = {}
@@ -3207,6 +3220,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         scope = self._scope
         if not scope.folders.missing:
             return scope
+        # Read now too: the users are synced by this point, so an owner can be told apart from an active PipesHub user.
+        await self._read_active_pipeshub_emails()
         found: dict[str, Ancestry | None] = {
             folder_id: Ancestry(folder_id, parents, True) for folder_id, parents in scope.folders.located
         }
@@ -3312,12 +3327,46 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 continue
             self._chosen_owner_hints[folder_id] = owner
             if scope.owner_check(entry.get('owned_by')) is not ScopeOutcome.SKIP:
+                pending_login = self._pending_owner_login(entry.get('owned_by'))
+                if pending_login is not None:
+                    # Readable and in scope, but its owner has no active PipesHub account yet, so no run acts as them
+                    # and the folder is not synced. Held like one not found (nothing is removed while it waits), but
+                    # told as a soft, self-healing note: it syncs once the owner signs in to PipesHub.
+                    self._chosen_pending_owners[folder_id] = pending_login
+                    return None
                 self._chosen_folder_owners[folder_id] = owner
             elif not scope.owners.missing:
                 # While the owner filter is held it removes nothing, so the admin hears of it only once it applies.
                 self._chosen_left_out.add(folder_id)
             return owner_view_place(entry)
         return None
+
+    def _pending_owner_login(self, owned_by: dict | None) -> str | None:
+        """The owner's login when a chosen folder's only problem is that its owner is not an active PipesHub user yet,
+        else None. Positive only: the owner's login must be known (so the note can name them) and read among the active
+        PipesHub users this run (so a run that could not read them is never mistaken for one with no such account)."""
+        if not self._active_emails_known:
+            return None
+        login = str((owned_by or {}).get('login') or '').strip().lower()
+        if not login or login in self._active_pipeshub_emails:
+            return None
+        return login
+
+    async def _read_active_pipeshub_emails(self) -> None:
+        """The active PipesHub users' emails, so a chosen folder's owner can be checked against them. Read again after
+        the walk, as the folders are placed before and after the users are synced. An empty list is taken as not yet
+        known (a real org always has its admin), so no owner is called pending before the users are read; a failed read
+        leaves them unknown too. The owner filter's own reads run whether or not they are known."""
+        try:
+            emails = frozenset(await self._pipeshub_emails())
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
+            emails = frozenset()
+        if emails:
+            self._active_pipeshub_emails = emails
+            self._active_emails_known = True
+        else:
+            self._active_emails_known = False
 
     async def _write_folders_above_chosen(self) -> None:
         """The folders above each chosen folder found, written where they are not stored: access granted on them reaches
@@ -3547,6 +3596,15 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         positions = [str(n) for n, value in enumerate(values, start=1) if parse(value) in wanted]
         return ("entry " if len(positions) == 1 else "entries ") + ", ".join(positions)
 
+    def _pending_folder_ids(self, scope: BoxScope) -> list[str]:
+        """Chosen folders now missing whose only problem is an owner not yet signed in to PipesHub (by folder ID)."""
+        return sorted(set(self._chosen_pending_owners) & set(scope.folders.missing))
+
+    def _truly_missing(self, scope: BoxScope) -> list[str]:
+        """Chosen folders not found for a real reason (bad ID, trashed, or an actable owner that could not read them):
+        the missing ones apart from those merely waiting for their owner to sign in to PipesHub."""
+        return sorted(set(scope.folders.missing) - set(self._chosen_pending_owners))
+
     def _held_message(self, scope: BoxScope) -> str:
         parts = []
         if scope.owners.missing:
@@ -3557,14 +3615,28 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 "and some access removed in Box may still show in PipesHub. Check the user IDs and logins in the owner "
                 "filter."
             )
-        if scope.folders.missing:
+        truly_missing = self._truly_missing(scope)
+        if truly_missing:
             parts.append(
-                f"Folders: {self._entries(FOLDER_FILTER, scope.folders.missing)} of the folder filter were not found. "
+                f"Folders: {self._entries(FOLDER_FILTER, truly_missing)} of the folder filter were not found. "
                 "A folder is found once the app can read it as its owner in Box. Until every folder it names is found, "
                 "the folder filter removes nothing, content outside the folders found is not newly synced but what was "
                 "synced before is kept up to date. Check the folder IDs and links in the folder filter."
             )
         return " ".join(parts)
+
+    def _pending_owner_message(self, scope: BoxScope) -> str:
+        """A soft, self-healing note for chosen folders whose owner has not signed in to PipesHub yet."""
+        ids = self._pending_folder_ids(scope)
+        owners = sorted({self._chosen_pending_owners[f] for f in ids})
+        entries = self._entries(FOLDER_FILTER, ids)
+        if len(ids) == 1:
+            return (f"Folders: {entries} of the folder filter is owned by {owners[0]}, who has not signed in to "
+                    "PipesHub yet. Waiting for the folder owner to sign in to PipesHub — it'll sync automatically once "
+                    "they join. No action is needed.")
+        who = owners[0] if len(owners) == 1 else ", ".join(owners)
+        return (f"Folders: {entries} of the folder filter are owned by users who have not signed in to PipesHub yet "
+                f"({who}). They'll sync automatically once those owners sign in to PipesHub. No action is needed.")
 
     def _left_out_message(self, left_out: Iterable[str], *, held: bool) -> str:
         removal = (
@@ -3587,12 +3659,20 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         told once too."""
         scope = scope or self._scope
         if full:
+            truly_missing = self._truly_missing(scope)
             replace_action_item(self, SCOPE_HELD_ITEM, ActionItem(
                 code=SCOPE_HELD_ITEM,
                 title=("Some folders in the Box folder filter were not found" if not scope.owners.missing
                        else "Some owners in the Box owner filter were not found"),
                 message=self._held_message(scope),
-            ) if scope.held else None)
+            ) if (scope.owners.missing or truly_missing) else None)
+            pending = self._pending_folder_ids(scope)
+            replace_action_item(self, PENDING_OWNER_ITEM, ActionItem(
+                code=PENDING_OWNER_ITEM,
+                severity="info",
+                title="Some Box folders are waiting for their owner to sign in to PipesHub",
+                message=self._pending_owner_message(scope),
+            ) if pending else None)
         await self._report_owners_held(scope)
         await self._report_folders_held(scope)
 
@@ -3626,30 +3706,47 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             error_class.log_failure(self.logger, "box.scope.held_notice_unread", e, include_error_text=False)
             return
         state = state if isinstance(state, dict) else {}
-        told, told_left_out = sorted(state.get("told") or []), sorted(state.get("left_out") or [])
-        now = sorted(scope.folders.missing)
-        left_out = sorted(self._chosen_left_out & set(scope.folders.folder_ids) - set(now))
-        if told == now and told_left_out == left_out:
+        told = sorted(state.get("told") or [])
+        told_left_out = sorted(state.get("left_out") or [])
+        told_pending = sorted(state.get("pending") or [])
+        now = self._truly_missing(scope)
+        pending = self._pending_folder_ids(scope)
+        all_missing = set(scope.folders.missing)
+        left_out = sorted(self._chosen_left_out & set(scope.folders.folder_ids) - all_missing)
+        if told == now and told_left_out == left_out and told_pending == pending:
             return
         name = self.connector_instance_name or 'Box'
-        notices = []
+        # (title, message, severity): folders not found are a warning; folders waiting for their owner to sign in to
+        # PipesHub are a soft, self-healing note, so they are never worded or coloured as a problem.
+        notices: list[tuple[str, str, NotificationSeverity]] = []
         if now and told != now:
-            notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope)))
+            notices.append((f"{name}: folders in the folder filter were not found",
+                            self._held_message(scope), NotificationSeverity.WARNING))
+        if pending and told_pending != pending:
+            notices.append((f"{name}: folders waiting for their owner to sign in to PipesHub",
+                            self._pending_owner_message(scope), NotificationSeverity.INFO))
         newly_left_out = sorted(set(left_out) - set(told_left_out))
         if newly_left_out:
-            notices.append((f"{name}: folders in the folder filter add nothing", self._left_out_message(newly_left_out, held=bool(now))))
-        for title, message in notices:
+            notices.append((f"{name}: folders in the folder filter add nothing",
+                            self._left_out_message(newly_left_out, held=bool(all_missing)), NotificationSeverity.WARNING))
+        for title, message, severity in notices:
             try:
                 await self.notify(
-                    type=NotificationType.CONNECTOR_WARNING,
-                    severity=NotificationSeverity.WARNING,
+                    type=(NotificationType.CONNECTOR_INFO if severity is NotificationSeverity.INFO
+                          else NotificationType.CONNECTOR_WARNING),
+                    severity=severity,
                     title=title,
                     message=message,
                 )
             except Exception as e:
                 error_class.log_failure(self.logger, "box.scope.held_notice_failed", e, include_error_text=False)
                 return
-        await self.config_service.set_config(path, {"told": now, "left_out": left_out}, keep_in_cache=False)
+        # ``pending`` is written only when it bears on this filter, so a filter that never waits on an owner keeps the
+        # shape it always had.
+        saved = {"told": now, "left_out": left_out}
+        if pending or told_pending:
+            saved["pending"] = pending
+        await self.config_service.set_config(path, saved, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""
