@@ -233,4 +233,17 @@ describe('the edition hears of every answer of yours that finished (stream.onAns
     expect(unread()).toEqual(['conv-1']);
     warn.mockRestore();
   });
+
+  it('an async hook that rejects gets the same warning, and the unread mark and the toast stay', async () => {
+    const failure = new Error('edition broke later');
+    hook.mockImplementation(() => Promise.reject(failure));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warn).toHaveBeenCalledWith('onAnswerReady failed', failure);
+    expect(toasts()).toHaveLength(1);
+    expect(unread()).toEqual(['conv-1']);
+    warn.mockRestore();
+  });
 });
