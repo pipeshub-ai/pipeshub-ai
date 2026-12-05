@@ -1097,6 +1097,16 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert _RAW_KEY[:5] not in output.error
 
+    async def test_a_json_rpc_error_masks_a_header_value_pattern_redaction_would_change(self) -> None:
+        header = "q7Rz2mXv9LpT4wKsN3bY password=hidden"
+        server = _server_sent("headers", {"credentials": {"headerValue": header}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"bad header {header}")))
+
+        output = await adapter.execute(query="PA")
+
+        assert "q7Rz2m" not in output.error
+        assert output.error.endswith("bad header [REDACTED]")
+
     async def test_a_token_cut_by_the_progress_cap_leaves_no_part_of_it(self) -> None:
         sink = _Sink()
         manager = _FakeSessionManager(result=_call_result(texts=("ok",)))

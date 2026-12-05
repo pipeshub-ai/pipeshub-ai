@@ -18,7 +18,7 @@ import math
 import os
 import tempfile
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -312,15 +312,16 @@ def _read_stderr_tail(path: Optional[Path], sent: tuple[str, ...] = ()) -> str:
     return redact_values(text, sent)[-_STDERR_TAIL_MAX_CHARS:].strip()
 
 
-def _describe_error(exc: BaseException) -> str:
+def _describe_error(exc: BaseException, sent: tuple[str, ...] = ()) -> str:
     """Caller-safe text for an SDK/transport failure. An HTTP status error prints the full
-    request URL, which for some servers carries an API key in the query string."""
+    request URL, which for some servers carries an API key in the query string. `sent` values
+    are masked first, before URL reduction can change one."""
     if isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        return _describe_error(exc.exceptions[0])
+        return _describe_error(exc.exceptions[0], sent)
     if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
         response = exc.response
         return f"HTTP {response.status_code} {response.reason_phrase} from {redact_url(str(exc.request.url))}"
-    return redact_urls_in_text(str(exc)) or type(exc).__name__
+    return redact_urls_in_text(redact_values(str(exc), sent)) or type(exc).__name__
 
 
 def _keep_results_that_miss_their_schema(client: Client) -> None:
@@ -468,21 +469,26 @@ def _http_failure_message(status: int, url: str, server_said: str = "") -> str:
     return f"The MCP server answered HTTP {status} at {url}{said}"
 
 
-def server_error_message(error: BaseException, max_chars: Optional[int] = None) -> str:
+def server_error_message(
+    error: BaseException, max_chars: Optional[int] = None, *, mask_sent: Optional[Callable[[str], str]] = None,
+) -> str:
     """A JSON-RPC error's own message as the server wrote it, every line of it (an invalid-params
     error names the bad argument on a later line), URLs reduced, credentials masked. "" for anything else,
-    including the SDK's own stand-ins."""
+    including the SDK's own stand-ins. `mask_sent` masks the credential values the caller sent; it
+    runs first, since the other redactions can change part of a sent value and then it no longer matches."""
     if not isinstance(error, MCPError) or _is_sdk_message(error) or not error.message:
         return ""
-    return redact_secrets_in_text(redact_urls_in_text(error.message.strip()))[:max_chars]
+    message = error.message.strip()
+    message = mask_sent(message) if mask_sent is not None else message
+    return redact_secrets_in_text(redact_urls_in_text(message))[:max_chars]
 
 
 def _server_said(error: BaseException, sent: tuple[str, ...] = ()) -> str:
     """A JSON-RPC error's own message, when the server sent one: its first line, for a status line.
-    `sent` (the credential values this client sent) is masked on the whole line before the cut,
+    `sent` (the credential values this client sent) is masked on the whole message before the cut,
     which could split one."""
-    said = server_error_message(error)
-    return redact_values(said.splitlines()[0], sent)[:300] if said else ""
+    said = server_error_message(error, mask_sent=lambda message: redact_values(message, sent))
+    return said.splitlines()[0][:300] if said else ""
 
 
 def _wire_failure(record: wire.WireRecord, *, what: str, sent: tuple[str, ...] = ()) -> Optional[MCPConnectionError]:
@@ -491,10 +497,9 @@ def _wire_failure(record: wire.WireRecord, *, what: str, sent: tuple[str, ...] =
     if record.unsent is not None:
         if isinstance(record.unsent, MCPUrlBlockedError):
             return record.unsent
-        return MCPRequestNotSentError(f"Couldn't reach the MCP server: {redact_values(_describe_error(record.unsent), sent)}")
+        return MCPRequestNotSentError(f"Couldn't reach the MCP server: {_describe_error(record.unsent, sent)}")
     if record.lost is not None:
-        lost = redact_values(_describe_error(record.lost), sent)
-        return MCPRequestLostError(f"The connection to the MCP server failed during {what}: {lost}")
+        return MCPRequestLostError(f"The connection to the MCP server failed during {what}: {_describe_error(record.lost, sent)}")
     status = record.error_status
     if status is None:
         return None
@@ -777,7 +782,7 @@ class MCPClientManager:
             error = MCPUrlBlockedError(_REFUSED_REDIRECT)
         else:
             # Masked with what this attempt sent: after a refresh, that is a token no stored record had yet.
-            error = MCPConnectionError(redact_values(_describe_error(leaf), (*self.headers.values(), *self.env.values())))
+            error = MCPConnectionError(_describe_error(leaf, (*self.headers.values(), *self.env.values())))
         if stderr_tail and not error.stderr_tail:
             error.stderr_tail = stderr_tail
         return error

@@ -337,6 +337,41 @@ def redact_secrets_in_text(text: str) -> str:
 _MIN_UNBOUNDED_VALUE_CHARS = 4
 
 
+def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
+    """The stretches of ``text`` that occurrences of ``value`` cover, overlapping ones merged, in
+    linear time. The C search finds the first occurrence of each stretch; a KMP walk then follows
+    only while further occurrences overlap it. A lookahead regex would compare the whole value
+    again at every position, which a repetitive value makes quadratic."""
+    failure = [0] * len(value)
+    k = 0
+    for i in range(1, len(value)):
+        while k and value[i] != value[k]:
+            k = failure[k - 1]
+        if value[i] == value[k]:
+            k += 1
+        failure[i] = k
+    stretches: list[tuple[int, int]] = []
+    for found in re.finditer(re.escape(value), text):
+        start, end = found.span()
+        if stretches and start < stretches[-1][1]:
+            continue  # inside a stretch the walk already followed
+        state, pos = failure[-1], end
+        # Only a value whose start is also its end (a border) can recur overlapping itself.
+        while state and pos < len(text):
+            char = text[pos]
+            while state and char != value[state]:
+                state = failure[state - 1]
+            if char == value[state]:
+                state += 1
+            pos += 1
+            if pos - state >= end:
+                break  # the next occurrence, if any, starts after this stretch
+            if state == len(value):
+                end, state = pos, failure[-1]
+        stretches.append((start, end))
+    return stretches
+
+
 def redact_values(text: str, values: Iterable[object]) -> str:
     """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
     a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
@@ -347,15 +382,13 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
     if not text or not found:
         return text
-    # A lookahead finds every occurrence, overlapping ones too, where one alternation would skip them.
     spans = sorted(
-        match.span(1)
+        span
         for v in found
-        for match in re.finditer(
-            rf"(?=({re.escape(v)}))" if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS
+        for span in (
+            _covered_by(v, text) if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS
             # An escape such as `\n` in JSON text ends the word before it, though a letter is next.
-            else rf"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({re.escape(v)})(?![A-Za-z0-9]))",
-            text,
+            else (m.span(1) for m in re.finditer(rf"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({re.escape(v)})(?![A-Za-z0-9]))", text))
         )
     )
     merged: list[list[int]] = []

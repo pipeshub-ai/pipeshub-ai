@@ -917,6 +917,30 @@ class TestRedactValues:
 
         assert masked == "key [REDACTED] refused"
 
+    def test_a_repetitive_value_in_a_long_text_takes_linear_time(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        started = time.monotonic()
+        masked = redact_values("Q" * 200_000 + " tail", ("Q" * 16_384,))
+
+        assert masked == "[REDACTED] tail"
+        assert time.monotonic() - started < 2  # the lookahead scan took about 14 seconds
+
+    @pytest.mark.parametrize(
+        ("text", "value", "expected"),
+        [
+            ("x abcabcabc y", "abcabc", "x [REDACTED] y"),  # overlaps itself by a period
+            ("x abaXaba y", "abaXaba", "x [REDACTED] y"),
+            ("x abaXabaXaba y", "abaXaba", "x [REDACTED] y"),  # overlaps itself by a border
+            ("abaX abaX", "abaX", "[REDACTED] [REDACTED]"),
+            ("aaaa aaaaa", "aaaa", "[REDACTED] [REDACTED]"),
+        ],
+    )
+    def test_overlapping_occurrences_of_one_value_are_masked_as_one(self, text: str, value: str, expected: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        assert redact_values(text, (value,)) == expected
+
     def test_a_value_is_found_as_a_json_string_holds_it(self) -> None:
         from app.utils.log_redaction import redact_values
 

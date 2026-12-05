@@ -29,6 +29,7 @@ from app.agents.mcp.naming import build_namespaced_tool_name, namespace_key
 from app.agents.mcp.service import (
     credentials_to_discovery_dict,
     instance_config_from_dict,
+    mask_sent_credentials,
 )
 from app.agents.mcp.stdio_policy import is_allowed_env_name
 from app.agents.mcp.token_refresh import refresh_credential_record
@@ -261,7 +262,13 @@ async def _discover_listing_for_owner(
     refreshed = {**auth, "isAuthenticated": True, "oauthTokens": tokens.model_dump(by_alias=True, mode="json")}
     credentials = credentials_to_discovery_dict(auth_mode, refreshed)
     runner = await stdio_target(config, credentials, tenant=config.org_id, owner=owner_id)
-    listing = await discover_tool_listing(config, credentials, timeout_seconds, runner=runner)
+    try:
+        listing = await discover_tool_listing(config, credentials, timeout_seconds, runner=runner)
+    except MCPConnectionError as exc:
+        # Masked here: the caller holds only the record from before the refresh, not the token this retry sent.
+        exc.args = (mask_sent_credentials(str(exc), auth_mode, refreshed), *exc.args[1:])
+        exc.stderr_tail = mask_sent_credentials(exc.stderr_tail, auth_mode, refreshed)
+        raise
     return listing, refreshed
 
 

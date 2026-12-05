@@ -378,9 +378,11 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
     def _masked(self, text: str) -> str:
         """`text` from the server, with the credential it was sent masked. A server can echo it in an
         error, and that text reaches the model, the tool card, the stream and the saved chat."""
+        return redact_secrets_in_text(self._mask_sent(text))
+
+    def _mask_sent(self, text: str) -> str:
         auth_mode = self._server.instance.get("authMode", "")
-        text = mask_sent_credentials(text, auth_mode, *self._server.replaced_auth, self._server.auth or {})
-        return redact_secrets_in_text(text)
+        return mask_sent_credentials(text, auth_mode, *self._server.replaced_auth, self._server.auth or {})
 
     def _error_message(self, exc: BaseException) -> str:
         """What the model and the tool card see. Token-endpoint bodies, request URLs (which
@@ -403,7 +405,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
         # Some SDK paths raise the transport task group's ExceptionGroup rather than its member.
         exc = first_leaf(exc)
         # Masked whole, then cut: a cut through a sent value would leave a part that no longer matches it.
-        if said := self._masked(server_error_message(exc))[:_MAX_SERVER_ERROR_CHARS]:
+        if said := self._masked(server_error_message(exc, mask_sent=self._mask_sent))[:_MAX_SERVER_ERROR_CHARS]:
             # The server's own refusal, whole: which argument was wrong is what the model corrects.
             return f"The {server} MCP server returned an error: {said}"
         if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
@@ -424,7 +426,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             return f"The {server} MCP server did not respond within {seconds:.0f} seconds."
         if isinstance(exc, MCPConnectionError):
             return str(exc)
-        text = self._masked(redact_urls_in_text(first_line(str(exc))))[:_MAX_ERROR_CHARS]
+        text = redact_urls_in_text(self._masked(first_line(str(exc))))[:_MAX_ERROR_CHARS]
         return f"The MCP tool call failed ({type(exc).__name__}){': ' + text if text else ''}"
 
 

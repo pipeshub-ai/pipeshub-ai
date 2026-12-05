@@ -454,6 +454,17 @@ class TestStderrHelpers:
         assert "q7Rz2m" not in str(error)
         assert str(error) == "Couldn't reach the MCP server: proxy refused Authorization: [REDACTED]"
 
+    def test_a_status_line_masks_a_header_value_pattern_redaction_would_change(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        from app.agents.mcp.client import _server_said
+
+        header = "q7Rz2mXv9LpT4wKsN3bY password=hidden"
+        said = _server_said(MCPError(INVALID_PARAMS, f"bad header {header}"), (header,))
+
+        assert said == "bad header [REDACTED]"
+
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
 
