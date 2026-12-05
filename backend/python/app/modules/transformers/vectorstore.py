@@ -655,6 +655,13 @@ def _distinct_points(documents: list[Document]) -> list[Document]:
 
 # _process_document_chunks plans fewer documents than this on the loop, and more in a _RECORD_CPU thread.
 _INLINE_PLAN_MAX_DOCUMENTS = 64
+# ... and fewer characters than this in all: 63 table rows near the embedding ceiling are not hashed and counted on the loop.
+_INLINE_PLAN_MAX_CHARS = 16_000
+
+
+def _plans_inline(documents: list[Document]) -> bool:
+    """Whether the batches of *documents* are cheap enough to plan on the event loop."""
+    return len(documents) < _INLINE_PLAN_MAX_DOCUMENTS and sum(len(d.page_content) for d in documents) < _INLINE_PLAN_MAX_CHARS
 
 
 def _plan_batches(
@@ -3428,12 +3435,18 @@ class VectorStore(Transformer):
             "max_documents": max_documents,
             "max_chars": max_chars,
         }
-        # A few documents (a summary, a residue) are planned inline: a _RECORD_CPU slot can be held by another record's chunking for seconds.
-        batches = (
-            _plan_batches(langchain_document_chunks, **plan_kwargs)
-            if len(langchain_document_chunks) < _INLINE_PLAN_MAX_DOCUMENTS
-            else await to_thread_in(_RECORD_CPU, _plan_batches, langchain_document_chunks, **plan_kwargs)
-        )
+        if _plans_inline(langchain_document_chunks):
+            # A summary or a residue: a _RECORD_CPU slot can be held by another record's chunking for seconds.
+            batches = _plan_batches(langchain_document_chunks, **plan_kwargs)
+        else:
+            progress = current_progress()
+            if progress is not None:
+                progress.call_start()  # waiting for a _RECORD_CPU slot is not a stall of this record's embedding
+            try:
+                batches = await to_thread_in(_RECORD_CPU, _plan_batches, langchain_document_chunks, **plan_kwargs)
+            finally:
+                if progress is not None:
+                    progress.call_end()
         self.logger.debug(f"Embedding {sum(len(batch) for _, batch in batches)} document chunks")
 
         if use_local_sequential:

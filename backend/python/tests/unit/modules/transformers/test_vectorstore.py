@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
@@ -799,12 +800,78 @@ class TestProcessDocumentChunksBatching:
             sentence("b1", '"today": "आज",'), sentence("b1", '"save": "Save",'), sentence("b1", '"today": "आज",'),
             sentence("b2", '"today": "आज",'),  # another block: its own point
         ] * copies
-        from app.modules.transformers.vectorstore import _INLINE_PLAN_MAX_DOCUMENTS
+        from app.modules.transformers.vectorstore import _plans_inline
 
-        assert (len(chunks) < _INLINE_PLAN_MAX_DOCUMENTS) is (copies == 1)
+        assert _plans_inline(chunks) is (copies == 1)
         await vs._process_document_chunks(chunks, "rec-1", "test_collection")
 
         assert sorted(embedded) == sorted(['"today": "आज",', '"save": "Save",', '"today": "आज",'])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("count", "chars", "threaded"), [
+        (4, 200, False),    # a summary or a residue: planned on the loop
+        (63, 2_000, True),  # few documents, but long ones (table rows near the embedding ceiling)
+        (64, 10, True),     # many short ones
+    ])
+    async def test_only_a_small_plan_runs_on_the_event_loop(self, count, chars, threaded) -> None:
+        """Hashing and token-counting a large plan on the loop would hold every other record's work behind it (#7209)."""
+        from langchain_core.documents import Document
+
+        import app.modules.transformers.vectorstore as vs_module
+
+        vs = _make_vectorstore()
+        vs.embedding_provider = None
+        vs._embed_and_upsert_documents = AsyncMock()
+        hops: list[object] = []
+
+        async def hop(_executor, fn, *args, **kwargs) -> object:
+            hops.append(fn)
+            return fn(*args, **kwargs)
+
+        docs = [Document(page_content=f"{i} " + "x" * chars, metadata={}) for i in range(count)]
+        with patch.object(vs_module, "to_thread_in", hop):
+            await vs._process_document_chunks(docs, "rec-1", "test_collection")
+
+        assert (vs_module._plan_batches in hops) is threaded
+        assert sum(len(call.args[0]) for call in vs._embed_and_upsert_documents.await_args_list) == count
+
+
+@on_virtual_time
+async def test_waiting_for_a_planning_slot_is_not_counted_as_a_stall() -> None:
+    """Both _RECORD_CPU workers busy with other records' chunking: the wait for one is not a stall of this record."""
+    import asyncio
+
+    from langchain_core.documents import Document
+
+    import app.modules.transformers.vectorstore as vs_module
+    from app.modules.indexing.record_progress import (
+        RecordProgress,
+        StallHistory,
+        begin_progress,
+        end_progress,
+    )
+
+    vs = _make_vectorstore()
+    vs.embedding_provider = None
+    vs._embed_and_upsert_documents = AsyncMock()
+    progress = RecordProgress(floor_seconds=1.0, ceiling_seconds=1.0, record_ceiling_seconds=3600.0, history=StallHistory())
+    docs = [Document(page_content=f"row {i} " + "x" * 400, metadata={}) for i in range(100)]
+
+    async def queued(_executor, fn, *args, **kwargs) -> object:
+        await asyncio.sleep(5.0)  # five stall limits in the queue before a worker picks the plan up
+        return fn(*args, **kwargs)
+
+    begin_progress(progress)
+    try:
+        async with asyncio.timeout(60.0) as budget:
+            progress.attach(budget)
+            progress.plan(len(docs), 0)
+            with patch.object(vs_module, "to_thread_in", queued):
+                await vs._process_document_chunks(docs, "rec-1", "test_collection")
+    finally:
+        end_progress()
+
+    assert sum(len(call.args[0]) for call in vs._embed_and_upsert_documents.await_args_list) == len(docs)
 
 
 # ===================================================================

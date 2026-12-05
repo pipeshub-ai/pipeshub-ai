@@ -135,6 +135,9 @@ class FileType:
     # A chat message takes it as an attachment of up to this many bytes. The chat types not yet
     # here (PDF, DOCX, XLSX, CSV, text, images) keep their own lists until they move.
     chat_max_bytes: int | None = None
+    # A repository file of this type read as its own lines is packed by line in the vector store (``source_text``):
+    # data, where per-line points cost ~1 GB a repository. Prose-like markup keeps a point per line for exact lookups.
+    packs_source_lines: bool = False
 
     @property
     def indexable(self) -> bool:
@@ -349,7 +352,7 @@ def _new(**kw: object) -> FileType:
 
 
 def _repo_text(key: str, mime: str | None = None, *, code_language: str | None = None,
-               extensions: tuple[str, ...] | None = None, fmt: str = "txt") -> FileType:
+               extensions: tuple[str, ...] | None = None, fmt: str = "txt", packs_source_lines: bool = False) -> FileType:
     """A repository source file read as text; only a repository's extension filter offers it.
 
     With *code_language*, a repository file is a CODE_FILE read as line spans (no grammar). Its parse
@@ -358,7 +361,7 @@ def _repo_text(key: str, mime: str | None = None, *, code_language: str | None =
     return FileType(
         key=key, format=fmt, extensions=extensions or (key,),
         mimes=(mime,) if mime else (), repo_code=True, upload=mime is not None, filter=FilterRole.OFFER_REPOSITORY,
-        plain_text=True, code_language=code_language,
+        plain_text=True, code_language=code_language, packs_source_lines=packs_source_lines,
     )
 
 
@@ -528,11 +531,11 @@ FILE_TYPES: tuple[FileType, ...] = (
              filter=FilterRole.OFFER_LEGACY, preview=True, internal=True),
     _offer(key="json", format="json", extensions=("json",), mimes=("application/json",),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
-           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True, packs_source_lines=True),
     _offer(key="yaml", format="yaml", extensions=("yaml", "yml"),
            mimes=("application/yaml", "application/x-yaml", "text/yaml"), mime_indexable=True,
            tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.YAML,
-           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml"),
+           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml", packs_source_lines=True),
     _new(key="msg", format="msg", extensions=("msg",), mimes=("application/vnd.ms-outlook",),
          tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.MSG,
          blocks_like="html"),
@@ -613,7 +616,7 @@ FILE_TYPES: tuple[FileType, ...] = (
                               "zsh", "fish", "ps1", "scss", "sass", "less")),
     _repo_text("proto", code_language="protobuf"),
     *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
-    _repo_text("css", "text/css"),
+    _repo_text("css", "text/css", packs_source_lines=True),
     _repo_text("sql", "application/sql"),
     # Source with no tree-sitter grammar: a CODE_FILE read as line spans.
     _repo_text("objc", code_language="objective-c", extensions=("m",)),

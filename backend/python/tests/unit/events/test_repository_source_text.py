@@ -313,7 +313,8 @@ async def test_a_repository_data_or_text_file_takes_the_lines_route_whatever_its
 
     for mime in ("text/plain",):
         assert await _routed_as(record_type, ext, mime, connector, content, service=service) == ["process_plain_text_document"], mime
-        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == "source_text@1"
+        label = "source_text@1" if ext == "txt" else "source_text_packed@1"  # JSON and YAML are packed by line
+        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == label
 
 
 @pytest.mark.parametrize("service", ["false", "true"])

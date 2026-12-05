@@ -16,7 +16,7 @@ from app.config import file_types
 from app.config.file_types import Route
 
 __all__ = [
-    "PACKED_SOURCE_EXTENSIONS", "REWRITING_ROUTES", "SOURCE_TEXT_ROUTE", "is_document_name", "is_repository_connector",
+    "PACKED_SOURCE_EXTENSIONS", "PACKED_SOURCE_TEXT_ROUTE", "REWRITING_ROUTES", "SOURCE_TEXT_ROUTE", "is_document_name", "is_repository_connector",
     "packs_source_lines", "reads_as_source_text", "repository_connector_names",
 ]
 
@@ -59,7 +59,12 @@ def reads_as_source_text(connector_name: str | None, route: Route | None, record
 
 
 # Per-line points keep exact lookups in prose-like markup (HTML, LICENSE, scripts); packing JSON, YAML and CSS saves ~1 GB a repository.
-PACKED_SOURCE_EXTENSIONS = frozenset({"json", "yaml", "yml", "css"})
+PACKED_SOURCE_EXTENSIONS = frozenset(
+    ext for ft in file_types.FILE_TYPES if ft.packs_source_lines for ext in ft.extensions
+)
+
+#: The parser label of a packed copy: its points differ from a prose-lines copy, so a twin or a promotion never crosses them.
+PACKED_SOURCE_TEXT_ROUTE = "source_text_packed"
 
 
 def packs_source_lines(record_name: str | None) -> bool:

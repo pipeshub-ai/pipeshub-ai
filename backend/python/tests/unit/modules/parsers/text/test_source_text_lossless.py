@@ -105,9 +105,13 @@ def test_source_lines_are_marked_code_with_the_same_windows_and_line_numbers(ext
     ("json", False), (None, False),
 ])
 def test_only_json_yaml_and_css_are_packed(name: str | None, packed: bool) -> None:
-    from app.modules.parsers.text.source_text import packs_source_lines
+    from app.modules.parsers.text.source_text import (
+        PACKED_SOURCE_EXTENSIONS,
+        packs_source_lines,
+    )
 
     assert packs_source_lines(name) is packed
+    assert frozenset({"json", "yaml", "yml", "css"}) == PACKED_SOURCE_EXTENSIONS  # derived from the file-type table
 
 
 def test_the_format_travels_to_a_parse_worker_as_a_positional_argument() -> None:
