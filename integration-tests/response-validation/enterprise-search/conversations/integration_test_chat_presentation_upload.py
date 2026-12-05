@@ -15,11 +15,9 @@ must carry LibreOffice for the .ppt case (the one built from ``Dockerfile`` does
 from __future__ import annotations
 
 import io
-import json
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -29,7 +27,7 @@ import pytest
 import requests
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
 _ROOT = Path(__file__).resolve().parents[3]
 _RV_HELPER = _ROOT / "response-validation" / "helper"
@@ -43,6 +41,7 @@ from helper.blob_store import BlobStoreProbe
 from helper.clients.conversations_client import ConversationsClient
 from helper.pipeshub_client import PipeshubClient
 from helper.second_user import NO_ACCESS_STATUSES, SecondUser, create_second_user, delete_second_user
+from helper.stored_uploads import StoredUploads
 from openapi_schema_validator import assert_response_matches_openapi_operation
 
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -52,6 +51,7 @@ CELL_SENTINEL = "TANGERINE-8820"
 UPLOAD_PATH = "/api/v1/conversations/attachments/upload"
 # A small upload that is not a deck must still answer this fast while a large deck is being read.
 OTHER_UPLOAD_BOUND_S = 20.0
+LARGE_DECK_TIMEOUT_S = 120
 
 
 def _deck(slides: int = 3, pictures: int = 0) -> bytes:
@@ -125,54 +125,6 @@ def _answer(body: dict[str, Any]) -> str:
     return content
 
 
-def _record_ids(resp: requests.Response | None) -> list[str]:
-    """The attachments a 200 upload stored, read without trusting the body's shape."""
-    if resp is None or resp.status_code != 200:
-        return []
-    try:
-        body = resp.json()
-    except ValueError:
-        return []
-    items = body.get("attachments") if isinstance(body, dict) else None
-    return [
-        item["recordId"] for item in items or []
-        if isinstance(item, dict) and isinstance(item.get("recordId"), str)
-    ]
-
-
-class _Stored:
-    """Attachments a test stored, removed when it ends. One whose answer arrives after the test ended (a deck upload
-    still running when its join gave up) is removed when it arrives, by the thread that received it."""
-
-    def __init__(self, delete: Callable[[str, Any], None]) -> None:
-        self._delete = delete
-        self._lock = threading.Lock()
-        self._items: list[tuple[str, Any]] = []
-        self._closed = False
-
-    def add(self, resp: requests.Response | None, owner: Any = None) -> None:  # noqa: ANN401 - the deleter's own
-        ids = _record_ids(resp)
-        with self._lock:
-            if not self._closed:
-                self._items.extend((record_id, owner) for record_id in ids)
-                return
-        self._remove([(record_id, owner) for record_id in ids])
-
-    def close(self) -> None:
-        with self._lock:
-            self._closed = True
-            items, self._items = self._items, []
-        self._remove(items)
-
-    def _remove(self, items: list[tuple[str, Any]]) -> None:
-        # Best effort: a cleanup failure must not hide the test's own.
-        for record_id, owner in items:
-            try:
-                self._delete(record_id, owner)
-            except Exception:  # noqa: BLE001, S112 - cleanup only
-                continue
-
-
 @pytest.fixture(scope="module")
 def decks() -> dict[str, tuple[str, str, bytes]]:
     pptx = _deck()
@@ -199,7 +151,9 @@ class TestChatPresentationUpload:
         self.client = pipeshub_client
         self.conversations = conversations_client
         self.timeout = pipeshub_client.timeout_seconds
-        self.stored = _Stored(self._delete)
+        # The wait covers a background deck upload's own request timeout, so it has answered or given up
+        # before its upload is looked for, even when the test failed before waiting for it.
+        self.stored = StoredUploads(self._delete, join_timeout_s=max(self.timeout, LARGE_DECK_TIMEOUT_S) + 30)
         yield
         self.stored.close()
 
@@ -287,20 +241,12 @@ class TestChatPresentationUpload:
     def test_another_user_s_upload_is_not_held_up_while_a_large_deck_is_read(self, second_user: SecondUser) -> None:
         large = _deck(slides=60, pictures=30)
         assert len(large) <= 25 * 1024 * 1024
-        result: dict[str, requests.Response] = {}
-
-        def upload_large() -> None:
-            resp = self.conversations.post(
+        deck = self.stored.start(
+            lambda: self.conversations.post(
                 "/attachments/upload", files=[("files", ("large.pptx", io.BytesIO(large), PPTX))],
-                timeout=max(self.timeout, 120),
-            )
-            # Registered by the thread itself: an answer that arrives after the test gave up waiting is still removed.
-            self.stored.add(resp)
-            result["resp"] = resp
-
-        # A daemon: a deck still being read when the run ends does not hold the process; its own timeout bounds it.
-        deck = threading.Thread(target=upload_large, daemon=True)
-        deck.start()
+                timeout=max(self.timeout, LARGE_DECK_TIMEOUT_S),
+            ),
+        )
         time.sleep(1.0)
         started = time.monotonic()
         other = _upload(
@@ -309,11 +255,11 @@ class TestChatPresentationUpload:
         )
         took = time.monotonic() - started
         self.stored.add(other, owner=second_user)
-        deck.join(timeout=180)
-        large_resp = result.get("resp")
+        large_resp = deck.wait(timeout=180)
         assert other.status_code == 200, other.text[:500]
         assert took < OTHER_UPLOAD_BOUND_S, f"a CSV upload took {took:.1f}s while a deck was read"
-        assert large_resp is not None and large_resp.status_code == 200, getattr(large_resp, "text", "")[:500]
+        assert large_resp is not None, f"the deck upload did not answer: {deck.error!r}"
+        assert large_resp.status_code == 200, large_resp.text[:500]
         assert _json(large_resp)["attachments"][0]["parseMode"] == "presentation"
 
     def test_a_deck_over_25_mb_is_refused_before_it_reaches_the_query_service(self) -> None:
@@ -323,30 +269,3 @@ class TestChatPresentationUpload:
             timeout=self.timeout,
         )
         assert resp.status_code == 413, resp.text[:500]
-
-
-@pytest.mark.unit
-def test_an_upload_answered_after_the_test_ended_is_still_removed() -> None:
-    deleted: list[tuple[str, Any]] = []
-    stored = _Stored(lambda record_id, owner: deleted.append((record_id, owner)))
-
-    def answered(*record_ids: str) -> requests.Response:
-        resp = requests.Response()
-        resp.status_code = 200
-        resp._content = json.dumps({"attachments": [{"recordId": r} for r in record_ids]}).encode()
-        return resp
-
-    stored.add(answered("early"), owner="second")
-    assert deleted == []
-    stored.close()
-    assert deleted == [("early", "second")]
-
-    stored.add(answered("late"))
-    assert deleted == [("early", "second"), ("late", None)]
-
-    failed = requests.Response()
-    failed.status_code = 503
-    failed._content = b'{"attachments": [{"recordId": "never"}]}'
-    stored.add(failed)
-    stored.add(None)
-    assert deleted == [("early", "second"), ("late", None)]
