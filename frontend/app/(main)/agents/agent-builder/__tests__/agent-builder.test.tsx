@@ -374,7 +374,16 @@ describe('building a new agent', () => {
     fetchOrgModels.mockRejectedValue(apiFailure(503));
     renderInTheme(<AgentBuilder agentKey={null} />);
 
-    expect(await screen.findByText('Failed to load builder resources')).toBeTruthy();
+    expect(await screen.findByText(/^Couldn't load the builder's models, skills and tools\./)).toBeTruthy();
+  });
+
+  it("says why the builder could not load, in the server's words", async () => {
+    fetchOrgModels.mockRejectedValue(apiFailure(403, { error: { code: 'HTTP_FORBIDDEN', message: 'Your role cannot build agents', requestId: 'req-40' } }));
+    renderInTheme(<AgentBuilder agentKey={null} />);
+
+    expect(
+      await screen.findByText("Couldn't load the builder's models, skills and tools. Your role cannot build agents. Reference: req-40"),
+    ).toBeTruthy();
   });
 });
 

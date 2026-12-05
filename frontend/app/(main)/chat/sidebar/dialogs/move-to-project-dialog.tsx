@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { Spinner } from '@/app/components/ui/spinner';
 import { ProjectApi } from '@/chat/project-api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useChatStore } from '@/chat/store';
 
 export interface MoveToProjectDialogProps {
@@ -55,8 +56,8 @@ export function MoveToProjectDialog({
     try {
       await onConfirm(selected);
       onOpenChange(false);
-    } catch {
-      setError(t('chat.projects.moveDialog.moveFailed', 'Failed to move conversation'));
+    } catch (e: unknown) {
+      setError(getUserFacingErrorMessage(e, t('chat.projects.moveDialog.moveFailed', 'Failed to move conversation')));
     } finally {
       setIsMoving(false);
     }

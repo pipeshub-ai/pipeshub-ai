@@ -1,3 +1,7 @@
+import {
+  discardAfterCommit,
+  runAfterCommit,
+} from '../utils/transaction-follow-up';
 import mongoose, { ClientSession } from 'mongoose';
 import type { Db, Document } from 'mongodb';
 import { UniqueConstraintError, VersionConflictError } from './errors';
@@ -18,7 +22,6 @@ export class MongoTx implements Tx {
 
 /** The session behind a `Tx`, for Mongo repositories only. Undefined outside a transaction. */
 export const sessionOf = (tx?: Tx): ClientSession | undefined =>
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
   (tx as MongoTx | undefined)?.session;
 
 /**
@@ -59,7 +62,9 @@ export async function commitWithin(
   const commit = session.commitTransaction();
   commit.catch(() => undefined);
   const expired = new Promise<'expired'>((resolve) => {
-    timer = setTimeout(() => resolve('expired'), ms);
+    timer = setTimeout(() => {
+      resolve('expired');
+    }, ms);
   });
   try {
     if (
@@ -155,10 +160,17 @@ export class MongoUnitOfWork implements UnitOfWork {
       }
       const session = await mongoose.startSession();
       try {
-        const body = (): Promise<T> => fn(new MongoTx(session));
-        if (!mongoFenceArmed() || !mongoFenceInstalled())
-          return await session.withTransaction(body);
-        return await fencedTransaction(session, body, !opts?.readOnly);
+        // Each attempt starts with nothing registered for after the commit; what the committed one registered runs once.
+        const body = (): Promise<T> => {
+          discardAfterCommit(session);
+          return fn(new MongoTx(session));
+        };
+        const out =
+          !mongoFenceArmed() || !mongoFenceInstalled()
+            ? await session.withTransaction(body)
+            : await fencedTransaction(session, body, !opts?.readOnly);
+        await runAfterCommit(session);
+        return out;
       } finally {
         await session.endSession();
       }
@@ -167,6 +179,12 @@ export class MongoUnitOfWork implements UnitOfWork {
     }
   }
 }
+
+/** A driver or Mongoose failure that may pass by itself, such as an election. */
+export const isTransientMongoError = (error: unknown): boolean =>
+  error instanceof mongoose.mongo.MongoError ||
+  // An operation buffered while the connection is down times out as a plain MongooseError.
+  (error instanceof mongoose.Error && error.name === 'MongooseError');
 
 /** The application's MongoDB database, once connected: for repository code that uses the driver directly. */
 export const mongoDb = (): Db | undefined => mongoose.connection.db;

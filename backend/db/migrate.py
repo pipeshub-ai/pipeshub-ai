@@ -367,6 +367,7 @@ def _report(conn: psycopg.Connection, retiring: frozenset[str] = frozenset()) ->
     if rows:
         for row in rows:
             log(f"VIOLATION {row}")
+            print(f"migrate: VIOLATION {row}", file=sys.stderr, flush=True)       # a caller that keeps only stderr (the CI harness) still sees which
         if any("sysfuncs@" in str(r) for r in rows):
             log("HINT the built-in functions match no reviewed sysfuncs line for this PostgreSQL major; a new minor release can add one. "
                 "Start a stock server of a reviewed minor, run  PG_ADMIN_URL=<this server> python -m db.surface --sysfuncs <stock server URL>  "

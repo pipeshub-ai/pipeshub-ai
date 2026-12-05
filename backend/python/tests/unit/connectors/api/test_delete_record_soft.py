@@ -73,6 +73,60 @@ async def test_a_cleanup_the_broker_refuses_is_reported_as_pending() -> None:
     assert result["vectorCleanupFailedVirtualRecordIds"] == ["v1"]
 
 
+async def test_soft_delete_publishes_a_title_delete_per_record() -> None:
+    from app.connectors.api.router import delete_record
+
+    graph = _graph({
+        "success": True, "softDeleted": True, "orgId": "org-1", "connectorId": "kb1", "isKb": True,
+        "batchId": "b1", "virtualRecordIds": ["v1", "v2", "v3"],
+        "softDeletedRecords": [{"record_id": "rec-1"}, {"record_id": "rec-2"}, {"record_id": "rec-3"}],
+    })
+    kafka = AsyncMock()
+    kafka.publish_events = AsyncMock(return_value=[True, True, True])
+    with patch(f"{ROUTER}.is_soft_delete_enabled", AsyncMock(return_value=True)), \
+            patch(f"{ROUTER}.notify_kb_records_changed", AsyncMock()):
+        await delete_record("rec-1", _request(), graph, kafka)
+
+    (call,) = kafka.publish_events.await_args_list
+    topic, events = call.args
+    assert topic == "record-title-events"
+    assert [e["payload"]["recordId"] for e in events] == ["rec-1", "rec-2", "rec-3"]
+    assert {e["payload"]["eventType"] for e in events} == {"delete"}
+    assert {e["payload"]["orgId"] for e in events} == {"org-1"}
+    assert {e["payload"]["connectorId"] for e in events} == {"kb1"}
+
+
+async def test_a_title_publish_failure_does_not_fail_the_request() -> None:
+    from app.connectors.api.router import delete_record
+
+    graph = _graph({
+        "success": True, "softDeleted": True, "orgId": "org-1", "connectorId": "kb1", "isKb": True,
+        "batchId": "b1", "virtualRecordIds": ["v1"], "softDeletedRecords": [{"record_id": "rec-1"}],
+    })
+    kafka = AsyncMock()
+    kafka.publish_events = AsyncMock(side_effect=RuntimeError("broker down"))
+    with patch(f"{ROUTER}.is_soft_delete_enabled", AsyncMock(return_value=True)), \
+            patch(f"{ROUTER}.notify_kb_records_changed", AsyncMock()):
+        result = await delete_record("rec-1", _request(), graph, kafka)
+
+    assert result["softDeleted"] is True
+    assert "vectorCleanupPending" not in result
+
+
+async def test_the_hard_delete_publishes_no_title_delete() -> None:
+    from app.connectors.api.router import delete_record
+
+    graph = _graph({
+        "success": True,
+        "eventData": {"eventType": "deleteRecord", "topic": "record-events", "payload": {"recordId": "rec-1"}},
+    })
+    kafka = AsyncMock()
+    with patch(f"{ROUTER}.is_soft_delete_enabled", AsyncMock(return_value=False)):
+        await delete_record("rec-1", _request(), graph, kafka)
+
+    kafka.publish_events.assert_not_awaited()
+
+
 async def test_flag_off_is_the_hard_delete() -> None:
     from app.connectors.api.router import delete_record
 

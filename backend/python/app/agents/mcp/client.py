@@ -62,6 +62,7 @@ from app.harness.mcp_runner.transport import RunnerClientTransport, wrapped_refu
 from app.utils.env_utils import env_int
 from app.utils.error_class import innermost_type
 from app.utils.logging_fields import log_event
+from app.utils.temp_sweep import owner_marker, remove_owned
 from app.utils.url_redaction import redact_url, redact_urls_in_text
 from harness_core.deadline import bounded_read
 from harness_core.effects.ambiguity import note_ambiguous_send
@@ -284,6 +285,8 @@ def _new_stderr_capture_path(config: MCPServerConfig) -> Optional[Path]:
         return None
     fd, name = tempfile.mkstemp(prefix=f"mcp-stderr-{config.id}-", suffix=".log")
     os.close(fd)
+    with suppress(OSError):
+        owner_marker(name)
     return Path(name)
 
 
@@ -292,8 +295,7 @@ def _cleanup_stderr_capture_path(path: Optional[Path]) -> None:
         return
     # Best-effort — e.g. the subprocess's log file handle is still open on Windows.
     # A stray temp file is harmless; losing the real error isn't.
-    with suppress(OSError):
-        path.unlink(missing_ok=True)
+    remove_owned(str(path))
 
 
 def _read_stderr_tail(path: Optional[Path]) -> str:

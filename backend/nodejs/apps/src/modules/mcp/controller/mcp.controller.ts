@@ -20,7 +20,7 @@ import {
   signMcpRelay,
 } from '../../../libs/middlewares/mcp-relay';
 import { sendMcpError } from '../middlewares/mcp-guard.middleware';
-import { markScopeDenied } from '../../../libs/middlewares/agent-call-recorder';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
 import { insufficientScopeChallenge, missingToolScopes } from '../step-up';
 import {
   clientTags,

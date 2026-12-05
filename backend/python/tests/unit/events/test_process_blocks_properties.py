@@ -107,6 +107,7 @@ def _processor(row: dict[str, Any], pipeline: Any) -> Processor:  # noqa: ANN401
         )
     )
     graph.batch_update_nodes = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)  # the completed status, written only on a live record
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
     processor = Processor.__new__(Processor)
     processor.logger = MagicMock()

@@ -139,7 +139,7 @@ class RegistryToolPort:
         granted whole names its tools at its first listing, D-LAZY-2), named in ``names`` once it has.
         ``withheld``: tools this run is never given, by name, with what a call to one is told (a sub-agent's
         coordination tools: it cannot start sub-agents, ADR-RUN-04); a held tool is never withheld."""
-        missing = [name for name in effects if not registry.has(name)]
+        missing = [name for name in effects if not registry.has(name) and not registry.is_hidden(name)]
         if missing:
             raise ValueError(f"effects name tools the registry lacks: {missing}")
         undeclared = [name for name in effects if provenance is not None and not provenance.declares(name)]

@@ -112,7 +112,8 @@ describe('chat share adapter', () => {
     await adapter.getSharedMembers();
 
     expect(h.fetchConversation).toHaveBeenCalledTimes(1);
-    expect(h.fetchConversation).toHaveBeenCalledWith('conv-1', 1, 1);
+    // Quiet: the share sidebar shows a failed member load in the panel, as the one message.
+    expect(h.fetchConversation).toHaveBeenCalledWith('conv-1', 1, 1, { quiet: true });
     expect(sharedWithOf(slotId)).toEqual([BEN]);
   });
 
@@ -122,7 +123,7 @@ describe('chat share adapter', () => {
 
     await createChatShareAdapter('conv-1', { agentId: 'agent-7' }).getSharedMembers();
 
-    expect(h.fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', { page: 1, limit: 1 });
+    expect(h.fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', { page: 1, limit: 1, quiet: true });
     expect(h.fetchConversation).not.toHaveBeenCalled();
   });
 
@@ -132,7 +133,12 @@ describe('chat share adapter', () => {
 
     await createChatShareAdapter('conv-1').share({ userIds: ['u-ben'], teamIds: [], role: 'READER' });
 
-    expect(h.post).toHaveBeenCalledWith('/api/v1/conversations/conv-1/share', { userIds: ['u-ben'], accessLevel: 'read' });
+    // Quiet: the share sidebar shows the failure with the server's reason, as the one toast.
+    expect(h.post).toHaveBeenCalledWith(
+      '/api/v1/conversations/conv-1/share',
+      { userIds: ['u-ben'], accessLevel: 'read' },
+      { suppressErrorToast: true },
+    );
     expect(sharedWithOf(slotId)).toEqual([BEN]);
   });
 
@@ -142,7 +148,11 @@ describe('chat share adapter', () => {
 
     await createChatShareAdapter('conv-1', { agentId: 'agent-7' }).removeMember('u-ben', 'user');
 
-    expect(h.post).toHaveBeenCalledWith('/api/v1/agents/agent-7/conversations/conv-1/unshare', { userIds: ['u-ben'] });
+    expect(h.post).toHaveBeenCalledWith(
+      '/api/v1/agents/agent-7/conversations/conv-1/unshare',
+      { userIds: ['u-ben'] },
+      { suppressErrorToast: true },
+    );
     expect(sharedWithOf(slotId)).toEqual([CARA]);
   });
 

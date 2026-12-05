@@ -21,7 +21,10 @@ def make_record_handler(
 ) -> RecordEventHandler:
     """Create a RecordEventHandler with mock dependencies."""
     logger = logger or MagicMock()
-    config_service = config_service or AsyncMock()
+    if config_service is None:
+        config_service = AsyncMock()
+        # No Redis in unit tests: fail at once instead of dialling a mock host for seconds on every replay-set call.
+        config_service.get_redis_config.side_effect = ConnectionError("no Redis in unit tests")
     event_processor = event_processor or MagicMock()
     producer = producer if producer is not None else AsyncMock()
 

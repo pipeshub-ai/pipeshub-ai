@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
+from app.utils.user_messages import action_failed
 from tests.support.bound_org import bind_test_org
 
 
@@ -2003,7 +2004,7 @@ class TestResolveAgentMalformedUser:
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", req)
         assert exc.value.status_code == 500
-        assert "malformed" in exc.value.detail
+        assert exc.value.detail == action_failed("check your access to this agent")
 
 
 # ===================================================================

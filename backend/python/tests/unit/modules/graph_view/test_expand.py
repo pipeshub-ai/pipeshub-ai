@@ -168,7 +168,7 @@ def test_the_response_shape() -> None:
     body = expand(World(personas()), "bob", ["main"], edgeTypes=["CALLS"], direction="outbound").json()
     assert set(body) == {"nodes", "edges", "anchors", "page", "graphStatus"}
     assert body["nodes"][0] == {"id": "block:main", "kind": "function", "label": "main", "recordId": "r_main",
-                                "file": "src/r_main.py", "line": 1}
+                                "file": "src/r_main.py", "line": 1, "qualifiedName": "function:main", "endLine": 5}
     (edge,) = body["edges"]
     assert edge["from"] == "block:main" and edge["to"] == "block:lib" and edge["type"] == "CALLS"
     assert edge["id"].startswith("e:") and edge["line"] == 7 and edge["confidence"] == "EXTRACTED"
@@ -319,3 +319,38 @@ def test_an_empty_page_never_says_there_is_more() -> None:
     found = Candidates(anchors=["block:a"], edges=[], truncated=True)
     page = _shape(found, ExpandQuery(["block:a"], "any", None, False, 20, 0)).page
     assert page.truncated is False and page.nextCursor is None
+
+
+# -- counted reads ---------------------------------------------------------------------------------------
+
+def test_a_counted_first_page_says_how_many_edges_the_caller_may_see_whatever_the_page_size() -> None:
+    world = World(personas())
+    # alice: main calls lib and secret, lib imports from main (the test file and the other repo stay out).
+    res = expand(world, "alice", ["main"], limit=1, count=True).json()
+    assert res["page"]["truncated"] is True and len(res["edges"]) == 1
+    assert res["anchors"] == [{"id": "block:main", "total": 3, "atLeast": False}]
+    # bob cannot read secret: his count is the count of what he can read, and nothing says something is hidden.
+    assert expand(world, "bob", ["main"], limit=1, count=True).json()["anchors"] == [
+        {"id": "block:main", "total": 2, "atLeast": False}]
+
+
+def test_a_count_past_the_cap_is_a_floor(monkeypatch) -> None:
+    from app.modules.graph_view import service
+    monkeypatch.setattr(service, "COUNT_CAP", 1)
+    res = expand(World(personas()), "alice", ["main"], limit=1, count=True).json()
+    assert res["anchors"] == [{"id": "block:main", "total": 1, "atLeast": True}]
+
+
+def test_the_cap_holds_only_counted_reads(monkeypatch) -> None:
+    from app.modules.graph_view import service
+    monkeypatch.setattr(service, "COUNT_CAP", 1)
+    # alice's main has three edges: an uncounted read that sees them all reports all three, with no "at least".
+    res = expand(World(personas()), "alice", ["main"], limit=20).json()
+    assert res["anchors"] == [{"id": "block:main", "total": 3}]
+
+
+def test_only_the_first_page_is_counted() -> None:
+    world = World(personas())
+    first = expand(world, "alice", ["main"], limit=1, count=True).json()
+    later = expand(world, "alice", ["main"], limit=1, count=True, cursor=first["page"]["nextCursor"]).json()
+    assert "atLeast" not in later["anchors"][0]

@@ -28,6 +28,12 @@ describe('enterpriseSearchRetrieveSchema', () => {
     ).to.equal(true)
   })
 
+  it('takes codeVectorScope units or summary and refuses another value', () => {
+    expect(accepts({ query: 'rollback', codeVectorScope: 'summary' })).to.equal(true)
+    expect(accepts({ query: 'rollback', codeVectorScope: 'units' })).to.equal(true)
+    expect(accepts({ query: 'rollback', codeVectorScope: 'all' })).to.equal(false)
+  })
+
   it('refuses a missing, an empty and a spaces-only query with the same words', () => {
     expect(refusal({})).to.deep.equal([['body.query', 'Query is required.']])
     expect(refusal({ query: '' })).to.deep.equal([['body.query', 'Query is required.']])

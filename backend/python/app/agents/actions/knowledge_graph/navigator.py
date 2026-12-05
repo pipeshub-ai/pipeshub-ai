@@ -240,7 +240,7 @@ class GraphNavigator:
             if not row.is_record or row.id not in typed_records:
                 continue
             record = typed_records[row.id]
-            if not row.web_url and getattr(record, "weburl", None):
+            if not row.web_url and getattr(record, "weburl", None) and not getattr(record, "hide_weburl", False):
                 row.web_url = resolve_weburl(record.weburl, self._frontend_url)
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at

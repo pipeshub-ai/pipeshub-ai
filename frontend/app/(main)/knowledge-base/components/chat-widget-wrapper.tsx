@@ -17,6 +17,7 @@ import type { ComposerSendExtra } from '@/chat/chat-extension';
 import { locateMentionNames, type MentionNode } from '@/chat/utils/node-mentions';
 import { MAX_SELECTED_NODES } from '@/chat/utils/tree-selection';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { filterBarChatScope } from '../utils/filter-bar-chat-scope';
 import { allCollectionsChatScope } from '../utils/root-app-list';
 
@@ -139,8 +140,8 @@ export function ChatWidgetWrapper({
         let all: MentionNode[] | null;
         try {
           all = await allCollectionsChatScope(MAX_SELECTED_NODES);
-        } catch {
-          toast.error(t('kb.chatCollectionsLoadFailed'));
+        } catch (error) {
+          toastApiFailure(error, t('kb.chatCollectionsLoadFailed'));
           return false;
         }
         if (all === null) {

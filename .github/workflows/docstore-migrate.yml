@@ -198,7 +198,7 @@ jobs:
                 --expect-suite 'docstore-migrate: identity collections=8' \
                 --expect-suite 'docstore-migrate: organisations=1' \
                 --expect-suite 'docstore-migrate: bulk copy=3' \
-                --expect-suite 'docstore-migrate: conversation collections=5' \
+                --expect-suite 'docstore-migrate: conversation collections=6' \
                 --expect-suite 'docstore-migrate: content mappings=2' \
                 --expect-suite 'docstore-migrate: content, OAuth and platform data=18' \
                 --expect-suite 'docstore-migrate: carriers on PostgreSQL=11' \

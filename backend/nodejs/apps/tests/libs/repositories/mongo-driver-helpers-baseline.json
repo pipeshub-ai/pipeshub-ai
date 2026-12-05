@@ -1,0 +1,13 @@
+[
+  "modules/agent-harness/adapters/configuration/policy-backing.ts",
+  "modules/agent-harness/adapters/storage/storage-payload-store.ts",
+  "modules/agent-harness/ops/cli-doc-store.ts",
+  "modules/agent-harness/ops/session-backup-cli.ts",
+  "modules/crawling_manager/utils/schedule_config_mapper.ts",
+  "modules/enterprise_search/ops/erasure-backfill-cli.ts",
+  "modules/enterprise_search/services/conversation/http/default-conversation-guards.ts",
+  "modules/enterprise_search/utils/fork-conversation.ts",
+  "modules/enterprise_search/utils/utils.ts",
+  "modules/notification/service/notification.consumer.ts",
+  "modules/user_management/services/entity_events.service.ts"
+]

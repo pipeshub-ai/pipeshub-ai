@@ -1,15 +1,15 @@
 import { Readable } from 'stream';
 import { Response } from 'express';
-import { Types } from 'mongoose';
 import { Logger } from '../../../libs/services/logger.service';
 import { GatewayTimeoutError } from '../../../libs/errors/http.errors';
 import {
   IAIModel,
   IAIResponse,
-  IChatSessionDocument,
-  IChatSessionMessageDocument,
+  TurnSession,
 } from '../types/conversation.interfaces';
-import { ICitation } from '../schema/citation.schema';
+import type { CitationDto } from '../../../libs/repositories/conversation';
+import type { TurnRow } from '../services/conversation/turn/turn-extension';
+import { toPlain } from '../../../libs/repositories/plain';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { TurnGate } from '../services/conversation/turn/turn-gate';
 import {
@@ -60,7 +60,10 @@ import {
 } from './utils';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { StreamRelay } from './relay-events';
-import { withoutLabelFields } from '../services/conversation/privacy/label';
+import {
+  withoutLabelFields,
+  withoutSourcesRead,
+} from '../services/conversation/privacy/label';
 
 const logger = Logger.getInstance({ service: 'Turn stream' });
 
@@ -651,8 +654,8 @@ export interface TurnStreamOptions {
   res: Response;
   requestId?: string;
   startTime: number;
-  orgId: Types.ObjectId | string;
-  conversation: IChatSessionDocument;
+  orgId: { toString(): string } | string;
+  conversation: TurnSession;
   run: TurnRun;
   gate: TurnGate;
   modelInfo: IAIModel;
@@ -661,7 +664,7 @@ export interface TurnStreamOptions {
   /** Which custom events are stored as cards, and how the answering agent is named on the final frame. */
   extension?: TurnStreamExtension;
   /** The question this turn answers, the first row of a turn-only final frame. */
-  question: IChatSessionMessageDocument;
+  question: TurnRow;
   /** Which rows the final frame carries, as the request asked (`streamFrameOf`). */
   frame: StreamFrame;
   /**
@@ -749,9 +752,9 @@ export class TurnStreamPump {
   private untrack?: () => void;
   private watchdog?: RunWatchdog;
   /** Cards this turn stored, for a turn-only final frame. */
-  private readonly cards: IChatSessionMessageDocument[] = [];
+  private readonly cards: TurnRow[] = [];
   /** Set once the answer's write committed: from then on the turn is never marked failed. */
-  private saved?: { answer: Frame; citations: ICitation[] };
+  private saved?: { answer: Frame; citations: CitationDto[] };
   private live?: LiveAnswer;
   /** Decides what of each AI-backend frame the browser gets. */
   private readonly relay = new StreamRelay(
@@ -1114,7 +1117,7 @@ export class TurnStreamPump {
   /** What this turn stored before its answer: its question, then its cards. */
   private turnRows(): Frame[] {
     return [this.o.question, ...this.cards].map(
-      (row) => row.toObject() as Frame,
+      (row) => row as unknown as Frame,
     );
   }
 
@@ -1203,8 +1206,8 @@ export class TurnStreamPump {
         conversation: Array.isArray(conversation.messages)
           ? {
               ...conversation,
-              messages: (conversation.messages as unknown[]).map(
-                withoutLabelFields,
+              messages: (conversation.messages as unknown[]).map((m) =>
+                withoutSourcesRead(withoutLabelFields(m)),
               ),
             }
           : conversation,
@@ -1226,7 +1229,7 @@ export class TurnStreamPump {
   /** The answer is stored but its frame failed: the turn stands, and the browser gets this turn's rows alone. */
   private async finishSaved(
     error: unknown,
-    saved: { answer: Frame; citations: ICitation[] },
+    saved: { answer: Frame; citations: CitationDto[] },
   ): Promise<Finish> {
     const { conversation, run, requestId } = this.o;
     logger.error('Failed to send the saved answer; sending this turn alone', {
@@ -1238,7 +1241,7 @@ export class TurnStreamPump {
     try {
       frame = this.finishedFrame(
         (await attachPopulatedCitations(
-          conversation.toObject(),
+          toPlain(conversation),
           [...this.turnRows(), saved.answer],
           saved.citations,
           null,

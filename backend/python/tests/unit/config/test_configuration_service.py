@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from tests.support.log_capture import assert_text_free
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -499,6 +501,41 @@ class TestSetConfig:
         result = await svc.set_config("/k", "v")
 
         assert result is False
+
+    @pytest.mark.asyncio
+    async def test_without_asking_a_store_failure_is_false_and_logged_once(self, caplog) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(side_effect=ConnectionError("kv down"))
+        svc = _build_service(store)
+
+        with caplog.at_level(logging.DEBUG, logger="test-config"):
+            assert await svc.set_config("/k", "v") is False
+
+        assert [r.levelno for r in caplog.records if getattr(r, "event_name", None) == "config.set.failed"] == [logging.ERROR]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [ConnectionError("kv down"), TimeoutError()], ids=["connection", "timeout"])
+    async def test_a_caller_that_asks_gets_the_store_failure_unlogged(self, caplog, failure) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(side_effect=failure)
+        svc = _build_service(store)
+
+        with caplog.at_level(logging.DEBUG, logger="test-config"), pytest.raises(type(failure)) as raised:
+            await svc.set_config("/k", "v", raise_on_error=True)
+
+        assert raised.value is failure
+        assert "/k" not in svc.cache
+        assert not [r for r in caplog.records if r.getMessage() == "config.set.failed" or r.levelno >= logging.WARNING]
+        assert_text_free(caplog.records, "kv down")
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_answers_false_is_false_even_when_asked(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=False)
+        svc = _build_service(store)
+
+        assert await svc.set_config("/k", "v", raise_on_error=True) is False
+        assert "/k" not in svc.cache
 
 
 # =========================================================================

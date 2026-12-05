@@ -1,0 +1,23 @@
+# The graph on PostgreSQL too (DATA_STORE=postgres), layered after docker-compose.postgres-docstore.yml, for a NEW install whose
+# documents and graph live in PostgreSQL while Redis stays the broker, key-value store and cache and Qdrant the vector store. The
+# MongoDB, Neo4j and ArangoDB services are removed from the project, so no profile selection starts them. It copies no data: an
+# install that already runs MongoDB or Neo4j keeps them.
+#
+#   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml ./install.sh
+#   or by hand (profiles postgres and postgres-migrate, and the PG_*_PASSWORD values in .env, as for the document-store override):
+#   COMPOSE_PROFILES=sandbox,postgres,postgres-migrate docker compose -f docker-compose.yml \
+#     -f docker-compose.postgres-docstore.yml -f docker-compose.postgres-graph.yml -p pipeshub-ai up -d --build
+#
+# Needs Docker Compose v2.24.4 or later (!reset). tests/postgres_graph_overlay_test.sh checks the services it renders.
+services:
+  mongodb: !reset null
+  neo4j: !reset null
+  arango: !reset null
+
+  pipeshub-ai:
+    environment:
+      - DATA_STORE=postgres
+    depends_on:
+      mongodb: !reset null
+      neo4j: !reset null
+      arango: !reset null

@@ -47,3 +47,8 @@ export function useFilterPanelExtraTab(): FilterPanelExtraTab | null {
 export function FilterPanelFooterExtras(_props: FilterPanelExtrasProps) {
   return null;
 }
+
+/** Extras in the agent sources panel's footer, beside the reset button (here: none). Plugged in via config.ts. */
+export function AgentPanelFooterExtras(_props: { selection?: FilterPanelExtrasProps['selection'] }) {
+  return null;
+}

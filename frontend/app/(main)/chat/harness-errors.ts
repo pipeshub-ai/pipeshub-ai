@@ -30,9 +30,10 @@ const MODEL_ACCESS: ReadonlySet<string> = new Set<string>([
 /**
  * The text for an admission the server refused, from its code (null: no code, e.g. a network failure). A quota
  * refusal names its rule in `reasonCode`: the cap on chats answering at once is waited out by an answer ending, not
- * by a minute passing, so it has its own words.
+ * by a minute passing, so it has its own words. A code this build has no words for reads as the server's own message
+ * when it sent a readable one (`serverMessage`), else as the generic refusal.
  */
-export function admissionRefusalText(code: string | null, reasonCode?: string | null): string {
+export function admissionRefusalText(code: string | null, reasonCode?: string | null, serverMessage?: string | null): string {
   const name = bare(code)?.replace(/^AGENT_HARNESS_/, '') ?? null;
   switch (name) {
     case 'QUOTA_EXCEEDED':
@@ -100,9 +101,8 @@ export function admissionRefusalText(code: string | null, reasonCode?: string | 
     case null:
       return i18n.t('chatStream.admission.network');
     default:
-      return name !== null && MODEL_ACCESS.has(name)
-        ? i18n.t('chatStream.admission.modelAccess')
-        : i18n.t('chatStream.admission.failed');
+      if (name !== null && MODEL_ACCESS.has(name)) return i18n.t('chatStream.admission.modelAccess');
+      return serverMessage?.trim() || i18n.t('chatStream.admission.failed');
   }
 }
 
@@ -293,8 +293,10 @@ export class DurableAdmissionError extends Error {
     readonly reasonCode: string | null = null,
     /** The refusal's HTTP status; undefined when no answer came. A card's send reads it (CARDFAIL). */
     readonly status?: number,
+    /** The server's readable message, said when the code is one this build has no words for. */
+    readonly serverMessage: string | null = null,
   ) {
-    super(admissionRefusalText(code, reasonCode));
+    super(admissionRefusalText(code, reasonCode, serverMessage));
     this.name = 'DurableAdmissionError';
   }
 }

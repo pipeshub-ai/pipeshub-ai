@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -42,3 +42,53 @@ def test_the_expected_groups_are_every_configured_indexing_consumer_started_or_n
         "pipeline_classify_group": ["pipeline-classify"],
         "pipeline_entities_group": ["pipeline-entities"],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group_count", [4, 5])
+async def test_one_publish_scans_redis_twice_whatever_the_topic_count(group_count: int) -> None:
+    """Each check (busy members, then idle ones too) walks the keyspace once, however many groups and topics it covers,
+    and still finds a lane stream's untagged consumer."""
+    import fakeredis
+
+    from app.services.redis import config as redis_config_module
+    from app.services.redis import connection_provider_factory
+
+    redis = fakeredis.FakeAsyncRedis()
+    scans: list[dict] = []
+    real_scan_iter = redis.scan_iter
+
+    def counting_scan_iter(*args: object, **kwargs: object) -> object:
+        scans.append(kwargs)
+        return real_scan_iter(*args, **kwargs)
+
+    redis.scan_iter = counting_scan_iter  # type: ignore[method-assign]
+    await redis.mset({f"messaging:indexed:{{r{i}}}": "1" for i in range(3_000)})
+    groups = {f"group_{n}": [f"topic-{n}"] for n in range(group_count)}
+    for n in range(group_count):
+        for stream in (f"topic-{n}", f"topic-{n}.0", f"topic-{n}.1"):
+            await redis.xadd(stream, {"k": "v"})
+            await redis.xgroup_create(stream, f"group_{n}", id="0")
+    await redis.xreadgroup("group_0", "old-pod", {"topic-0.1": ">"}, count=1)
+
+    container = MagicMock()
+    container.logger.return_value = logging.getLogger("membership-redis")
+    container.kafka_consumers = []
+    provider = MagicMock()
+    provider.get_client.return_value = redis
+    with (
+        patch.object(indexing_main, "get_message_broker_type", return_value=MessageBrokerType.REDIS),
+        patch.object(indexing_main.MessagingUtils, "_get_redis_config", AsyncMock(return_value={})),
+        patch.object(redis_config_module.RedisConnectionConfig, "from_redis_config", return_value=None),
+        patch.object(connection_provider_factory, "get_redis_provider", return_value=provider),
+        patch("app.services.messaging.membership.MembershipPublisher") as publisher,
+    ):
+        publisher.return_value.run = AsyncMock()
+        await asyncio.wait_for(indexing_main.run_membership_publisher(container), timeout=2)
+        check = publisher.call_args.args[1]
+        check_any = publisher.call_args.kwargs["check_any"]
+
+        assert await check(groups) == ["old-pod"]
+        assert await check_any(groups) == ["old-pod"]
+
+    assert len(scans) == 2

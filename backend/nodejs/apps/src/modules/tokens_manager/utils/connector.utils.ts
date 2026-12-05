@@ -98,8 +98,13 @@ export const handleConnectorResponse = (
   if (connectorResponse && !isSuccess) {
     throw handleBackendError(connectorResponse, operation);
   }
+  if (statusCode === 204) {
+    res.status(204).end();
+    return;
+  }
   const connectorsData = connectorResponse.data;
-  if (!connectorsData) {
+  // Only a missing body is "not found": a JSON `false` or `0` is the answer.
+  if (connectorsData === undefined || connectorsData === null) {
     throw new NotFoundError(`${operation} failed: ${failureMessage}`);
   }
   res.status(statusCode ?? 200).json(connectorsData);
@@ -119,8 +124,8 @@ export interface ConnectorInstanceSummary {
 
 /**
  * Throws what Python answered when it refuses the read (a 404 for a connector
- * the caller cannot open stays a 404), and a 500 only for a 200 with no
- * `connector` body.
+ * the caller cannot open stays a 404), and a 500 for a 2xx with no
+ * `connector` body (other statuses map through `handleBackendError`).
  */
 export const fetchConnectorInstanceSummary = async (
   connectorId: string,
@@ -137,7 +142,7 @@ export const fetchConnectorInstanceSummary = async (
   );
 
   if (!(response.statusCode >= 200 && response.statusCode < 300)) {
-    throw handleBackendError(response, 'getting connector');
+    throw handleBackendError(response, 'load this connector');
   }
 
   const data = response.data as

@@ -1,9 +1,9 @@
 import { NextFunction, Response } from 'express';
 import {
-  BadRequestError,
-  NotFoundError,
+  InternalServerError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { assertSmtpConfigured } from '../utils/smtp-configured';
 
 import { ContainerRequest } from '../../auth/middlewares/types';
 import { SmtpConfig } from './types';
@@ -20,7 +20,8 @@ export const smtpConfigChecker = async (
   try {
     const container = req.container;
     if (!container) {
-      throw new NotFoundError('Mail container not found');
+      // Our wiring, not something the caller asked for that is missing.
+      throw new InternalServerError('Mail container not found');
     }
     // Not AppConfig: this replica may have missed the reload after email was turned on.
     let smtp: SmtpConfig | null;
@@ -35,9 +36,7 @@ export const smtpConfigChecker = async (
         : error;
     }
 
-    if (!smtp || !smtp.port || !smtp.host || !smtp.fromEmail) {
-      throw new BadRequestError('Smtp not configured properly');
-    }
+    assertSmtpConfigured(smtp);
     next();
   } catch (error) {
     next(error);

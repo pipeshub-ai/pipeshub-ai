@@ -7,6 +7,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectDetail } from '@/chat/project-types';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { CharCount, LabeledField, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX } from './project-form-fields';
 
 export interface EditProjectDialogProps {
@@ -59,8 +60,8 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
       onSaved(updated);
       toast.success(t('chat.projects.editDialog.saved'));
       onOpenChange(false);
-    } catch {
-      toast.error(t('chat.projects.editDialog.saveFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.editDialog.saveFailed'));
     } finally {
       setSaving(false);
     }

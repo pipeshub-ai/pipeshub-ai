@@ -288,6 +288,15 @@ class TestCodeBlocks:
         assert block.code_metadata is not None
         assert block.code_metadata.language == "python"
 
+    def test_a_diff_fence_is_a_code_text_block(self, converter: MarkdownToBlocksConverter) -> None:
+        # The vector store packs code text blocks by line instead of by sentence; it keys on exactly this.
+        container = converter.convert("Diff:\n```diff\n@@ -1,2 +1,2 @@\n-a = 1\n+a = 2\n```\n")
+        code = [b for b in container.blocks if b.sub_type == BlockSubType.CODE]
+        assert len(code) == 1
+        assert code[0].type == BlockType.TEXT
+        assert code[0].format == DataFormat.CODE
+        assert code[0].code_metadata is not None and code[0].code_metadata.language == "diff"
+
     def test_indented_code_block_has_no_language(self, converter: MarkdownToBlocksConverter):
         container = converter.convert("    indented code\n")
         block = container.blocks[0]

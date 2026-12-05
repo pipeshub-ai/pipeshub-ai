@@ -4,6 +4,7 @@ import { KnowledgeBaseApi } from '@/knowledge-base/api';
 import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { withCurrentOrgId } from '@/lib/navigation';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 interface ElectronLocalFsOpenPayload {
   connectorId: string;
@@ -127,7 +128,7 @@ export async function openRecordSource(
       nativeError = 'Local source path is unavailable.';
     }
   } catch (error) {
-    nativeError = error instanceof Error ? error.message : 'Could not load record details.';
+    nativeError = getUserFacingErrorMessage(error, 'Could not load record details.');
   }
 
   openFallbackUrl(fallbackUrl, deps, electronApi);

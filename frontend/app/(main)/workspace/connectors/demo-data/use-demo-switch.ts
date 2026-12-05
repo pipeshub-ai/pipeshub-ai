@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useDemoDataStore } from './store';
 
 const UNDO_WINDOW_MS = 10_000;
@@ -21,14 +22,14 @@ export function useDemoSwitch() {
       try {
         await setIncludeInStore(include);
         return true;
-      } catch {
-        addToast({ variant: 'error', title: t('demoData.switch.errorTitle'), description: t('demoData.switch.errorDescription') });
+      } catch (error) {
+        toastApiFailure(error, t('demoData.switch.errorTitle'), t('demoData.switch.errorDescription'));
         return false;
       } finally {
         setBusy(false);
       }
     },
-    [addToast, setIncludeInStore, t],
+    [setIncludeInStore, t],
   );
 
   /**
@@ -53,8 +54,8 @@ export function useDemoSwitch() {
       setBusy(true);
       try {
         await setEnabledForEveryoneInStore(enabled);
-      } catch {
-        addToast({ variant: 'error', title: t('demoData.everyone.errorTitle'), description: t('demoData.switch.errorDescription') });
+      } catch (error) {
+        toastApiFailure(error, t('demoData.everyone.errorTitle'), t('demoData.switch.errorDescription'));
         return false;
       } finally {
         setBusy(false);

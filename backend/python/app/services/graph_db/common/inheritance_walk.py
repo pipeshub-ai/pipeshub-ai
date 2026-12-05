@@ -1,0 +1,167 @@
+"""The nodes that inherit permissions from a set of seeds, walked a level at a time in bounded statements.
+
+One statement over the whole walk holds its whole result and a set of every node it passed in the database's transaction
+memory, so cost followed the size of the connector. Here every statement is bounded by ``WalkBounds``: parents are packed
+into statements by their number of children (a count the store keeps, read with the node), each statement returns at most a
+page of children, and a parent with more is read in pages.
+
+Cost: a node with no children (nearly every record) is returned as its result alone, with no id, flag or count, and is never
+looked at again; only nodes with children are carried to the next level. A level is therefore one pass over each parent's
+children, and a parent with more children than a page is read ``children / page`` times, each time expanding all its children: a hub
+of several pages costs more than linearly in its size (measured: 1M children 3.4 s, 2M 16 s) and its first statement may be refused
+for memory and split. Accepted: the cost gate holds wherever the single statement can answer at all.
+
+Guarantee: the same set as a single read-committed statement ``(seed)<-[:INHERIT_PERMISSIONS*0..depth]-(r)`` returns, and no
+stronger. A node no writer touches while the walk runs is found. A node moved between its old and its new parent at the moment
+the walk is between the two may be missed, as it may be by the single statement. Whatever the walk returns is decided again per
+record by ``check_access``, so a hit can never be an over-admit.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class WalkBounds:
+    """The declared bound of each statement of a walk."""
+
+    frontier_chunk: int = 1000  # parents (and seeds) one statement reads
+    child_page: int = 250000  # children one statement returns. Parents are packed into statements up to it; a parent with more is paged
+
+
+DEFAULT_BOUNDS = WalkBounds()
+
+
+@dataclass(frozen=True)
+class Node:
+    """A node that has children, so is carried to the next level: its id, whether it is a result, what a result carries, and
+    how many children it has (a count the store keeps, read with the node)."""
+
+    id: str
+    matched: bool
+    degree: int
+    payload: tuple[Any, ...] = ()
+
+
+@dataclass
+class Read:
+    """What one statement returned: the nodes with children, the results that have none (their payloads), and for a page the
+    id of the last child read and how many children the page held."""
+
+    inner: list[Node] = field(default_factory=list)
+    leaves: list[tuple[Any, ...]] = field(default_factory=list)
+    last: str = ""
+    count: int = 0
+
+
+# Reads the nodes with these ids themselves (the seeds, level 0).
+ReadNodes = Callable[[Sequence[str]], Awaitable[Read]]
+# Reads the children of these parents. With ``page`` None, all of them, in one pass (a node more than one of the parents has comes
+# once for each). With a page: in ascending node id, after ``after``, at most ``page`` of them; ``count`` and ``last`` say how many.
+ReadChildren = Callable[[Sequence[str], str, int | None], Awaitable[Read]]
+
+
+class StatementTooLarge(Exception):
+    """The store refused a statement for the memory it needs (its per-transaction cap). The walk then reads the same children in
+    smaller statements: what it was told about their size was an estimate."""
+
+
+def _chunks(items: Sequence[str], size: int) -> Iterable[Sequence[str]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _statements(parents: Sequence[str], degrees: dict[str, int], page: int, most: int) -> Iterable[tuple[Sequence[str], bool]]:
+    """The reads of one level: parents packed in order into groups of at most ``page`` children and ``most`` parents, each read in
+    one pass, and a parent with more than ``page`` children alone and paged."""
+    group: list[str] = []
+    size = 0
+    for parent in parents:
+        degree = degrees[parent]
+        if degree > page:
+            if group:
+                yield group, False
+                group, size = [], 0
+            yield [parent], True
+            continue
+        if group and (size + degree > page or len(group) >= most):
+            yield group, False
+            group, size = [], 0
+        group.append(parent)
+        size += degree
+    if group:
+        yield group, False
+
+
+async def walk_inheritance(
+    seeds: Iterable[str],
+    read_nodes: ReadNodes,
+    read_children: ReadChildren,
+    *,
+    depth: int,
+    bounds: WalkBounds = DEFAULT_BOUNDS,
+) -> list[tuple[Any, ...]]:
+    """The payload of every matched node among the seeds and everything within ``depth`` inheritance steps below them. A node with
+    children comes once; a node without comes once for each parent it was read under (the caller keeps one)."""
+    if bounds.frontier_chunk < 1 or bounds.child_page < 1:
+        raise ValueError("a walk's bounds must be positive")
+    seeds = list(dict.fromkeys(seeds))
+    visited: set[str] = set()  # the nodes with children already read (a leaf is never read again)
+    found: list[tuple[Any, ...]] = []  # results in the order found; a leaf under two parents comes twice, a node with children once
+    degrees: dict[str, int] = {}  # the nodes of the frontier, which have children, and how many
+
+    def take(read: Read, below: dict[str, int]) -> None:
+        found.extend(read.leaves)
+        for node in read.inner:
+            if node.id in visited:
+                continue
+            visited.add(node.id)
+            below[node.id] = node.degree
+            if node.matched:
+                found.append(node.payload)
+
+    for chunk in _chunks(seeds, bounds.frontier_chunk):
+        take(await read_nodes(chunk), degrees)
+
+    async def read_paged(parent: str, degree: int, page: int, below: dict[str, int]) -> None:
+        after = ""
+        while True:
+            try:
+                got = await read_children([parent], after, page)
+            except StatementTooLarge:
+                if page <= 1:
+                    raise
+                page = max(1, page // 2)  # the same children, in smaller pages
+                continue
+            take(got, below)
+            if got.count < page:
+                return
+            if got.last <= after:  # a cursor that does not move would read the same page for ever
+                raise RuntimeError(f"the page of children after {after!r} ended at {got.last!r}: the cursor did not advance")
+            after = got.last
+
+    async def read_group(parents: Sequence[str], below: dict[str, int]) -> None:
+        try:
+            take(await read_children(parents, "", None), below)
+        except StatementTooLarge:
+            if len(parents) > 1:  # a smaller group, then each parent alone, then a parent in pages
+                half = len(parents) // 2
+                await read_group(parents[:half], below)
+                await read_group(parents[half:], below)
+            else:
+                await read_paged(parents[0], degrees[parents[0]], max(1, degrees[parents[0]] // 2), below)
+
+    for _ in range(depth):
+        if not degrees:
+            break
+        below: dict[str, int] = {}
+        for parents, paged in _statements(list(degrees), degrees, bounds.child_page, bounds.frontier_chunk):
+            if paged:
+                await read_paged(parents[0], degrees[parents[0]], bounds.child_page, below)
+            else:
+                await read_group(parents, below)
+        degrees = below
+    return found

@@ -294,6 +294,8 @@ export interface DocumentVersion {
   mutationCount?: number;
   initiatedByUserId?: string;
   size?: number;
+  /** Set when the version limit removed this version's file; the entry stays so numbering does not change. */
+  prunedAt?: number;
 }
 
 /**

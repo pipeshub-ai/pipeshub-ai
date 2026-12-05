@@ -66,7 +66,9 @@ export function ChatSidebarFooter() {
               width: '100%',
               justifyContent: 'flex-start',
               gap: 'var(--space-2)',
-              paddingInline: 'var(--space-2)',
+              // The 32px avatar sits 4px from the 40px button's edge on every side.
+              paddingLeft: 'var(--space-1)',
+              paddingRight: 'var(--space-2)',
               borderRadius: 'var(--radius-1)',
               boxShadow: 'inset 0 0 0 1px var(--border-subtle)',
             }}

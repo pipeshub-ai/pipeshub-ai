@@ -17,8 +17,9 @@ export function createMailServiceRouter(container: Container) {
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
   router.post(
     '/emails/sendEmail',
-    smtpConfigChecker,
+    // Auth first: an unauthenticated caller learns nothing about the org's mail setup.
     authMiddleware.scopedTokenValidator(TokenScopes.SEND_MAIL),
+    smtpConfigChecker,
     async (
       req: AuthenticatedServiceRequest,
       res: Response,

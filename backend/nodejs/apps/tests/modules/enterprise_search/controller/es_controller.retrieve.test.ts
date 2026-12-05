@@ -44,6 +44,17 @@ describe('retrieve controller', () => {
     })
   })
 
+  it('forwards codeVectorScope when the caller set it', async () => {
+    arm(200, { chunks: [], incomplete: false })
+    const req = createMockRequest({
+      body: { query: 'rollback', codeVectorScope: 'summary' },
+      user: { userId: 'u1', orgId: 'o1' },
+    })
+    await handle(req, createMockResponse(), createMockNext())
+
+    expect(seen.body).to.deep.equal({ query: 'rollback', codeVectorScope: 'summary' })
+  })
+
   it('answers with the chunks and stores no citation or search history', async () => {
     const chunks = [{ id: 'v1:0', text: 'Roll back the canary.' }]
     arm(200, { chunks, incomplete: false })

@@ -92,7 +92,7 @@ from app.agents.agent_loop.skills.manager_factory import (
     get_builtin_seeder,
     sync_builtin_skills,
 )
-from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.auth import confirmed_role, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
@@ -735,7 +735,7 @@ async def _team_roles(graph_provider: IGraphDBProvider, user_key: str, org_id: s
 
 
 async def _is_admin(request: Request) -> bool:
-    return (await fetch_caller_role(request, request.app.container.config_service())).is_admin
+    return confirmed_role(await fetch_caller_role(request, request.app.container.config_service())).is_admin
 
 
 AskAdmin = Callable[[], Awaitable[bool]]
@@ -1395,7 +1395,7 @@ async def get_pending_candidates(request: Request) -> JSONResponse:
 
 async def _require_decider(request: Request, manager: SkillManager, ctx: dict[str, Any], candidate_id: str) -> None:
     """A proposal is decided by its owner-to-be (the person whose run learned it) or an org admin (UI-B4). Another
-    member gets 403, as before; an admin check Node cannot answer is 403 too (fail closed). An id that matches no
+    member gets 403, as before; an admin check Node cannot answer is the sign-in 503. An id that matches no
     pending candidate of the org is a 404 whoever asks (#6372): the lookup is the org's, so it names nothing outside it."""
     candidate = await manager.find_candidate(candidate_id)
     if candidate is None:

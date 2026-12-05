@@ -193,6 +193,13 @@ telemetry:
   collection:
     enabled: ""
 
+# Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
+# the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
+dataExplorer:
+  enabled: false
+  # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
+  sessionMaxMinutes: 120
+
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
 # means "1" when ingress.enabled, otherwise trust no proxy. Use "2" when an L7
@@ -451,6 +458,8 @@ autoscaling:
   #         value: 2  # Or add max 2 pods at a time
   #         periodSeconds: 60
 
+# Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
+# With persistence off they live in the pod's emptyDir and are lost on restart.
 persistence:
   enabled: true
   storageClass: "" # Fill (uses global.storageClass if not set)
@@ -690,9 +699,9 @@ config:
   # Per-event-loop connection-pool bound. redis-py otherwise defaults to
   # effectively unbounded, so a closed connection is replaced by a new connect.
   indexingConcurrencyRedisMaxConnections: 32
-  # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (8 s more), so keep
-  # max(40, shutdownTaskTimeout + 20) + 8, plus a margin for the rest of shutdown, within terminationGracePeriodSeconds
-  # (240: 268 of 300).
+  # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (up to 20 s more), so
+  # keep max(40, shutdownTaskTimeout + 20) + 20, plus a margin for the rest of shutdown, within
+  # terminationGracePeriodSeconds (240: 280 of 300).
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60
@@ -1267,6 +1276,9 @@ vectorDb:
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32). It replaces
   # qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections; existing ones keep their size.
   qdrantWalCapacityMb: ""
+  # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
+  # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
+  qdrantDenseDatatype: ""
 
 zookeeper:
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
@@ -1484,10 +1496,13 @@ neo4j:
       - ALL
   nodeSelector: {}
   tolerations: []
-  # The heap (half of resources.limits.memory, starting at an eighth) and page
-  # cache (a quarter) are derived from the limit: 4g heap and 2g page cache at
-  # 8Gi. Set NEO4J_server_memory_heap_max__size, ..._heap_initial__size or
-  # ..._pagecache_size here to choose one yourself.
+  # The heap, page cache, direct memory and transaction memory are derived from
+  # resources.limits.memory when the pod starts (files/neo4j-memory-entrypoint.sh):
+  # the limit is required, at least 3977Mi, and a pod without one is refused. Set
+  # NEO4J_server_memory_heap_max__size, ..._heap_initial__size, ..._pagecache_size
+  # or a -XX:MaxDirectMemorySize in NEO4J_server_jvm_additional here to choose one
+  # yourself (JAVA_OPTS is refused: it replaces every JVM option, the derived heap
+  # included); what you leave out is derived from what remains.
   env:
     NEO4J_PLUGINS: '["apoc"]'
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"

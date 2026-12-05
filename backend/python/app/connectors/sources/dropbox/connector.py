@@ -1,6 +1,7 @@
 import asyncio
 import mimetypes
 import re
+import time
 import uuid
 
 # from datetime import datetime
@@ -122,6 +123,7 @@ from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     not_downloadable,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -136,6 +138,8 @@ from app.utils.streaming import create_stream_record_response, stream_content
 # How many members a delete's existence check asks: it runs only when the reporting
 # member no longer sees the item, so it stays a handful of calls.
 _MAX_MEMBERS_TO_ASK = 5
+# How long a limited connector keeps its read of the limit, and of a creator who is not a team member, before reading again.
+_LOOKUP_TTL_S = 300.0
 # Members tried in turn for a stream; each costs one temporary-link call on a user-facing request.
 _MAX_STREAM_CANDIDATES = 25
 # Sync point holding the nested shared folders the last complete run planned.
@@ -700,7 +704,8 @@ class DropboxConnector(BaseConnector):
     async def _members_to_ask(self, record: Record, member_id: str | None) -> list[str]:
         """The reporting member, the members who can open the record, and the member whose sync wrote it."""
         members = [member_id] if member_id else []
-        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK):
+        # Not the limited connector's creator: a not_found from someone who may not see the folder confirms no delete.
+        for member in await self._members_with_access(record, _MAX_MEMBERS_TO_ASK, reader_fallback=False):
             if member not in members:
                 members.append(member)
         writer = record.external_record_group_id
@@ -708,8 +713,25 @@ class DropboxConnector(BaseConnector):
             members.append(writer)
         return members
 
-    async def _members_with_access(self, record: Record, limit: int) -> list[str]:
-        """Team member ids the graph says can open a record, to act as when reading it.
+    async def _members_with_access(self, record: Record, limit: int, *, reader_fallback: bool = True) -> list[str]:
+        """Team member ids to act as when reading a record: those the graph says can open it (``_stored_readers``),
+        then, with ``reader_fallback``, for a connector limited to its creator, ``_members_for_limited``: one of the
+        stored readers may no longer reach the file, and while unlicensed none is stored. When the stored readers name
+        someone, a failed creator lookup is logged and they are still tried; with none, it raises."""
+        members = await self._stored_readers(record, limit)
+        if reader_fallback and await self._limited():
+            try:
+                fallback = await self._members_for_limited(record)
+            except Exception as e:
+                if not members:
+                    raise
+                self.logger.warning(f"Could not look up the creator of connector {self.connector_id}: {e}")
+                fallback = []
+            members += [m for m in fallback if m not in members]
+        return members
+
+    async def _stored_readers(self, record: Record, limit: int) -> list[str]:
+        """Team member ids the graph says can open a record.
 
         Users granted on the record or a folder above it come first. Only when there
         is none, the members of the groups granted there are listed from Dropbox: a
@@ -742,6 +764,70 @@ class DropboxConnector(BaseConnector):
                 if len(members) >= limit:
                     return members
         return members
+
+    async def _limited(self) -> bool:
+        """Whether this connector is limited to its creator (``accessLimit``): it then stores no grants or app users
+        while unlicensed, so the graph names nobody to read a file as. A "limited" answer is kept for ``_LOOKUP_TTL_S``,
+        not read on every download; "not limited" is read every time, so a limit written meanwhile is seen at once. A
+        failed read answers no: the file is then not read as anyone, as before."""
+        now = time.monotonic()
+        limited_at = self.__dict__.get("_limited_at")
+        if limited_at is not None and now - limited_at < _LOOKUP_TTL_S:
+            return True
+        try:
+            limited = bool(await self.data_entities_processor.get_access_limit(self.connector_id))
+        except Exception as e:
+            self.logger.warning(f"Could not read whether connector {self.connector_id} is limited: {e}")
+            return False
+        if limited:
+            self.__dict__["_limited_at"] = now
+        return limited
+
+    async def _members_for_limited(self, record: Record) -> list[str]:
+        """Whom a limited connector reads a file as: in a member's own folder, that member (the one the sync read it
+        as); elsewhere, the creator's own team member. A team folder the creator is not in stays unreadable."""
+        folder = record.external_record_group_id
+        if folder and folder.startswith("dbmid:"):
+            return [folder]
+        creator = await self._creator_member_id()
+        return [creator] if creator else []
+
+    async def _creator_member_id(self) -> str | None:
+        """The active team member whose email is the connector creator's (in this org), or None. A hit is kept for the
+        connector object; a miss for ``_LOOKUP_TTL_S``, then it is looked up again, since the creator may join the
+        team or be reactivated. A failed read of the creator or of Dropbox raises."""
+        if "_creator_member" in self.__dict__:
+            return self.__dict__["_creator_member"]
+        missed = self.__dict__.get("_creator_missed_at")
+        if missed is not None and time.monotonic() - missed < _LOOKUP_TTL_S:
+            return None
+        failed = self.__dict__.get("_creator_failed")
+        if failed is not None and time.monotonic() - failed[0] < _LOOKUP_TTL_S:
+            # A failure, not a miss: raised again (a retryable stream error), never read as "nobody can open it".
+            raise RuntimeError(failed[1])
+        from dropbox.team import UserSelectorArg
+
+        member_id: str | None = None
+        creator = await self.data_entities_processor.get_connector_creator(self.connector_id)
+        email = (creator or {}).get("email")
+        if email:
+            response = await self.data_source.team_members_get_info([UserSelectorArg.email(email)])
+            if not response.success:
+                # Remembered for the interval, so the next file does not ask Dropbox again; it raises the same error.
+                message = f"Could not look up the connector creator's team member: {response.error}"
+                self.__dict__["_creator_failed"] = (time.monotonic(), message)
+                raise RuntimeError(message)
+            for item in response.data or []:
+                if not item.is_member_info():
+                    continue
+                profile = item.get_member_info().profile
+                if profile.status.is_active():
+                    member_id = profile.team_member_id
+        if member_id:
+            self.__dict__["_creator_member"] = member_id
+        else:
+            self.__dict__["_creator_missed_at"] = time.monotonic()
+        return member_id
 
     async def _process_dropbox_items_generator(
         self, entries: List[Union[FileMetadata, FolderMetadata, DeletedMetadata]], user_id: str, user_email: str, record_group_id: str, is_person_folder: bool,
@@ -1802,6 +1888,8 @@ class DropboxConnector(BaseConnector):
                     )
         return app_users
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing."""
         return FullSyncCoverage(complete=self._health.complete)
@@ -2579,6 +2667,7 @@ class DropboxConnector(BaseConnector):
                 entity_type=EntityType.USER,
             )
             await self.data_entities_processor.upsert_permission_edge(
+                connector_id=self.connector_id,
                 from_id=user.id,
                 from_collection=CollectionNames.USERS.value,
                 to_id=user_group.id,
@@ -3247,6 +3336,8 @@ class DropboxConnector(BaseConnector):
         try:
             response = await self.data_source.team_token_get_authenticated_admin()
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Dropbox connection test failed: {e}", exc_info=True)
             return False
         if not response.success:

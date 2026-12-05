@@ -9,6 +9,8 @@ import { useOnboardingStore } from './store';
 import { useAuthStore } from '@/config';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 import { getOnboardingStatus, updateOnboardingStatus } from './api';
 import {
   OnboardingHeader,
@@ -155,10 +157,17 @@ function OnboardingPageInner() {
     setIsFinishing(true);
     try {
       await updateOnboardingStatus('configured');
-    } catch {
+    } catch (error) {
       // Leaving now would bring the admin straight back here on the next load.
       // Top placement keeps the toast off the Enter button the admin retries with.
-      toast.error(t('onboarding.nav.finishFailed'), { placement: 'top' });
+      // The call is quiet, so this is the only toast: it says why, in the server's words when it gave them.
+      toast.error(t('onboarding.nav.finishFailedTitle'), {
+        description: isProcessedError(error)
+          ? describeFailure(error, t('onboarding.nav.finishFailed'))
+          : t('onboarding.nav.finishFailed'),
+        placement: 'top',
+        showCloseButton: true,
+      });
       setIsFinishing(false);
       return;
     }

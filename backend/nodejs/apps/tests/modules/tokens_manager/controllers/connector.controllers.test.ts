@@ -593,7 +593,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   describe('deleteConnectorInstance', () => {
     /** Minimal scheduler mock — all methods are no-ops by default. */
-    const makeScheduler = (overrides: Partial<any> = {}) => ({
+    const makeScheduler = (overrides: Partial<any> = {}): any => ({
       removeJobsForConnector: sinon.stub().resolves(),
       ...overrides,
     })
@@ -637,6 +637,45 @@ describe('tokens_manager/controllers/connector.controllers', () => {
         'conn-sched',
         'bbbbbbbbbbbbbbbbbbbbbbbb',
       )).to.be.true
+    })
+
+    it('marks reconcile pending when schedule removal fails after delete', async () => {
+      const scheduler = makeScheduler({
+        removeJobsForConnector: sinon.stub().rejects(new Error('redis timed out')),
+        markReconcilePending: sinon.stub().resolves(),
+      })
+      const handler = deleteConnectorInstance(mockAppConfig, scheduler)
+      req.params = { connectorId: 'conn-sched' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 202,
+        data: { success: true, status: 'DELETING' },
+      })
+
+      await handler(req, res, next)
+      await flushSetImmediate()
+      await flushSetImmediate()
+
+      expect(res.status.calledWith(202)).to.be.true
+      expect(scheduler.markReconcilePending.calledOnceWithExactly(
+        'conn-sched',
+        'bbbbbbbbbbbbbbbbbbbbbbbb',
+      )).to.be.true
+    })
+
+    it('does not mark reconcile pending when the connector service refuses the delete', async () => {
+      const scheduler = makeScheduler({ markReconcilePending: sinon.stub().resolves() })
+      const handler = deleteConnectorInstance(mockAppConfig, scheduler)
+      req.params = { connectorId: 'conn-sched' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 403,
+        data: { detail: 'Only the owner can delete this connector' },
+      })
+
+      await handler(req, res, next)
+      await flushSetImmediate()
+
+      expect(scheduler.removeJobsForConnector.called).to.be.false
+      expect(scheduler.markReconcilePending.called).to.be.false
     })
   })
 
@@ -1020,6 +1059,24 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
+    })
+
+    it('refuses a sync toggle on a connector being deleted, without sending it on', async () => {
+      const handler = toggleConnectorInstance(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { type: 'sync', enabled: true }
+      const call = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { connector: { _key: 'c1', type: 'Web', isActive: false, status: 'DELETING' } },
+      })
+
+      await handler(req, res, next)
+
+      expect(call.calledOnce).to.be.true
+      expect(call.firstCall.args[1]).to.equal('GET')
+      const err = next.firstCall.args[0]
+      expect(err.statusCode).to.equal(409)
+      expect(err.message).to.equal('This connector is being deleted.')
     })
 
     it('should toggle without fullSync when not boolean', async () => {

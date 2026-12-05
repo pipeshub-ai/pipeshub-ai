@@ -1,5 +1,6 @@
 'use client';
 
+import { MailSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -16,8 +17,8 @@ import {
   Tooltip,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { SmtpApi } from './api';
 import { SmtpConfigurePanel } from './components/smtp-configure-panel';
@@ -112,8 +113,8 @@ export default function MailPage() {
           variant: 'success',
           title: enabled ? t('workspace.mail.toasts.turnedOn') : t('workspace.mail.toasts.turnedOff'),
         });
-      } catch {
-        addToast({ variant: 'error', title: t('workspace.mail.toasts.actionFailed') });
+      } catch (err: unknown) {
+        toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
         setTurnOffOpen(false);
         await refreshSmtpConfig();
       } finally {
@@ -131,8 +132,8 @@ export default function MailPage() {
       setIsConfigured(false);
       setDeleteOpen(false);
       addToast({ variant: 'success', title: t('workspace.mail.toasts.deleted') });
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.mail.toasts.actionFailed') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
       setDeleteOpen(false);
       await refreshSmtpConfig();
     } finally {
@@ -148,9 +149,7 @@ export default function MailPage() {
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <MailSkeleton />
     );
   }
 

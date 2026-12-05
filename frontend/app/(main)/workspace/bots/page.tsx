@@ -3,6 +3,7 @@
 import { useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { useBotsStore } from './store';
 import { BotsApi } from './api';
 import { BotPageLayout, BotConfigPanel } from './components';
@@ -59,10 +60,10 @@ export default function BotsPage() {
         setAgents(useBotsStore.getState().agents, false);
       }
       if (configs.status === 'rejected') {
-        setError(t('workspace.bots.errors.loadConfigs'));
+        setError(loadFailureText(t('workspace.bots.errors.loadConfigs'), configs.reason));
       }
-    } catch {
-      setError(t('workspace.bots.errors.loadData'));
+    } catch (err: unknown) {
+      setError(loadFailureText(t('workspace.bots.errors.loadData'), err));
     } finally {
       setLoading(false);
     }
