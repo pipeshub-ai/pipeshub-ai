@@ -1255,8 +1255,9 @@ export const uploadChatAttachments =
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiServiceCommand.execute();
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (aiResponse.statusCode >= 400 && aiResponse.data === undefined) {
+      // Every refusal leaves in the error envelope, with Retry-After: the query service answers `{detail}`, and a
+      // 5xx's words reach the reader only when they were written for one.
+      if (aiResponse.statusCode >= 400) {
         throw handleBackendError(aiResponse, 'Upload Chat Attachments');
       }
       const statusCode = aiResponse?.statusCode || 500;
@@ -1370,8 +1371,8 @@ export const uploadChatAttachmentsInternal =
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiServiceCommand.execute();
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (aiResponse.statusCode >= 400 && aiResponse.data === undefined) {
+      // In the error envelope, as on the public route.
+      if (aiResponse.statusCode >= 400) {
         throw handleBackendError(
           aiResponse,
           'Upload Chat Attachments (Internal)',

@@ -16,6 +16,7 @@ import {
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import * as upstream from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 
 const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 const PPT = 'application/vnd.ms-powerpoint'
@@ -260,6 +261,111 @@ describe('chat attachments: the documented error bodies', () => {
         if (!schema) continue
         expect(schema, `${path} ${status}`).to.deep.equal({ $ref: '#/components/schemas/ErrorResponse' })
       }
+      // The statuses a query service refusal reaches the client with.
+      for (const status of ['400', '413', '422', '502', '503']) {
+        expect(responses, `${path} ${status}`).to.have.property(status)
+      }
     }
+  })
+})
+
+describe('chat attachments: a refusal the query service sends', () => {
+  const BUSY = "deck.pptx wasn't attached because other presentations are being read right now. Try again in a minute."
+  // The query service's other 503 sentences for an upload (presentations.py, documents.py, chatbot.py), word for word.
+  const OTHER_503 = [
+    "deck.pptx wasn't attached because presentations can't be read on this server right now. Try again later, or attach it as a PDF.",
+    "report.docx wasn't attached because other documents are being read right now. Try again in a minute.",
+    "report.docx wasn't attached because documents can't be read on this server right now. Try again later, or attach it as a PDF.",
+    "We couldn't upload these files. Please try again; if it keeps failing, contact your admin.",
+  ]
+  const HEAVY = "deck.pptx is too large or complex to read right now, so it wasn't attached. Try again, or split it into smaller files and attach those."
+
+  beforeEach(() => registerAppUpstreams(APP_CONFIG))
+  afterEach(() => {
+    sinon.restore()
+    upstream.registerUpstreams({})
+  })
+
+  /** What the client receives: the route's own answer, or the error middleware's for what it passed on. */
+  async function answer(route: typeof uploadChatAttachments, status: number, body: unknown): Promise<{ status: number; body: any }> {
+    sinon.stub(upstream, 'upstreamFetch').resolves(
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
+    )
+    const res = response()
+    const next = sinon.stub()
+    await route(APP_CONFIG)(request([file('deck.pptx', PPTX)]), res, next)
+    if (res.json.called) return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] }
+
+    let sent: any
+    let code = 0
+    const out: any = {
+      headersSent: false,
+      status: (s: number) => { code = s; return out },
+      json: (payload: unknown) => { sent = payload; return out },
+      send: () => out,
+      setHeader: () => out,
+      getHeader: () => undefined,
+    }
+    const req: any = { headers: {}, path: '/t', method: 'POST', query: {}, params: {}, get: () => undefined }
+    const middleware = ErrorMiddleware as unknown as { logger: Record<string, sinon.SinonStub> }
+    const original = middleware.logger
+    middleware.logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() }
+    try {
+      ErrorMiddleware.handleError()(next.firstCall.args[0], req, out, sinon.stub())
+    } finally {
+      middleware.logger = original
+    }
+    return { status: code, body: sent }
+  }
+
+  for (const route of [uploadChatAttachments, uploadChatAttachmentsInternal]) {
+    it(`${route.name}: answers a deck the query service is too busy to read in ErrorResponse, in its words`, async () => {
+      const got = await answer(route, 503, { detail: BUSY })
+
+      expect(got.status).to.equal(503)
+      expect(got.body).to.not.have.property('detail')
+      expect(got.body.error.message).to.equal(BUSY)
+      expect(got.body.error.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
+    })
+
+    it(`${route.name}: answers a deck too heavy to read in ErrorResponse, in its words`, async () => {
+      const got = await answer(route, 422, { detail: HEAVY })
+
+      expect(got.status).to.equal(422)
+      expect(got.body).to.not.have.property('detail')
+      expect(got.body.error.message).to.equal(HEAVY)
+      expect(got.body.error.code).to.equal('HTTP_UNPROCESSABLE_ENTITY')
+    })
+  }
+
+  for (const words of OTHER_503) {
+    it(`keeps the query service's 503 words: ${words.slice(0, 40)}...`, async () => {
+      const got = await answer(uploadChatAttachments, 503, { detail: words })
+
+      expect(got.status).to.equal(503)
+      expect(got.body.error.message).to.equal(words)
+    })
+  }
+
+  it('does not repeat a 503 whose words are not one the reader was written', async () => {
+    const got = await answer(uploadChatAttachments, 503, { detail: 'redis at 10.0.0.4:6379 refused' })
+
+    expect(got.status).to.equal(503)
+    expect(got.body.error.message).to.not.include('10.0.0.4')
+  })
+
+  it('keeps a known 503 sentence only behind a file name, not a page of text', async () => {
+    const padded = await answer(uploadChatAttachments, 503, {
+      detail: `${'x'.repeat(600)} wasn't attached because other presentations are being read right now. Try again in a minute.`,
+    })
+    expect(padded.body.error.message).to.not.include('xxxx')
+  })
+
+  it('answers a failure inside the query service 502, without its words', async () => {
+    const got = await answer(uploadChatAttachments, 500, { detail: 'Traceback: KeyError at chatbot.py:1040' })
+
+    expect(got.status).to.equal(502)
+    expect(got.body.error.code).to.equal('HTTP_BAD_GATEWAY')
+    expect(got.body.error.message).to.not.include('Traceback')
   })
 })
