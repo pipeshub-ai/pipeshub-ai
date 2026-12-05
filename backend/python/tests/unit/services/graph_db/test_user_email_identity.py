@@ -106,7 +106,7 @@ class TestTheWriterKeepsOnlyTheOrgsOwnNode:
     """The verified-email write re-stamps the node it keeps into this org, so its user lookup matches the node's own org
     only (main's isolation rule), never another org's node through a membership edge."""
 
-    def test_neo4j_matches_the_nodes_own_org(self):
+    def test_neo4j_matches_the_nodes_own_org(self) -> None:
         async def _run() -> None:
             provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
             provider.client = MagicMock(execute_query=AsyncMock(return_value=[]))
@@ -116,7 +116,7 @@ class TestTheWriterKeepsOnlyTheOrgsOwnNode:
 
         asyncio.run(_run())
 
-    def test_arango_matches_the_nodes_own_org(self):
+    def test_arango_matches_the_nodes_own_org(self) -> None:
         async def _run() -> None:
             provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
             provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[]))
