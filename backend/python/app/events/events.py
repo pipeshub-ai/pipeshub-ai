@@ -1469,6 +1469,16 @@ class EventProcessor:
             event_type=event_type,
         )
 
+    async def admit_paid_work(self, doc: dict[str, Any], event_type: str) -> str | None:
+        """Called once a record is known to need parsing, before the attempt's IN_PROGRESS write.
+
+        The outcomes that need no parsing (the same bytes again, a duplicate, an empty or
+        metadata-only file) have returned by then. An override returns the sentence to fail the
+        record with, and the record ends FAILED with it, unparsed; ``None`` admits it, as this
+        one does for every record.
+        """
+        return None
+
     async def mark_record_status(
         self,
         doc: dict[str, Any],
@@ -1476,8 +1486,9 @@ class EventProcessor:
         *,
         content_rev: str | None = None,
         parsing_starts: bool = False,
+        reason: str | None = None,
     ) -> None:
-        """Persist the legacy pipeline's indexing and extraction status."""
+        """Persist the legacy pipeline's indexing and extraction status, and ``reason`` when given."""
         record_id = _record_key(doc) or "unknown"
         fields = {
             "indexingStatus": status.value,
@@ -1496,6 +1507,10 @@ class EventProcessor:
             fields["parsingStatus"] = ProgressStatus.IN_PROGRESS.value
         if content_rev is not None:
             fields["contentRev"] = content_rev
+        if reason is not None:
+            fields["reason"] = reason
+        if status == ProgressStatus.FAILED:
+            fields.update(run_reference(doc, WriteKind.FAILED, get_epoch_timestamp_in_ms()))  # the failure stamp every FAILED writer sets
         success = await self.update_record_fields(doc, fields, attempt_start=status == ProgressStatus.IN_PROGRESS)
         self._require_persisted(
             success, f"Failed to persist status {status.value} for record", doc
@@ -2894,6 +2909,15 @@ class EventProcessor:
                     mime_type, extension, record_name, record_type, pipeline=self._pipeline_label(),
                     file_path=event_data.get("filePath"), connector_name=connector or doc.get("connectorName"),
                 ))
+
+            if refusal := await self.admit_paid_work(doc, event_type):
+                # Settled here, as the page limit is: a raise would be retried, or have its sentence replaced by a
+                # generic one. Both completion events, so the message is acked once.
+                await self.mark_record_status(doc, ProgressStatus.FAILED, reason=refusal)
+                note(outcome="refused", reason="not_admitted")
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
 
             # Fail fast, before writing IN_PROGRESS, if the parsing service's
             # circuit breaker is already open. This is an in-memory check (no
