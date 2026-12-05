@@ -1470,10 +1470,12 @@ class EventProcessor:
         )
 
     async def admit_paid_work(self, doc: dict[str, Any], event_type: str) -> str | None:
-        """Called once a record is known to need parsing, before the attempt's IN_PROGRESS write.
+        """Called once a record is known to need model work, before the attempt's IN_PROGRESS write.
 
-        The outcomes that need no parsing (the same bytes again, a duplicate, an empty or
-        metadata-only file) have returned by then. An override returns the sentence to fail the
+        That work is parsing, or for a resume from a checkpoint the embedding it still has to do: the
+        hook runs before the checkpoint is read, so a resume is asked about too. The outcomes that need
+        no such work (the same bytes again, a duplicate, an empty or metadata-only file) have returned
+        by then. An override returns the sentence to fail the
         record with, and the record ends FAILED with it, unparsed; ``None`` admits it, as this
         one does for every record.
         """
