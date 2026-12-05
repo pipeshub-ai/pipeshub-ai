@@ -43,7 +43,8 @@ def _workflow() -> dict[str, Any]:
 
 def _graph_jobs() -> list[dict[str, str]]:
     include = _workflow()["jobs"]["backend"]["strategy"]["matrix"]["include"]
-    return [job for job in include if job.get("suite") == "graph"]
+    # The PostgreSQL leg of the GitHub Teams suite (``pg``) is a single job on its own database, not a graph shard on a compose store.
+    return [job for job in include if job.get("suite") == "graph" and not job.get("pg")]
 
 
 @cache
