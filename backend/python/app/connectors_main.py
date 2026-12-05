@@ -35,11 +35,9 @@ from app.edition_config import (
 )
 from app.modules.demo_data.router import demo_data_router
 from app.utils import error_class
-from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.request_context import set_service_suffix
-from harness_core.logs import HarnessLog
 
 set_service_suffix("-cs")
 from app.agents.mcp.registry import get_mcp_registry
@@ -1435,11 +1433,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if loop_lag_monitor is not None:
         loop_lag_monitor.start()
 
-    # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700 (as the query
-    # service), and what start-up built moved out of every collection, so a generation-2 collection walks only what requests allocate
-    # (on a 10M-record org each one held the loop 170-390 ms of a listing request).
+    # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700, as the query
+    # service, so fewer of them promote a page's rows to the older generations.
     gc.set_threshold(10_000, 10, 10)
-    _ = freeze_startup_heap(HarnessLog(logger))
 
     try:
         yield
