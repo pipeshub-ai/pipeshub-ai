@@ -368,10 +368,12 @@ IT_LOCAL_SYNC = (
 )
 
 
-def extra_connector_paths(path: str) -> dict[str, tuple[str, ...]]:
+def extra_connector_paths(path: str, repo: str | None = None) -> dict[str, tuple[str, ...]]:
     """Optional extra connector roots for downstream builds, read from ``path`` when it exists: one
     ``root <path>`` (connector code, like app/connectors/sources) or ``core <path>`` (connector framework
-    code, like app/connectors/core) per line, repository-relative; blank lines and ``#`` comments skipped."""
+    code, like app/connectors/core) per line, relative to ``repo`` (the folder above the file's); blank lines
+    and ``#`` comments skipped. Each must name a folder that exists."""
+    repo = repo or os.path.dirname(os.path.dirname(os.path.abspath(path)))
     out: dict[str, list[str]] = {"root": [], "core": []}
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as f:
@@ -387,6 +389,8 @@ def extra_connector_paths(path: str) -> dict[str, tuple[str, ...]]:
                 folder = posixpath.normpath(folder)  # ./a/b/ and a//b are a/b
                 if folder == ".":
                     raise SystemExit(f"{path}:{n}: {words[1]!r} names no folder")
+                if not os.path.isdir(os.path.join(repo, folder)):
+                    raise SystemExit(f"{path}:{n}: {words[1]!r} is not a folder in the repository")
                 out[words[0]].append(folder)
     return {kind: tuple(paths) for kind, paths in out.items()}
 
