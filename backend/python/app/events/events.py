@@ -445,7 +445,7 @@ class EventProcessor:
     async def _judge_before_dedup(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
         event_data: Mapping[str, Any], content: object, record_type: str | None = None, *,
-        scans_for_secrets: bool = False, reads_as_code_file: bool = False,
+        scans_for_secrets: bool = False, reads_as_code_file: bool = False, service: bool = False,
     ) -> PreDedupJudgement:
         """The refusal a repository file gets on its bytes, decided once, before the same-bytes skip and the dedup.
 
@@ -453,12 +453,14 @@ class EventProcessor:
         twin's copy, so it is judged where the twin is chosen, on exactly the bytes its route will judge: a str buffer as the event
         strips it, and a code repository's file redacted of its credentials first (``_redact_code_secrets``, without its
         writes). Only bytes already in memory are read: a spooled file is not judged here. The lines route judges by
-        ``repository_skip``, the code route by ``plan_code_file``, as each does when it reads the file."""
+        ``repository_skip``, the code route by ``plan_code_file``, as each does when it reads the file. The code planner judges a
+        file only where it will run: in process that is a file whose dispatch route is the code route (a mime that routes it
+        elsewhere, ``text/html`` for a ``.py``, keeps its reader and its own limits), and through the parsing service every
+        file read as a code file (the service path plans it whatever its mime)."""
         if not isinstance(content, (str, bytes, bytearray)):
             return PreDedupJudgement()
-        if isinstance(content, str) and not (
-            reads_as_code_file or route is Route.CODE or reads_as_source_text(connector, route, record_name)
-        ):
+        code_planned = route is Route.CODE or (service and reads_as_code_file)
+        if isinstance(content, str) and not (code_planned or reads_as_source_text(connector, route, record_name)):
             return PreDedupJudgement()  # no route that judges a file reads this one: nothing is encoded for it
         raw = content.strip().encode("utf-8") if isinstance(content, str) else bytes(content)
         if not raw:
@@ -471,7 +473,7 @@ class EventProcessor:
         file_path = event_data.get("filePath")
         if cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, redacted, record_type):
             skip = repository_skip(record_name, file_path, redacted)
-        elif reads_as_code_file or route is Route.CODE:
+        elif code_planned:
             plan = plan_code_file(
                 record_name, file_path, code_ext, redacted,
                 repository_file=record_type == RecordTypes.CODE_FILE.value,
@@ -2815,6 +2817,7 @@ class EventProcessor:
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
                 code_ext, extension, event_data, file_content, doc.get("recordType"),
                 scans_for_secrets=scans_for_secrets, reads_as_code_file=reads_as_code_file,
+                service=self._use_service_pipeline(),
             )
             lines_skip = judged.skip
             if self._is_same_bytes_update(
