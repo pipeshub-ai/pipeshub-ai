@@ -440,9 +440,9 @@ jobs:
       CONNSIM_ZAMMAD_REF: 8dac96d3a89c5fe85f56224e93151fb357dc4378
       ZAMMAD_SIM_IMAGE: pipeshub/connectors-simulator:zammad-it
       NEEDS_ZAMMAD_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad_sim')) && 'true' || 'false' }}
-      # The confluence_dc_sim suite runs against the Confluence Data Center simulator, on dispatch only: over an hour
-      # a graph leg (integration-tests/connectors/confluence_dc/CONFLUENCE_DC_SIM_ITS.md), which no shard has room
-      # for. It needs no secret and no dataset (the simulator generates its site), and the connector reaches it by
+      # The confluence_dc_sim suite runs against the Confluence Data Center simulator, on dispatch only: 22 to 67 min
+      # a graph leg on a shared dev stack (integration-tests/connectors/confluence_dc/CONFLUENCE_DC_SIM_ITS.md), which
+      # no shard has room for. It needs no secret and no dataset (the simulator generates its site), and the connector reaches it by
       # service name (confluencedc-sim).
       # CONNSIM_CONFLUENCEDC_REF is connectors-simulator's main with connsim/sources/confluencedc and its oracle
       # (/_sim/confluencedc/expected, explain, change).

@@ -35,8 +35,9 @@ personal access token), `CONFLUENCE_DC_SIM_PEOPLE` (simulated people probed, def
 JSON). `CONFLUENCE_DC_SIM_EXTRA_PEOPLE` and `CONFLUENCE_DC_SIM_EXTRA_PASSWORD` add people who already have a PipesHub
 login (never created, never given a password), for a simulator that holds pinned people.
 
-The suite takes over an hour per graph database (two module-wide first syncs of about 1,100 records, about thirty
-incremental and filtered syncs), so CI runs it on dispatch only (`connectors: confluence_dc_sim`).
+The suite (22 tests: two first syncs of the whole site, about 1,100 records each, and about thirty incremental, full
+and filtered syncs) took 21 min of pytest time on Neo4j on a quiet shared dev stack and 67 min on a busy one
+(2026-12-05), so CI runs it on dispatch only (`connectors: confluence_dc_sim`).
 
 ## How a test decides
 
