@@ -7792,6 +7792,8 @@
     "loadingOptions": "Optionen werden geladen…",
     "refreshingOptions": "Optionen werden aktualisiert…",
     "loadingMore": "Weitere werden geladen…",
+    "loadMore": "Mehr laden",
+    "nothingYet": "Bisher keine Treffer. Es gibt noch mehr zu durchsuchen.",
     "clear": "Filter {{label}} löschen"
   },
   "moveFolder": {

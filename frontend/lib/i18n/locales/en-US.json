@@ -7856,6 +7856,8 @@
     "loadingOptions": "Loading options…",
     "refreshingOptions": "Refreshing options…",
     "loadingMore": "Loading more…",
+    "loadMore": "Load more",
+    "nothingYet": "No matches so far. There is more to look through.",
     "clear": "Clear {{label}} filter"
   },
   "moveFolder": {

@@ -201,6 +201,10 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
+    f"{PYTHON}/tests/permissions/limit_reach.py",
+    f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
+    f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).

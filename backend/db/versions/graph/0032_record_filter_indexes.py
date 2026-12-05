@@ -3,8 +3,8 @@ led by the org and keyed by record so a page reads past its cursor"""
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 
-revision = "graph_0031"
-down_revision = "graph_0030"
+revision = "graph_0032"
+down_revision = "graph_0031"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds indexes only; older code reads the same rows through the indexes it used"

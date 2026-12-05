@@ -7735,6 +7735,8 @@
     "loadingOptions": "正在載入選項…",
     "refreshingOptions": "正在重新整理選項…",
     "loadingMore": "正在載入更多…",
+    "loadMore": "載入更多",
+    "nothingYet": "目前沒有相符項目，還有更多內容可查看。",
     "clear": "清除{{label}}篩選"
   },
   "moveFolder": {

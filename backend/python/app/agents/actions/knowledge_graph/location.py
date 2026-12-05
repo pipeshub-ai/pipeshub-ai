@@ -68,11 +68,12 @@ def walk_ancestors(
     *,
     max_depth: int = _MAX_DEPTH,
     readable: Collection[str] | None = None,
+    own_app: str | None = None,
 ) -> list[dict[str, Any]]:
     """Walk seed → root using ``pick_parent``. Returns root → immediate parent (excludes seed).
 
-    ``readable``, when given, is what the user may read: only a parent that is an app or in it is a step,
-    as if every other node were not there."""
+    ``readable``, when given, is what the user may read: only a parent in it, or the record's own app (``own_app``;
+    with it unknown, any app), is a step, as if every other node were not there."""
     nodes: Mapping[str, Any] = adjacency.get("nodes") or {}
     parents: Mapping[str, Any] = adjacency.get("parents") or {}
 
@@ -83,7 +84,10 @@ def walk_ancestors(
     for _ in range(max_depth):
         edges = parents.get(current) or ()
         if readable is not None:
-            edges = [e for e in edges if e.get("parent_type") == "app" or e.get("parent_id") in readable]
+            edges = [
+                e for e in edges
+                if e.get("parent_id") in readable or (e.get("parent_type") == "app" and own_app in (None, e.get("parent_id")))
+            ]
         chosen = pick_parent(edges)
         if chosen is None:
             break
@@ -106,16 +110,19 @@ def walk_ancestors(
 def filter_accessible_prefix(
     trail: Sequence[Mapping[str, Any]],
     accessible_ids: set[str],
+    own_app: str | None = None,
 ) -> list[Mapping[str, Any]]:
     """Keep the accessible prefix from the root; break at the first denied node.
 
-    App segments need no check (retrieval ACL already verified app access).
+    The record's own app needs no check (retrieval ACL already verified app access);
+    another connector's app the trail climbs into is kept only when accessible. With
+    ``own_app`` unknown every app segment is taken as the record's own.
     Depth-cap and permission truncation render identically (no marker), so a
     short trail never reveals that a denied ancestor exists.
     """
     prefix: list[Mapping[str, Any]] = []
     for seg in trail:
-        if seg.get("type") == "app" or seg.get("id") in accessible_ids:
+        if seg.get("id") in accessible_ids or (seg.get("type") == "app" and own_app in (None, seg.get("id"))):
             prefix.append(seg)
         else:
             break
@@ -276,12 +283,20 @@ async def resolve_ancestor_trails(
             failed.update(ids)
             return _app_only_fallback_map(ids, fallback_docs)
 
-        # Every non-app node of the adjacency, so the walk can choose among readable parents. The seeds are the
-        # caller's readable records.
         nodes: Mapping[str, Any] = adjacency.get("nodes") or {}
+        # The record's own app: its document's, else the one the adjacency gives its node.
+        own = {
+            rid: _app_of((record_docs or {}).get(rid))
+            or (str(nodes[rid]["connectorId"]) if isinstance(nodes.get(rid), dict) and nodes[rid].get("connectorId") else None)
+            for rid in ids
+        }
+        # Every non-seed node of the adjacency, so the walk can choose among readable parents; the seeds are the
+        # caller's readable records. An app is checked unless it is the record's own (retrieval ACL covered that one):
+        # another connector's app a trail climbs into is kept only when readable.
         candidates = [
             nid for nid, node in nodes.items()
-            if nid not in ids and isinstance(node, dict) and node.get("type") != "app"
+            if nid not in ids and isinstance(node, dict)
+            and (node.get("type") != "app" or any(app not in (None, nid) for app in own.values()))
         ]
         accessible: set[str] = set()
         if candidates:
@@ -314,11 +329,11 @@ async def resolve_ancestor_trails(
 
         result: dict[str, list[Mapping[str, Any]]] = {}
         for rid in ids:
-            walked = walk_ancestors(rid, adjacency, max_depth=max_depth, readable=readable)
+            walked = walk_ancestors(rid, adjacency, max_depth=max_depth, readable=readable, own_app=own[rid])
             if not walked or walked[0].get("type") != "app":
                 app = _app_node(rid, adjacency, (record_docs or {}).get(rid))
                 walked = [app, *walked] if app else walked
-            shown = mark_display_hidden(filter_accessible_prefix(walked, readable))
+            shown = mark_display_hidden(filter_accessible_prefix(walked, readable, own[rid]))
             if connection_limit is not None:
                 shown = keep_inside_limit(shown, connection_limit, _app_of((record_docs or {}).get(rid)))
             if shown:

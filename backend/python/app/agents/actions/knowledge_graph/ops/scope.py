@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Mapping, Sequence
 
 from app.services.graph_db.interface.graph_db_provider import (
-    ALLOWED_FILTER_KEYS,
+    SCOPE_CARRIED_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
@@ -171,7 +171,7 @@ def _navigation_is_limited(state: "Mapping[str, object]") -> bool:
     return (
         _has_selection(filters)
         or _turn_picked_apps(state) is not None
-        or any(key in filters for key in ALLOWED_FILTER_KEYS)
+        or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
     )
 
 
@@ -210,7 +210,7 @@ def search_scope(state: "ChatState") -> KnowledgeScope:
         if filters.get(key)
     }
     # A bound that lists nothing still bounds: it admits nothing.
-    passthrough.update({key: tuple(filters[key] or ()) for key in ALLOWED_FILTER_KEYS if key in filters})
+    passthrough.update({key: tuple(filters[key] or ()) for key in SCOPE_CARRIED_FILTER_KEYS if key in filters})
     if state.get("is_placeholder_agent", False) and not _has_selection(filters):
         apps, kbs = state.get("apps") or [], state.get("kb") or []
     else:
@@ -323,12 +323,17 @@ async def ids_within_scope(
     filters = state.get("filters") or {}
     ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
     picked = _turn_picked_apps(state)
-    scoped = _has_selection(filters) or picked is not None or any(key in filters for key in ALLOWED_FILTER_KEYS)
+    scoped = _has_selection(filters) or picked is not None or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
     if not ids:
         return set()
-    if scoped:
-        attached = await chat_attachment_ids(state, graph_provider, org_id, ids)
+    scopes = None
+    if not scoped:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the ids.
         _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
+    if scoped or scopes:
+        attached = await chat_attachment_ids(state, graph_provider, org_id, ids)
+        if scopes is None:
+            _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
         if picked is not None:
             scopes = [*scopes, SelectionScope(app_ids=picked)]
         access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes)
@@ -410,7 +415,7 @@ async def ids_outside_scope(
     filters = state.get("filters") or {}
     scoped = (
         _has_selection(filters) or _turn_picked_apps(state) is not None
-        or any(key in filters for key in ALLOWED_FILTER_KEYS)
+        or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
         or turn_people_clauses(state) is not None
     )
     if not scoped:
@@ -596,7 +601,7 @@ async def list_selected_nodes(
         key: [i for i in filters.get(key) or [] if isinstance(i, str) and i and i != _NO_KB_SENTINEL]
         for key in ("apps", "kb", *SELECTION_FILTER_KEYS)
     }
-    bound_filters = {key: filters[key] for key in ALLOWED_FILTER_KEYS if key in filters}
+    bound_filters = {key: filters[key] for key in SCOPE_CARRIED_FILTER_KEYS if key in filters}
     _, bounds = await resolve_request_scopes(graph_provider, user_key, org_id, bound_filters)
     lines: list[str] = []
     named_nodes = await readable_named_nodes(graph_provider, user_key, org_id, selected, bounds)
