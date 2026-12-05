@@ -19,7 +19,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from app.utils.sensitive_names import is_credential_name, name_words
-from app.utils.url_redaction import redact_sensitive_query_params, redact_url
+from app.utils.url_redaction import (
+    REDACTED_URL,
+    is_ambiguous_url,
+    redact_sensitive_query_params,
+    redact_url,
+    url_end,
+)
 
 REDACTED = "[REDACTED]"
 _REDACTED_KEY = "[REDACTED PRIVATE KEY]"
@@ -155,7 +161,6 @@ _QUOTED = re.compile(r"(b?)(['\"])")
 _MAX_URL_LENGTH = 1024
 _URL_BUDGET = 4096
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
-_URL_TRAILER = "'\",;)]}>"
 _MAX_SCHEME_LENGTH = 32
 
 
@@ -262,6 +267,17 @@ def _redact_pairs_in(text: str, *, literals_only: bool = False) -> str:
     return "".join(out)
 
 
+def _url_stop(word: str) -> int:
+    """Where the URL in *word* ends: trailing quotes, sentence punctuation and closers that no opener
+    in the URL balances are cut, but the ``]`` that closes an IPv6 authority is kept."""
+    end = len(word)
+    while True:
+        cut = url_end(word[:end].rstrip("'\""))
+        if cut == end:
+            return end
+        end = cut
+
+
 def _redact_urls(text: str) -> str:
     budget = _URL_BUDGET
     words = re.split(r"(\s+)", text)
@@ -273,11 +289,15 @@ def _redact_urls(text: str) -> str:
         start = sep
         while start > sep - _MAX_SCHEME_LENGTH and start and word[start - 1] in _SCHEME_CHARS:
             start -= 1
-        end = len(word.rstrip(_URL_TRAILER))
+        end = _url_stop(word)
         if end <= sep:
             continue
         url = word[start:end]
-        if len(url) <= _MAX_URL_LENGTH and len(url) <= budget:
+        if is_ambiguous_url(url):
+            # The parsers disagree about where its host is (a `/`, `?`, `#` or port in the user
+            # info), so the query pass cannot tell what is a password: show nothing of it.
+            redacted = REDACTED_URL
+        elif len(url) <= _MAX_URL_LENGTH and len(url) <= budget:
             budget -= len(url)
             redacted = redact_sensitive_query_params(url)
         else:

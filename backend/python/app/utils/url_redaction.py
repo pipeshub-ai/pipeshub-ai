@@ -13,6 +13,7 @@ from urllib.parse import (
 from app.utils.sensitive_names import CREDENTIAL_WORDS, SENSITIVE_QUERY_PARAMS
 
 REDACTED = "[REDACTED]"
+REDACTED_URL = "<redacted-url>"  # what `redact_url` shows for a URL whose host the readings disagree on
 _URL_IN_TEXT = re.compile(r"https?://[^\s'\")]+")
 
 # Azure SAS (sig), S3 SigV4 / GCS SigV2 (x-amz-signature / signature), GCS V4.
@@ -121,7 +122,7 @@ def is_sensitive_query_key(key: str) -> bool:
 
 _URL_AUTHORITY_END = frozenset("/?#\\")
 _PAIR_SEPARATORS = re.compile(r"[?&;#]")
-_IPV6_LITERAL = re.compile(r"\[[^\]/?#\s]*\]")  # its colons (and zone id) are not a user:password
+_IPV6_LITERAL = re.compile(r"\[[^\[\]/?#\s]*\]")  # its colons (and zone id) are not a user:password
 _AT = re.compile(r"@|%(?:25)*40", re.IGNORECASE)  # a raw or percent-encoded `@`, as `_ANY_AT` reads it
 _SCHEME_SEPARATOR = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
 
@@ -176,28 +177,38 @@ def redact_url(url: str) -> str:
     except ValueError:
         return "<unparseable-url>"
     if not parsed.scheme or not parsed.netloc:
-        return "<redacted-url>"
+        return REDACTED_URL
     opening = _SCHEME_SEPARATOR.match(url)
     if not opening:
-        return "<redacted-url>"
+        return REDACTED_URL
     rest = url[opening.end() :]
     authority_len = next((i for i, c in enumerate(rest) if c in _URL_AUTHORITY_END), len(rest))
     authority = rest[:authority_len]
     if authority != parsed.netloc or _userinfo_at_beyond(rest, authority_len):
-        return "<redacted-url>"
+        return REDACTED_URL
     hostinfo = authority.rsplit("@", 1)[-1]
     if hostinfo.startswith("["):  # bracketed IPv6, whose zone id may be encoded
         _, _, port = hostinfo.partition("]")
         if port and not (port.startswith(":") and (port[1:].isdigit() or port == ":")):
-            return "<redacted-url>"
+            return REDACTED_URL
     else:
         try:
             parsed.port  # noqa: B018 - raises ValueError for a port that is not a number
         except ValueError:
-            return "<redacted-url>"
+            return REDACTED_URL
         if "%" in hostinfo.partition(":")[0]:
-            return "<redacted-url>"
+            return REDACTED_URL
     return urlunparse((parsed.scheme, hostinfo, parsed.path or "", "", "", ""))
+
+
+def is_ambiguous_url(url: str) -> bool:
+    """True when *url* has an authority whose host the parsers disagree on (``redact_url`` shows
+    ``<redacted-url>`` for it), so a pass that keeps part of the URL cannot tell what is a password."""
+    try:
+        has_authority = bool(urlparse(url).netloc)
+    except ValueError:
+        return False
+    return has_authority and redact_url(url) == REDACTED_URL
 
 
 # Encoded `=`, `?`, `#`, `&`, `@`, `://`, or a further layer of encoding (`%25`).
@@ -599,7 +610,7 @@ _SENTENCE_PUNCTUATION = frozenset(".,;:!?")
 _CLOSERS = {"]": "[", ")": "(", "}": "{", ">": "<"}
 
 
-def _url_end(url: str) -> int:
+def url_end(url: str) -> int:
     """Where *url* ends once trailing sentence punctuation and closers with no opener in it are cut.
     One pass from the end, with the bracket counts taken once, so it is linear."""
     opened = {c: url.count(c) for c in _CLOSERS.values()}
@@ -619,7 +630,7 @@ def _url_end(url: str) -> int:
 
 def _redact_match(match: re.Match[str]) -> str:
     url = match.group(0)
-    end = _url_end(url)
+    end = url_end(url)
     return redact_url(url[:end]) + url[end:]
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from app.utils import url_redaction
+from app.utils.log_redaction import redact_secrets_in_text
 from app.utils.url_redaction import redact_url, redact_urls_in_text
 
 REDACTED = "<redacted-url>"
@@ -173,3 +174,32 @@ def test_a_run_of_at_signs_does_work_linear_in_the_input(url_head: str, monkeypa
         work[n] = calls
     assert work[4_000] <= 4 * work[1_000] + 8, work
     assert work[1_000] <= 3 * 1_000, work
+
+
+TEXT_ENTRY_POINTS = [redact_urls_in_text, redact_secrets_in_text]
+
+
+@pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize("url", [u for u in DISAGREE if not u.startswith("ftp:")])
+def test_every_text_entry_point_hides_what_redact_url_hides(entry, url: str) -> None:
+    """The log path must not show what the URL path hides: same table, same verdict."""
+    out = entry(f"GET {url} failed")
+    assert not any(secret in out for secret in SECRETS), out
+    assert out == f"GET {REDACTED} failed", out
+
+
+@pytest.mark.parametrize("url", [u for u in DISAGREE if u.startswith("ftp:")])
+def test_the_log_path_also_hides_a_non_http_url(url: str) -> None:
+    assert redact_secrets_in_text(f"GET {url} failed") == f"GET {REDACTED} failed"
+
+
+@pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize("url", ["https://host/p?email=a@b.com", "https://medium.com/@alice/post", "http://localhost:8080/v1"])
+def test_every_text_entry_point_keeps_an_ordinary_url(entry, url: str) -> None:
+    assert REDACTED not in entry(f"see {url}.")
+
+
+def test_the_ipv6_literal_pattern_does_not_span_an_opening_bracket() -> None:
+    """A class that accepts ``[`` restarts at every bracket of a run and is quadratic in it."""
+    assert url_redaction._IPV6_LITERAL.fullmatch("[a[b]") is None
+    assert url_redaction._IPV6_LITERAL.fullmatch("[fe80::1%25eth0]") is not None
