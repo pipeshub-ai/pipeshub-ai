@@ -49,6 +49,11 @@ from connectors.github_teams.constants import (  # type: ignore[import-not-found
     GH_IT_RUN_ID,
     GH_SYNC_WAIT_SEC,
 )
+from connectors.github_teams.sim_world import (  # noqa: F401 - fixtures of the github_teams_sim suite
+    github_teams_sim,
+    github_teams_sim_people,
+    github_teams_world,
+)
 from connectors.github_teams.github_test_utils import (  # type: ignore[import-not-found]
     build_rest_client,
     create_github_connector,
