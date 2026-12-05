@@ -68,6 +68,10 @@ export interface KbListExtraColumns {
   header: ReactNode;
   /** A row's content for the column, placed inside the row's cell. */
   cell: (item: TableItem) => ReactNode;
+  /** Rendered once next to the table, at every width (a panel the row menu or a cell opens). */
+  host?: ReactNode;
+  /** Extra entries for a row's ⋯ menu, placed before Delete. */
+  menuActions?: (item: TableItem) => MenuActionList;
 }
 
 // Type guard to check if item is KnowledgeHubNode
@@ -905,7 +909,7 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
-              extraActions: menuExtras.actions,
+              extraActions: [...(extraColumns?.menuActions?.(item) ?? []), ...menuExtras.actions],
             })}
           />
           {menuExtras.node}
