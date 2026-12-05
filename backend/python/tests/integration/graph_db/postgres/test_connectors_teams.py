@@ -93,6 +93,47 @@ async def test_a_limited_team_connector_is_listed_for_whom_its_limit_admits_what
     assert await keys("uid-you") == ["theirsLimited", "orgWide"]
 
 
+async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its_limit_admits(w: World) -> None:
+    """A connector from before apps carried an orgId keeps its limit: CREATOR lists it for its creator alone; ORG names no org, so nobody."""
+    await w.nodes("users", {"_key": "me", "userId": "uid-me"}, {"_key": "you", "userId": "uid-you"})
+    for who in ("me", "you"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    await app(w, "mineBlank", ts=3, accessLimit="CREATOR", orgId=None)          # created by uid-me
+    await app(w, "mineEmpty", ts=2, accessLimit="CREATOR", orgId="")
+    await app(w, "orgBlank", ts=1, accessLimit="ORG", orgId=None)
+
+    async def keys(user_id: str) -> list[str]:
+        rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return [r["_key"] for r in rows]
+    assert await keys("uid-me") == ["mineBlank", "mineEmpty"]
+    assert await keys("uid-you") == []
+
+
+async def test_a_limited_team_connector_is_listed_only_for_the_users_own_row_in_this_org(w: World) -> None:
+    """A user counts for an org only through their own row there, whose orgId names it, as on ArangoDB and Neo4j (RULE-L23/L24):
+    ``u1``'s row sits in this org's partition but its orgId names another org, so it gets nothing here, though it created ``byU1``
+    and holds the membership edge to this org. ``u2``'s own row is this org's: its creator limit admits ``byU2``, and ``orgWide``
+    needs the membership edge to this org, which ``u2`` lacks. A connector of the other org is never listed here, whoever created it."""
+    await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "orgId": "elsewhere"}, {"_key": "u2", "userId": "uid-u2", "orgId": w.org})
+    await w.nodes("organizations", {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "u2"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
+    await app(w, "byU1", ts=5, accessLimit="CREATOR", created_by="uid-u1")
+    await app(w, "byU2", ts=4, accessLimit="CREATOR", created_by="uid-u2")
+    await app(w, "orgWide", ts=3, accessLimit="ORG")
+    await app(w, "theirsByU1", ts=2, accessLimit="CREATOR", created_by="uid-u1", orgId="elsewhere")      # another org's connector
+    await app(w, "theirsOrgWide", ts=1, accessLimit="ORG", orgId="elsewhere")
+    for user in ("u1", "u2"):
+        for key in ("byU1", "byU2", "orgWide", "theirsByU1", "theirsOrgWide"):
+            await w.edge("userAppRelation", ("users", user), ("apps", key))                                 # links count for nothing on a limited connector
+
+    async def keys(user_id: str) -> list[str]:
+        rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return [r["_key"] for r in rows]
+    assert await keys("uid-u1") == []
+    assert await keys("uid-u2") == ["byU2"]
+
+
 async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(pg_provider, pg_db, org_ctx) -> None:
     """The same userId has a user node in another organization too, a member there and linked there to a team connector. Here the limited
     connectors are listed and reached for this org's node: the creator's and the company one, not someone else's, and nothing of the other org."""

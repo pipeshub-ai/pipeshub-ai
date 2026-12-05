@@ -892,7 +892,7 @@ What still pauses the loop, measured with a 50 ms heartbeat on a 20 MB CSV and a
 
 ### 4.8 Files from code repositories
 
-GitLab and GitHub sync every file of a repository as a `CODE_FILE` record, and a repository holds more than source code. `app/modules/parsers/code_parser/routing.py::plan_code_file` decides how each one is read. `Processor.process_code_document` applies it in-process; with `USE_PARSING_SERVICE=true`, `EventProcessor` applies it before the bytes are sent, because the parsing service chooses a parser from mime type and extension alone.
+GitLab and GitHub sync every file of a repository as a `CODE_FILE` record, and a repository holds more than source code. `app/modules/parsers/code_parser/routing.py::plan_code_file` decides how each one is read. `Processor.process_code_document` applies it in-process; with `USE_PARSING_SERVICE=true`, `EventProcessor` applies it before the bytes are sent, because the parsing service chooses a parser from mime type and extension alone. GitHub, GitLab and Local Repository give no record at all to a file the repository's root `.gitattributes` marks `linguist-generated` or `linguist-vendored`, and `-linguist-generated` / `-linguist-vendored` keeps a file their built-in path list would leave out (for Local Repository, not a path the server's push-time ignore list drops, such as `node_modules/`, a root `vendor/` or `dist/`).
 
 | File | Read by | Limit |
 | --- | --- | --- |

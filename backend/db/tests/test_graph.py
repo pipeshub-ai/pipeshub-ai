@@ -354,7 +354,8 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
 # (function, collection, the old statement's predicate on n.doc, sample arguments, the key its index leads with after org_id)
 LOOKUPS = {
     "record_by_external": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'externalRecordId' = %s", ("app1", "e1"), "externalRecordId"),
-    "user_by_user_id": ("users", "n.doc->>'userId' = %s", ("x",), "userId"),
+    # graph_0031: only the user's own row in the org (its orgId names it)
+    "user_by_user_id": ("users", "n.doc->>'userId' = %s AND n.doc->>'orgId' = current_setting('app.org_id')", ("x",), "userId"),
 }
 
 
@@ -367,9 +368,10 @@ def _seed_lookups(c):
         c.execute(NODE, (org, "records", "rdel", json.dumps({"connectorId": "app1", "externalRecordId": "e1", "isDeleted": True, "orgId": org})))     # the same pair, deleted
         c.execute(NODE, (org, "records", "rnone", json.dumps({"orgId": org})))                                                                           # no key at all
         for i, uid in enumerate(("x", "y")):
-            c.execute(NODE, (org, "users", f"u{i}", json.dumps({"userId": uid})))
+            c.execute(NODE, (org, "users", f"u{i}", json.dumps({"userId": uid, "orgId": org})))
+        c.execute(NODE, (org, "users", "uforeign", json.dumps({"userId": "foreign", "orgId": "c" * 24})))   # a row whose own orgId names another org
     as_role(c, "pipeshub_connectors", A)
-    c.execute(NODE, (A, "users", "uA", json.dumps({"userId": "only-a"})))
+    c.execute(NODE, (A, "users", "uA", json.dumps({"userId": "only-a", "orgId": A})))
 
 
 def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_the_org_alone(rdb):
@@ -391,6 +393,10 @@ def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_th
         assert [r[0] for r in c.execute("SELECT node_id FROM graph.user_by_user_id('only-a')")] == ["uA"]
         as_role(c, "pipeshub_connectors", B)
         assert c.execute("SELECT count(*) FROM graph.user_by_user_id('only-a')").fetchone()[0] == 0
+        # graph_0031: a row in the org's partition whose own orgId names another org is not this org's user
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            assert c.execute("SELECT count(*) FROM graph.user_by_user_id('foreign')").fetchone()[0] == 0
         for org in ("", "c" * 24):
             as_role(c, "pipeshub_connectors", org)
             for fn, (_coll, pred, args, _k) in LOOKUPS.items():
@@ -447,7 +453,7 @@ def test_the_lookups_of_graph_0004_use_their_index_where_the_plain_statement_can
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'app1', 'externalRecordId', 'e' || i, 'virtualRecordId', 'v' || i) "
                   "FROM generate_series(1, 4000) i", (A, A))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i) FROM generate_series(1, 20000) i", (A,))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i, 'orgId', %s::text) FROM generate_series(1, 20000) i", (A, A))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
         cases = [
@@ -480,7 +486,7 @@ def test_the_hot_lookups_keep_their_key_index_when_the_planner_expects_a_big_col
         c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || lpad(i::text, 6, '0'), jsonb_build_object('orgId', %s::text, "
                   "'filePath', CASE WHEN i < 2000 THEN 'src/common.py' ELSE 'src/p' || i || '.py' END) FROM generate_series(0, 11999) i", (A, A))
         c.execute("INSERT INTO graph.nodes VALUES (%s, 'codeFiles', 'fzz', %s::jsonb)", (A, json.dumps({"orgId": A, "filePath": "src/rare.py"})))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i) FROM generate_series(1, 12000) i", (A,))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i, 'orgId', %s::text) FROM generate_series(1, 12000) i", (A, A))
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'app1', 'externalRecordId', 'e' || i, "
                   "'virtualRecordId', 'v' || i) FROM generate_series(1, 12000) i", (A, A))
         c.execute("RESET ROLE")
@@ -1623,7 +1629,7 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
           "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm")
-ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_by_record_group")      # graph_0026 and graph_0031, on graph.edges, which holds no rows here
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_by_record_group")      # graph_0026 and graph_0032, on graph.edges, which holds no rows here
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
 
@@ -2194,13 +2200,13 @@ def test_the_query_service_cannot_call_the_build_counters_vetted_read(rdb):
             c.execute(GEN_CALL)
 
 
-def test_downgrading_graph_0031_gives_back_the_vetted_opt_in_of_the_edges(rdb):
+def test_downgrading_graph_0032_gives_back_the_vetted_opt_in_of_the_edges(rdb):
     """The upgrade opts graph.edges into vetted reads (a policy on every partition and a SELECT for the vetted role); the downgrade undoes
-    both, so the database is as graph_0030 left it and migrates again."""
+    both, so the database is as graph_0031 left it and migrates again."""
     from .conftest import run_migrate
     from .test_integration import MIGRATE
     cluster, name = rdb
-    r = run_migrate(cluster.url(name, MIGRATE), "downgrade", "graph_0030", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    r = run_migrate(cluster.url(name, MIGRATE), "downgrade", "graph_0031", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_policy p JOIN pg_class k ON k.oid = p.polrelid JOIN pg_namespace n ON n.oid = k.relnamespace "
