@@ -4625,8 +4625,9 @@ class TestProcessEventErrors:
         )
 
     @pytest.mark.asyncio
-    async def test_finally_block_enable_multimodal_triggers_next_duplicate(self):
-        """When status is ENABLE_MULTIMODAL_MODELS, trigger next queued duplicate."""
+    @pytest.mark.parametrize("status", [ProgressStatus.ENABLE_MULTIMODAL_MODELS, ProgressStatus.FAILED])
+    async def test_finally_block_enable_multimodal_triggers_next_duplicate(self, status):
+        """When the copy ended unindexed (multimodal needed, or a settled refusal), the next queued duplicate gets its own turn."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         record_initial = {
@@ -4638,11 +4639,12 @@ class TestProcessEventErrors:
         record_final = {
             "_key": "r1",
             "virtualRecordId": "vr1",
-            "indexingStatus": ProgressStatus.ENABLE_MULTIMODAL_MODELS.value,
+            "indexingStatus": status.value,
             "mimeType": "application/pdf",
         }
         gp.get_document = AsyncMock(side_effect=[record_initial, record_final])
         gp.find_next_queued_duplicate = AsyncMock(return_value=None)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
 
         ep = handler.event_processor
         ep.on_event = MagicMock(return_value=_async_gen_events([
@@ -4663,6 +4665,7 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.find_next_queued_duplicate.assert_awaited_once_with("r1", raise_on_error=True)
+        gp.update_queued_duplicates_status.assert_not_awaited()  # the copies are not failed with it
 
     @pytest.mark.asyncio
     async def test_finally_block_record_none_in_db_logs_warning(self):

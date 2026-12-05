@@ -1401,8 +1401,8 @@ class RecordEventHandler(BaseEventService):
                     external_record_group_id=record.get("externalGroupId"),
                     org_id=record.get("orgId"),
                 )
-        elif indexing_status == ProgressStatus.ENABLE_MULTIMODAL_MODELS.value:
-            # Find and trigger indexing for the next queued duplicate
+        elif indexing_status in (ProgressStatus.ENABLE_MULTIMODAL_MODELS.value, ProgressStatus.FAILED.value):
+            # This copy was not indexed (FAILED here is a refusal settled without raising): the next copy gets its own turn.
             self.logger.debug(f"Current record {record_id} has status {indexing_status}, triggering next queued duplicate")
             await self._trigger_next_queued_duplicate(record_id, virtual_record_id)
 
