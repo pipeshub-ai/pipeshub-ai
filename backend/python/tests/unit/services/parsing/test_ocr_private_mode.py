@@ -3,11 +3,14 @@ and the record ends with the text layer it has or with that reason. Cloud keeps 
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import Request  # noqa: TC002 - FastAPI reads the dependency's annotation at runtime
 
+from app.api.middlewares.auth import _bind_org_context, authMiddleware
+from app.core import org_context
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.services.parsing.interface import ParseResult, ParserProvider
 from app.services.parsing.providers.ocr_parser import (
@@ -18,6 +21,16 @@ from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
 from tests.support.pdf_samples import blank_pdf
 from tests.unit.modules.ocr.fakes import FakeConfig, cloud_vision, models, resolver
 from tests.unit.services.parsing.test_parse_route_file_path import _client_and_parser
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
+
+
+def _as_org(org_id: str) -> AbstractContextManager[org_context.OrgContext]:  # what the parse route's auth binds from the verified service token
+    return org_context.bind(org_context.OrgContext(
+        org_id=org_id, user_id=None, kind="service", source="scoped_jwt", request_id="test",
+    ))
 
 
 def _ocr_parser(document: dict[str, Any] | None, *, with_resolver: bool = True) -> tuple[OCRParser, MagicMock]:
@@ -32,12 +45,14 @@ async def test_a_private_org_is_refused_before_the_handler_runs(mode: str) -> No
     parser, handler = _ocr_parser(models(mode, llm=[cloud_vision()]))
 
     with pytest.raises(OcrRefusedInPrivateModeError):
-        await parser.parse(b"%PDF", "scan.pdf", {"org_id": "org-1"})
+        with _as_org("org-1"):
+            await parser.parse(b"%PDF", "scan.pdf", {})
 
     handler.process_document.assert_not_called()
 
 
-@pytest.mark.parametrize("config", [None, {}, {"org_id": ""}], ids=["none", "no-org", "empty-org"])
+# A client-supplied org is never trusted: without the token's bound org nothing is sent.
+@pytest.mark.parametrize("config", [None, {}, {"org_id": "org-1"}], ids=["none", "no-org", "client-org"])
 async def test_without_a_verified_org_nothing_is_sent(config: dict[str, Any] | None) -> None:
     parser, handler = _ocr_parser(models("cloud"))
 
@@ -52,7 +67,8 @@ async def test_without_a_verified_org_nothing_is_sent(config: dict[str, Any] | N
 async def test_cloud_keeps_todays_ocr(document: dict[str, Any] | None, with_resolver: bool) -> None:
     parser, handler = _ocr_parser(document, with_resolver=with_resolver)
 
-    await parser.parse(b"%PDF", "scan.pdf", {"org_id": "org-1"})
+    with _as_org("org-1"):
+        await parser.parse(b"%PDF", "scan.pdf", {})
 
     handler.process_document.assert_awaited_once()
 
@@ -70,7 +86,8 @@ async def test_a_private_scan_with_some_text_is_read_as_text_and_says_why_ocr_wa
     ocr, handler = _ocr_parser(models("cpu"))
     smart = SmartPDFParser(_primary("Cover page text"), ocr)
 
-    result = await smart.parse(blank_pdf(pages=2), "scan.pdf", {"org_id": "org-1"})
+    with _as_org("org-1"):
+        result = await smart.parse(blank_pdf(pages=2), "scan.pdf", {})
 
     assert result.metadata["ocr_skipped"] == "private AI mode"
     handler.process_document.assert_not_called()
@@ -81,12 +98,28 @@ async def test_a_private_scan_with_no_text_ends_with_the_refusal() -> None:
     smart = SmartPDFParser(_primary(""), ocr)
 
     with pytest.raises(OcrRefusedInPrivateModeError, match="private AI mode"):
-        await smart.parse(blank_pdf(pages=2), "scan.pdf", {"org_id": "org-1"})
+        with _as_org("org-1"):
+            await smart.parse(blank_pdf(pages=2), "scan.pdf", {})
     handler.process_document.assert_not_called()
 
 
 def test_the_route_hands_the_parser_the_org_of_the_verified_token() -> None:
     client, parser = _client_and_parser()
+
+    async def _real_binding(request: Request) -> Request:  # the stub's claims, bound as authMiddleware binds them
+        request.state.user = {"token_type": "scoped", "scopes": ["document:parse"], "orgId": "org-123"}
+        _bind_org_context(request, request.state.user)
+        return request
+
+    client.app.dependency_overrides[authMiddleware] = _real_binding
+    bound: list[str | None] = []
+    result = parser.parse.return_value
+
+    async def _record(*_args: object, **_kwargs: object) -> ParseResult:
+        bound.append(org_context.bound_org_id())
+        return result
+
+    parser.parse.side_effect = _record
     with patch("app.api.routes.parsing.acquire_gate_with_backpressure", AsyncMock(return_value=True)):
         response = client.post(
             "/api/v1/parse",
@@ -96,6 +129,7 @@ def test_the_route_hands_the_parser_the_org_of_the_verified_token() -> None:
 
     assert response.status_code == 200
     assert parser.parse.await_args.args[2]["org_id"] == "org-123"
+    assert bound == ["org-123"]  # what OCRParser reads
 
 
 def test_the_parsing_service_builds_its_ocr_parsers_with_a_resolver() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.core import org_context
 from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.models.blocks import (
     Block,
@@ -62,8 +63,8 @@ class OCRParser:
     async def _refuse_in_private_mode(self, config: dict[str, Any] | None) -> None:
         if self._ai_mode_resolver is None:
             return
-        org_id = (config or {}).get("org_id")
-        if not isinstance(org_id, str) or not org_id:
+        org_id = org_context.bound_org_id()  # the verified token's org, bound by the route's auth
+        if not org_id:
             # No verified org: the mode cannot be known, so nothing is sent.
             raise OcrRefusedInPrivateModeError()
         # An undecidable mode raises what indexing already handles (retried, or the admin's reason).
