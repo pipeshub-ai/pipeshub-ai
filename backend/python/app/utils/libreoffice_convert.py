@@ -291,7 +291,7 @@ async def known_good_file_converts(input_ext: str, output_ext: str, *, profile_d
     sample = _PROBE_SAMPLES.get(input_ext) or _PREVIEW_PROBE_SAMPLES.get(input_ext)
     if sample is None:
         return False
-    return await _sample_converts(input_ext, output_ext, sample, profile_dir=profile_dir)
+    return await _probe_profile(input_ext, output_ext, sample, profile_dir)
 
 
 async def _libreoffice_can_convert(
@@ -320,14 +320,23 @@ async def _libreoffice_can_convert(
 
 
 async def _probe_format(key: tuple[str, str], sample: tuple[str, str]) -> bool:
-    ok = await _sample_converts(*key, sample)
+    input_ext, output_ext = key
+    sample_ext, sample_text = sample
+    ok = False
+    try:
+        made = await _run_libreoffice(sample_text.encode("utf-8"), sample_ext, input_ext, stem="probe")
+        if made.returncode == 0 and made.output:
+            _probe_samples[input_ext] = made.output
+            read = await _run_libreoffice(made.output, input_ext, output_ext, stem="probe")
+            ok = read.returncode == 0 and read.output is not None
+    # Any failure here, expected or not, means support could not be confirmed.
+    except Exception:
+        logger.debug("LibreOffice probe for .%s -> .%s raised", input_ext, output_ext, exc_info=True)
     _format_probe_results[key] = (ok, time.monotonic())
     return ok
 
 
-async def _sample_converts(
-    input_ext: str, output_ext: str, sample: tuple[str, str], *, profile_dir: Path | None = None,
-) -> bool:
+async def _probe_profile(input_ext: str, output_ext: str, sample: tuple[str, str], profile_dir: Path) -> bool:
     sample_ext, sample_text = sample
     try:
         made = _probe_samples.get(input_ext)
@@ -337,12 +346,11 @@ async def _sample_converts(
             )
             if run.returncode != 0 or not run.output:
                 return False
-            made = _probe_samples[input_ext] = run.output
+            made = run.output
         read = await _run_libreoffice(made, input_ext, output_ext, stem="probe", profile_dir=profile_dir)
         return read.returncode == 0 and read.output is not None
-    # Any failure here, expected or not, means support could not be confirmed.
     except Exception:
-        logger.debug("LibreOffice probe for .%s -> .%s raised", input_ext, output_ext, exc_info=True)
+        logger.debug("LibreOffice probe of a kept profile for .%s -> .%s raised", input_ext, output_ext, exc_info=True)
         return False
 
 
