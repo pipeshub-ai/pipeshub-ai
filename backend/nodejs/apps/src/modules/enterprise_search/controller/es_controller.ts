@@ -1164,13 +1164,23 @@ export const resolveChatAttachmentMimeType = (
   )
     ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[declared]
     : undefined;
-  if (canonical) return canonical;
-  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
-  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
   const name = file.originalname || '';
   const dot = name.lastIndexOf('.');
-  if (dot < 0) return null;
-  const extension = name.slice(dot + 1).toLowerCase();
+  const extension = dot < 0 ? undefined : name.slice(dot + 1).toLowerCase();
+  if (canonical) {
+    // A browser labels a show (.pps) or a template (.pot) application/vnd.ms-powerpoint too: its name must be one the
+    // registry lists, as it must be under a generic type. Which of the registry's types the bytes are is the reader's call.
+    return extension === undefined ||
+      Object.prototype.hasOwnProperty.call(
+        CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+        extension,
+      )
+      ? canonical
+      : null;
+  }
+  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
+  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
+  if (extension === undefined) return null;
   // Own keys only: a file named "x.constructor" would otherwise resolve to Object.
   return Object.prototype.hasOwnProperty.call(
     CHAT_ATTACHMENT_MIME_BY_EXTENSION,

@@ -52,9 +52,22 @@ describe('isFileTypeSupported', () => {
   it('still rejects macro decks, shows and Keynote', () => {
     expect(isFileTypeSupported(makeFile('macro.pptm', ''))).toBe(false);
     expect(isFileTypeSupported(makeFile('talk.key', ''))).toBe(false);
+    expect(isFileTypeSupported(makeFile('show.pps', ''))).toBe(false);
+    expect(isFileTypeSupported(makeFile('template.pot', ''))).toBe(false);
     expect(
       isFileTypeSupported(makeFile('macro.pptm', 'application/vnd.ms-powerpoint.presentation.macroEnabled.12')),
     ).toBe(false);
+  });
+
+  it('rejects a show or template the browser labels with the PowerPoint type, as the server does', () => {
+    for (const name of ['show.pps', 'template.pot', 'addin.ppa', 'SHOW.PPS']) {
+      for (const type of ['application/vnd.ms-powerpoint', 'application/x-mspowerpoint']) {
+        expect(isFileTypeSupported(makeFile(name, type)), `${name} ${type}`).toBe(false);
+      }
+    }
+    // The bytes decide which reader runs: a name without an extension, or the other deck extension, is kept.
+    expect(isFileTypeSupported(makeFile('deck', 'application/vnd.ms-powerpoint'))).toBe(true);
+    expect(isFileTypeSupported(makeFile('deck.pptx', 'application/vnd.ms-powerpoint'))).toBe(true);
   });
 
   it('lists PowerPoint in the picker accept list and the supported types the toast names', () => {

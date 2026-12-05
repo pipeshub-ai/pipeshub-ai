@@ -3,6 +3,9 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
 import { EventEmitter } from 'events'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import yaml from 'js-yaml'
 import {
   CHAT_ATTACHMENT_UPLOAD_MAX_BYTES,
   CHAT_ATTACHMENT_MAX_REQUEST_BYTES,
@@ -80,6 +83,17 @@ describe('chat attachments: PowerPoint decks', () => {
       expect(
         resolveChatAttachmentMimeType({ mimetype: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12', originalname: 'm.pptm' }),
       ).to.equal(null)
+    })
+
+    it('refuses a show or template a browser labels with the PowerPoint type, as under a generic type', () => {
+      for (const name of ['show.pps', 'template.pot', 'addin.ppa', 'SHOW.PPS']) {
+        for (const mimetype of [PPT, 'application/x-mspowerpoint', 'application/octet-stream']) {
+          expect(resolveChatAttachmentMimeType({ mimetype, originalname: name }), `${name} ${mimetype}`).to.equal(null)
+        }
+      }
+      // The bytes, not the name, decide which reader runs: a .pptx labelled as a .ppt is still a deck.
+      expect(resolveChatAttachmentMimeType({ mimetype: PPT, originalname: 'd.pptx' })).to.equal(PPT)
+      expect(resolveChatAttachmentMimeType({ mimetype: PPT, originalname: 'deck' })).to.equal(PPT)
     })
   })
 
@@ -229,5 +243,23 @@ describe('chat attachments: caps by canonical type', () => {
 
     expect(next.called).to.be.false
     upstream.registerUpstreams({})
+  })
+})
+
+describe('chat attachments: the documented error bodies', () => {
+  const SPEC = join(__dirname, '..', '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml')
+  const UPLOADS = ['/conversations/attachments/upload', '/agents/{agentKey}/conversations/attachments/upload']
+
+  it('documents every refusal of an upload with the envelope the error middleware sends', () => {
+    const spec: any = yaml.load(readFileSync(SPEC, 'utf8'))
+    for (const path of UPLOADS) {
+      const responses = spec.paths[path].post.responses
+      for (const [status, answer] of Object.entries<any>(responses)) {
+        if (status.startsWith('2') || answer.$ref) continue
+        const schema = answer.content?.['application/json']?.schema
+        if (!schema) continue
+        expect(schema, `${path} ${status}`).to.deep.equal({ $ref: '#/components/schemas/ErrorResponse' })
+      }
+    }
   })
 })

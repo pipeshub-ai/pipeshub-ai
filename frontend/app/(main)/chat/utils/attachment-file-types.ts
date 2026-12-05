@@ -83,8 +83,18 @@ export function attachmentMaxBytes(file: Pick<File, 'type' | 'name'>): number {
   return PRESENTATION_TYPES.has(label) ? PRESENTATION_MAX_BYTES : ATTACHMENT_DEFAULT_MAX_BYTES;
 }
 
+const PRESENTATION_EXTENSIONS = new Set<string>(['pptx', 'ppt']);
+
 export function isFileTypeSupported(file: Pick<File, 'type' | 'name'>): boolean {
-  if (Object.keys(ACCEPTED_MIME_TYPES).includes(file.type)) return true;
+  const label = Object.prototype.hasOwnProperty.call(ACCEPTED_MIME_TYPES, file.type)
+    ? ACCEPTED_MIME_TYPES[file.type]
+    : undefined;
+  if (label && PRESENTATION_TYPES.has(label)) {
+    // A browser labels a show (.pps) or a template (.pot) application/vnd.ms-powerpoint too; the server refuses those.
+    const dot = file.name.lastIndexOf('.');
+    return dot < 0 || PRESENTATION_EXTENSIONS.has(file.name.slice(dot + 1).toLowerCase());
+  }
+  if (label) return true;
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
   return (ACCEPTED_EXTENSIONS as readonly string[]).includes(ext);
 }

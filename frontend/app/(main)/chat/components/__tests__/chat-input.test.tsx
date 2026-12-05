@@ -864,6 +864,20 @@ describe('ChatInput — attachments', () => {
     expect(toastTitles()).toEqual(['File too large: huge.pdf. Maximum size is 5 MB per file.']);
   });
 
+  it('names every file over its limit in one toast when files pass different limits', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    const deck = new File(['PK'], 'big.ppt', { type: 'application/vnd.ms-powerpoint' });
+    Object.defineProperty(deck, 'size', { value: 26 * 1024 * 1024 });
+
+    pick(pdf('huge.pdf', 6 * 1024 * 1024), deck, pdf('small.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(toastTitles()).toEqual([
+      'Files too large: huge.pdf (maximum 5 MB); big.ppt (maximum 25 MB).',
+    ]);
+  });
+
   it('keeps at most ten attachments and says so', () => {
     const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
     renderInput({ onUploadFile });
