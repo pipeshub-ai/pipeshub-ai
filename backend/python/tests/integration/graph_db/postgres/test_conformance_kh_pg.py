@@ -344,7 +344,9 @@ async def test_generated_worlds_list_what_the_viewer_may_read(kh_layer, kind: st
 
 
 async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
-    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails."""
+    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails. A viewer whose own
+    user node is not of this org (``is_stranger``) is refused with 404 on the first page: nothing listed, so the flat listing must be empty
+    too. A 404 for any other viewer is a failure (None)."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
     )

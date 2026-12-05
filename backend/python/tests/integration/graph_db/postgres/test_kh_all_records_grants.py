@@ -23,7 +23,13 @@ from tests.permissions.scenario import load_all
 
 from . import test_kh_kg_grants as kgg
 from .pg_support import new_org
-from .test_conformance_kh_pg import CHUNK, KhPgLayer, _bad, _describe, check
+from .test_conformance_kh_pg import (
+    CHUNK,
+    KhPgLayer,
+    _bad,
+    _describe,
+    check,
+)
 from .test_kg_derivation import ctx
 from .test_kg_read import _admin, _switch
 from .test_kh_listing_flat import prov
@@ -232,8 +238,10 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
 
 # ---- the permission corpus and the generated worlds ------------------------------------------------------------------------------------------------------------------------------
 
-async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any]:
-    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts. A viewer who is not a person of the org gets no pages, and only such a viewer."""
+async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any] | None:
+    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts.
+    None when the service refuses the viewer as not found (404 on the first page), and exactly then: the viewer has no node in this org
+    (``is_stranger``, RULE-L23 to L25). A 404 for a viewer with a node in the org, or a listing for one without, fails."""
     ns = await layer._ns(world)
     svc, out, cursor = KnowledgeHubService(logging.getLogger("kh-all-records"), layer._provider, khl._Config()), [], None
     for _ in range(khl.MAX_PAGES):
@@ -242,7 +250,7 @@ async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any]:
             refused = not resp.success and (resp.errorCode, resp.error) == (404, "User not found")
             assert refused == khl.is_stranger(world, viewer), f"{viewer}: 404 User not found {refused}, stranger {khl.is_stranger(world, viewer)}"
             if refused:
-                return out
+                return None
         assert resp.success, resp.error
         out.append(([(ns.local(i.id), i.parentId and ns.local(i.parentId), i.hasChildren) for i in resp.items], resp.pagination.totalItems,
                     resp.counts.model_dump() if resp.counts else None))
@@ -288,6 +296,8 @@ async def _same(layer: KhPgLayer, worlds: list, tag: str) -> tuple[list[Any], li
                     old = await as_before(layer._provider, _root(layer, world, viewer))
                     if new != old:
                         diffs.append(f"{tag}-{start + offset} {viewer}: by kg keys {new} as before {old}")
+                    elif new is None and (rows := (await khl.listing(layer, world, viewer)).rows):      # refused as not found: the oracle's listing must be empty too
+                        diffs.append(f"{tag}-{start + offset} {viewer}: All Records refuses the viewer as not found, the listing has {[r['id'] for r in rows]}")
         await layer.release(chunk)
     return found, diffs
 
