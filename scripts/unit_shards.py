@@ -65,14 +65,13 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/box",
     ),
     # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
-    # suites, which held services and then connectors-a over the bound), and the graph modules' suites.
+    # suites, which held services and then connectors-a over the bound), and the graph modules' suites. named_entities
+    # and retrieval run in modules: the connectors' source-account suites held this shard over the bound.
     "connectors-b": (
         "tests/unit/connectors/sources",
         "tests/unit/services/messaging",
-        "tests/unit/modules/named_entities",
         "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
-        "tests/unit/modules/retrieval",
     ),
     # google, connectors outside sources/, and the API routes.
     "connectors-c": (
