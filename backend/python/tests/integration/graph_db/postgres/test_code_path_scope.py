@@ -422,5 +422,6 @@ async def test_the_page_fill_probes_by_id_before_the_partition_is_analysed(pg_pr
     finally:
         await con.close()
     assert "Seq Scan" not in plan, plan
-    hit = [int(x) for x in re.findall(r"shared hit=(\d+)", plan)]
+    # The statement's own reads only: planning's catalog reads (``Planning: Buffers``) grow with every index and trigger the schema gains.
+    hit = [int(x) for x in re.findall(r"shared hit=(\d+)", plan.split("\nPlanning:")[0])]
     assert hit and max(hit) < 2000, (hit, plan)
