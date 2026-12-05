@@ -13,7 +13,6 @@ linear, only sees URLs up to a bounded size. A pass whose trigger substring is
 absent is skipped, so an ordinary line costs a few substring checks.
 """
 
-import itertools
 import json
 import os
 import re
@@ -340,6 +339,8 @@ def redact_secrets_in_text(text: str) -> str:
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
+# In a text, `%2541` is an escape too: the `%` of a value's own `%41`, encoded.
+_TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))?[0-9A-Fa-f]{2}")
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
 
@@ -402,9 +403,9 @@ def _url_decoded(text: str, *, plus_is_space: bool) -> tuple[str, list[int], lis
             ends.extend([at + offset + 1] * len(encoded))
 
     copied_to = 0
-    for escape in _PERCENT_ESCAPE.finditer(text):
+    for escape in _TEXT_ESCAPE.finditer(text):
         plain(text[copied_to:escape.start()], copied_to)
-        chars.append(chr(int(escape.group()[1:], 16)))
+        chars.append(chr(int(escape.group()[-2:], 16)))
         starts.append(escape.start())
         ends.append(escape.end())
         copied_to = escape.end()
@@ -430,51 +431,41 @@ def _is_short(value: str) -> bool:
     return len(value) < _MIN_UNBOUNDED_VALUE_CHARS
 
 
-# Escapes a value holds itself (`%41`) reach a text each kept or decoded; past this many, all one way.
-_MAX_OWN_ESCAPES = 4
-
-
-def _decoded_forms(value: str) -> list[tuple[str, tuple[int, ...]]]:
-    """``value`` as a decoded view of a text can hold it: its bytes, with each escape the value holds
-    itself kept (the text encoded its `%`) or decoded (the text left it raw). Each form comes with
-    the offsets of the bytes it decoded: those must come from an escape in the text as well, or
-    `a%62` would match the `ab` of `table`."""
+def _decoded_form(value: str) -> tuple[str, tuple[int, ...]]:
+    """``value`` as a decoded view of a text holds it: its UTF-8 bytes, with each escape it holds
+    itself (`%41`) as the byte it stands for, since a text holds that as an escape whether it left
+    the `%` raw (`%41`) or encoded it (`%2541`). Also the offsets of those bytes: the view must have
+    one from an escape there too, or `a%62` would match the `ab` of `table`."""
     raw = _as_bytes(value)
-    own = list(_PERCENT_ESCAPE.finditer(raw))
-    choices = (
-        itertools.product((False, True), repeat=len(own)) if len(own) <= _MAX_OWN_ESCAPES
-        else [(False,) * len(own), (True,) * len(own)]
-    )
-    forms = []
-    for decode in choices:
-        form, from_escape, copied_to = "", [], 0
-        for escape, decoded in zip(own, decode):
-            form += raw[copied_to:escape.start()]
-            if decoded:
-                from_escape.append(len(form))
-                form += chr(int(escape.group()[1:], 16))
-            else:
-                form += escape.group()
-            copied_to = escape.end()
-        forms.append((form + raw[copied_to:], tuple(from_escape)))
-    return forms
+    form, own, copied_to = "", [], 0
+    for escape in _PERCENT_ESCAPE.finditer(raw):
+        form += raw[copied_to:escape.start()]
+        own.append(len(form))
+        form += chr(int(escape.group()[1:], 16))
+        copied_to = escape.end()
+    return form + raw[copied_to:], tuple(own)
 
 
 def _spans_in_view(
-    form: str, from_escape: tuple[int, ...], view: str, starts: list[int], ends: list[int], *, short: bool,
+    form: str, own: tuple[int, ...], view: str, starts: list[int], ends: list[int], *, short: bool,
 ) -> list[tuple[int, int]]:
     """Where a decoded ``view`` (with the ``starts`` and ``ends`` `_url_decoded` gave) holds ``form``,
-    as stretches of the text it came from: a short value's form only where it stands alone."""
+    as stretches of the text it came from: a short value's form only where it stands alone, and
+    each of the ``own`` offsets only where the view's byte there came from an escape."""
     if short:
         found = [m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view)]
-    elif from_escape:
-        # shortcut: occurrences that overlap one another are not all seen; only an odd value overlaps itself.
-        found = [m.span() for m in re.finditer(re.escape(form), view)]
+    elif own:
+        # Every occurrence, overlapping ones too, since one the check drops can hide the next. The
+        # value is the caller's own credential, not the server's text, so its escapes are few.
+        found, at = [], view.find(form)
+        while at != -1:
+            found.append((at, at + len(form)))
+            at = view.find(form, at + 1)
     else:
-        found = _covered_by(form, view)
+        return [(starts[start], ends[end - 1]) for start, end in _covered_by(form, view)]
     return [
         (starts[start], ends[end - 1]) for start, end in found
-        if all(ends[start + at] - starts[start + at] == 3 for at in from_escape)
+        if all(ends[start + at] - starts[start + at] >= 3 for at in own)
     ]
 
 
@@ -504,8 +495,7 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
     for plus_is_space in _decodings(text):
         view, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
         for v in values:
-            for form, from_escape in _decoded_forms(v):
-                spans += _spans_in_view(form, from_escape, view, starts, ends, short=_is_short(v))
+            spans += _spans_in_view(*_decoded_form(v), view, starts, ends, short=_is_short(v))
     return spans
 
 
@@ -516,11 +506,7 @@ def _withholds(masked: str, short_secrets: list[str]) -> bool:
         return True
     for plus_is_space in _decodings(unmasked):
         view, starts, ends = _url_decoded(unmasked, plus_is_space=plus_is_space)
-        if any(
-            _spans_in_view(form, from_escape, view, starts, ends, short=False)
-            for v in short_secrets
-            for form, from_escape in _decoded_forms(v)
-        ):
+        if any(_spans_in_view(*_decoded_form(v), view, starts, ends, short=False) for v in short_secrets):
             return True
     return False
 

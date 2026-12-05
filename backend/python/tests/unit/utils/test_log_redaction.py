@@ -931,6 +931,7 @@ class TestRedactValues:
         ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%41Xv9L%3FpT4wKsN3bY"),  # the value holds an escape itself
         ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%2541Xv9L%3FpT4wKsN3bY"),
         ("q7Rz%41mXv%42LpT4wKsN3bY", "q7Rz%2541mXv%42LpT4wKsN3bY"),  # one of its own escapes encoded, one not
+        ("a%41b%42c%43d%44e%45f", "a%41b%42c%2543d%44e%45f"),  # past four of them, still each its own way
     ])
     def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
         from app.utils.log_redaction import redact_values
@@ -938,6 +939,16 @@ class TestRedactValues:
         masked = redact_values(f"no access to https://mcp.example.com/keys/{in_url}/mcp", (value,))
 
         assert masked == "no access to https://mcp.example.com/keys/[REDACTED]/mcp"
+
+    @pytest.mark.parametrize(("text", "value", "expected"), [
+        # Occurrences that overlap, and one the escape check drops before the one it hides.
+        ("%61%62%63%61%62%63%61%62%63", "abc%61bc", "[REDACTED]"),
+        ("abaX%61%62%61%58%61%62%61", "aba%58aba", "abaX[REDACTED]"),
+    ])
+    def test_a_value_with_its_own_escapes_is_found_at_every_occurrence(self, text: str, value: str, expected: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        assert redact_values(text, (value,)) == expected
 
     @pytest.mark.parametrize(("text", "value", "expected"), [
         ("prefix k9%3F suffix", "k9?", "prefix [REDACTED] suffix"),
