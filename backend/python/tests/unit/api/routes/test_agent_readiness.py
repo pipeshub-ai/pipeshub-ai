@@ -404,6 +404,24 @@ class TestComputeAgentReadiness:
         (item,) = result.unavailable_tools
         assert (item.scope, item.user_can_connect) == ("personal", True)
 
+    async def test_someone_elses_personal_mcp_server_stops_a_1_1_and_is_not_offered_to_connect(self) -> None:
+        """Another user's personal MCP server never resolves for the caller (only its owner sees it), so it
+        reads as not found: a 1:1 stops on it and no Connect is offered."""
+        server = {"instanceId": "m-pers", "name": "github", "displayName": "GitHub"}
+        config = FakeConfigService({
+            "/services/mcp/user-instances/org-1/u-alice/m-pers": {
+                "_id": "m-pers", "orgId": "org-1", "createdBy": "u-alice", "scope": "personal", "name": "GitHub",
+                "transport": "streamable_http", "url": "https://mcp.example.com/mcp", "authMode": "oauth",
+            },
+        })
+        result = await compute_agent_readiness(
+            {"mcpServers": [server]}, {"userId": "u-bob", "orgId": "org-1"}, config_service=config, agent_id="a",
+            mcp_servers=[server], stubs=False,
+        )
+        assert result.can_send is False
+        (item,) = result.unavailable_tools
+        assert (item.kind, item.problem, item.user_can_connect) == ("mcp", "not_found", False)
+
     async def test_an_owner_that_cannot_be_read_is_not_taken_for_an_org_action(self) -> None:
         """A store failure on the owner pointer must not read as "no owner": that would offer a Connect
         for what may be someone else's personal action."""
