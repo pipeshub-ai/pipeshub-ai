@@ -41,11 +41,13 @@ from app.utils.aimodels import INDEXING_SDK_RETRIES
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
+from app.utils.register_diagram import apply_register_pairs, register_pairs
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
+    normalize_grid,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -356,10 +358,15 @@ class PDFPlumberOpenCVProcessor:
         )
 
     def _row_citations(
-        self, region: LayoutRegion, page_data: ParsedPageData, header_rows: int
+        self,
+        region: LayoutRegion,
+        page_data: ParsedPageData,
+        header_rows: int,
+        first_rows: Optional[dict[int, int]] = None,
     ) -> list[Optional[CitationMetadata]]:
         """A citation per data row (grid row ``header_rows + i``): the table's width, the row's height.
 
+        ``first_rows`` maps a grid row to an earlier row its box starts at (a register field row and its bit labels).
         Empty when the region has no row spans that line up with its grid; a row whose
         span falls outside the table gets None. Either way that row cites the whole table.
         """
@@ -368,8 +375,9 @@ class PDFPlumberOpenCVProcessor:
             return []
         x0, y0, x1, y1 = region.bbox
         out: list[Optional[CitationMetadata]] = []
-        for row_top, row_bottom in spans[header_rows:]:
-            top, bottom = max(row_top, y0), min(row_bottom, y1)
+        first_rows = first_rows or {}
+        for g in range(header_rows, len(spans)):
+            top, bottom = max(spans[first_rows.get(g, g)][0], y0), min(spans[g][1], y1)
             out.append(self._make_citation((x0, top, x1, bottom), page_data) if top < bottom else None)
         return out
 
@@ -475,6 +483,9 @@ class PDFPlumberOpenCVProcessor:
             row_digests = enrichment.row_digests
             header_rows = enrichment.header_row_count
 
+        pairs = register_pairs(normalize_grid(grid))
+        table_rows_text = apply_register_pairs(table_rows_text, header_rows, pairs)
+
         num_rows = len(grid)
         num_cols = len(grid[0]) if grid else 0
         num_cells = num_rows * num_cols if num_cols else None
@@ -500,7 +511,9 @@ class PDFPlumberOpenCVProcessor:
             citation_metadata=citation,
         )
 
-        row_citations = self._row_citations(region, page_data, header_rows)
+        row_citations = self._row_citations(
+            region, page_data, header_rows, {field: label for field, (label, _) in pairs.items()}
+        )
         row_blocks = await _run_sized(
             _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests,
             row_citations,

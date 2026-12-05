@@ -18,11 +18,13 @@ from app.models.blocks import (
     summary_with_captions,
 )
 from app.utils.indexing_metrics import track_indexing_enrichment
+from app.utils.register_diagram import apply_register_pairs, register_pairs
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
     indexing_llm_or_none,
+    normalize_grid,
     simple_table_enrichment,
 )
 from app.utils.table_row_memory import with_row_digest
@@ -467,12 +469,20 @@ class DoclingDocToBlocksConverter():
             size_page = prov_page or (block_group.citation_metadata or CitationMetadata()).page_number
             page_size = (doc_dict.get("pages", {}).get(str(size_page), {}) or {}).get("size", {})
             header_row_count = enrichment.header_row_count or 0
+            pairs = register_pairs(normalize_grid(table_grid))
+            table_rows_text = apply_register_pairs(table_rows_text, header_row_count, pairs)
+            label_rows = {label for label, _ in pairs.values()}
             table_row_block_indices = []
             for i, row_text in enumerate(table_rows_text):
                 grid_index = header_row_count + i
+                if grid_index in label_rows:
+                    continue
+                cited_cells = table_grid[grid_index] if grid_index < len(table_grid) else None
+                if grid_index in pairs:
+                    cited_cells = [*table_grid[pairs[grid_index][0]], *cited_cells]
                 row_citation = table_row_citation(
                     block_group.citation_metadata,
-                    table_grid[grid_index] if grid_index < len(table_grid) else None,
+                    cited_cells,
                     page_size.get("width", 0),
                     page_size.get("height", 0),
                 )
