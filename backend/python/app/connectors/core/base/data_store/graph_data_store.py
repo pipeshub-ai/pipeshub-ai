@@ -1934,13 +1934,13 @@ class GraphDataStore(DataStoreProvider):
         """``_transaction``, with ``in_store_transaction()`` true for the block."""
         token = _OPEN_TRANSACTION.set(True)
         try:
-            async with self._transaction(explicit) as tx_store:
+            async with self._transaction(explicit=explicit) as tx_store:
                 yield tx_store
         finally:
             _OPEN_TRANSACTION.reset(token)
 
     @asynccontextmanager
-    async def _transaction(self, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:
+    async def _transaction(self, *, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:
         """
         Create a graph database transaction store context manager.
 

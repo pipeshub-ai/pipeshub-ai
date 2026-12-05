@@ -250,7 +250,7 @@ async def test_a_failed_lift_and_a_restart_keep_the_connector_limited_until_a_li
 ) -> None:
     await _synced_before_the_upgrade(sync)
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, _source({n: (sync.alice,) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice,))))
     assert await _limit(sync) == "CREATOR"
 
     # Licensed: the source lets bob read m1 only. The lift's write fails.
@@ -421,7 +421,7 @@ async def test_a_licence_returning_mid_sync_writes_access_again_but_does_not_lif
 async def test_a_licence_read_that_fails_mid_sync_neither_lifts_nor_opens(sync: _Sync) -> None:
     await _synced_before_the_upgrade(sync)
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, _source({n: (sync.alice,) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice,))))
 
     async def script(s: _Sync) -> None:
         await s.processor.on_new_record_groups([s.channel(readers=())])
@@ -456,16 +456,16 @@ async def test_a_lapse_after_a_lift_limits_again_at_the_next_sync_start_and_a_re
 ) -> None:
     await _synced_before_the_upgrade(sync)
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, _source({n: (sync.alice, sync.bob) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice, sync.bob))))
     _licence(sync.processor, LICENSED)
-    await _run(sync, _source({n: (sync.alice, sync.bob) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice, sync.bob))))
     assert await _limit(sync) is None and await _readable(sync, sync.bob) == set(NAMES)
 
     seen: list[set[str]] = []
 
     async def script(s: _Sync) -> None:
         seen.append(await _readable(s, s.bob))
-        await _source({n: (s.alice, s.bob) for n in NAMES})(s)
+        await _source(dict.fromkeys(NAMES, (s.alice, s.bob)))(s)
 
     _licence(sync.processor, UNLICENSED)
     await _run(sync, script)
@@ -501,7 +501,7 @@ async def test_a_type_missing_from_the_open_list_is_limited(sync: _Sync) -> None
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"type": "SOME_NEW_SOURCE"})
     await _synced_before_the_upgrade(sync)
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, _source({n: (sync.alice, sync.bob) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice, sync.bob))))
     assert await _limit(sync) == "CREATOR"
     assert await _readable(sync, sync.bob) == set()
 
@@ -523,7 +523,7 @@ async def test_a_refresh_that_fails_after_the_limit_committed_leaves_it_closed_a
 
     async def script(s: _Sync) -> None:
         ran.set()
-        await _source({n: (s.alice, s.bob) for n in NAMES})(s)
+        await _source(dict.fromkeys(NAMES, (s.alice, s.bob)))(s)
 
     _licence(sync.processor, UNLICENSED)
     with patch.object(sync.graph, "kh_scope_mark_changed", failing_mark):
@@ -586,7 +586,7 @@ async def _only_this_org(sync: _Sync):  # noqa: ANN202
 async def test_the_licence_watcher_queues_a_limited_idle_connector_and_drains_it_until_it_runs(sync: _Sync) -> None:
     await _synced_before_the_upgrade(sync)
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, _source({n: (sync.alice,) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice,))))
     assert await _limit(sync) == "CREATOR"
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {
         "status": AppStatus.IDLE.value, ConnectorStateKeys.IS_ACTIVE: True,
@@ -631,7 +631,7 @@ async def test_a_grant_written_outside_a_run_on_a_limited_connector_admits_nobod
     ``add_user_to_group``-style calls) are skipped while unlicensed, and the limit holds either way."""
     await _synced_before_the_upgrade(sync)
     _licence(sync.processor, UNLICENSED)
-    await _run(sync, _source({n: (sync.alice,) for n in NAMES}))
+    await _run(sync, _source(dict.fromkeys(NAMES, (sync.alice,))))
     from app.models.permission import EntityType, Permission, PermissionType
 
     old = await sync.processor.upsert_permission_edge(
@@ -772,51 +772,53 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
     the source says he is now authenticated as himself (the link should go) and later as another account: neither
     write happens, and the limit hides m1. The licensed full sync removes the link: after the lift bob reads nothing."""
     svc = f"svc-{sync.connector_id}"
-    await sync.graph.batch_upsert_nodes([{"id": sync.org_id, "isActive": True, "accountType": "enterprise",   # the link
-                                          "createdAtTimestamp": sync.now, "updatedAtTimestamp": sync.now}],  # adds an app user
-                                        collection=CollectionNames.ORGS.value)
-    await sync.graph.batch_upsert_nodes(
-        [{"id": svc, "userId": svc, "orgId": sync.org_id, "email": f"{svc}@example.com", "isActive": True,
-          "createdAtTimestamp": sync.now, "updatedAtTimestamp": sync.now}],
-        collection=CollectionNames.USERS.value,
-    )
-    links = CollectionNames.AUTHENTICATED_AS.value
+    try:
+        await sync.graph.batch_upsert_nodes([{"id": sync.org_id, "isActive": True, "accountType": "enterprise",   # the link
+                                              "createdAtTimestamp": sync.now, "updatedAtTimestamp": sync.now}],  # adds an app user
+                                            collection=CollectionNames.ORGS.value)
+        await sync.graph.batch_upsert_nodes(
+            [{"id": svc, "userId": svc, "orgId": sync.org_id, "email": f"{svc}@example.com", "isActive": True,
+              "createdAtTimestamp": sync.now, "updatedAtTimestamp": sync.now}],
+            collection=CollectionNames.USERS.value,
+        )
+        links = CollectionNames.AUTHENTICATED_AS.value
 
-    async def stored_links() -> int:
-        return len(await sync.graph.get_edges_from_node(f"{CollectionNames.USERS.value}/{sync.bob}", links) or [])
+        async def stored_links() -> int:
+            return len(await sync.graph.get_edges_from_node(f"{CollectionNames.USERS.value}/{sync.bob}", links) or [])
 
-    def source(authenticated_as: str):  # noqa: ANN202
-        async def script(s: _Sync) -> None:
-            await s.processor.link_authenticator_to_source_user(
-                s.connector_id, s.bob, f"{authenticated_as}@example.com", authenticated_as, Connectors.SLACK_WORKSPACE,
-                presence=Presence.UNKNOWN,
-            )
-            await _source({n: (s.alice, svc) for n in NAMES})(s)
-        return script
+        def source(authenticated_as: str):  # noqa: ANN202
+            async def script(s: _Sync) -> None:
+                await s.processor.link_authenticator_to_source_user(
+                    s.connector_id, s.bob, f"{authenticated_as}@example.com", authenticated_as, Connectors.SLACK_WORKSPACE,
+                    presence=Presence.UNKNOWN,
+                )
+                await _source(dict.fromkeys(NAMES, (s.alice, svc)))(s)
+            return script
 
-    _licence(sync.processor, LICENSED)
-    sync.processor.config_service.list_keys_in_directory = AsyncMock(return_value=[])   # no one listed: bob may be linked
-    await source(svc)(sync)
-    assert await stored_links() == 1
-    assert await _readable(sync, sync.bob) == set(NAMES), "through the source account's grants"
+        _licence(sync.processor, LICENSED)
+        sync.processor.config_service.list_keys_in_directory = AsyncMock(return_value=[])   # no one listed: bob may be linked
+        await source(svc)(sync)
+        assert await stored_links() == 1
+        assert await _readable(sync, sync.bob) == set(NAMES), "through the source account's grants"
 
-    _licence(sync.processor, UNLICENSED)
-    await _run(sync, source(sync.bob))
-    assert await stored_links() == 1, "not removed while unlicensed: left as stored"
-    assert await _readable(sync, sync.bob) == set(), "and the limit hides what it reaches"
-    await sync.processor.link_authenticator_to_source_user(
-        sync.connector_id, sync.bob, f"{sync.alice}@example.com", sync.alice, Connectors.SLACK_WORKSPACE,
-        presence=Presence.UNKNOWN,
-    )
-    assert await stored_links() == 1, "no new link while unlicensed"
+        _licence(sync.processor, UNLICENSED)
+        await _run(sync, source(sync.bob))
+        assert await stored_links() == 1, "not removed while unlicensed: left as stored"
+        assert await _readable(sync, sync.bob) == set(), "and the limit hides what it reaches"
+        await sync.processor.link_authenticator_to_source_user(
+            sync.connector_id, sync.bob, f"{sync.alice}@example.com", sync.alice, Connectors.SLACK_WORKSPACE,
+            presence=Presence.UNKNOWN,
+        )
+        assert await stored_links() == 1, "no new link while unlicensed"
 
-    _licence(sync.processor, LICENSED)
-    await _run(sync, source(sync.bob))
-    assert await _limit(sync) is None
-    assert await stored_links() == 0
-    assert await _readable(sync, sync.bob) == set(), "the stale link admits nobody after the lift"
-    await sync.graph.delete_nodes_and_edges([svc], CollectionNames.USERS.value)
-    await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
+        _licence(sync.processor, LICENSED)
+        await _run(sync, source(sync.bob))
+        assert await _limit(sync) is None
+        assert await stored_links() == 0
+        assert await _readable(sync, sync.bob) == set(), "the stale link admits nobody after the lift"
+    finally:  # the fixture's cleanup removes neither the org nor svc
+        await sync.graph.delete_nodes_and_edges([svc], CollectionNames.USERS.value)
+        await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
 
 
 async def test_a_gated_connectors_empty_grants_keep_the_stored_ones_and_the_limit_still_hides_them(sync: _Sync) -> None:

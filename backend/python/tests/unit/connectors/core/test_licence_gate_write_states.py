@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -43,6 +44,9 @@ from tests.unit.connectors.core.test_permission_sync_gate import (
     _runner_graph,
     _wire,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 @pytest.mark.parametrize("type_", sorted({c.value for c in Connectors}))
@@ -324,7 +328,7 @@ async def test_a_withdrawal_that_omits_its_connector_reads_it_and_limits_before_
     tx_store.get_record_by_key = AsyncMock(return_value={"connectorId": "conn-1"})
 
     @contextlib.asynccontextmanager
-    async def transaction():  # as the real store: a skip inside it may not write the limit
+    async def transaction() -> AsyncIterator[MagicMock]:  # as the real store: a skip inside it may not write the limit
         token = _OPEN_TRANSACTION.set(True)
         try:
             yield tx_store
