@@ -121,6 +121,18 @@ async def test_two_connectors_on_one_processor_keep_their_own_skips_and_lifts() 
 
 
 @pytest.mark.asyncio
+async def test_a_run_that_skipped_keeps_skipping_after_the_licence_returns_until_the_next_run() -> None:
+    """A source read skipped while unlicensed answers "no access"; written after the licence returns, that answer
+    would remove the stored grants. So the run keeps skipping to its end, and the next run starts afresh."""
+    proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
+    assert await proc.skips_permission_writes("A") is True
+    proc.config_service = _config(LICENSED)
+    assert await proc.skips_permission_writes("A") is True, "same run: still skipped"
+    await proc.apply_licence_gate("A", full_sync=True)
+    assert await proc.skips_permission_writes("A") is False, "the next run reads the licence again"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("type_", [Connectors.KNOWLEDGE_BASE.value, Connectors.S3.value, Connectors.WEB.value])
 async def test_an_open_type_is_never_limited_or_skipped(type_: str) -> None:
     proc, tx_store = _gate_processor(UNLICENSED, _app(type_=type_))

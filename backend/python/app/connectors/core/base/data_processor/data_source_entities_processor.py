@@ -2030,11 +2030,17 @@ class DataSourceEntitiesProcessor:
         run sets it (``limit_after_skipped_writes``); the failure raises, so the write and the run fail rather than go
         on writing content under access that is no longer kept up to date. Inside a store transaction the limit is
         not written (that would hold a second connection): ``AccessLimitOwed`` is raised instead, and the writers
-        that open one call ``limit_if_licence_lapsed`` before it."""
+        that open one call ``limit_if_licence_lapsed`` before it.
+
+        Once a run has skipped, it skips to its end (``apply_licence_gate`` starts the next run afresh), even if the
+        licence comes back: a connector that skipped a source read earlier in the run would otherwise have that empty
+        answer written as the source's access."""
         read: dict[str, Any] = {}
-        if not await self._unlicensed(connector_id, read):
-            return False
-        self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
+        skipped = self.__dict__.setdefault("_permissions_skipped", set())
+        if connector_id not in skipped:
+            if not await self._unlicensed(connector_id, read):
+                return False
+            skipped.add(connector_id)
         known_limited = self.__dict__.setdefault("_known_limited", set())
         if connector_id not in known_limited:
             if in_store_transaction():

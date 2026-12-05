@@ -4213,7 +4213,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self._apply_folder_scope()
             await self._finish_created_by()
 
-            if self._health.complete and self._rewrite_all_items:
+            # A run that skipped the source's permission reads while unlicensed read no item's access: the next
+            # licensed run still has to read every item.
+            if self._health.complete and self._rewrite_all_items and not await self._copies_no_source_access():
                 await self.drive_delta_sync_point.update_sync_point(
                     PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
                 )

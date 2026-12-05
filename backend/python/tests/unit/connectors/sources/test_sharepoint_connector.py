@@ -22,6 +22,7 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     COMPOSITE_SITE_ID_COMMA_COUNT,
     COMPOSITE_SITE_ID_PARTS_COUNT,
     NOT_REINDEXED,
+    PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
     CountryToRegionMapper,
     MicrosoftRegion,
@@ -609,6 +610,28 @@ class TestSharePointMisc:
             await c.run_incremental_sync()
         c._sync_users.assert_awaited_once()
         c.notify.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("gated", [False, True])
+    async def test_only_a_licensed_pass_marks_every_item_read_under_the_permission_model(self, gated):
+        c = _make_connector_cov()
+        _stub_run_sync_parts(c)
+        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
+        c._reinitialize_credential_if_needed = AsyncMock()
+        c._get_all_sites = AsyncMock(return_value=[])
+        with patch(
+            "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
+            new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
+        ):
+            await c.run_incremental_sync()
+        versions = [
+            call.kwargs["sync_point_data"]["version"]
+            for call in c.drive_delta_sync_point.update_sync_point.await_args_list
+            if call.args and call.args[0] == PERMISSION_MODEL_SYNC_POINT_KEY
+        ]
+        # A gated pass read no item's access, so the next licensed run must still read every item.
+        assert versions == ([] if gated else [PERMISSION_MODEL_VERSION])
 
     @pytest.mark.asyncio
     async def test_handle_webhook(self):
