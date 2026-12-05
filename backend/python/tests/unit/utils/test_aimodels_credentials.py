@@ -25,7 +25,6 @@ from app.utils.aimodels import (
     openai_async_client_kwargs,
     vetted_model_configuration,
 )
-from tests.support.fresh_module import fresh_copy
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -198,16 +197,16 @@ def _recording_openai_embeddings() -> Iterator[_Recorder]:
         yield recorder
 
 
-def test_adapter_built_while_embeddings_are_patched_still_adapts_a_real_model() -> None:
-    """The adapter binds ``OpenAIEmbeddings`` when it is imported; one built under the patch must still adapt a real model."""
+def test_shared_adapter_binds_the_real_class_and_adapts_a_real_model_under_the_patch() -> None:
+    """A test patching ``OpenAIEmbeddings`` must not change what the shared adapter adapts."""
     from langchain_openai.embeddings import OpenAIEmbeddings
 
     real = OpenAIEmbeddings(api_key="sk-test")
-    original_create = real.client.create
+    assert "create" not in vars(real.client)
     with _recording_openai_embeddings():
-        adapter = fresh_copy(embedding_response_adapter)  # the shared module is never rebound
-        assert adapter.decode_embedding_responses(real) is real
-    assert real.client.create is not original_create
+        assert embedding_response_adapter.OpenAIEmbeddings is OpenAIEmbeddings
+        assert embedding_response_adapter.decode_embedding_responses(real) is real
+    assert "create" in vars(real.client)
 
 
 def test_litellm_embedding_never_gets_blank_key(server_credentials_refused) -> None:
