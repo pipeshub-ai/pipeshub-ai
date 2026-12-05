@@ -110,6 +110,14 @@ A value outside the list is ignored with a warning. A combination no store can
 build (an encoding without its quantization type, `pinned` originals) makes
 collection creation fail with the reason.
 
+**Datatype of the originals.** `QDRANT_DENSE_DATATYPE` is `float16` (default)
+or `float32`; any other value is ignored with a warning and gives float16. It
+stores the full-precision dense vectors of a new Qdrant collection at 2 or 4
+bytes per dimension; the quantized copy is built from them either way. It is not
+a layout choice: setting it does not stop the autotuner, and reconcile never
+changes it, because Qdrant fixes it at creation. Measurements and what happens
+to existing collections: [vector-db-sizing.md](vector-db-sizing.md#dense-vector-datatype).
+
 **How Qdrant gets them.** A structure with a tier is sent its `memory` field
 and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
 stays memory-mapped on a server that ignores `memory`. A structure without a
@@ -125,7 +133,8 @@ collection only.
 originals, quantized vectors or HNSW graph preloads their Lucene files
 (`index.store.preload`), `cold` is how it reads them anyway, and anything else
 is refused. Redis keeps everything in RAM: it accepts only `none` and `pinned`
-tiers; its own `dense_dtype` (FLOAT16 by default) is the lever for size.
+tiers; its own `dense_dtype` (FLOAT16 by default, as Qdrant's originals now
+are) is the lever for size.
 pgvector stores every space as halfvec with a 1-bit copy searched with a
 1-bit query and re-ranked; it accepts only `binary` with `one_bit` and a
 `default` or `binary` query, and no tier. A quantization left at its default is

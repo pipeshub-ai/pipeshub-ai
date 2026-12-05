@@ -1,0 +1,12 @@
+# A single-node MongoDB replica set without authentication (a replica set with authentication needs a key file), and the API told
+# that transactions are available. `MONGO_RS=1 up.sh ...` adds this file and starts the replica set.
+services:
+  mongodb:
+    command: ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.5", "--replSet", "rs0"]
+    environment: !override {}
+  app:
+    environment:
+      REPLICA_SET_AVAILABLE: "true"
+  app2:
+    environment:
+      REPLICA_SET_AVAILABLE: "true"

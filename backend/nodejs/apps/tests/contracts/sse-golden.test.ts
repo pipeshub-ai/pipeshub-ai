@@ -65,6 +65,8 @@ describe('contract: SSE frames the browser receives for legacy chat and agent st
         expect(terminal.data.code).to.be.a('string').and.match(/^[a-z_]+$/)
       }
       expect(run.res.writesAfterEnd).to.equal(0)
+      // The records an answer's run read stay on the server: they name what a reader may not open.
+      expect(run.res.body, 'no frame carries sourcesRead').to.not.include('sourcesRead')
 
       compareOrWrite(`${scenario.name}.sse`, normalize(run.res.body))
     })

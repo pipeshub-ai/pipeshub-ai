@@ -136,3 +136,19 @@ async def test_pgvector_verdict_still_derives_for_every_org_of_the_deployment() 
     await verdict.refresh()
     assert verdict.mismatch
     graph.get_all_orgs.assert_awaited_with(active=True, raise_on_error=True)
+
+
+@pytest.mark.asyncio
+async def test_the_verdict_does_not_recreate_the_epoch_of_a_collection_an_erase_dropped() -> None:
+    from app.services.vector_db.collection_epoch import EPOCH_DIRECTORY
+
+    config = ConfigurationService(log, InMemoryKeyValueStore(log))
+    registry = MagicMock()
+    # The erase dropped and forgot the collection; only a cached list still names it.
+    registry.list_managed_collections = AsyncMock(
+        side_effect=lambda *, fresh=False, strict=False: [] if fresh else [SimpleNamespace(name="org_gone_records", embedding_model="m")],
+    )
+    verdict = build_precision_verdict(config, registry, _FakeDb(), _graph(["o1"]), log)
+    verdict._fetch_states = AsyncMock(return_value={"m": ServerState(INT8, INT8, False)})
+    await verdict.refresh()
+    assert await config.list_keys_in_directory(f"{EPOCH_DIRECTORY}/") == []

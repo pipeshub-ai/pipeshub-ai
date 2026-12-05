@@ -1,8 +1,13 @@
 import mongoose, { connect as __connect, ConnectOptions } from 'mongoose';
 import { MONGO_DB_NAME } from '../../enums/db.enum';
 import { fenceClientOptions, installMongoFence } from '../fence';
-import { SlackThread } from './schema/slack-thread.schema';
+import {
+  SLACK_THREAD_INDEXES,
+  SlackThread,
+} from './schema/slack-thread.schema';
 import type { SlackThreadRepository } from './types';
+import { getCurrentOrgId } from '../../context/orgContext';
+import { getIdentityPort } from '../identity';
 
 /** Opens this process's connection (the Slack bot runs apart from the API). */
 export const connect = async (
@@ -29,13 +34,14 @@ export const connect = async (
 };
 
 /**
- * Checks for and drops every index but `_id` (legacy thread/bot indexes).
+ * Checks for and drops every index but `_id` and the schema's own (legacy thread/bot indexes).
  */
 export const dropLegacyThreadBotIndex = async (): Promise<void> => {
   try {
     const indexes = await SlackThread.collection.getIndexes();
+    const kept = new Set<string>(['_id_', ...SLACK_THREAD_INDEXES]);
     for (const [indexName] of Object.entries(indexes)) {
-      if (indexName === '_id_') {
+      if (kept.has(indexName)) {
         continue;
       }
 
@@ -56,8 +62,26 @@ export class MongoSlackThreadRepository implements SlackThreadRepository {
     botId: string,
     email: string,
   ): Promise<string | null> {
-    const record = await SlackThread.findOne({ threadId, botId, email });
+    // The link's lifetime counts from its last use, not from its creation.
+    const record = await SlackThread.findOneAndUpdate(
+      { threadId, botId, email },
+      { $set: { updatedAt: new Date() } },
+      { timestamps: false },
+    );
     return record ? record.conversationId : null;
+  }
+
+  async deleteByConversationIds(
+    orgId: string,
+    conversationIds: readonly string[],
+  ): Promise<number> {
+    if (conversationIds.length === 0) return 0;
+    // A link saved before links named their organisation matches by conversation alone (ids are unique; it expires anyway).
+    const removed = await SlackThread.deleteMany({
+      conversationId: { $in: [...conversationIds] },
+      $or: [{ orgId }, { orgId: { $exists: false } }],
+    });
+    return removed.deletedCount;
   }
 
   async saveConversationId({
@@ -71,9 +95,11 @@ export class MongoSlackThreadRepository implements SlackThreadRepository {
     botId: string;
     email: string;
   }): Promise<void> {
+    // the bound organisation, else the install's, as the PostgreSQL store keys it
+    const orgId = getCurrentOrgId() ?? (await getIdentityPort().oldestOrgId());
     await SlackThread.updateOne(
       { threadId, botId, email },
-      { $set: { conversationId } },
+      { $set: { conversationId, ...(orgId ? { orgId } : {}) } },
       { upsert: true },
     );
   }

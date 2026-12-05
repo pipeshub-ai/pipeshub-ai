@@ -11,6 +11,10 @@ class GraphQueryError(GraphDBError):
     normal, expected empty result, and callers act on it: safety gates report
     "nothing in flight", paging loops stop as if complete, and resets report a
     finished cleanup.
+
+    Raise it ``from`` the failure with a message of our own (ids, never the
+    cause's text): a driver's text can quote bound values, and every line that
+    formats this error prints its message.
     """
 
 

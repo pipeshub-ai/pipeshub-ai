@@ -379,7 +379,7 @@ class _RecordResolver:
         if not (self._graph_provider and self._user_id):
             return None
         try:
-            user = await self._graph_provider.get_user_by_user_id(self._user_id)
+            user = await self._graph_provider.get_user_by_user_id(self._user_id, org_id=self._org_id)
         except Exception:
             logger.warning("User unreadable for %s; mail links keep the placeholder", self._user_id, exc_info=True)
             return None

@@ -15,7 +15,8 @@ and ``cached`` count toward it (full-precision vectors included, when cached).
 ``cold`` does not: the operator chose to read it from disk on demand, and for the
 originals that leaves only the rescoring reads, which were never counted. A
 structure without a tier keeps the figure above whatever its legacy ``on_disk``
-flag says, because every query walks it either way.
+flag says, because every query walks it either way. Full-precision vectors take
+the bytes of the collection's datatype: 2 per dimension for float16, else 4.
 
 The per-point figures below were measured on a 5.08M-point collection (1536
 dimensions, int8 scalar quantization, HNSW m=16, five keyword payload indexes).
@@ -114,17 +115,23 @@ def _pinned(cfg: Mapping[str, Any]) -> bool:
     return tier == "pinned" if tier else bool(cfg.get("always_ram"))
 
 
+def original_bytes(vector: Mapping[str, Any]) -> int:
+    """Bytes per dimension of one dense vector's full-precision copy; Qdrant leaves datatype out for float32."""
+    return 2 if vector.get("datatype") == "float16" else _FLOAT32_BYTES
+
+
 def _quantized_bytes_per_point(
-    dimension: int, quantization: Mapping[str, Any] | None
+    dimension: int, quantization: Mapping[str, Any] | None, per_dimension: int
 ) -> tuple[str, int, bool, str | None]:
     """Return (kind, bytes per point, pinned in RAM, memory tier) for one dense vector."""
     if not quantization:
         # Without quantization the full vectors are what HNSW search reads.
-        return "none", dimension * _FLOAT32_BYTES, False, None
+        return "none", dimension * per_dimension, False, None
     if "scalar" in quantization:
         cfg = quantization.get("scalar") or {}
         return "scalar", dimension + SCALAR_CORRECTION_BYTES_PER_POINT, _pinned(cfg), _memory(cfg)
     if "product" in quantization:
+        # The compression ratio is per float32 dimension, whatever the originals' datatype.
         cfg = quantization.get("product") or {}
         ratio_text = str(cfg.get("compression") or "x4").lower().lstrip("x")
         ratio = int(ratio_text) if ratio_text.isdigit() and int(ratio_text) > 0 else 4
@@ -137,7 +144,7 @@ def _quantized_bytes_per_point(
         cfg = quantization.get("turbo") or {}
         bits = _TURBO_BITS.get(str(cfg.get("bits") or _DEFAULT_TURBO_BITS), 4.0)
         return "turbo", math.ceil(dimension * bits / 8), _pinned(cfg), _memory(cfg)
-    return "none", dimension * _FLOAT32_BYTES, False, None
+    return "none", dimension * per_dimension, False, None
 
 
 def _dense_vectors(params: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -169,8 +176,9 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
     always_ram = False
     for vector in _dense_vectors(params):
         dimension = int(vector.get("size") or 0)
+        per_dimension = original_bytes(vector)
         kind, per_point, pinned, tier = _quantized_bytes_per_point(
-            dimension, vector.get("quantization_config") or collection_quantization
+            dimension, vector.get("quantization_config") or collection_quantization, per_dimension
         )
         kinds.append(kind)
         always_ram = always_ram or pinned
@@ -179,7 +187,7 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
             # The originals are what search reads, so their own tier decides.
             tier = originals_tier
         elif originals_tier in _HOT_TIERS:
-            originals += points * dimension * _FLOAT32_BYTES
+            originals += points * dimension * per_dimension
         if tier != _COLD:
             quantized += points * per_point
         m = (vector.get("hnsw_config") or {}).get("m", collection_m)

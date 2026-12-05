@@ -1,10 +1,10 @@
 'use client';
 
+import { ListTableSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EntityEmptyState, ConfirmationDialog, EntityRowActionMenu } from '../components';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
@@ -189,8 +189,8 @@ function ServiceAccountsPageContent() {
 
       <Flex direction="column" style={{ flex: 1, minHeight: 0, width: '100%' }}>
         {isLoading && (
-          <Flex align="center" justify="center" style={{ flex: 1, padding: 'var(--space-6)' }}>
-            <LottieLoader variant="loader" size={48} showLabel />
+          <Flex direction="column" style={{ paddingTop: 'var(--space-2)', paddingBottom: 'var(--space-4)' }}>
+            <ListTableSkeleton flex={[2, 3, 1]} rows={8} />
           </Flex>
         )}
 

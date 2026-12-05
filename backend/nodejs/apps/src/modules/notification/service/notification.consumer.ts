@@ -6,10 +6,13 @@ import {
 } from '../../../libs/types/messaging.types';
 import { Logger } from '../../../libs/services/logger.service';
 import { injectable, inject, optional } from 'inversify';
-import mongoose from 'mongoose';
-import { Notifications } from '../schema/notification.schema';
 import { enforcing, forOrg } from '../../../libs/context/orgContext';
-import { isRetryableStoreError } from '../../../libs/repositories/errors';
+import {
+  ConflictError,
+  isRetryableStoreError,
+} from '../../../libs/repositories/errors';
+import { isTransientMongoError } from '../../../libs/repositories/mongo';
+import { isRetryable } from '../../../libs/db/errors';
 import {
   DuplicateEnvelope,
   runWithEnvelope,
@@ -85,9 +88,10 @@ const pushed = async (
 /** A database or policy failure that may pass; any other error would recur. */
 const isTransient = (error: unknown): boolean =>
   error instanceof RetryableDeliveryError ||
-  error instanceof mongoose.mongo.MongoError ||
-  // An operation buffered while the connection is down times out as a plain MongooseError.
-  (error instanceof mongoose.Error && error.name === 'MongooseError');
+  isTransientMongoError(error) ||
+  // PostgreSQL: a serialization failure or deadlock the unit of work stopped re-running, or a row lock held (55P03)
+  isRetryable(error) ||
+  error instanceof ConflictError;
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -395,10 +399,7 @@ export class NotificationConsumer {
         },
       ]);
     }
-    const plan = await this.deliveryPolicy.plan(
-      event,
-      recipientUserIds.map((id) => new mongoose.Types.ObjectId(id)),
-    );
+    const plan = await this.deliveryPolicy.plan(event, recipientUserIds);
 
     if (plan.userIds.length === 0) {
       this.logger.warn('Notification event skipped: no recipients', {
@@ -408,9 +409,9 @@ export class NotificationConsumer {
       return;
     }
 
-    const docs = plan.userIds.map((userOid) => {
-      const doc = buildNotificationDocForUser(event, String(userOid));
-      if (plan.readFor?.has(String(userOid))) {
+    const docs = plan.userIds.map((userId) => {
+      const doc = buildNotificationDocForUser(event, userId);
+      if (plan.readFor?.has(userId)) {
         doc.status = 'read';
       }
       return doc;
@@ -477,9 +478,7 @@ export class NotificationConsumer {
     }
     let still: ReadonlySet<string>;
     try {
-      still = await plan.stillFor(
-        created.map((saved) => new mongoose.Types.ObjectId(saved.assignedTo)),
-      );
+      still = await plan.stillFor(created.map((saved) => saved.assignedTo));
     } catch (error) {
       await this.takeBack(orgId, created);
       throw error;
@@ -545,15 +544,14 @@ export class NotificationConsumer {
   /** A store would skip a schema-invalid doc without a word, or refuse the whole batch for it, so they are found and logged here. */
   private withoutInvalid(docs: NewNotification[]): NewNotification[] {
     return docs.filter((doc) => {
-      // eslint-disable-next-line @typescript-eslint/no-deprecated -- a synchronous schema check, without middleware
-      const invalid = new Notifications(doc).validateSync();
-      if (!invalid) {
+      const invalidPaths = getNotificationRepository().invalidPaths(doc);
+      if (invalidPaths.length === 0) {
         return true;
       }
       this.logger.warn('Notification dropped: failed schema validation', {
         type: doc.type,
         dedupeKey: doc.dedupeKey,
-        invalidPaths: Object.keys(invalid.errors),
+        invalidPaths,
       });
       return false;
     });

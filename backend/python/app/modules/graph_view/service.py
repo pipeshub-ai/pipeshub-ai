@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .models import (
+    COUNT_CAP,
     MAX_READ_ROWS,
     Anchor,
     Candidates,
@@ -21,6 +22,7 @@ from .models import (
     ExpandResponse,
     GraphNode,
     Page,
+    PathRequest,
     ResolveRequest,
     RevalidateRequest,
 )
@@ -85,7 +87,8 @@ class GraphViewService:
         if not anchors:
             # Every anchor hidden, missing or malformed: one answer.
             raise GraphViewError(404, NOT_FOUND)
-        q = ExpandQuery(anchors, req.direction, req.edgeTypes, req.includeTests, req.limit, offset)
+        q = ExpandQuery(anchors, req.direction, req.edgeTypes, req.includeTests, req.limit, offset,
+                        count=req.count and offset == 0)
         return _shape(await self._read(self._sources[req.source], q, access, policy), q).model_dump(
             by_alias=True, exclude_none=True)
 
@@ -100,7 +103,8 @@ class GraphViewService:
         past the page is read again with a larger one (the rows read first are the same ones), up to the most a
         read takes. The page is then judged on shown edges alone, whatever lay outside the limit.
         """
-        rows = q.offset + q.limit + 1
+        # A counted read reads on to the cap, so the count is the same whatever the page size.
+        rows = max(q.offset + q.limit + 1, COUNT_CAP + 1) if q.count else q.offset + q.limit + 1
         while True:
             found = await policy.trim(await source.expand(replace(q, rows=rows), access))
             if not found.truncated or len(found.edges) > q.offset + q.limit or rows >= MAX_READ_ROWS:
@@ -114,6 +118,30 @@ class GraphViewService:
         if not nid or nid not in await policy.visible([nid]):
             raise GraphViewError(404, NOT_FOUND)
         return {"nodeId": nid}
+
+    async def path(self, req: PathRequest, *, access: RecordAccess, policy: VisibilityPolicy) -> dict:
+        """The hops from ``fromId`` to ``toId``, or, when it does not reach it, from ``toId`` to ``fromId``.
+
+        Every node and edge passes the policy, as an expand's do; a path that loses a hop to it is no path,
+        because showing the rest would show that something hidden joins them.
+        """
+        ends = [req.fromId, req.toId]
+        shown = await policy.visible(ends)
+        if any(i not in shown for i in ends):
+            raise GraphViewError(404, NOT_FOUND)
+        found, reversed_, limited = await self._sources[req.source].path(req, access)
+        if found is None:
+            # ``limited``: the search stopped at its cap, so "no path" is only "none within what was searched".
+            return {"found": False, "limited": limited, "nodes": [], "edges": []}
+        kept = await policy.trim(found)
+        if len(kept.edges) != len(found.edges):
+            return {"found": False, "limited": False, "nodes": [], "edges": []}
+        return {
+            "found": True,
+            "reversed": reversed_,
+            "nodes": [n.model_dump(exclude_none=True) for n in kept.nodes],
+            "edges": [e.model_dump(by_alias=True, exclude_none=True) for e in kept.edges],
+        }
 
     async def revalidate(self, req: RevalidateRequest, *, policy: VisibilityPolicy) -> dict:
         ids = list(dict.fromkeys(req.nodeIds))
@@ -131,15 +159,20 @@ def _shape(c: Candidates, q: ExpandQuery) -> ExpandResponse:
     """
     page = c.edges[q.offset:q.offset + q.limit]
     more = len(c.edges) > q.offset + q.limit or (c.truncated and bool(page))
-    counted = c.edges[:q.offset + q.limit + 1] if more else c.edges
+    counted = c.edges if q.count else c.edges[:q.offset + q.limit + 1] if more else c.edges
     totals = {a: sum(1 for e in counted if a in (e.from_, e.to)) for a in c.anchors}
+    # A counted read is exact unless it stopped at its row limit or the scan budget.
+    floor = c.truncated or c.incomplete
+    # Only a counted read is capped; an uncounted one keeps its page-bounded total, however large.
+    anchors = [Anchor(id=a, total=min(t, COUNT_CAP), atLeast=floor or t > COUNT_CAP) if q.count else Anchor(id=a, total=t)
+               for a, t in totals.items()]
     by_id: dict[str, GraphNode] = {n.id: n for n in c.nodes}
     next_offset = q.offset + len(page)
     ends = dict.fromkeys([*c.anchors, *(end for e in page for end in (e.from_, e.to))])
     return ExpandResponse(
         nodes=[by_id[i] for i in ends if i in by_id],
         edges=page,
-        anchors=[Anchor(id=a, total=t) for a, t in totals.items()],
+        anchors=anchors,
         page=Page(truncated=more, incomplete=c.incomplete,
                   nextCursor=encode_cursor(next_offset) if more and page and next_offset <= MAX_OFFSET else None),
         graphStatus=c.graph_status,

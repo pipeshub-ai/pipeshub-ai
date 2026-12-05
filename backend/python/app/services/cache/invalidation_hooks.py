@@ -45,6 +45,8 @@ __all__ = [
     "notify_connector_sync_completed",
     "notify_connector_permissions_changed",
     "notify_connector_slice_committed",
+    "notify_connector_deleted",
+    "retire_connector_epoch",
     "notify_principals_changed",
     "notify_kb_records_changed",
     "notify_record_indexed",
@@ -146,6 +148,29 @@ async def _bump_epochs(keys: Callable[[ModuleType], list[str]]) -> None:
         _logger.warning("permission epoch bump failed: %s", type(e).__name__)
 
 
+async def retire_connector_epoch(connector_id: str, org_id: str) -> bool:
+    """Move a deleted connector's epoch once more and let it expire (``epochs.RETIRED_TTL_S``). False only when the store could not be
+    written (counted and logged): the storage release keeps its intent and retires it again. Never raises."""
+    counters = _epochs["counters"]
+    if counters is None:
+        return True
+    from app.services.permissions import epochs
+
+    try:
+        key = epochs.connector_epoch_key(org_id, connector_id)
+    except ValueError:
+        _epoch_failures["count"] += 1
+        _logger.warning("permission epoch not moved: the event names no usable organisation or id")
+        return True       # no key can exist for it: nothing to retry
+    try:
+        await counters.retire([key], epochs.RETIRED_TTL_S)
+    except Exception as e:
+        _epoch_failures["count"] += 1
+        _logger.warning("permission epoch bump failed: %s", type(e).__name__)
+        return False
+    return True
+
+
 async def notify_connector_sync_completed(connector_id: str, org_id: str | None = None) -> None:
     """A connector finished syncing: its record set may have changed."""
     await _bump_acl_version(org_id)
@@ -183,6 +208,18 @@ async def notify_connector_slice_committed(connector_ids: Iterable[str | None], 
     ids = sorted({str(c) for c in connector_ids if c})
     if ids:
         await _bump_epochs(lambda e: [e.connector_epoch_key(org_id, c) for c in ids])
+
+
+async def notify_connector_deleted(connector_id: str, org_id: str) -> None:
+    """A connector's graph rows are gone: its cache entries and its epochs go too (its permission epoch moves once more, then expires)."""
+    await retire_connector_epoch(connector_id, org_id)
+    invalidator = _state["invalidator"]
+    if invalidator is None:
+        return
+    try:
+        await invalidator.on_connector_deleted(connector_id, org_id)
+    except Exception as e:  # pragma: no cover - the invalidator already swallows
+        _logger.warning("accessible-records invalidation failed: %s", str(e))
 
 
 async def notify_principals_changed(org_id: str | None = None, *, user_ids: Iterable[str] = ()) -> None:

@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { overlayWidth } from '@/app/components/ui/responsive';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +11,6 @@ import {
   Button,
   Box,
   TextField,
-  IconButton,
   VisuallyHidden,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -172,21 +172,7 @@ export function ChangePasswordDialog({
                 color={errors.newPassword ? 'red' : undefined}
               >
                 <TextField.Slot side="right">
-                  <IconButton
-                    aria-label={showNewPassword ? t('auth.common.hidePassword') : t('auth.common.showPassword')}
-                    variant="ghost"
-                    color="gray"
-                    size="1"
-                    type="button"
-                    onClick={() => setShowNewPassword((v) => !v)}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MaterialIcon
-                      name={showNewPassword ? 'visibility' : 'visibility_off'}
-                      size={16}
-                      color="var(--gray-11)"
-                    />
-                  </IconButton>
+                  <PasswordRevealButton shown={showNewPassword} onToggle={() => setShowNewPassword((v) => !v)} />
                 </TextField.Slot>
               </TextField.Root>
               {errors.newPassword && (
@@ -222,21 +208,7 @@ export function ChangePasswordDialog({
                 color={errors.confirmPassword ? 'red' : undefined}
               >
                 <TextField.Slot side="right">
-                  <IconButton
-                    aria-label={showConfirmPassword ? t('auth.common.hidePassword') : t('auth.common.showPassword')}
-                    variant="ghost"
-                    color="gray"
-                    size="1"
-                    type="button"
-                    onClick={() => setShowConfirmPassword((v) => !v)}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MaterialIcon
-                      name={showConfirmPassword ? 'visibility' : 'visibility_off'}
-                      size={16}
-                      color="var(--gray-11)"
-                    />
-                  </IconButton>
+                  <PasswordRevealButton shown={showConfirmPassword} onToggle={() => setShowConfirmPassword((v) => !v)} />
                 </TextField.Slot>
               </TextField.Root>
               {errors.confirmPassword && (

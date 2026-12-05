@@ -361,8 +361,12 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const elsewhere = await repo.create(mk(fx.newId(), me, { allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS] }));
 
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([actsAsMe.clientId]);
+      const before = Date.now();
       await repo.softDeleteActingAsCreator(org, me, admin);
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([]);
+      expect((await repo.findByClientId(actsAsMe.clientId))?.deletedAt).to.be.a('number').within(before, Date.now());
+      const row = (await repo.pageForRetention(org, { limit: 50 })).find((r) => r.id === actsAsMe._id);
+      expect(row?.deletedAt).to.be.a('number').within(before, Date.now());
       expect(await repo.findByClientId(actsAsMe.clientId)).to.include({
         isDeleted: true,
         status: OAuthAppStatus.REVOKED,
@@ -420,6 +424,15 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
         ].sort((a, b) => a.id.localeCompare(b.id)),
       );
       expect(await repo.listClientSecrets(fx.newId())).to.deep.equal([]);
+    });
+
+    it('the delete of an app empties its stored secret on every store (the patch OAuthAppService.deleteApp writes)', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me, { clientSecretEncrypted: 'enc-del' }));
+      await repo.updateOwned(org, me, app._id, { isDeleted: true, deletedBy: me, deletedAt: 1_700_000_000_123, clientSecretEncrypted: '' });
+      expect(await repo.listClientSecrets(org)).to.deep.equal([]);
+      expect((await repo.findByClientId(app.clientId))?.deletedAt).to.equal(1_700_000_000_123);
     });
 
     it('replaceClientSecret swaps only while the stored secret is the expected one, and only in its org', async () => {

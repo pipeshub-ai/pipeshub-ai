@@ -290,6 +290,63 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
   })
 })
 
+describe('the rows before a page, in a build whose answers carry no label', () => {
+  beforeEach(() => resetVisibility())
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  const stamp = (rows: any[]) =>
+    rows.map((row, i) => ({ _id: nextId(), sessionId: SESSION, orgId: ORG, seq: i + 1, createdAt: new Date(Date.UTC(2026, 10, 28, 9, i)), ...row }))
+
+  it('on the oldest page, whose last question is answered on the next, an answer before the hidden one is still shown', async () => {
+    stubAccess()
+    stubChat(
+      stamp([
+        question('What does the open handbook say about launches?'),
+        answer('Launches go out on Tuesdays [1].', [citation(REC_OPEN, 'Tuesdays')]),
+        question('And in the second closed collection?'),
+        answer(`It is ${SECOND_SECRET} [1].`, [citation(REC_SECOND, SECOND_SECRET)]),
+        question('And the open one again?'),
+        answer('Still Tuesdays [1].', [citation(REC_OPEN, 'Tuesdays')]),
+        question('Thanks'),
+        answer('You are welcome.'),
+        question('Bye'),
+        answer('Bye.'),
+      ]),
+    )
+    // Rows 1 to 5: no rows before them, and row 6 answers the page's last question.
+    const page = await readAs(READER_B, { page: '2', limit: '5' })
+    expect(page.map((m: any) => m.messageType)).to.deep.equal(['user_query', 'bot_response', 'user_query', 'bot_response', 'user_query'])
+    const [open, closed] = answersOf(page)
+    expect(open.answerHidden).to.equal(undefined)
+    expect(open.content).to.equal('Launches go out on Tuesdays [1].')
+    expect(closed.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+    expect(JSON.stringify(page)).to.not.contain(SECOND_SECRET)
+  })
+
+  it("a collaborator's own earlier turn, stored under their sender id, does not leave the owner's later answers unconfirmed for them", async () => {
+    stubAccess()
+    const live = { citationId: { _id: nextId(), content: 'from the live file', chunkIndex: 1, metadata: { recordId: 'live:jira:ISSUE-1', recordName: 'ISSUE-1', orgId: ORG } } }
+    stubChat(
+      stamp([
+        { messageType: 'user_query', content: 'What does my ticket say?', senderId: READER_C },
+        { messageType: 'bot_response', content: 'Your ticket says ship it [1].', citations: [live], senderId: READER_C },
+        question('What does the open handbook say about launches?'),
+        answer('Launches go out on Tuesdays [1].', [citation(REC_OPEN, 'Tuesdays')]),
+      ]),
+    )
+    // The newest page: the owner's turn; the collaborator's turn is a row before it.
+    const [owners] = answersOf(await readAs(READER_C, { page: '1', limit: '2' }))
+    expect(owners.answerHidden).to.equal(undefined)
+    expect(owners.content).to.equal('Launches go out on Tuesdays [1].')
+    // Another reader can't confirm the live read: for them the owner's answer after it stays unconfirmed, as before.
+    const [forOthers] = answersOf(await readAs(READER_A, { page: '1', limit: '2' }))
+    expect(forOthers.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+  })
+})
+
 /**
  * Another person's answer that a reader may see, in the same build: its text, and nothing of the asker's run. These are
  * the rows the live test read as each reader, shaped by the per-record view (#6619's cut) and the reader check together.

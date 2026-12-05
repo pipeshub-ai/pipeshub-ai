@@ -259,6 +259,13 @@ class AgentVersionStore:
         version, _ = await self.publish(org_id, agent_key, live, published_by=None, source=VersionSource.MIGRATION)
         return version
 
+    async def erase_agent(self, org_id: str, agent_key: str) -> int:
+        """Every version of an agent that is being removed for good; how many went."""
+        keys = [k for d in await self._docs(org_id, agent_key) if (k := d.get("id") or d.get("_key"))]
+        if keys:
+            _ = await self._graph.delete_nodes(keys, _VERSIONS)
+        return len(keys)
+
     async def erase_org(self, org_id: str, *, page: int) -> tuple[int, bool]:
         """Up to one page of an erased org's versions (CLEANUP-G1). ``(erased, remaining)``."""
         docs = await self._graph.get_documents_paginated(

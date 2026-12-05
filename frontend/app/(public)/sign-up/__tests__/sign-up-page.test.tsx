@@ -14,6 +14,7 @@ const signUp = vi.fn();
 const initAuth = vi.fn();
 const signInWithPassword = vi.fn();
 const fetchAndSetCurrentUser = vi.fn();
+const getOrgExists = vi.fn();
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
 
@@ -27,7 +28,7 @@ vi.mock('@/config', () => ({
 }));
 
 vi.mock('@/lib/api/org-exists-public', () => ({
-  getOrgExists: () => Promise.resolve({ exists: false }),
+  getOrgExists: () => getOrgExists(),
 }));
 
 vi.mock('../../api', () => ({
@@ -82,7 +83,7 @@ class NoopResizeObserver {
 const EMAIL = 'first.admin@example.com';
 const PASSWORD = 'Str0ng-Passw0rd!';
 
-async function signUpThroughTheForm() {
+async function signUpThroughTheForm(beforeContinue?: () => void) {
   render(
     <Theme>
       <SignUpPage />
@@ -97,6 +98,7 @@ async function signUpThroughTheForm() {
   fill('signup-email', EMAIL);
   fill('signup-password', PASSWORD);
   fill('signup-confirm-password', PASSWORD);
+  beforeContinue?.();
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Sign up' }));
 }
@@ -107,6 +109,7 @@ describe('SignUpPage', () => {
     vi.stubGlobal('ResizeObserver', NoopResizeObserver);
     signUp.mockResolvedValue(undefined);
     initAuth.mockResolvedValue({});
+    getOrgExists.mockResolvedValue({ exists: false });
   });
 
   afterEach(() => {
@@ -188,5 +191,39 @@ describe('SignUpPage', () => {
     await signUpThroughTheForm();
 
     expect(await screen.findByText(en.auth.signUp.errors.emailAlreadyExists)).toBeTruthy();
+  });
+
+  it('says what telemetry shares and passes "Don\'t email me" to the sign-up when telemetry is on', async () => {
+    getOrgExists.mockResolvedValue({ exists: false, telemetry: true });
+    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
+
+    await signUpThroughTheForm(() => {
+      expect(screen.getByText(en.auth.signUp.telemetryNotice)).toBeTruthy();
+      fireEvent.click(screen.getByRole('checkbox', { name: en.auth.signUp.telemetryOptOut }));
+    });
+
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: true })));
+  });
+
+  it('shows the telemetry notice when the deployment could not be asked whether it records telemetry', async () => {
+    getOrgExists.mockRejectedValue(new Error('network'));
+    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
+
+    await signUpThroughTheForm(() => {
+      expect(screen.getByText(en.auth.signUp.telemetryNotice)).toBeTruthy();
+      fireEvent.click(screen.getByRole('checkbox', { name: en.auth.signUp.telemetryOptOut }));
+    });
+
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: true })));
+  });
+
+  it('shows no telemetry notice and sends no opt-out when the deployment records no telemetry', async () => {
+    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
+
+    await signUpThroughTheForm(() => {
+      expect(screen.queryByText(en.auth.signUp.telemetryNotice)).toBeNull();
+    });
+
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: false })));
   });
 });

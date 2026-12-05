@@ -1,6 +1,5 @@
 """``find_records_by_person`` operation — records a person is linked to by a
-role the connectors write (assignee, reporter, creator, author, owner,
-editor, reviewer, recipient, lead, mentioned, involved), limited to what the user can read inside the turn, newest first,
+role the connectors write (the roles of ``record_fields.ROLE_EDGES``), limited to what the user can read inside the turn, newest first,
 paged by cursor.
 
 Listing and access go through the entity listing engine
@@ -29,8 +28,8 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
     record_line,
 )
 from app.agents.actions.knowledge_graph.views import _read_hint, _trunc
-from app.agents.agent_loop.entity_search_tool import entity_search_offered_in
-from app.config.constants.arangodb import CollectionNames, EntityRelations
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+from app.config.constants.arangodb import CollectionNames
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
@@ -39,6 +38,7 @@ from app.modules.retrieval.entity_permissions import (
     readable_person_offsets,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
+from app.modules.retrieval.record_fields import ROLE_ALIASES, ROLE_EDGES
 from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
@@ -49,20 +49,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-ROLE_EDGES: dict[str, str] = {
-    "assignee": EntityRelations.ASSIGNED_TO.value,
-    "reporter": EntityRelations.REPORTED_BY.value,
-    "creator": EntityRelations.CREATED_BY.value,
-    "author": EntityRelations.AUTHORED_BY.value,
-    "owner": EntityRelations.OWNED_BY.value,
-    "editor": EntityRelations.LAST_MODIFIED_BY.value,
-    "shared_with": EntityRelations.SHARED_WITH.value,
-    "reviewer": EntityRelations.REVIEWED_BY.value,
-    "recipient": EntityRelations.ADDRESSED_TO.value,
-    "lead": EntityRelations.LEAD_BY.value,
-    "mentioned": EntityRelations.MENTIONED_IN.value,
-    "involved": EntityRelations.INVOLVED_IN.value,
-}
 SELF_NAMES = frozenset({"me", "myself", "i"})
 _MAX_LIMIT = 50
 _DEFAULT_LIMIT = 20
@@ -97,11 +83,12 @@ async def execute_find_records_by_person(
         return False, "person is required: a full name, an email, or \"me\"."
     if isinstance(roles, str):
         roles = [roles]
-    wanted_roles = list(dict.fromkeys(str(r).strip().lower() for r in roles or () if str(r).strip()))
+    asked_roles = [str(r).strip().lower() for r in roles or () if str(r).strip()]
+    wanted_roles = list(dict.fromkeys(ROLE_ALIASES.get(r, r) for r in asked_roles))
     unknown = [r for r in wanted_roles if r not in ROLE_EDGES]
     if unknown:
         return False, f"Unknown role(s) {', '.join(unknown)} — pass any of: {', '.join(ROLE_EDGES)}."
-    edge_types = [ROLE_EDGES[r] for r in wanted_roles or ROLE_EDGES]
+    edge_types = list(dict.fromkeys(e for r in wanted_roles or ROLE_EDGES for e in ROLE_EDGES[r]))
     wanted_types = [str(t).strip().upper() for t in (record_types or []) if str(t).strip()] or None
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
 
@@ -110,15 +97,12 @@ async def execute_find_records_by_person(
         # Before anyone is looked up, so a bad cursor reads the same whoever is named.
         parse_cursor(cursor)
         context = await load_entity_access_context(state)
-        if is_self:
-            group, start = await _caller(state, graph, context), None
-        else:
-            shown = await _shown_people(graph, context, asked, edge_types, wanted_types)
-            if len(shown) > 1:
-                return True, _ambiguous(asked, [g for g, _ in shown])
-            if not shown:
-                return True, _no_match(state, asked, context)
-            group, start = shown[0]
+        shown = await match_people(state, graph, context, asked, edge_types=edge_types, record_types=wanted_types)
+        if len(shown) > 1:
+            return True, _ambiguous(asked, [g for g, _ in shown])
+        if not shown:
+            return True, _no_match(state, asked, context)
+        group, start = shown[0]
         page = await list_accessible_person_records(
             graph, context, nodes=_nodes(group), edge_types=edge_types,
             record_types=wanted_types, limit=bounded_limit,
@@ -198,12 +182,20 @@ async def _caller(state: "ChatState", graph: Any, context: EntityAccessContext) 
     return mine
 
 
-async def _shown_people(
-    graph: Any, context: EntityAccessContext, asked: str,  # noqa: ANN401
-    edge_types: list[str], record_types: list[str] | None,
-) -> list[tuple[list[dict[str, Any]], int]]:
-    """The people ``asked`` names that link to a record the user can read, each
-    with the candidate offset of the newest one; nobody else may be shown."""
+async def match_people(
+    state: "ChatState", graph: Any, context: EntityAccessContext, asked: str,  # noqa: ANN401
+    *, edge_types: list[str], record_types: list[str] | None = None,
+) -> list[tuple[list[dict[str, Any]], int | None]]:
+    """The people ``asked`` names (``me``, a full name or an email; members
+    as ``find_users`` matches them, non-members as ``find_people`` does) that
+    the user may be shown, each with the candidate offset of their newest
+    record by ``edge_types`` the user can read (None for the caller, who is
+    always shown). Every match is decided in one batched probe; a match with
+    no readable record, or one the probe ran out of time on, is left out and
+    must not be named, counted or hinted at. ``find_records`` resolves a
+    person by name through this too."""
+    if asked.casefold() in SELF_NAMES:
+        return [(await _caller(state, graph, context), None)]
     # Both lookups always run, so a name that matches only a non-member costs the same as one that matches no one.
     members, outsiders = await asyncio.gather(
         graph.find_users(context.org_id, asked, limit=_USER_MATCH_LIMIT),
@@ -297,11 +289,14 @@ def _label(group: list[dict[str, Any]]) -> str:
     return _trunc(name or email or "this person")
 
 
-def _ambiguous(asked: str, groups: list[list[dict[str, Any]]]) -> str:
+_AGAIN = "Call knowledgegraph__find_records_by_person again with the person's email."
+
+
+def _ambiguous(asked: str, groups: list[list[dict[str, Any]]], *, again: str = _AGAIN) -> str:
     lines = [f'Several people match "{_trunc(asked)}":']
     lines.extend(f"- {_label(group)}" for group in groups[:_USER_MATCH_LIMIT])
     if any(_members(group) for group in groups):
-        lines.append("Call knowledgegraph__find_records_by_person again with the person's email.")
+        lines.append(again)
     if any(not _members(group) for group in groups):
         lines.append("People marked (not a member) have no email to give: ask the user for more of the name.")
     return "\n".join(lines)
@@ -309,7 +304,9 @@ def _ambiguous(asked: str, groups: list[list[dict[str, Any]]]) -> str:
 
 def _no_match(state: "ChatState", asked: str, context: EntityAccessContext) -> str:
     text_tool = (
-        "knowledgegraph__search_by_entities" if entity_search_offered_in(state) else "knowledgegraph__search"
+        "knowledgegraph__search_by_entities"
+        if knowledge_graph_policy_in(state).search_by_entities
+        else "knowledgegraph__search"
     )
     return " ".join(filter(None, (
         f'No readable records are linked to a person matching "{_trunc(asked)}". '
@@ -336,4 +333,4 @@ def _continue_call(
     return f"knowledgegraph__find_records_by_person({', '.join(args)})"
 
 
-__all__ = ["ROLE_EDGES", "SELF_NAMES", "execute_find_records_by_person"]
+__all__ = ["ROLE_EDGES", "SELF_NAMES", "execute_find_records_by_person", "match_people"]

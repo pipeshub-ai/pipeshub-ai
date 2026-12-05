@@ -1,5 +1,6 @@
 """Unit tests for app.services.redis.cluster_provider.ClusterRedisProvider."""
 
+import gc
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -391,6 +392,19 @@ class TestClose:
 
         c1.aclose.assert_awaited_once()
         c2.aclose.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_dropped_clients_are_not_kept(self, mock_cluster_cls: MagicMock) -> None:
+        """A caller that drops its own client must not leave it held by the provider for the life of the process."""
+        provider = ClusterRedisProvider(_config())
+        for _ in range(200):
+            provider.create_client()
+            provider.create_pubsub_client()
+        gc.collect()
+
+        # Only the provider's own per-thread client (the pub/sub endpoint lookup made it) is still held.
+        assert len(provider._created_clients) == len(provider._clients) == 1
+        assert len(provider._pubsub_clients) == 0
 
 
 class TestModeAndCluster:

@@ -7,6 +7,7 @@ import {
   DELEGATED_TOKEN_LIFETIME_SECONDS,
   ACCESS_TOKEN_TYPE,
 } from '../../../../src/modules/oauth_provider/services/token-exchange.service';
+import { setOrgRepository } from '../../../../src/libs/repositories/org';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { OAuthApp } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { SERVICE_TOKEN_PREFIX } from '../../../../src/modules/oauth_provider/constants/constants';
@@ -234,6 +235,20 @@ describe('TokenExchangeService', () => {
           }),
         { oauthError: 'invalid_grant', contains: 'disabled' },
       );
+    });
+
+    it('refuses a token whose organisation was removed, and mints nothing', async () => {
+      setOrgRepository({ isActive: async () => false } as never);
+      try {
+        const { service, tokens } = makeService();
+        await expectRefusal(
+          () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+          { oauthError: 'invalid_grant', contains: 'subject token is not valid' },
+        );
+        expect(tokens.generateTokens.called).to.equal(false);
+      } finally {
+        setOrgRepository();
+      }
     });
 
     it('refuses a token whose service account is gone', async () => {

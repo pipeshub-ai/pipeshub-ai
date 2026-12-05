@@ -102,6 +102,41 @@ class TestAuthorizeReadWrite:
             await policy.authorize_read(Actor(org_id=ORG, user_id=USER), "art-1")
 
 
+class TestTrashedArtifact:
+    @staticmethod
+    def _trashed(role: str = "OWNER") -> tuple[AccessPolicy, Actor]:
+        graph = FakeGraphProvider()
+        graph.add_user(USER, key="ukey-1")
+        _seed_record(graph, "art-1")
+        graph.nodes["records"]["art-1"].update(isDeleted=True, deletedAtTimestamp=1)
+        graph.edges["permission"].append({"from_id": "ukey-1", "to_id": "art-1", "role": role})
+        return AccessPolicy(graph), Actor(org_id=ORG, user_id=USER)
+
+    async def test_authorize_read_refuses_a_trashed_artifact_as_not_found(self) -> None:
+        policy, actor = self._trashed()
+        with pytest.raises(ArtifactNotFoundError) as trashed:
+            await policy.authorize_read(actor, "art-1")
+        with pytest.raises(ArtifactNotFoundError) as missing:
+            await policy.authorize_read(actor, "does-not-exist")
+        assert str(trashed.value) == str(missing.value).replace("does-not-exist", "art-1")
+        assert not isinstance(trashed.value, AccessDeniedError)
+
+    async def test_authorize_write_refuses_a_trashed_artifact_by_default(self) -> None:
+        policy, actor = self._trashed()
+        with pytest.raises(ArtifactNotFoundError):
+            await policy.authorize_write(actor, "art-1")
+
+    async def test_authorize_write_include_deleted_allows_removing_it(self) -> None:
+        policy, actor = self._trashed()
+        record = await policy.authorize_write(actor, "art-1", include_deleted=True)
+        assert record["_key"] == "art-1"
+
+    async def test_include_deleted_still_needs_the_owner_edge(self) -> None:
+        policy, actor = self._trashed(role="READER")
+        with pytest.raises(AccessDeniedError):
+            await policy.authorize_write(actor, "art-1", include_deleted=True)
+
+
 class TestGrantOwnerPermission:
     async def test_builds_edge_without_persisting(self) -> None:
         graph = FakeGraphProvider()

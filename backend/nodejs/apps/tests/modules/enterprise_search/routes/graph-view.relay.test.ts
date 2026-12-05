@@ -139,6 +139,33 @@ describe('Graph relay through Express', () => {
     expect(text(failed)).to.not.include('secret internals')
   })
 
+  for (const [status, path, body] of [
+    [503, '/api/v1/graph/expand', BODY],
+    [503, '/api/v1/code-graph/search', { pattern: 'x', repo: 'acme/shop' }],
+    [503, '/api/v1/code-graph/read', { repo: 'acme/shop', file_path: 'a.py' }],
+    [429, '/api/v1/code-graph/outline', { repo: 'acme/shop', file_path: 'a.py' }],
+    [429, '/api/v1/code-graph/semantic-search', { query: 'x', repo: 'acme/shop' }],
+  ] as const) {
+    it(`keeps the service's Retry-After on a ${status} from ${path}`, async () => {
+      fetchStub.resolves(new Response(JSON.stringify({ error: 'busy' }), {
+        status, headers: { 'content-type': 'application/json', 'retry-after': '5' },
+      }))
+      const res = await call(build(), path, body)
+      expect(res.status).to.equal(status)
+      expect(res.headers['retry-after']).to.equal('5')
+    })
+  }
+
+  it("keeps the Retry-After of a proxy's HTML 503 that has no JSON body", async () => {
+    fetchStub.resolves(new Response('<html>proxy at 10.0.0.4</html>', {
+      status: 503, headers: { 'content-type': 'text/html', 'retry-after': '7' },
+    }))
+    const res = await call(build(), '/api/v1/code-graph/read', { repo: 'acme/shop', file_path: 'a.py' })
+    expect(res.status).to.equal(503)
+    expect(res.headers['retry-after']).to.equal('7')
+    expect(text(res)).to.not.include('10.0.0.4')
+  })
+
   it('answers an unreachable service as 503, not as an empty graph', async () => {
     fetchStub.rejects(new TypeError('fetch failed'))
     const res = await call(build(), '/api/v1/graph/expand', BODY)

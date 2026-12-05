@@ -250,6 +250,8 @@ export interface ScheduleEraser {
   eraseOrg(orgId: string): Promise<number>;
   /** Disables an agent's schedules and drops their templates and webhook secrets, once the agent is deleted (H2). */
   eraseAgent(orgId: string, agentKey: string): Promise<number>;
+  /** Deletes an agent's schedules and their firings, once the agent itself is purged. */
+  purgeAgent(orgId: string, agentKey: string): Promise<number>;
   /**
    * SEC-AZ-08: pauses the user's active schedules and triggers with `reason`, as a firing refused for a
    * disabled actor does; paused and disabled ones are left as they are. Only their owner resumes them.

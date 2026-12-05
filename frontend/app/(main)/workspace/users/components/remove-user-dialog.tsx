@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Checkbox, Flex, Text } from '@radix-ui/themes';
 import type { TFunction } from 'i18next';
 import { fetchOrgWithLogo } from '@/chat/api';
 import { ConfirmationDialog } from '../../components/confirmation-dialog';
@@ -36,8 +36,9 @@ interface RemoveUserDialogProps {
   oauthAppCount?: number | null;
   isLoading: boolean;
   onClose: () => void;
-  /** Gets the org as the dialog named it, so what follows (the toast) names it the same way. */
-  onConfirm: (workspace: string) => void;
+  /** Gets the org as the dialog named it, so what follows (the toast) names it the same way, and whether the admin
+   * chose to delete the person's data instead of taking it over. */
+  onConfirm: (workspace: string, deleteData: boolean) => void;
 }
 
 /**
@@ -49,6 +50,9 @@ export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, on
   const { t } = useTranslation();
   const orgName = useOrgName();
   const workspace = orgName ?? t(`${K}.removeUserThisOrg`);
+  const [deleteData, setDeleteData] = useState(false);
+  // Each person starts unticked: the choice is never carried from one removal to the next.
+  useEffect(() => setDeleteData(false), [target]);
   return (
     <ConfirmationDialog
       open={!!target}
@@ -73,13 +77,27 @@ export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, on
                 : t(`${K}.removeUserOAuthAppsMany`, { count: oauthAppCount })}
             </Text>
           ) : null}
+          <Text as="label" size="2">
+            <Flex gap="2" align="start">
+              <Checkbox
+                checked={deleteData}
+                disabled={isLoading}
+                onCheckedChange={(checked) => setDeleteData(checked === true)}
+                style={{ marginTop: 3 }}
+              />
+              <Flex direction="column" gap="1">
+                <Text weight="medium">{t(`${K}.removeUserDeleteData`)}</Text>
+                <Text color="gray">{t(`${K}.removeUserDeleteDataHint`)}</Text>
+              </Flex>
+            </Flex>
+          </Text>
         </Flex>
       }
       confirmLabel={t(`${K}.removeButton`)}
       cancelLabel={t(`${K}.cancelButton`)}
       confirmVariant="danger"
       isLoading={isLoading}
-      onConfirm={() => onConfirm(workspace)}
+      onConfirm={() => onConfirm(workspace, deleteData)}
     />
   );
 }

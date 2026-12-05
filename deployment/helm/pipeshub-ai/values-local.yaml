@@ -154,7 +154,7 @@ neo4j:
   enabled: true
   replicaCount: 1
   # auth.password MUST be supplied via --set.
-  # The 4Gi limit gives a 2g heap and 1g page cache (see neo4j.env in values.yaml).
+  # The heap and page cache are derived from this limit at start (see neo4j in values.yaml).
   resources:
     limits:
       cpu: 2000m

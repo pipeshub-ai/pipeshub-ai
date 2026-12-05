@@ -5,13 +5,13 @@ import Link from 'next/link';
 import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { EmptyIcon } from '@/app/components/ui';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { TableSkeleton } from '@/app/components/data-display';
 import { useTranslation } from 'react-i18next';
 import type { ArtifactListItem, ArtifactsOwnership, ArtifactsSortField, ArtifactsViewMode } from '../types';
 import type { ArtifactActionHandlers } from './artifact-actions';
 import type { PaginationState } from '@/app/components/data-display/pagination-footer';
 import { ArtifactsListView } from './artifacts-list-view';
 import { ArtifactsGridView } from './artifacts-grid-view';
+import { ArtifactsGridSkeleton, ArtifactsListSkeleton } from './artifacts-skeleton';
 
 interface ArtifactsDataTableProps extends ArtifactActionHandlers {
   items: ArtifactListItem[];
@@ -48,34 +48,6 @@ function CenteredState({ icon, title, hint, action }: { icon: ReactNode; title: 
       )}
       {action && <Box style={{ marginTop: 'var(--space-3)' }}>{action}</Box>}
     </Flex>
-  );
-}
-
-function GridSkeleton() {
-  return (
-    <Box
-      aria-busy="true"
-      style={{
-        padding: 'var(--space-4)',
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))',
-        gap: 'var(--space-4)',
-      }}
-    >
-      {Array.from({ length: 8 }).map((_, i) => (
-        <Box
-          key={i}
-          style={{
-            height: 212,
-            borderRadius: 'var(--radius-3)',
-            border: '1px solid var(--olive-3)',
-            background: 'var(--olive-2)',
-            animation: 'shimmer-pulse 1.4s ease-in-out infinite',
-            animationDelay: `${i * 80}ms`,
-          }}
-        />
-      ))}
-    </Box>
   );
 }
 
@@ -130,9 +102,9 @@ export function ArtifactsDataTable({
   if (isLoading && items.length === 0) {
     return region(
       viewMode === 'grid' ? (
-        <GridSkeleton />
+        <ArtifactsGridSkeleton label={t('nav.allArtifacts')} />
       ) : (
-        <TableSkeleton rows={8} rowHeight={48} hasCheckbox={false} columns={[{ barWidth: 0.5 }, { width: '140px' }, { barWidth: 0.7 }, { width: '120px' }, { width: '90px' }]} />
+        <ArtifactsListSkeleton label={t('nav.allArtifacts')} />
       ),
     );
   }

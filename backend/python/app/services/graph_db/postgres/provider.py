@@ -14,6 +14,9 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.record_group_stamp import (
+    stamp_generic_record_group_writes,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres, PgBase
 from app.services.graph_db.postgres.codegraph import CodeGraphMixin
@@ -49,12 +52,17 @@ _MIXINS = (CodeGraphMixin, RecordsMixin, HierarchyMixin, HubMixin, TrashMixin, L
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
+    stamp_generic_record_group_writes(_m)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
     ENTITY_INDEX_PAGE_ORDER = "c"      # records page in byte order (the vetted connector page), not the database's default collation
     kh_grants_per_connector = True      # a global listing's page reads its grants itself (from kg when it holds them current: ``kh_pages_read_grants``)
     kh_skip_rows = 1000      # a connector page's cost is its fixed part (state, access classes) more than its rows: read the rows before a numbered page in few reads
+
+    def serves(self, method: str) -> bool:
+        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed."""
+        return method not in _STUBBED
 
 
 _STUBBED: set[str] = set()

@@ -3,22 +3,9 @@
  * defaults, and gave sub-documents of inline array schemas an id. The PostgreSQL columns hold the same shape, so an
  * answer built from a row has the same keys as one built from a document.
  */
-import { newObjectId } from '../pg-util';
+import { isObj, list, pick, type Obj } from './stored-shapes';
 
-type Obj = Record<string, unknown>;
-
-const isObj = (v: unknown): v is Obj =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
-
-/** The named fields of `v` that are set; undefined is "not set" (JSON drops it too). */
-export function pick(v: unknown, keys: readonly string[]): Obj {
-  const out: Obj = {};
-  if (!isObj(v)) return out;
-  for (const k of keys) if (v[k] !== undefined) out[k] = v[k];
-  return out;
-}
-
-const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+export { pick };
 
 /** A nested object that came out empty is not stored (the document schemas minimise them). */
 const nonEmpty = (o: Obj): Obj | undefined =>
@@ -84,6 +71,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'notFound',
     'limits',
     'earlierResults',
+    'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
   if (isObj(v.errorStop))
@@ -154,51 +142,4 @@ export function shapeFeedback(f: unknown): Obj {
   );
   if (metrics) out.metrics = metrics;
   return out;
-}
-
-const CITATION_METADATA = [
-  'blockNum',
-  'pageNum',
-  'sheetNum',
-  'sheetName',
-  'subcategoryLevel1',
-  'subcategoryLevel2',
-  'subcategoryLevel3',
-  'categories',
-  'departments',
-  'connector',
-  'connectorId',
-  'connectorInstanceName',
-  'recordType',
-  'orgId',
-  'blockType',
-  'blockText',
-  'mimeType',
-  'recordId',
-  'recordVersion',
-  'topics',
-  'languages',
-  'recordName',
-  'origin',
-  'extension',
-  '_id',
-  'score',
-  '_collection_name',
-  'webUrl',
-  'previewRenderable',
-  'hideWeburl',
-  'updatedAt',
-] as const;
-
-export function shapeCitationMetadata(v: unknown): Obj {
-  const m = pick(v, CITATION_METADATA);
-  m.recordVersion ??= 0;
-  m.previewRenderable ??= true;
-  for (const k of ['blockNum', 'pageNum', 'departments', 'topics', 'languages'])
-    m[k] ??= [];
-  m.bounding_box = list(isObj(v) ? v.bounding_box : undefined).map((b) => ({
-    ...pick(b, ['x', 'y']),
-    _id: newObjectId(),
-  }));
-  return m;
 }

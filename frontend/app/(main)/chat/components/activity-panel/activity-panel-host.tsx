@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useCallback } from 'react';
+import React, { useCallback, useRef } from 'react';
 import { Box, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
+import { useColumnSlide } from '@/app/components/ui/column-slide';
 import type { DurableAgentRunHandle } from '../../types';
 import { ActivityPanel } from './activity-panel';
 import {
@@ -105,7 +106,7 @@ export function ViewActivityButton({
 }
 
 /** The panel beside the chat (desktop) or in a bottom sheet (phone). */
-export function ActivityPanelHost({ run, isMobile }: { run: PanelRun; isMobile: boolean }) {
+export function ActivityPanelHost({ run, isMobile, open = true }: { run: PanelRun; isMobile: boolean; open?: boolean }) {
   const { t } = useTranslation();
   const setOpen = useActivityPanelStore((s) => s.setOpen);
   const closeJob = useActivityPanelStore((s) => s.closeJob);
@@ -120,12 +121,14 @@ export function ActivityPanelHost({ run, isMobile }: { run: PanelRun; isMobile: 
     setOpen(false, isMobile);
     focusViewActivity(run.runId);
   }, [job, closeJob, setOpen, isMobile, run.runId]);
+  const paneRef = useRef<HTMLDivElement>(null);
+  useColumnSlide(paneRef, open);
 
   if (isMobile) {
     return (
       <MobileBottomSheet
-        open
-        onOpenChange={(open) => !open && close()}
+        open={open}
+        onOpenChange={(next) => !next && close()}
         title={job ? t('jobPanel.title') : t('activityPanel.title')}
         // A job's tabs and their own scrolling need nearly the whole screen, as the design's drawer takes it.
         maxHeight={job ? '92dvh' : undefined}
@@ -138,17 +141,20 @@ export function ActivityPanelHost({ run, isMobile }: { run: PanelRun; isMobile: 
   }
   return (
     <Box
+      ref={paneRef}
       style={{
+        display: 'flex',
         width: wide ? WIDE_PANE_WIDTH : PANE_WIDTH,
         flexShrink: 0,
         transition: 'width 0.2s ease',
         height: '100%',
         borderLeft: '1px solid var(--olive-3)',
         backgroundColor: 'var(--color-panel-solid)',
-        animation: 'slideInFromRight 0.28s cubic-bezier(0.4, 0, 0.2, 1)',
       }}
     >
-      <ActivityPanel run={run} variant="pane" onClose={close} />
+      <Box style={{ flex: 1, minWidth: 0, height: '100%' }}>
+        <ActivityPanel run={run} variant="pane" onClose={close} />
+      </Box>
     </Box>
   );
 }

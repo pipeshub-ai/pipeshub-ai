@@ -14,6 +14,8 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 tar xJf "$(fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-$plat.tar.xz" "$sum" "node-v$NODE_VERSION-$plat.tar.xz")" -C "$work"
 cp "$work/node-v$NODE_VERSION-$plat/bin/node" "$out/node/bin/node"; cp "$work/node-v$NODE_VERSION-$plat/LICENSE" "$out/node/"
 export PATH="$work/node-v$NODE_VERSION-$plat/bin:$PATH"
+# tsc over the whole API (and next build) outgrows the default ~2 GB heap; the build machines have more.
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
 
 cp -R "$repo/backend/nodejs/apps" "$work/api"; rm -rf "$work/api/node_modules" "$work/api/dist"
 (cd "$work/api" && npm ci --no-audit --no-fund && npm run build && npm prune --omit=dev) >/dev/null

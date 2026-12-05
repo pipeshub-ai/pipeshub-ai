@@ -40,12 +40,25 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 DONE = Reply(text="done")
+
+
+def _knowledge_graph(attribute: str) -> Any:  # noqa: ANN401
+    async def read(config: Any) -> bool:  # noqa: ANN401
+        return getattr(await platform_settings.knowledge_graph_flags(config, org_id="org-1"), attribute)
+
+    return read
+
+
 READERS = {
     "ENABLE_SKILLS": platform_settings.is_skills_enabled,
     "ENABLE_USER_CONTEXT": platform_settings.is_user_context_enabled,
     "ENABLE_KNOWLEDGE_PUBLICATIONS": platform_settings.is_knowledge_publications_enabled,
     # WP-117: the entity tools a durable run is offered (``tool_sources``) follow the pin, not a flip mid-run.
     "ENABLE_NAMED_ENTITY_EXTRACTION": platform_settings.is_named_entity_extraction_enabled,
+    # The knowledge-graph tools a durable run is offered follow the pin on every attempt, not a flag flipped meanwhile.
+    "KNOWLEDGE_GRAPH_TOOLS": _knowledge_graph("tools"),
+    "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": _knowledge_graph("people_and_companies"),
+    "KNOWLEDGE_GRAPH_RECORD_QUERY": _knowledge_graph("record_query"),
 }
 
 

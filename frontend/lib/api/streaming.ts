@@ -33,6 +33,7 @@ import {
   STREAM_ERROR_MESSAGES,
   StreamError,
   StreamIdleError,
+  sessionExpiredError,
   streamFailure,
   streamHttpError,
 } from './stream-errors';
@@ -73,8 +74,6 @@ export function streamClientHeaders(): Record<string, string> {
 // backend, so the API is always same-origin and an empty prefix is correct.
 // Override with `NEXT_PUBLIC_API_BASE_URL` at build time for split deployments.
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? '';
-
-const SESSION_EXPIRED_MESSAGE = STREAM_ERROR_MESSAGES.sessionExpired;
 
 /**
  * Error thrown when an upload fails at the HTTP layer — i.e. the request is
@@ -206,7 +205,7 @@ export async function streamRequest(
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
@@ -399,7 +398,7 @@ export async function streamSSERequest<T = unknown>(
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
@@ -526,10 +525,6 @@ function idleWatchdog(signal: AbortSignal | undefined, idleTimeoutMs: number | u
   };
 }
 
-/** Shown per file in the upload tracker when the server goes quiet mid-stream. */
-export const UPLOAD_STALLED_MESSAGE =
-  'PipesHub stopped responding before this upload finished. Please upload these files again.';
-
 /**
  * POST a multipart upload and consume its Server-Sent Events response. The KB
  * upload endpoints stream a per-file outcome (`file:succeeded` / `file:failed`)
@@ -566,7 +561,7 @@ export async function streamSSEUpload<T = unknown>(
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
@@ -649,7 +644,8 @@ export async function streamSSEUpload<T = unknown>(
       return;
     }
     if (watchdog.timedOut()) {
-      onError(new StreamError(UPLOAD_STALLED_MESSAGE));
+      // Shown per file in the upload tracker.
+      onError(new StreamError(i18n.t('apiError.stream.uploadStalled')));
       return;
     }
     // External (caller) abort — silent, like the other streamers.
@@ -683,7 +679,7 @@ export async function streamSSEGet<T = unknown>(
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 

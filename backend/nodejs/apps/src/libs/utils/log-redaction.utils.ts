@@ -1,4 +1,5 @@
 import type { AxiosError } from 'axios';
+import { redactAmbiguousUrls } from './log-redaction-urls.utils';
 
 /**
  * Redaction for anything request-shaped that ends up in a log line.
@@ -437,8 +438,9 @@ export function redactSensitiveQueryParams(url: string): string {
   if (typeof url !== 'string' || url === '') {
     return url;
   }
-  return redactCapped(url, (text) => {
+  return redactCapped(url, (kept) => {
     // The logged text itself: its raw `&` and `#` are real separators.
+    const text = redactAmbiguousUrls(kept, true);
     const redacted = redactUrl(text, 0, true);
     return hasResidualSecret(redacted) ? redactWholly(text) : redacted;
   });
@@ -481,7 +483,7 @@ const redactJsonParseQuote = (text: string): string =>
 
 export const redactSecretsInText = (text: string): string =>
   // Split, not a \S*[=@]\S* scan: that pattern backtracks quadratically on a long word.
-  redactJsonParseQuote(text)
+  redactAmbiguousUrls(redactJsonParseQuote(text))
     .replace(QUOTED_JSON_FIELD, (field, opening: string, key: string) =>
       isSensitiveQueryKey(key) || SECRET_HEADERS.has(key.toLowerCase())
         ? `${opening}${REDACTED}"`
