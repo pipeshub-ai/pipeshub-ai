@@ -302,7 +302,7 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRecordId' = p_external_id
         LIMIT 100;
 
-  # The user with one userId (index nodes_user_userid).
+  # The user with one userId whose own orgId is the org (index nodes_user_userid; graph_0031): another org's user is not found.
   - name: graph.user_by_user_id
     class: read
     scope: org
@@ -315,7 +315,7 @@ functions:
     custom_plan: true
     body: |
       RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
-        WHERE n.org_id = v_org AND n.coll = 'users' AND n.doc->>'userId' = p_user_id
+        WHERE n.org_id = v_org AND n.coll = 'users' AND n.doc->>'userId' = p_user_id AND n.doc->>'orgId' = v_org
         LIMIT 1;
 
   # The records of the org that hold any of the given virtual record ids (index nodes_record_vrid), whose own orgId is the org; up to 5000.
@@ -726,7 +726,7 @@ functions:
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector: under row-level security the planner would sort the whole connector
 
-# ---- the property projection sweep (graph_0032) -------------------------------------------------------------------------------------------
+# ---- the property projection sweep (graph_0033) -------------------------------------------------------------------------------------------
 # The sweep reads, per connector, the live records whose projected property values are out of date for (set hash, generation): a record with a usable
 # stamp (its source's modified time, else the platform write time; a number above 0) that was projected for another set (propsSet), an older generation
 # (propsGen) or an older stamp (propsSrc); a control that is not a number counts as missing. The test is on jsonb values, with no cast (check 67), and

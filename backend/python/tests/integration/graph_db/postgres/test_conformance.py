@@ -73,8 +73,10 @@ class PgLayer:
             org = _hex(name)
             kind = {n["id"]: NODE_TARGETS[n["kind"]] for n in graph["nodes"]}
 
-            def pid(i: str, name: str = name, org: str = org) -> str:
-                return org if i == name else i      # the organization node's id is the org id, hexed as every orgId is (production: organizations/{orgId})
+            def pid(i: str, kind: dict = kind) -> str:
+                # every organization node's id is its org id, hexed as every orgId field is (production: organizations/{orgId}): the world's own
+                # org and a foreign one a user's orgId or membership edge names, so a user row whose orgId names another org is stored as one
+                return _hex(i) if kind.get(i) == "organizations" else i
             await self._wipe(org)      # a world a killed run left behind must not collide
             with bind(OrgContext(org, None, "job", "job:test", "t")):
                 for k, coll in NODE_TARGETS.items():

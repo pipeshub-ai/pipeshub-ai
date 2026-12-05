@@ -11,7 +11,7 @@ import traceback
 import urllib.parse
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
@@ -158,14 +158,13 @@ from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
     everyone_group_for_claim,
     everyone_groups,
 )
+from app.connectors.sources.microsoft.sharepoint_online import folder_picker
 from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
     FolderPlaces,
     folder_value,
-    link_path,
     match_key,
     matched_as_placed,
     parse_folder_value,
-    path_in_library,
 )
 from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check import (
     GRAPH_PERMISSION,
@@ -640,12 +639,6 @@ class CountryToRegionMapper:
         return list(cls._COUNTRY_TO_REGION.keys())
 
 
-# Folder search hits read at once to tell a folder (each is one Graph read).
-_FOLDER_READS_AT_ONCE = 8
-# The file type Microsoft Search gives a folder (and any item whose type it does not know).
-_UNKNOWN_FILE_TYPE = "application/octet-stream"
-
-
 @ConnectorBuilder("SharePoint Online")\
     .in_group("Microsoft 365")\
     .with_description("Sync documents and lists from SharePoint Online")\
@@ -885,6 +878,8 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
 
         # Cache for site metadata
         self.site_cache: Dict[str, SiteMetadata] = {}
+        # What the folder picker read lately, so a scroll reads each site and listing once
+        self._picker_cache = folder_picker.PickerCache()
 
         self._reset_permission_caches()
         self._health = SyncHealth()
@@ -1519,13 +1514,20 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             if record_update.is_deleted or record_update.is_updated:
                 await flush()
                 await self._handle_record_updates(record_update)
+                # A content change is indexed by its own event; a metadata-only update does not decide indexing.
+                if record_update.is_deleted or record_update.content_changed or not self._reopens_indexing(
+                    record, record_update
+                ):
+                    return
             elif record and await self._replace_unchanged_record_permissions(record, permissions, record_update):
+                if not self._reopens_indexing(record, record_update):
+                    return
+            elif not record:
                 return
-            elif record:
-                batch_records.append((record, permissions))
-                total_processed += 1
-                if len(batch_records) >= self.batch_size:
-                    await flush()
+            batch_records.append((record, permissions))
+            total_processed += 1
+            if len(batch_records) >= self.batch_size:
+                await flush()
 
         try:
             modified_after, modified_before, created_after, created_before = self._get_date_filters()
@@ -1541,6 +1543,26 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             self.logger.error(f"❌ Failed to sync site '{site_name}': {e}")
             self.stats['sites_failed'] += 1
             raise
+
+    @staticmethod
+    def _reopens_indexing(record: Record | None, record_update: RecordUpdate) -> bool:
+        """Whether a stored record left unindexed (AUTO_INDEX_OFF) is now to be indexed, so it must be saved.
+
+        The save decides indexing again for a record stored AUTO_INDEX_OFF. A record whose eTag is unchanged is
+        otherwise not saved, so turning Enable Manual Indexing off, or a Documents or Pages switch on, never
+        reached the records synced before: they stayed unindexed through every full sync.
+        """
+        return (
+            record is not None
+            and record_update.stored_indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+            # Parked when the connector was turned off (CONNECTOR_OFF) too: the requeue on enable leaves those to the
+            # full sync when the indexing filters changed meanwhile. Otherwise the save keeps a record the requeue
+            # already queued, and the requeue reads only records still parked. A record both read while still parked
+            # (the requeue's page between its read and its write) can get a second event. The indexing consumer runs
+            # one at a time per record and drops the second once the first has completed (already_indexed); after
+            # any other outcome the second runs as a retry.
+            and record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        )
 
     async def _replace_unchanged_record_permissions(
         self, record: Record, permissions: list[Permission], record_update: RecordUpdate
@@ -2941,6 +2963,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             permissions_changed=access is not None,
             new_permissions=permissions,
             permissions_known=access is not None,
+            stored_indexing_status=existing_record.indexing_status if existing_record else None,
         )
 
     async def _drive_item_access(self, item: DriveItem, drive_id: str, site_id: str) -> tuple[bool, list[Permission]] | None:
@@ -3581,6 +3604,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 permissions_changed=page_access is not None,
                 new_permissions=permissions,
                 permissions_known=page_access is not None,
+                stored_indexing_status=existing_record.indexing_status if existing_record else None,
             ))
             self.stats['pages_processed'] += 1
             pages_processed_count += 1
@@ -3668,7 +3692,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 return False
         return True
 
-    def _pass_site_ids_filters(self, site_id: str) -> bool:
+    def _pass_site_ids_filters(self, site_id: str, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the site passes the configured site IDs filter.
 
@@ -3683,7 +3707,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             True if the site should be synced, False if it should be skipped
         """
         # Get the site IDs filter
-        site_ids_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
+        site_ids_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.SITE_IDS)
 
         # If no filter configured or filter is empty, allow all sites
         if site_ids_filter is None or site_ids_filter.is_empty():
@@ -3714,7 +3738,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
         self.logger.warning(f"Unknown filter operator '{operator_str}' for SITE_IDS filter, allowing site")
         return True
 
-    def _pass_drive_key_filters(self, drive_key: str) -> bool:
+    def _pass_drive_key_filters(self, drive_key: str, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the drive passes the configured drive IDs filter.
 
@@ -3729,7 +3753,7 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             True if the drive should be synced, False if it should be skipped
         """
         # Get the drive IDs filter
-        drive_ids_filter = self.sync_filters.get(SyncFilterKey.DRIVE_IDS)
+        drive_ids_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.DRIVE_IDS)
 
         # If no filter configured or filter is empty, allow all drives
         if drive_ids_filter is None or drive_ids_filter.is_empty():
@@ -6011,8 +6035,11 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             raise ValueError(f"Unsupported filter key: {filter_key}")
 
     async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
-        """Labels of saved Created by values, read from Graph now (an Entra object ID or a sign-in name); a value
-        naming no user is left out, so it shows as not found. The other filters keep the labels they saved."""
+        """Labels of saved Created by values (an Entra object ID or a sign-in name) and folder values, read from
+        Graph now; a value naming nothing is left out, so it shows as not found. The other filters keep the labels
+        they saved."""
+        if filter_key == SyncFilterKey.FOLDER_IDS:
+            return await folder_picker.folder_labels(self, values)
         if filter_key != SyncFilterKey.CREATED_BY:
             return None
         labels = []
@@ -6040,96 +6067,16 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
     async def _get_folder_options(
         self, page: int, limit: int, search: str | None, cursor: str | None = None,
     ) -> FilterOptionsResponse:
-        """Folders of document libraries for the folder filter, each labelled with its path in its library.
+        """Folders of the libraries the sync reaches, for the folder filter, labelled ``path (library · site)``.
 
-        Found by name through Microsoft Search: ``driveItem`` hits that are not documents. Search indexing lags,
-        so a folder ID (``{drive id}:{item id}``) or a link to the folder typed into the search is read directly
-        and answered alone. Each hit is read once by its ids: a hit does not say whether it is a folder, the read
-        does, and gives the path the label shows.
+        Listed as the sync lists them, a page at a time, under the saved site and library filters; search text
+        goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
+        that cannot be read raise: what they leave out is unknown.
         """
-        text = (search or "").strip()
-        libraries: dict[str, str | None] = {}
-        typed = await self._typed_folder_options(text, libraries)
-        if typed is not None:
-            return FilterOptionsResponse(success=True, options=typed, page=1, limit=limit, has_more=False)
-
-        # Quotes would open a phrase in the query. isDocument=true is Microsoft's documented way to leave out
-        # containers (folders, libraries); it is inverted here, and the read of each hit is what is trusted.
-        words = text.replace('"', " ").strip()
-        full_query = f"{words}* AND isDocument=false"
-        query_key = hashlib.sha256(full_query.encode("utf-8")).hexdigest()[:16]
-        found: dict[str, tuple[str, str]] = {}
-
-        def accept_hit(hit: dict[str, object], seen_keys: set[str]) -> FilterOption | None:
-            resource = hit.get("resource")
-            if not isinstance(resource, dict):
-                return None
-            # Microsoft Search returns a folder with a file facet of application/octet-stream and no folder facet: only
-            # a hit with a known file type is passed over unread; the read below tells a folder from the rest.
-            facet = resource.get("file")
-            if isinstance(facet, dict) and str(facet.get("mimeType") or "").lower() not in ("", _UNKNOWN_FILE_TYPE):
-                return None
-            if resource.get("@odata.type", "#microsoft.graph.driveItem") != "#microsoft.graph.driveItem":
-                return None
-            reference = resource.get("parentReference")
-            drive_id = reference.get("driveId") if isinstance(reference, dict) else None
-            item_id = resource.get("id")
-            web_url = unquote(str(resource.get("webUrl") or ""))
-            if not drive_id or not item_id or "/sitepages/" in web_url.lower() or re.match(
-                r'^https?://[^/]*-my\.sharepoint\.com(/|$)', web_url, re.IGNORECASE
-            ):
-                return None
-            value = folder_value(drive_id, item_id)
-            if value in seen_keys:
-                return None
-            seen_keys.add(value)
-            found[value] = (drive_id, item_id)
-            return FilterOption(id=value, label=str(resource.get("name") or value))
-
-        response = await self._paginate_filter_options_search(
-            entity_types=["driveItem"],
-            full_query=full_query,
-            query_key=query_key,
-            page=page,
-            limit=limit,
-            cursor=cursor,
-            stale_cursor_warning="Ignoring invalid or stale SharePoint folder filter cursor (search/limit changed or corrupt payload)",
-            debug_log_prefix="SharePoint folder filter options",
-            accept_hit=accept_hit,
+        filters, _ = await load_connector_filters(
+            self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
         )
-        gate = asyncio.Semaphore(_FOLDER_READS_AT_ONCE)
-
-        async def read(option: FilterOption) -> FilterOption | None:
-            async with gate:
-                return await self._folder_option(*found[option.id], libraries)
-
-        folders = await asyncio.gather(*(read(option) for option in response.options))
-        return replace(response, options=[folder for folder in folders if folder is not None])
-
-    async def _typed_folder_options(self, text: str, libraries: dict[str, str | None]) -> list[FilterOption] | None:
-        """The folder a typed ID or link names, as the only option ([] when it names none); None for other text."""
-        parsed = parse_folder_value(text)
-        if parsed is not None:
-            folder = await self._folder_option(*parsed, libraries)
-            return [folder] if folder is not None else []
-        if not text.lower().startswith(("http://", "https://")):
-            return None
-        link = link_path(text)
-        drive_id, relative = await self._library_of_link(link) if link is not None else (None, "")
-        if drive_id is None:
-            # A link to no library the connector stores, or a sharing link, which names no path.
-            return []
-        url = f"https://graph.microsoft.com/v1.0/drives/{drive_id}/root:/{urllib.parse.quote(relative)}"
-        try:
-            item = await self._graph_read(
-                self.client.drives.by_drive_id(drive_id).items.by_drive_item_id("root").with_url(url).get
-            )
-        except Exception as e:
-            if getattr(e, 'response_status_code', None) in GRAPH_NO_SUCH_ITEM:
-                return []
-            raise
-        folder = await self._folder_option(drive_id, getattr(item, 'id', None), libraries, item=item)
-        return [folder] if folder is not None else []
+        return await folder_picker.folder_options(self, filters, page, limit, search, cursor)
 
     async def _library_of_link(self, link: str) -> tuple[str | None, str]:
         """The stored library a link's path is in, and the folder's path inside it; (None, "") when none is."""
@@ -6143,39 +6090,6 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
                 if relative and not relative.lower().startswith("forms/"):
                     best, longest = (drive_id, relative), len(library)
         return best
-
-    async def _folder_option(
-        self, drive_id: str, item_id: str | None, libraries: dict[str, str | None], *, item: DriveItem | None = None,
-    ) -> FilterOption | None:
-        """The option for one folder read at the source, or None when it is not a folder of a library, or the app may
-        not read it (a search can return items the app's permissions do not reach, and the sync could not read them
-        either)."""
-        if not item_id:
-            return None
-        if item is None:
-            try:
-                item = await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
-            except Exception as e:
-                status = getattr(e, 'response_status_code', None)
-                if status in GRAPH_NO_SUCH_ITEM or status == HTTPStatus.FORBIDDEN:
-                    return None
-                raise
-        if getattr(item, 'folder', None) is None or getattr(item, 'root', None) is not None:
-            return None
-        # Saved as Graph names it, whatever the case or alias it was typed in.
-        drive_id = getattr(getattr(item, 'parent_reference', None), 'drive_id', None) or drive_id
-        item_id = getattr(item, 'id', None) or item_id
-        path = path_in_library(item) or getattr(item, 'name', None) or item_id
-        if drive_id not in libraries:
-            try:
-                drive = await self._graph_read(self.client.drives.by_drive_id(drive_id).get)
-                libraries[drive_id] = getattr(drive, 'name', None)
-            except Exception as e:  # the label goes without the library's name
-                error_class.log_failure(self.logger, "sharepoint.folder_option_library_unread", e,
-                                        level=logging.WARNING, include_error_text=False, drive_id=drive_id)
-                libraries[drive_id] = None
-        library = libraries[drive_id]
-        return FilterOption(id=folder_value(drive_id, item_id), label=f"{path} ({library})" if library else path)
 
     async def _paginate_filter_options_search(
         self,

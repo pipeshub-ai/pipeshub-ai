@@ -354,7 +354,8 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
 # (function, collection, the old statement's predicate on n.doc, sample arguments, the key its index leads with after org_id)
 LOOKUPS = {
     "record_by_external": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'externalRecordId' = %s", ("app1", "e1"), "externalRecordId"),
-    "user_by_user_id": ("users", "n.doc->>'userId' = %s", ("x",), "userId"),
+    # graph_0031: only the user's own row in the org (its orgId names it)
+    "user_by_user_id": ("users", "n.doc->>'userId' = %s AND n.doc->>'orgId' = current_setting('app.org_id')", ("x",), "userId"),
 }
 
 
@@ -367,9 +368,10 @@ def _seed_lookups(c):
         c.execute(NODE, (org, "records", "rdel", json.dumps({"connectorId": "app1", "externalRecordId": "e1", "isDeleted": True, "orgId": org})))     # the same pair, deleted
         c.execute(NODE, (org, "records", "rnone", json.dumps({"orgId": org})))                                                                           # no key at all
         for i, uid in enumerate(("x", "y")):
-            c.execute(NODE, (org, "users", f"u{i}", json.dumps({"userId": uid})))
+            c.execute(NODE, (org, "users", f"u{i}", json.dumps({"userId": uid, "orgId": org})))
+        c.execute(NODE, (org, "users", "uforeign", json.dumps({"userId": "foreign", "orgId": "c" * 24})))   # a row whose own orgId names another org
     as_role(c, "pipeshub_connectors", A)
-    c.execute(NODE, (A, "users", "uA", json.dumps({"userId": "only-a"})))
+    c.execute(NODE, (A, "users", "uA", json.dumps({"userId": "only-a", "orgId": A})))
 
 
 def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_the_org_alone(rdb):
@@ -391,6 +393,10 @@ def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_th
         assert [r[0] for r in c.execute("SELECT node_id FROM graph.user_by_user_id('only-a')")] == ["uA"]
         as_role(c, "pipeshub_connectors", B)
         assert c.execute("SELECT count(*) FROM graph.user_by_user_id('only-a')").fetchone()[0] == 0
+        # graph_0031: a row in the org's partition whose own orgId names another org is not this org's user
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            assert c.execute("SELECT count(*) FROM graph.user_by_user_id('foreign')").fetchone()[0] == 0
         for org in ("", "c" * 24):
             as_role(c, "pipeshub_connectors", org)
             for fn, (_coll, pred, args, _k) in LOOKUPS.items():
@@ -447,7 +453,7 @@ def test_the_lookups_of_graph_0004_use_their_index_where_the_plain_statement_can
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'app1', 'externalRecordId', 'e' || i, 'virtualRecordId', 'v' || i) "
                   "FROM generate_series(1, 4000) i", (A, A))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i) FROM generate_series(1, 20000) i", (A,))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i, 'orgId', %s::text) FROM generate_series(1, 20000) i", (A, A))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
         cases = [
@@ -480,7 +486,7 @@ def test_the_hot_lookups_keep_their_key_index_when_the_planner_expects_a_big_col
         c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || lpad(i::text, 6, '0'), jsonb_build_object('orgId', %s::text, "
                   "'filePath', CASE WHEN i < 2000 THEN 'src/common.py' ELSE 'src/p' || i || '.py' END) FROM generate_series(0, 11999) i", (A, A))
         c.execute("INSERT INTO graph.nodes VALUES (%s, 'codeFiles', 'fzz', %s::jsonb)", (A, json.dumps({"orgId": A, "filePath": "src/rare.py"})))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i) FROM generate_series(1, 12000) i", (A,))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i, 'orgId', %s::text) FROM generate_series(1, 12000) i", (A, A))
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'app1', 'externalRecordId', 'e' || i, "
                   "'virtualRecordId', 'v' || i) FROM generate_series(1, 12000) i", (A, A))
         c.execute("RESET ROLE")
@@ -1630,7 +1636,7 @@ _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b",
 
 
 def _populate(c, n: int = 3000) -> str:
-    """Rows every online index of graph_0014..0032 holds; returns the leaf they are in."""
+    """Rows every online index of graph_0014..0033 holds; returns the leaf they are in."""
     as_role(c, "pipeshub_connectors", A)
     c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'recordType', 'TICKET', "
               "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i, "
@@ -1664,7 +1670,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0032 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index of graph_0014..0033 is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event

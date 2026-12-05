@@ -23,10 +23,13 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import code_rule
+
+if TYPE_CHECKING:
+    from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,10 @@ class StoreError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
 
 
 def _same_bytes(a: Path, b: Path) -> bool:
@@ -463,26 +470,44 @@ class Repo:
 
         Only files that become code records count (``code_rule.is_code_record``, the rule the sync itself applies): a change to a file the sync
         leaves out (``dist/``, ``third_party/``, a minified or generated file) moves nothing the code graph holds. A file that becomes a code
-        record, stops being one, is added or removed, or has other bytes, is a change."""
-        def code(path: Path, rel: str) -> bool:
-            return code_rule.is_code_record(rel, lambda: code_rule.read_head(path))
+        record, stops being one, is added or removed, or has other bytes, is a change. Each tree is judged by its own root ``.gitattributes``, so a
+        commit that only changes that file's linguist rules changes the code when it turns a code file in or out."""
+        def code(path: Path, rel: str, rules: LinguistExclusions) -> bool:
+            return code_rule.is_code_record(rel, lambda: code_rule.read_head(path), rules)
+
+        old_rules = code_rule.read_linguist(current)
+        attrs = code_rule.GITATTRIBUTES
+        new_rules = code_rule.linguist_at(self._published_source(attrs, current) if attrs in manifest else None)
+        rules_moved = old_rules != new_rules
+
+        def rejudged(rel: str) -> bool:
+            return (old_rules.excludes(rel), old_rules.forces_in(rel)) != (new_rules.excludes(rel), new_rules.forces_in(rel))
 
         for path in manifest:
             staged = self.staging / path
-            if not staged.is_file() or staged.is_symlink():
-                continue  # not staged: it carries over from the current generation as it is
+            is_staged = _regular(staged)
+            if not is_staged and not (rules_moved and rejudged(path)):
+                continue  # not staged and judged the same: it carries over from the current generation as it is
             old = (current / path) if current else None
-            had = old is not None and old.is_file() and not old.is_symlink() and code(old, path)
-            now = code(staged, path)
-            if had != now or (now and not _same_bytes(staged, old)):
+            held = old is not None and _regular(old)
+            had = held and code(old, path, old_rules)
+            now = code(staged, path, new_rules) if is_staged else held and code(old, path, new_rules)
+            if had != now or (now and is_staged and not _same_bytes(staged, old)):
                 return True
         for dirpath, _dirs, files in os.walk(current, followlinks=False) if current else ():
             rel_dir = os.path.relpath(dirpath, current).replace(os.sep, "/")
             for name in files:
                 rel = name if rel_dir == "." else f"{rel_dir}/{name}"
-                if rel not in manifest and code(Path(dirpath, name), rel):
+                if rel not in manifest and code(Path(dirpath, name), rel, old_rules):
                     return True
         return False
+
+    def _published_source(self, path: str, current: Path | None) -> Path | None:
+        """The file a commit publishes for the manifest entry ``path``: the staged one, else the current generation's; None when neither is held."""
+        staged, committed = self.staging / path, (current / path) if current else None
+        if _regular(staged):
+            return staged
+        return committed if committed is not None and _regular(committed) else None
 
     def _build_generation(self, manifest: dict[str, list[Any]]) -> str:
         """Build ``generations/gNNNNNN`` from the manifest: the staged file where there is one, else the current generation's. Returns its name."""
@@ -496,12 +521,8 @@ class Repo:
         current = self.current_tree()
         try:
             for path in manifest:
-                staged, committed = self.staging / path, (current / path) if current else None
-                if staged.is_file() and not staged.is_symlink():
-                    src = staged
-                elif committed is not None and committed.is_file() and not committed.is_symlink():
-                    src = committed
-                else:
+                src = self._published_source(path, current)
+                if src is None:
                     continue  # the manifest lists it but no content is held (the diff asks for it again)
                 dest = build / path
                 dest.parent.mkdir(parents=True, exist_ok=True)

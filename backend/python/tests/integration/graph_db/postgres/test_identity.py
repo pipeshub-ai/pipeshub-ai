@@ -67,6 +67,20 @@ async def test_a_user_is_found_by_user_id_and_by_email_whatever_the_case_active_
     assert await p.get_user_by_email("someone@else.com", org_id=w.org) is None
 
 
+async def test_a_user_row_whose_own_org_id_is_another_org_or_blank_is_not_found_by_email(w: World) -> None:
+    # Explain finds its viewer this way (ExplainService._in_org): the partition alone does not make a row this org's user, as on the
+    # other stores, which filter on the user's own orgId.
+    await w.nodes("users", {"_key": "mine", "userId": "uid-m", "email": "m@x.com"},
+                  {"_key": "foreign", "userId": "uid-f", "email": "f@x.com", "orgId": "another-org"},
+                  {"_key": "blank", "userId": "uid-b", "email": "b@x.com", "orgId": ""})
+    p = w.p
+    found = await p.get_users_by_emails(["m@x.com", "f@x.com", "b@x.com"], org_id=w.org)
+    assert {e: u.id for e, u in found.items()} == {"m@x.com": "mine"}
+    assert (await p.get_user_by_email("m@x.com", org_id=w.org)).id == "mine"
+    assert await p.get_user_by_email("f@x.com", org_id=w.org) is None
+    assert await p.get_user_by_email("b@x.com", org_id=w.org) is None
+
+
 async def test_users_listed_for_an_org_are_its_members_by_edge_and_active_unless_asked(w: World) -> None:
     await member(w, "on", userId="a", isActive=True, email="on@x.com")
     await member(w, "off", userId="b", isActive=False, email="off@x.com")

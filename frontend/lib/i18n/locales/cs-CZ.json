@@ -7964,6 +7964,8 @@
     "loadingOptions": "Načítání možností…",
     "refreshingOptions": "Obnovování možností…",
     "loadingMore": "Načítání dalších…",
+    "loadMore": "Načíst další",
+    "nothingYet": "Zatím žádné shody. Zbývá prohledat další položky.",
     "clear": "Vymazat filtr {{label}}"
   },
   "moveFolder": {
