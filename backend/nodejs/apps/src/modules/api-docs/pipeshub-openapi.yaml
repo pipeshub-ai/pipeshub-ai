@@ -44,18 +44,18 @@ info:
     name: API Support
     email: support@pipeshub.com
 servers:
-  - url: "{instance_url}/api/v1"
+  - url: "https://{instance_url}/api/v1"
     description: Base API URL
     variables:
       instance_url:
         default: app.pipeshub.com
-        description: Host name, with an optional port, of a PipesHub instance served over HTTPS. For a plain-HTTP instance, such as a local one, set the full server URL instead.
-  - url: "{instance_url}"
+        description: "Host name, with an optional port, of a PipesHub instance served over HTTPS, without a scheme. For a plain-HTTP instance, such as a local one, replace the whole server URL (for example http://localhost:3000/api/v1) instead of setting this variable."
+  - url: "https://{instance_url}"
     description: Root URL (used for MCP endpoints mounted at /mcp)
     variables:
       instance_url:
         default: app.pipeshub.com
-        description: Host name, with an optional port, of a PipesHub instance served over HTTPS. For a plain-HTTP instance, such as a local one, set the full server URL instead.
+        description: "Host name, with an optional port, of a PipesHub instance served over HTTPS, without a scheme. For a plain-HTTP instance, such as a local one, replace the whole server URL (for example http://localhost:3000) instead of setting this variable."
 tags:
   - name: User Account
     description: User authentication including multi-step MFA, password reset, OTP login, and token management
@@ -937,6 +937,7 @@ components:
             code:read: Read indexed code repositories and their code graph
             code:write: Push local repositories to be indexed into the code graph
             config:read: Read system configuration
+            data_explorer:read: Read the organization's raw stored data in the data explorer
             crawl:read: Read crawling jobs
             crawl:write: Create and manage crawling jobs
             crawl:delete: Delete crawling jobs
@@ -991,6 +992,7 @@ components:
             code:read: Read indexed code repositories and their code graph
             code:write: Push local repositories to be indexed into the code graph
             config:read: Read system configuration
+            data_explorer:read: Read the organization's raw stored data in the data explorer
             crawl:read: Read crawling jobs
             crawl:write: Create and manage crawling jobs
             skill:read: Read custom agent skills
@@ -22882,7 +22884,7 @@ components:
             large a share of the connector's records would go
           properties:
             enabled: { type: boolean, default: true }
-            dryRun: { type: boolean, default: true, description: Log and count what would be deleted, and delete nothing }
+            dryRun: { type: boolean, default: true, description: "Log and count what would be deleted, and delete nothing" }
             maxDeleteFraction: { type: number, minimum: 0, maximum: 1, default: 0.5, description: Largest share of the connector's live records one full sync may delete }
             minDeletesForValve: { type: integer, minimum: 0, maximum: 1000000, default: 10, description: Below this many deletes the share is not checked }
             maxDeleteFractionAfterScopeChange: { type: number, minimum: 0, maximum: 1, default: 0.9, description: The share of records allowed on the first full sync that reaches a decision after a filter save changed the sync scope }
@@ -22916,8 +22918,8 @@ components:
             additionalProperties: false
             properties:
               enabled: { type: boolean, description: Whether the task runs }
-              dryRun: { type: boolean, description: Count and log what the task would delete, and delete nothing }
-              includePreexisting: { type: boolean, description: For a purge task, also purge items deleted before the task first ran }
+              dryRun: { type: boolean, description: "Count and log what the task would delete, and delete nothing" }
+              includePreexisting: { type: boolean, description: "For a purge task, also purge items deleted before the task first ran" }
               legacyStubUsers: { type: boolean, description: "orphanGraphNodes only: also remove stub users written before stubs were marked" }
       example:
         userActivitiesDays: 200
@@ -22940,8 +22942,8 @@ components:
               service: { type: string, enum: [python, node], description: The service that runs the task }
               enabled: { type: boolean }
               dryRun: { type: boolean, description: Whether the last run only counted what it would delete }
-              lastRunAt: { type: integer, nullable: true, description: Start of the last run, ms since the epoch }
-              lastFinishedAt: { type: integer, nullable: true, description: End of the last run that finished, ms since the epoch }
+              lastRunAt: { type: integer, nullable: true, description: "Start of the last run, ms since the epoch" }
+              lastFinishedAt: { type: integer, nullable: true, description: "End of the last run that finished, ms since the epoch" }
               lastOutcome:
                 type: string
                 enum: [finished, paused, running, disabled, failed, lost_lease, settings_unreadable, '']
@@ -22955,7 +22957,7 @@ components:
                 additionalProperties: false
                 properties:
                   processed: { type: integer }
-                  deleted: { type: integer, description: Deleted, or would-delete in dry-run }
+                  deleted: { type: integer, description: "Deleted, or would-delete in dry-run" }
                   skipped: { type: integer }
                   failed: { type: integer }
               consecutiveFailures: { type: integer }
@@ -46680,7 +46682,7 @@ paths:
                     type: string
                     pattern: '^[A-Za-z0-9_-]{1,128}$'
                     not:
-                      const: org
+                      enum: [org]
       responses:
         '200':
           description: One result per requested record, in request order. The call is 200 even when some records failed.
@@ -77661,10 +77663,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
-        '503':
-          $ref: '#/components/responses/StoreUnavailable'
-
-  # -------------------- Skills --------------------
           content:
             application/json:
               schema:
@@ -77673,6 +77671,10 @@ paths:
           $ref: '#/components/responses/InsufficientScope'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+
+  # -------------------- Skills --------------------
   # -------------------- Prompt Library --------------------
   /prompt-library:
     get:
@@ -96101,7 +96103,7 @@ paths:
         `Content-Type` must be `application/json`.
       operationId: handleMCPRequest
       servers:
-        - url: "{instance_url}"
+        - url: "https://{instance_url}"
           variables:
             instance_url:
               default: app.pipeshub.com
@@ -96316,7 +96318,7 @@ paths:
         message with `POST /mcp`.
       operationId: handleMCPStreamingRequest
       servers:
-        - url: "{instance_url}"
+        - url: "https://{instance_url}"
           variables:
             instance_url:
               default: app.pipeshub.com
