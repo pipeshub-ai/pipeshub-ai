@@ -102,7 +102,9 @@ from app.config.constants.ai_models import (
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
-from app.connectors.core.base.data_processor.permission_sync_gate import permission_sync_licensed
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.control_plane.directory.owner_team import OwnerTeamRefused
 from app.core.org_context import bound_org_id, current_org_id

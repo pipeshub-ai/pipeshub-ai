@@ -13,7 +13,9 @@ from fastapi import HTTPException
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
-from app.connectors.core.base.data_processor.permission_sync_gate import permission_sync_licensed
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,

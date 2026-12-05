@@ -18,7 +18,9 @@ from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.connectors.core.base.data_processor.permission_sync_gate import gated as gated_connector
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    gated as gated_connector,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
