@@ -2,7 +2,6 @@
 
 import re
 from urllib.parse import (
-    ParseResult,
     parse_qsl,
     unquote,
     urlencode,
@@ -119,60 +118,74 @@ def is_sensitive_query_key(key: str) -> bool:
     )
 
 
-def _not_a_host(parsed: ParseResult, hostinfo: str) -> bool:
-    """True when ``host[:port]`` cannot be one: a port that is not a number or a ``%`` in the
-    host. A parser ends the authority at the first ``/``, ``?`` or ``#``, so for
-    ``user:password?x@host`` (or a user name with an encoded delimiter) what it calls the host
-    is the start of the credentials."""
-    if hostinfo.startswith("["):  # bracketed IPv6, whose zone id may be encoded
-        _, _, port = hostinfo.partition("]")
-        return bool(port) and not (port.startswith(":") and (port[1:].isdigit() or port == ":"))
-    try:
-        parsed.port  # noqa: B018 - raises ValueError for a port that is not a number
-    except ValueError:
+_URL_AUTHORITY_END = frozenset("/?#\\")
+_PAIR_START = frozenset("?&;#")
+_IPV6_LITERAL = re.compile(r"\[[0-9a-f:.%]*\]", re.IGNORECASE)  # its colons are not a user:password
+_SCHEME_SEPARATOR = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
+
+
+def _userinfo_at_beyond(rest: str, authority_len: int) -> bool:
+    """Whether the text after the authority holds an ``@`` that a lenient parser reads as the end of
+    the user info (rule 2 of ``redact_url``)."""
+    for at in range(len(rest) - 1, authority_len - 1, -1):
+        if rest[at] != "@":
+            continue
+        prefix = rest[:at]
+        pair_start = max(prefix.rfind(c) for c in _PAIR_START)
+        in_path = "?" not in prefix and "#" not in prefix
+        if not in_path and "=" in prefix[pair_start + 2 :]:
+            continue  # `?email=a@b.com`: the `@` is inside a value
+        if in_path and ":" not in _IPV6_LITERAL.sub("", prefix):
+            continue  # `medium.com/@alice`: a name in the path, not a credential
         return True
-    return "%" in hostinfo.partition(":")[0]
-
-
-# An `@` that ends a segment which is not a `name=value` pair, then a name that reads as a host: a
-# dotted name, an IP literal or `localhost`. `/@alice/post`, `?email=a@b.com` and `/a@b` are not
-# that. A query or fragment may hold an empty segment (`#@host`); a path segment may not (`/@me`).
-_PORT_END = r"(?::\d*)?(?=[/?#]|$)"
-_DOTTED_HOST = r"\[[0-9a-f:.%]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+|localhost"
-_ANY_HOST = r"\[[0-9a-f:.%]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*"
-# In a query or fragment (``?x@host``, ``#@host``) any host name will do; in a path (``/a@b``) it
-# must be dotted or an IP literal, since ``/a@b`` is more likely not a user name at all.
-_QUERY_USERINFO_AT = re.compile(rf"[?#&;][^/?#&;=@]*@({_ANY_HOST}){_PORT_END}", re.IGNORECASE)
-_PATH_USERINFO_AT = re.compile(
-    rf"(?:/[^/?#&;=@]+@({_DOTTED_HOST})|[?#&;][^/?#&;=@]*@({_ANY_HOST})){_PORT_END}", re.IGNORECASE
-)
-
-
-def _host_follows_in_the_rest(url: str, netloc: str) -> bool:
-    """For ``user:1234?x@host.example`` or ``token?x@host.example`` the parser's host (and port)
-    are a user name (and password), and the real host comes after the ``@`` that the parser put
-    in the path or query. Without a port, ``host/a@b.example`` is an ordinary path, so only a
-    query or fragment counts."""
-    if netloc.startswith("["):  # an IPv6 literal cannot be a user name
-        return False
-    rest = url.partition(netloc)[2]
-    has_port = ":" in netloc.rpartition("]")[2]
-    return bool((_PATH_USERINFO_AT if has_port else _QUERY_USERINFO_AT).search(rest))
+    return False
 
 
 def redact_url(url: str) -> str:
-    """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens."""
+    """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens.
+
+    One rule decides where the host is. A browser ends the authority (RFC 3986) at the first
+    ``/``, ``?``, ``#`` or ``\\``. A lenient parser (curl, requests) reads the last ``@`` of the
+    whole remainder as the end of the user info, so a ``/``, ``?`` or ``#`` inside a user name or
+    password moves the host. Then:
+
+    1. Authority: the text after ``scheme://`` up to the first ``/ ? # \\``. Its host is what
+       follows its last ``@``; the user info before it is dropped.
+    2. If a later ``@`` could end the user info (the text before it is not a path with no ``:`` outside an IPv6 literal, and
+       the ``@`` is not inside a ``name=value`` query pair), the readings disagree about the host:
+       show ``<redacted-url>``. So are ``user:pw/x@host``, ``token?x@host``, ``host:8080/a@b`` and
+       ``a@b.com:80/x@host``, but ``medium.com/@alice`` and ``?email=a@b.com`` are kept.
+    3. A port that is not a number, a ``%`` in the host, or an authority that ``urlparse`` reads
+       differently (a ``\\``): show ``<redacted-url>``.
+    4. Otherwise show the scheme, the host and port both readings agree on, and the path.
+    """
     try:
         parsed = urlparse(url)
     except ValueError:
         return "<unparseable-url>"
     if not parsed.scheme or not parsed.netloc:
         return "<redacted-url>"
-    # Drop userinfo (`user:pass@`) while keeping host/port, including bracketed IPv6.
-    netloc = parsed.netloc.rsplit("@", 1)[-1]
-    if _not_a_host(parsed, netloc) or ("@" not in parsed.netloc and _host_follows_in_the_rest(url, netloc)):
+    opening = _SCHEME_SEPARATOR.match(url)
+    if not opening:
         return "<redacted-url>"
-    return urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
+    rest = url[opening.end() :]
+    authority_len = next((i for i, c in enumerate(rest) if c in _URL_AUTHORITY_END), len(rest))
+    authority = rest[:authority_len]
+    if authority != parsed.netloc or _userinfo_at_beyond(rest, authority_len):
+        return "<redacted-url>"
+    hostinfo = authority.rsplit("@", 1)[-1]
+    if hostinfo.startswith("["):  # bracketed IPv6, whose zone id may be encoded
+        _, _, port = hostinfo.partition("]")
+        if port and not (port.startswith(":") and (port[1:].isdigit() or port == ":")):
+            return "<redacted-url>"
+    else:
+        try:
+            parsed.port  # noqa: B018 - raises ValueError for a port that is not a number
+        except ValueError:
+            return "<redacted-url>"
+        if "%" in hostinfo.partition(":")[0]:
+            return "<redacted-url>"
+    return urlunparse((parsed.scheme, hostinfo, parsed.path or "", "", "", ""))
 
 
 # Encoded `=`, `?`, `#`, `&`, `@`, `://`, or a further layer of encoding (`%25`).
@@ -570,15 +583,32 @@ def _redact_wholly(url: str) -> str:
     return REDACTED if _has_residual_secret(kept) else kept
 
 
-# Punctuation that ends a sentence or a list after a URL, not part of it.
-_TRAILING_PUNCTUATION = re.compile(r"[.,;:!?\]}>]+$")
+_SENTENCE_PUNCTUATION = frozenset(".,;:!?")
+_CLOSERS = {"]": "[", ")": "(", "}": "{", ">": "<"}
+
+
+def _url_end(url: str) -> int:
+    """Where *url* ends once trailing sentence punctuation and closers with no opener in it are cut.
+    One pass from the end, with the bracket counts taken once, so it is linear."""
+    opened = {c: url.count(c) for c in _CLOSERS.values()}
+    closed = {c: url.count(c) for c in _CLOSERS}
+    end = len(url)
+    while end:
+        c = url[end - 1]
+        if c in _SENTENCE_PUNCTUATION:
+            end -= 1
+        elif c in _CLOSERS and closed[c] > opened[_CLOSERS[c]]:
+            closed[c] -= 1
+            end -= 1
+        else:
+            break
+    return end
 
 
 def _redact_match(match: re.Match[str]) -> str:
     url = match.group(0)
-    tail = _TRAILING_PUNCTUATION.search(url)
-    cut = tail.start() if tail else len(url)
-    return redact_url(url[:cut]) + url[cut:]
+    end = _url_end(url)
+    return redact_url(url[:end]) + url[end:]
 
 
 def redact_urls_in_text(text: str) -> str:
