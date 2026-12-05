@@ -1000,22 +1000,21 @@ class TestReadPathRoundTrips:
         assert _on_virtual_time(monkeypatch, main) == ["t1"]
 
     def test_the_checks_keep_the_deadline_after_a_cold_read_of_the_grants(self, monkeypatch) -> None:
-        """Only the wait for the grants is exempt: a candidate query that never answers still times the search out."""
+        """Only the wait for the grants is exempt: an access check that never answers still times the search out."""
         monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
         monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
         store = _store([_hit("t1", "topic", 0.9)])
-        graph = _graph()
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
 
         async def _cold(*args: object, **kwargs: object) -> object:
             await asyncio.sleep(3)
             return RESOLVED_ACCESS
 
-        async def _slow(*args: object, **kwargs: object) -> dict:
+        async def _slow(*args: object, **kwargs: object) -> object:
             await asyncio.sleep(60)
-            return {}
 
         graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_cold)
-        graph.get_permitted_entity_records = AsyncMock(side_effect=_slow)
+        graph.check_access = AsyncMock(side_effect=_slow)
 
         async def main() -> float:
             started = asyncio.get_running_loop().time()
@@ -1024,6 +1023,46 @@ class TestReadPathRoundTrips:
             return asyncio.get_running_loop().time() - started
 
         assert _on_virtual_time(monkeypatch, main) == pytest.approx(3.2)  # the 3 s read, then the 0.2 s deadline
+
+    def test_a_read_that_fails_before_the_hits_arrive_fails_the_search_that_started_it(self, monkeypatch) -> None:
+        """The failure is reported, not hidden by a second read."""
+        store = MagicMock()
+
+        async def _late(query: str, org_id: str, passes: list, **kwargs: object) -> list[list[dict]]:
+            await asyncio.sleep(1)
+            return [[_hit("t1", "topic", 0.9)], *([] for _ in passes[1:])]
+
+        store.search_entities_passes = AsyncMock(side_effect=_late)
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=[RuntimeError("graph down"), RESOLVED_ACCESS])
+
+        async def main() -> None:
+            with pytest.raises(EntityAccessError) as raised:
+                await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+            assert not isinstance(raised.value, EntitySearchTimedOut)
+
+        _on_virtual_time(monkeypatch, main)
+        assert graph.get_knowledge_hub_access_v3.await_count == 1
+
+    def test_matches_with_no_candidate_records_do_not_wait_for_the_grants(self, monkeypatch) -> None:
+        """Nothing to decide, so neither a slow nor a failed grants read changes the answer: no matches."""
+        store = _store([_hit("t1", "topic", 0.9)])
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": []})
+
+        async def _never(*args: object, **kwargs: object) -> object:
+            await asyncio.sleep(600)
+            raise RuntimeError("graph down")
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_never)
+
+        async def main() -> tuple[list, float]:
+            started = asyncio.get_running_loop().time()
+            hits = await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+            return list(hits), asyncio.get_running_loop().time() - started
+
+        hits, took = _on_virtual_time(monkeypatch, main)
+        assert hits == [] and took < 1
+        graph.check_access.assert_not_awaited()
 
     def test_grants_past_their_cap_time_the_search_out_without_a_match(self, monkeypatch) -> None:
         monkeypatch.setattr(ep, "ACCESS_RESOLVE_CAP_SECONDS", 1.0)
@@ -1070,7 +1109,7 @@ class TestReadPathRoundTrips:
 
     @pytest.mark.parametrize("exit_path", ["vector search fails", "no hits", "grants past their cap", "caller cancels"])
     def test_a_grants_read_still_running_when_the_search_ends_is_stopped(self, monkeypatch, exit_path: str) -> None:
-        """Whichever way the search ends, the read it started is cancelled (so the store's statement is too), and
+        """Whichever way the search ends, it cancels the grants read it started (the provider coroutine), and
         nothing is left for the loop to report as destroyed while pending."""
         import gc
 
@@ -1102,11 +1141,25 @@ class TestReadPathRoundTrips:
         store.search_entities_passes = AsyncMock(side_effect=_vector)
         context = _context()
         reported: list[dict] = []
+        expected = {
+            "vector search fails": pytest.raises(EntityAccessError, match="vector search failed"),
+            "no hits": contextlib.nullcontext(),
+            "grants past their cap": pytest.raises(EntitySearchTimedOut),
+            "caller cancels": pytest.raises(asyncio.CancelledError),
+        }[exit_path]
 
         async def main() -> list[str]:
             asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: reported.append(ctx))
-            with pytest.raises((EntityAccessError, TimeoutError)) if exit_path != "no hits" else contextlib.nullcontext():
-                await asyncio.wait_for(search_entities_for_user(store, graph, context, "q", top_k=5), 5)
+            search = asyncio.ensure_future(search_entities_for_user(store, graph, context, "q", top_k=5))
+            if exit_path == "caller cancels":
+                await asyncio.sleep(0.5)      # the grants read has started; the vector request is still out
+                search.cancel()
+            started = asyncio.get_running_loop().time()
+            with expected:
+                await search
+            if exit_path == "grants past their cap":
+                # the 1 s cap on the wait, which began when the candidates came back at 0.1, ended it
+                assert asyncio.get_running_loop().time() - started == pytest.approx(1.1)
             for _ in range(3):
                 await asyncio.sleep(0)
             gc.collect()
@@ -1164,6 +1217,78 @@ class TestReadPathRoundTrips:
 
         assert _on_virtual_time(monkeypatch, main) == pytest.approx(1.0)
         assert calls == [1.0]
+
+    @pytest.mark.parametrize("other", ["no hits", "vector search fails"])
+    def test_searches_sharing_a_context_share_one_grants_read(self, monkeypatch, other: str) -> None:
+        """Entity linking searches each mention on one context at once: a search that ends early must not stop the
+        read another search still waits for."""
+        reads: list[str] = []
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+
+        async def _slow(*args: object, **kwargs: object) -> object:
+            reads.append("started")
+            await asyncio.sleep(1)
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_slow)
+        context = _context()
+
+        async def _other(query: str, org_id: str, passes: list, **kwargs: object) -> list[list[dict]]:
+            if other == "vector search fails":
+                raise RuntimeError("vector store down")
+            return [[] for _ in passes]
+
+        quiet = MagicMock()
+        quiet.search_entities_passes = AsyncMock(side_effect=_other)
+
+        async def main() -> list:
+            return await asyncio.gather(
+                search_entities_for_user(_store([_hit("t1", "topic", 0.9)]), graph, context, "acme", top_k=5),
+                search_entities_for_user(quiet, graph, context, "zzz", top_k=5),
+                return_exceptions=True,
+            )
+
+        found, ended = _on_virtual_time(monkeypatch, main)
+        assert [h.entity_id for h in found] == ["t1"]
+        assert ended == [] if other == "no hits" else isinstance(ended, EntityAccessError)
+        assert reads == ["started"]
+        assert context._resolved_access.get("access") is RESOLVED_ACCESS and "pending" not in context._resolved_access
+
+    def test_the_read_is_stopped_once_the_last_search_sharing_it_ends(self, monkeypatch) -> None:
+        reads: list[str] = []
+        graph = _graph()
+
+        async def _never(*args: object, **kwargs: object) -> object:
+            reads.append("started")
+            try:
+                await asyncio.sleep(600)
+            except asyncio.CancelledError:
+                reads.append("cancelled")
+                raise
+            return RESOLVED_ACCESS
+
+        async def _hangs(query: str, org_id: str, passes: list, **kwargs: object) -> list[list[dict]]:
+            await asyncio.sleep(600)
+            return [[] for _ in passes]
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_never)
+        hanging = MagicMock()
+        hanging.search_entities_passes = AsyncMock(side_effect=_hangs)
+        context = _context()
+
+        async def main() -> list[str]:
+            other = asyncio.ensure_future(search_entities_for_user(hanging, graph, context, "a", top_k=5))
+            assert await search_entities_for_user(_store([]), graph, context, "b", top_k=5) == []
+            await asyncio.sleep(1)
+            seen = list(reads)          # the first search left; the second still needs the read
+            other.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await other
+            await asyncio.sleep(0)
+            return [*seen, "|", *reads]
+
+        assert _on_virtual_time(monkeypatch, main) == ["started", "|", "started", "cancelled"]
+        assert "pending" not in context._resolved_access
 
     def test_a_slow_record_group_access_check_is_cut_at_the_deadline(self, monkeypatch) -> None:
         """An undecided record group is a timeout, not "no matches", and no probe round starts."""
