@@ -12,6 +12,7 @@ neither is fetched here; ``engines`` checks at build time that every engine an i
 from __future__ import annotations
 
 import hashlib
+import importlib
 import os
 import shutil
 import sys
@@ -43,6 +44,9 @@ ONNXTR_REC: Final = ModelFile(
     "bded4d49b3e91dac24591ed4f0af3de4c3baab1f9cc07e8e7dc07c9ba66b3b33",
 )
 SHIPPED: Final[tuple[ModelFile, ...]] = (ONNXTR_DET, ONNXTR_REC)
+# What the chain, the page renderer and the layer writer import. An engine that cannot be imported reads nothing,
+# so the build-time check and the real-tools suites treat it as missing.
+ENGINE_MODULES: Final[tuple[str, ...]] = ("onnxtr", "onnxruntime", "rapidocr", "ocrmypdf", "pypdfium2")
 # RapidOCR's PP-OCRv6 small models, inside its wheel (``rapidocr/models``).
 RAPIDOCR_BUNDLED: Final[tuple[str, ...]] = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
 
@@ -101,20 +105,24 @@ def fetch(directory: Path) -> list[Path]:
 
 
 def engine_problems(directory: Path) -> list[str]:
-    """What keeps a CPU OCR engine from running here: Tesseract (the fallback) on PATH, OnnxTR's pinned models in
-    ``directory``, RapidOCR's models in its wheel. Empty when every engine can run."""
+    """What keeps a CPU OCR engine from running here: Tesseract (the fallback) on PATH, every module in
+    ``ENGINE_MODULES`` importable, OnnxTR's pinned models in ``directory``, RapidOCR's models in its wheel. Empty when
+    every engine can run."""
     problems = [] if shutil.which("tesseract") else ["tesseract is not on PATH"]
+    imported = {}
+    for name in ENGINE_MODULES:
+        try:
+            imported[name] = importlib.import_module(name)
+        except Exception:  # a broken native library fails the import with its own error, not only ImportError
+            problems.append(f"{name} cannot be imported")
     for model in SHIPPED:
         try:
             checked_path(model, directory)
         except ModelUnavailable:
             problems.append(f"OnnxTR model {model.name} is missing or altered")
-    try:
-        import rapidocr
-    except ImportError:
-        return [*problems, "RapidOCR is not installed"]
-    bundled = Path(rapidocr.__file__).with_name("models")
-    problems.extend(f"RapidOCR model {name} is missing" for name in RAPIDOCR_BUNDLED if not (bundled / name).is_file())
+    if "rapidocr" in imported:
+        bundled = Path(imported["rapidocr"].__file__).with_name("models")
+        problems.extend(f"RapidOCR model {n} is missing" for n in RAPIDOCR_BUNDLED if not (bundled / n).is_file())
     return problems
 
 

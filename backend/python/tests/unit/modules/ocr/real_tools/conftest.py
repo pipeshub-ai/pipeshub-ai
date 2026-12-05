@@ -7,24 +7,16 @@ them sets: there a missing tool fails the run instead of hollowing it out.
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import shutil
 
 import pytest
 
+from app.modules.ocr.models import engine_problems, model_dir
+
 
 def _missing() -> list[str]:
-    missing = [] if shutil.which("tesseract") else ["tesseract"]
-    missing.extend(p for p in ("ocrmypdf", "onnxtr", "rapidocr") if importlib.util.find_spec(p) is None)
-    from app.modules.ocr.models import SHIPPED, ModelUnavailable, checked_path
-
-    for model in SHIPPED:
-        try:
-            checked_path(model)
-        except ModelUnavailable:
-            missing.append(f"{model.name} in OCR_MODEL_DIR")
-    return missing
+    """The build-time check's list: Tesseract, every engine module importable, the pinned and bundled models."""
+    return engine_problems(model_dir())
 
 
 @pytest.fixture(autouse=True)

@@ -6,12 +6,12 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
+import pytest
+
 from app.modules.ocr import models
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, tesseract: bool = True, rapid_files: bool = True) -> Path:
@@ -23,6 +23,8 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, tesseract: bool =
     if rapid_files:
         for name in models.RAPIDOCR_BUNDLED:
             (package / "models" / name).write_bytes(b"x")
+    for name in models.ENGINE_MODULES:
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(__file__=str(tmp_path / name / "__init__.py")))
     monkeypatch.setitem(sys.modules, "rapidocr", types.SimpleNamespace(__file__=str(package / "__init__.py")))
     monkeypatch.setattr(models.shutil, "which", lambda name: "/usr/bin/tesseract" if tesseract else None)
     return onnxtr
@@ -51,3 +53,17 @@ def test_a_bad_onnxtr_model_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(models, "checked_path", refuse)
     assert models.engine_problems(onnxtr) == [f"OnnxTR model {m.name} is missing or altered" for m in models.SHIPPED]
+
+
+def test_the_engine_modules_are_the_ones_the_chain_and_the_layer_writer_import() -> None:
+    assert set(models.ENGINE_MODULES) >= {"onnxtr", "onnxruntime", "rapidocr", "ocrmypdf", "pypdfium2"}
+
+
+@pytest.mark.parametrize("module", ["onnxtr", "onnxruntime", "ocrmypdf", "pypdfium2", "rapidocr"])
+def test_an_engine_module_that_cannot_be_imported_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str) -> None:
+    onnxtr = _world(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, module, None)  # importing it now raises ImportError
+
+    problems = models.engine_problems(onnxtr)
+
+    assert f"{module} cannot be imported" in problems
