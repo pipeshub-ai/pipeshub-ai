@@ -618,6 +618,7 @@ class TrashMixin(PgBase):
 
 
             # Create event data for router to publish
+            cleared_from = None
             try:
                 if origin == OriginTypes.UPLOAD.value and depth > 0:
                     # KB folder reindex with children: use sync-events (same as connectors)
@@ -658,6 +659,8 @@ class TrashMixin(PgBase):
                     await self.update_indexing_status_for_record_ids(
                         [record_id], ProgressStatus.NOT_STARTED.value
                     )
+                    # The router puts this back if its own checks refuse the reindex after this clear.
+                    cleared_from = record.get("indexingStatus")
                 else:
                     # For connector records, use sync-events with connector reindex event
                     connector_for_event = connector_name.replace(" ", "").lower() if connector_name else "unknown"
@@ -687,6 +690,7 @@ class TrashMixin(PgBase):
                     "connector": connector_name if origin == OriginTypes.CONNECTOR.value else Connectors.KNOWLEDGE_BASE.value,
                     "userRole": user_role,
                     "eventData": event_data,
+                    "clearedFrom": cleared_from,
                     "useBatchReindex": origin != OriginTypes.UPLOAD.value  # KB records don't use batch reindex
                 }
 

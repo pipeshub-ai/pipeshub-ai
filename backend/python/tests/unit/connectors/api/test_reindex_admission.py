@@ -75,6 +75,32 @@ async def test_a_refused_single_record_is_not_queued() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refusal_site", ["lock", "admission"])
+async def test_a_refused_single_file_gets_its_status_back(refusal_site: str) -> None:
+    # The provider has already cleared the file to NOT_STARTED; a refusal must not leave it there.
+    gp = _single_record_graph()
+    gp.reindex_single_record.return_value["clearedFrom"] = "COMPLETED"
+    lock = AsyncMock(side_effect=_REFUSED if refusal_site == "lock" else None)
+    admit = AsyncMock(side_effect=_REFUSED if refusal_site == "admission" else None)
+    with patch(f"{_ROUTER}.require_connector_not_locked_for_record", new=lock), \
+         patch("app.edition_services.admit_reindex", new=admit), \
+         pytest.raises(HTTPException):
+        await reindex_single_record("rec-1", _mock_request(), graph_provider=gp, kafka_service=AsyncMock())
+    gp.compare_and_set_indexing_status.assert_awaited_once_with(["rec-1"], "NOT_STARTED", "COMPLETED")
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_leaves_a_file_that_was_not_started_alone() -> None:
+    gp = _single_record_graph()
+    gp.reindex_single_record.return_value["clearedFrom"] = "NOT_STARTED"
+    with patch(f"{_ROUTER}.require_connector_not_locked_for_record", new=AsyncMock()), \
+         patch("app.edition_services.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
+         pytest.raises(HTTPException):
+        await reindex_single_record("rec-1", _mock_request(), graph_provider=gp, kafka_service=AsyncMock())
+    gp.compare_and_set_indexing_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_record_group_is_asked_about_with_its_connector() -> None:
     req = _mock_request()
     kafka = AsyncMock()

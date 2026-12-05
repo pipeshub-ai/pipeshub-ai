@@ -3310,8 +3310,18 @@ async def reindex_single_record(
         if result["success"]:
             # Only after the provider's access and disabled checks, so a caller
             # without access cannot learn from a 409 that the record exists.
-            await require_connector_not_locked_for_record(record_id, graph_provider)
-            await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
+            try:
+                await require_connector_not_locked_for_record(record_id, graph_provider)
+                await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
+            except HTTPException:
+                # A single file's reindex cleared its status to NOT_STARTED; a refusal puts the old one back.
+                # Conditional: a write that landed since the clear is kept.
+                cleared_from = result.get("clearedFrom")
+                if isinstance(cleared_from, str) and cleared_from != ProgressStatus.NOT_STARTED.value:
+                    await graph_provider.compare_and_set_indexing_status(
+                        [record_id], ProgressStatus.NOT_STARTED.value, cleared_from,
+                    )
+                raise
 
             event_data = result.get("eventData")
             event_published = False
