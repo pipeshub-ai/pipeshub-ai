@@ -266,6 +266,21 @@ class TestInstances:
             "name": "Acme", "baseUrl": base_url, "operations": ["get_ticket"]})
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is still_connected
 
+    def test_credentials_stored_for_the_old_host_after_a_move_are_not_sent_to_the_new_one(self, api: Harness) -> None:
+        """The store has no compare-and-set, so a member's save can land just after the move deleted the old ones."""
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        saved_before_the_move = api.config.values[key]
+        api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Acme", "baseUrl": "https://other.acme.test", "operations": ["get_ticket"]})
+        api.config.values[key] = saved_before_the_move
+
+        resp = api.call("POST", f"/instances/{created['id']}/test", json={"toolName": "get_ticket", "arguments": {"ticketId": "1"}})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Acme changed since its credentials were saved. Enter them again."
+
     def test_a_toolset_an_agent_uses_is_not_deleted(self, api: Harness) -> None:
         created = api.create()
         api.used_by = ["Support bot", "Triage", "Escalations", "Night shift"]
@@ -311,7 +326,8 @@ class TestCredentials:
         created = api.create()
         resp = api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": " s3cret ", "token": "ignored"})
         assert resp.status_code == 200
-        assert api.config.values[f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"] == {"apiKey": "s3cret"}
+        assert api.config.values[f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"] == {
+            "apiKey": "s3cret", "target": ["apiKeyAuth", "https", "helpdesk.acme.test", 443, "https", "helpdesk.acme.test", 443]}
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is True
         assert api.call("GET", "/instances", user="member-2").json()["instances"][0]["isConnected"] is False
         assert all("s3cret" not in text for text in _stored_secrets(api.config, created["id"]))
