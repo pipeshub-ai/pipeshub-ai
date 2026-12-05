@@ -387,6 +387,35 @@ def test_an_editor_the_limit_admits_saves_a_renamed_title_as_sent(graph: InMemor
     assert _titles(_stored_filters(graph, "byAlice")) == {"rg-board": "Renamed folder"}
 
 
+def _put_as_bob(graph: InMemoryGraph, edit: Any, *, fail_lookup: bool = False) -> int:  # noqa: ANN401 - a callable over the knowledge list
+    """Bob, a refused editor, saves a rename of the agent with his edit of its knowledge; the status the save answers."""
+    graph.add_edge("permission", {"_from": "users/k-bob", "_to": f"{AGENTS}/shared", "type": "USER", "role": "WRITER"})
+    graph.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
+    client, user = _client(graph, "bob")
+    knowledge = client.get("/api/v1/agent/shared", headers=as_user(user)).json()["agent"]["knowledge"]
+    body = [{"connectorId": k["connectorId"], "filters": k.get("filters") or {}} for k in knowledge]
+    edit(body)
+    if fail_lookup:
+        graph.get_user_connector_instances = AsyncMock(side_effect=RuntimeError("graph down"))
+    return client.put("/api/v1/agent/shared", headers=as_user(user), json={"name": "Renamed agent", "knowledge": body}).status_code
+
+
+def test_a_save_whose_connector_list_cannot_be_read_is_a_503_and_writes_nothing(graph: InMemoryGraph) -> None:
+    # Read as a refusal, the failed lookup would put the stored titles over what the editor sent and report success.
+    assert _put_as_bob(graph, lambda body: None, fail_lookup=True) == 503
+    assert graph.nodes[AGENTS]["shared"].get("name") != "Renamed agent"
+    assert _titles(_stored_filters(graph, "byAlice")) == {"rg-board": TITLE}
+
+
+@pytest.mark.parametrize("nodes", [5, [5], [{"id": []}], [{"id": 7, "name": "x"}]])
+def test_unreadable_saved_nodes_are_a_400_before_anything_is_written(graph: InMemoryGraph, nodes: object) -> None:
+    def corrupt(body: list[dict[str, Any]]) -> None:
+        _by_alice(body)["nodes"] = nodes
+    assert _put_as_bob(graph, corrupt) == 400
+    assert graph.nodes[AGENTS]["shared"].get("name") != "Renamed agent"
+    assert _titles(_stored_filters(graph, "byAlice")) == {"rg-board": TITLE}
+
+
 async def test_a_stored_limit_that_cannot_be_read_stays_as_it_is() -> None:
     graph = AsyncMock()
     graph.get_user_connector_instances.return_value = []

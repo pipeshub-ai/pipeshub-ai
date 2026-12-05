@@ -739,6 +739,14 @@ class AgentService:
                 org_key, service_account=api_actions_as_agent,
             )
 
+        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
+        # save that has already written the rest.
+        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
+        if "knowledge" in body:
+            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
+            if self._hooks.keep_hidden_titles is not None:
+                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
+
         # After every validation, before the first other write.
         await self._before_update_write(agent, agent_id, actor, body)
 
@@ -1005,12 +1013,6 @@ class AgentService:
 
         # Update knowledge if provided in request (even if empty array - means delete all)
         if "knowledge" in body:
-            # Parse knowledge sources first to validate before deletion
-            knowledge_sources = _parse_knowledge_sources(body.get("knowledge", []))
-            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
-            if self._hooks.keep_hidden_titles is not None:
-                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
-
             transaction_id = None
             new_knowledge_keys: list[str] = []
             deleted_old_ids: list[str] = []

@@ -39,8 +39,9 @@ from app.modules.agents.qna.chat_state import (
     _extract_knowledge_connector_ids,
 )
 from app.modules.retrieval.selection_scope import SERVER_SET_FILTER_KEYS, has_selection
+from app.utils import error_class
 from app.utils.connector_instances import fetch_user_connector_instances
-from app.utils.user_lookup import get_caller_user
+from app.utils.user_lookup import get_caller_user, read_or_503
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -437,8 +438,9 @@ async def hide_limited_names(
     limited to the creator, so the viewer's own connector list decides. Returns the hidden connector ids."""
     try:
         await with_current_limits(graph_provider, knowledge)
-    except Exception:
-        logger.warning("Connector limits could not be read; every source is weighed as limited", exc_info=True)
+    except Exception as e:
+        # Every source is weighed as limited.
+        error_class.log_failure(logger, "agent.route.failed", e, op="read_connector_limits", include_error_text=False)
         for k in knowledge:
             if isinstance(k, dict) and k.get("connectorId"):
                 k["accessLimit"] = AccessLimit.CREATOR.value
@@ -447,21 +449,26 @@ async def hide_limited_names(
 
 async def _refused_sources(
     graph_provider: IGraphDBProvider, knowledge_lists: Iterable[Sequence[object]], user_id: str, org_id: str, *, is_admin: bool,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """The knowledge sources whose connector is limited and does not admit the user; none for an admin. A failed lookup admits
-    nothing."""
+    nothing, or with ``strict`` is a 503 (a save must not read an outage as a refusal)."""
     if is_admin:
         return []
     limited = [k for ks in knowledge_lists for k in ks or [] if isinstance(k, dict) and k.get("accessLimit") is not None]
     if not limited:
         return []
-    try:
-        listed = await graph_provider.get_user_connector_instances(
-            collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_id, team_scope=ConnectorScope.TEAM.value,
-            personal_scope=ConnectorScope.PERSONAL.value, apply_access_limit=True,
-        ) or []
-    except Exception:  # a failed lookup admits nothing
-        listed = []
+    lookup = graph_provider.get_user_connector_instances(
+        collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_id, team_scope=ConnectorScope.TEAM.value,
+        personal_scope=ConnectorScope.PERSONAL.value, apply_access_limit=True,
+    )
+    if strict:
+        listed = await read_or_503(lookup) or []
+    else:
+        try:
+            listed = await lookup or []
+        except Exception:  # a failed lookup admits nothing
+            listed = []
     opens = {str(d.get("_key") or d.get("id")) for d in listed if isinstance(d, dict)}
     return [k for k in limited if str(k.get("connectorId") or "") not in opens]
 
@@ -478,10 +485,11 @@ async def keep_hidden_titles(
     """On an agent save, keep in ``incoming`` (``_parse_knowledge_sources``' output) the saved node titles of every source the
     limit refuses the editor: the editor was shown that source with its titles left out (``hide_names_the_viewer_cannot_open``),
     so their copy must not erase them. Their ids and choices stand; a node the source had saved keeps its stored title. When the
-    stored ``filters`` cannot be read, the stored value is kept as it is. An admin, or an editor the limit admits, saves as sent."""
+    stored ``filters`` cannot be read, the stored value is kept as it is. An admin, or an editor the limit admits, saves as sent. A
+    connector list that cannot be read is a 503: read as a refusal, it would save the stored titles over the editor's."""
     stored = {str(k.get("connectorId")): k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")}
     touched = [stored[cid] for cid in incoming if cid in stored]
-    for k in await _refused_sources(graph_provider, [touched], user_id, org_id, is_admin=is_admin):
+    for k in await _refused_sources(graph_provider, [touched], user_id, org_id, is_admin=is_admin, strict=True):
         cid = str(k["connectorId"])
         raw = k.get("filters")
         saved: object = raw if isinstance(raw, dict) else None

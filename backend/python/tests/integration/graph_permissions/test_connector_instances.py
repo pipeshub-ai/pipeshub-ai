@@ -198,8 +198,9 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
     """``GET /connectors/active``, ``/inactive`` (``get_user_connector_instances``) and ``/``, ``/configured``, ``/agents/active``,
     ``/user-access/mine`` (``get_filtered_connector_instances``) for a member: a limited connector only when it is of the request's org
     and its limit admits them (CREATOR its creator, ORG a member by the edge to that org, any other value nobody), as the team list
-    weighs it; an unlimited one as before. With the limit not applied (an admin) every one is listed. ``eve``'s own orgId is this org
-    but her membership edge is to another; ``uone`` is the reverse (RULE-L23/L24)."""
+    weighs it; an unlimited one as before. The limit is weighed on the person's own node in the request org only (its orgId names
+    it): ``eve``'s own orgId is this org but her membership edge is to another, ``uone`` is the reverse, and neither gets the ORG
+    connector (RULE-L23/L24). With the limit not applied (an admin) every one is listed."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-n-{suffix}", f"org-o-{suffix}"
     arango = provider.__class__.__name__.startswith("Arango")
@@ -246,7 +247,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
         "ann": {"open", "byAnn", "orgWide", "cleared", "annPersonal"},
         "bob": {"open", "orgWide", "cleared"},
         "eve": {"open", "cleared"},
-        "uone": {"open", "orgWide", "cleared"},
+        "uone": {"open", "cleared"},
     }
     for user, names in expected.items():
         assert await listed(user, limited=True) == (names, names), user
