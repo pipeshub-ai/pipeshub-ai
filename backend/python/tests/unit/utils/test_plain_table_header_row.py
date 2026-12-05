@@ -67,3 +67,48 @@ async def test_cloud_without_a_model_reads_the_table_as_today(mode: str | None) 
     rows, _ = await _rows_and_headers(mode)
     assert len(rows) == 3
     assert rows[0].startswith("Column_1: Region")
+
+
+def _cells(rows: list[list[str]], header_rows: int) -> list[list[dict[str, object]]]:
+    """A grid as Docling's PDF table model gives it: each cell flagged ``column_header`` or not."""
+    return [[{"text": t, "column_header": i < header_rows, "row_header": False} for t in row] for i, row in enumerate(rows)]
+
+
+def test_a_table_docling_finds_no_column_header_in_has_no_header_row() -> None:
+    """A key-value table: its first pair is data, not the names of the columns."""
+    from app.utils.table_enrichment import header_first_table_enrichment
+
+    result = header_first_table_enrichment(_cells([["Model", "Kelpie K5"], ["Weight", "2 kg"], ["Battery", "6 h"]], 0))
+
+    assert result.header_row_count == 0
+    assert result.descriptions == ["Column_1: Model, Column_2: Kelpie K5", "Column_1: Weight, Column_2: 2 kg",
+                                   "Column_1: Battery, Column_2: 6 h"]
+
+
+def test_two_header_rows_name_the_columns_together() -> None:
+    from app.utils.table_enrichment import header_first_table_enrichment
+
+    grid = _cells([["Region", "2025", "2025"], ["Region", "Q1", "Q2"], ["Nordics", "10", "12"]], 2)
+    result = header_first_table_enrichment(grid)
+
+    assert (result.header_row_count, result.headers) == (2, ["Region", "2025 Q1", "2025 Q2"])
+    assert result.descriptions == ["Region: Nordics, 2025 Q1: 10, 2025 Q2: 12"]
+
+
+def test_a_title_row_above_the_header_is_not_a_data_row() -> None:
+    from app.utils.table_enrichment import header_first_table_enrichment
+
+    grid = _cells([["Quarterly revenue", "", ""], ["Region", "Q1", "Q2"], ["Nordics", "10", "12"]], 2)
+    grid[0] = [{**c, "column_header": False} for c in grid[0]]  # the title is not flagged, the header under it is
+    result = header_first_table_enrichment(grid)
+
+    assert result.header_row_count == 2
+    assert result.descriptions == ["Quarterly revenue Region: Nordics, Q1: 10, Q2: 12"]
+
+
+def test_without_flags_the_first_row_is_the_header() -> None:
+    from app.utils.table_enrichment import header_first_table_enrichment
+
+    result = header_first_table_enrichment([["Region", "Q1"], ["Nordics", "10"]])
+
+    assert (result.header_row_count, result.descriptions) == (1, ["Region: Nordics, Q1: 10"])

@@ -690,14 +690,38 @@ def _plain_enrichment(
     )
 
 
+def _flagged_header_rows(grid: Sequence[Sequence[Any]]) -> Optional[int]:
+    """How many rows at the top of a Docling grid are its column header, from the cells' ``column_header`` flags;
+    None when the grid carries no flags. The header is the first run of flagged rows, under at most one title row,
+    which joins it; 0 when nothing at the top is flagged (a key-value table)."""
+    if not any(isinstance(cell, dict) and "column_header" in cell for row in grid for cell in row):
+        return None
+    flags = [any(isinstance(cell, dict) and cell.get("column_header") for cell in row) for row in grid]
+    if True not in flags[:2]:
+        return 0
+    end = flags.index(True)
+    while end < len(flags) and flags[end]:
+        end += 1
+    return end
+
+
 def header_first_table_enrichment(grid: Sequence[Sequence[Any]]) -> TableEnrichmentResult:
-    """A table's row text with no model, its first row read as the header (as the CSV, Excel and pdfplumber plain
-    paths read it): every data row carries the column names, and the header is not a row of its own. For an org
-    whose AI mode turns table summaries off, where no model can say which row is the header."""
+    """A table's row text with no model, its header read from Docling's ``column_header`` flags where the grid has
+    them, else from its first row (as the CSV, Excel and pdfplumber plain paths read it): every data row carries the
+    column names, and the header is not a row of its own. Several header rows name a column together ("2025 Q1"); a
+    table with no flagged header (key-value pairs) has none. For an org whose AI mode turns table summaries off,
+    where no model can say which row is the header."""
     rows = normalize_grid(grid)
-    if len(rows) < 2:
+    flagged = _flagged_header_rows(grid)
+    header_rows = 1 if flagged is None else flagged
+    if header_rows == 0 or len(rows) <= header_rows:
         return simple_table_enrichment(grid)
-    return _plain_enrichment(rows, 1, list(rows[0]), degraded=False)
+    width = max(len(row) for row in rows[:header_rows])
+    headers = [
+        " ".join(dict.fromkeys(row[i] for row in rows[:header_rows] if i < len(row) and row[i]))
+        for i in range(width)
+    ]
+    return _plain_enrichment(rows, header_rows, headers, degraded=False)
 
 
 def simple_table_enrichment(grid: Sequence[Sequence[Any]]) -> TableEnrichmentResult:
