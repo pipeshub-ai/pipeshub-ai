@@ -169,6 +169,12 @@ class TestCatchesMistakes(unittest.TestCase):
         )
         strong_ok, _ = run(workflow=stronger, pytest_ini=pytest_ini)
         self.assertEqual(strong_ok, [])
+        # A long core line, past what trying every assignment covers, still excludes a plain `and not cifs`.
+        many = " ".join(f"and not m{i}" for i in range(16))
+        core_line = f'            core)         MARKERS="integration and not (alpha or beta or gamma) {many} and not cifs" ;;\n'
+        long_line = WORKFLOW + core_line + core_line
+        long_ok, _ = run(workflow=long_line, pytest_ini=pytest_ini)
+        self.assertEqual(long_ok, [])
 
     def test_the_demo_shard_runs_the_demo_exactly_once(self) -> None:
         with_job = WORKFLOW.replace('"core"]', '"core","demo"]')

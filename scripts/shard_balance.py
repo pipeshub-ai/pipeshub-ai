@@ -33,8 +33,10 @@ DURATIONS = REPO / "scripts/shard_durations.json"
 MAX_OVER_MEAN = 1.35
 
 # CIFS is not registered yet, and Snowflake needs a live account the repository
-# does not hold, so both stay out of nightly shards and core.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
+# does not hold, so both stay out of nightly shards and core. slack_sim takes about
+# two hours and runs on dispatch only; box_sim, jira_sim and
+# google_drive_workspace_sim fit no shard either and are dispatch-only too.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
@@ -153,14 +155,24 @@ def _eval_marker(tree: _Marker, env: dict[str, bool]) -> bool:
     return left or right if kind == "or" else left and right
 
 
+def _conjuncts(tree: _Marker) -> list[_Marker]:
+    """The terms of a top-level ``and`` chain (the tree itself when it is not one)."""
+    if tree[0] == "and":
+        return _conjuncts(tree[1]) + _conjuncts(tree[2])
+    return [tree]
+
+
 def _always_excludes(expression: str, name: str) -> bool:
     """True when no marker assignment that includes ``name`` can match."""
     try:
         tree = _parse_marker_expr(expression)
     except ValueError:
         return False
+    # `... and not name and ...` excludes it whatever the rest says; core lines are such chains.
+    if ("not", ("id", name)) in _conjuncts(tree):
+        return True
     others = sorted(_marker_names(tree) - {name})
-    # A core line names a handful of markers. Past this, fail closed.
+    # Anything else is checked by trying every assignment, so past a handful of markers, fail closed.
     if len(others) > 12:
         return False
     for mask in range(1 << len(others)):

@@ -1,0 +1,63 @@
+# GitHub simulator for the github_teams_sim suite (integration-tests/connectors/github_teams/
+# github_teams_sim_*_test.py). An override, used after the stack's own file:
+#
+#   deployment/docker-compose/integration/github-sim/make-certs.sh "$GITHUB_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.github-sim.yml up -d
+#
+# The connector calls GitHub's fixed hosts over HTTPS (api.github.com for REST and GraphQL, github.com for
+# attachments); nothing in the product moves them. So github-tls takes those names as network aliases and answers
+# them with a certificate from a CA made for the run, and pipeshub-ai trusts that CA through SSL_CERT_FILE (httpx
+# and OpenSSL both read it). github-sim tells the hosts apart by Host. The simulator serves no git smart-HTTP, so
+# the connector reads files through the API (GITHUB_FULL_SYNC_CONTENT_SOURCE=api). The test process drives the
+# simulator's control API on the published port (integration-tests/connectors/github_teams_sim.env).
+#
+# Every GitHub call from this stack goes to the simulator, so no suite that needs the real GitHub (the live
+# `github_teams` and `github` suites) can run on it. Never stop or recreate github-tls while a connector syncs:
+# without the alias the names resolve to GitHub again.
+services:
+  github-sim:
+    image: ${GITHUB_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["github"]
+    environment:
+      CONNSIM_SOURCES: github
+      CONNSIM_GITHUB_MODE: scenario
+      # The organisation lives in one process's memory.
+      CONNSIM_WORKERS: "1"
+    volumes:
+      - github_sim_data:/data
+    # Not 8101-8112 or 8118: the other simulators of the integration stack publish those.
+    ports:
+      - "127.0.0.1:8119:80"
+    mem_limit: 1g
+
+  github-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      github-sim:
+        condition: service_healthy
+    volumes:
+      - ./github-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${GITHUB_SIM_TLS_DIR:?run github-sim/make-certs.sh and set GITHUB_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${GITHUB_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    networks:
+      default:
+        aliases:
+          - api.github.com
+          - github.com
+          - private-user-images.githubusercontent.com
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/github-ca-bundle.pem
+      - GITHUB_FULL_SYNC_CONTENT_SOURCE=api
+    volumes:
+      - ${GITHUB_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/github-ca-bundle.pem:ro
+    depends_on:
+      github-tls:
+        condition: service_started
+
+volumes:
+  github_sim_data:
