@@ -56,7 +56,8 @@ import {
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
+import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
@@ -140,7 +141,6 @@ import type {
   AttachmentRef,
 } from '@/chat/types';
 import {
-  CHAT_ATTACHMENT_MAX_BYTES,
   CHAT_ATTACHMENT_MAX_FILES,
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
@@ -172,6 +172,7 @@ import {
   SUPPORTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
   ACCEPTED_EXTENSIONS,
+  attachmentMaxBytes,
   isFileTypeSupported,
   pasteFallbackExtension,
 } from '../utils/attachment-file-types';
@@ -872,6 +873,12 @@ export function ChatInput({
   // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
   // still reaches every source.
   const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
+  const mentionSourceScope = isAgentChat
+    ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
+    : isProjectChat
+      ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+      : null;
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -881,8 +888,8 @@ export function ChatInput({
           return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
         })
       : null;
-    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget' };
-  }, [mentionScopeDefaults, collectionMetaCache, collectionNamesCache, variant]);
+    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
+  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -1335,6 +1342,7 @@ export function ChatInput({
   const selectedToolGroups = useSelectedToolGroups(
     !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
   );
+  const hasExtraFilterChips = useHasExtraFilterChips();
   const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
 
   /**
@@ -2093,19 +2101,29 @@ export function ChatInput({
     }
 
     const sizeValid: File[] = [];
-    const sizeRejected: File[] = [];
+    // By the cap of each file's type: a presentation may be larger than the rest.
+    const sizeRejected = new Map<number, File[]>();
     for (const f of typeValid) {
-      if (f.size > CHAT_ATTACHMENT_MAX_BYTES) {
-        sizeRejected.push(f);
+      const maxBytes = attachmentMaxBytes(f);
+      if (f.size > maxBytes) {
+        sizeRejected.set(maxBytes, [...(sizeRejected.get(maxBytes) ?? []), f]);
       } else {
         sizeValid.push(f);
       }
     }
-    if (sizeRejected.length > 0) {
+    // One toast for every limit: a second toast would replace the first, and its files would vanish unexplained.
+    const sizeGroups = Array.from(sizeRejected, ([maxBytes, rejected]) => ({
+      names: rejected.map((f) => f.name).join(', '),
+      maxMb: Math.round(maxBytes / (1024 * 1024)),
+    }));
+    if (sizeGroups.length === 1) {
+      toast.error(t('chat.attachments.fileTooLarge', sizeGroups[0]));
+    } else if (sizeGroups.length > 1) {
       toast.error(
-        t('chat.attachments.fileTooLarge', {
-          names: sizeRejected.map((f) => f.name).join(', '),
-          maxMb: Math.round(CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
+        t('chat.attachments.filesTooLarge', {
+          groups: sizeGroups
+            .map((group) => t('chat.attachments.filesTooLargeGroup', group))
+            .join(t('chat.attachments.filesTooLargeSeparator')),
         })
       );
     }
@@ -3157,7 +3175,7 @@ export function ChatInput({
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}
-      {(inlineFilterPanelOpen ? showSelectedCollectionsRow : !inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0)) && (
+      {pillStripVisible({ inlineFilterPanelOpen, inlinePanelOpen, showSelectedCollectionsRow, hasExtraFilterChips, pastedTextCount: pastedTextFiles.length }) && (
         <SelectedFiltersRow
           collections={showSelectedCollectionsRow ? selectedCollections : []}
           removable={!isRegenerateMode}

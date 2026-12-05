@@ -495,6 +495,14 @@ class RecordEventHandler(BaseEventService):
             self.logger.warning("Replay set not read for record %s: %s", record_id, type(exc).__name__)
             return None
 
+    async def _forget_replay_set(self, record_id: str) -> None:
+        """A deleted record's replay set goes with it; a failure leaves it to its TTL."""
+        try:
+            await replay_set.forget_records(await self._redis_client(), [record_id])
+        except Exception as exc:
+            replay_set.REPLAY_SET_ERRORS.inc("forget")
+            self.logger.warning("Replay set not removed for record %s: %s", record_id, type(exc).__name__)
+
     def _replay_ref(self, payload: dict) -> replay_set.DeliveryRef:
         event_id, delivery_id = payload.get(replay_set.EVENT_ID_KEY), payload.get(replay_set.DELIVERY_ID_KEY)
         flags = replay_set.flags_of(payload)
@@ -2757,6 +2765,7 @@ class RecordEventHandler(BaseEventService):
                 # the same key) belongs to a new life that this late event must not strip. The embeddings above and
                 # the hand-over below are keyed by the old copy's virtualRecordId, which a re-created id does not reuse.
                 if not await self._superseded_delete(record_id):
+                    await self._forget_replay_set(record_id)
                     entity_store = self._entity_vector_store()
                     if entity_store is not None:
                         # delete_entity filters on orgId, so an empty one would match no point and strand the entity.

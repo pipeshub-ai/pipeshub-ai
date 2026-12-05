@@ -36,6 +36,8 @@ on:
       - 'backend/python/app/api/routes/skills.py'
       - 'backend/python/app/modules/pipeline/parser_identity.py'
       - 'backend/python/app/services/graph_db/**'
+      # The start-up backfill of a code path's scope runs on the PostgreSQL graph (graph_db/postgres/test_code_path_scope.py).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
@@ -132,7 +134,8 @@ jobs:
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     runs-on: ubuntu-latest
-    # shard 1 is one test case of ~22-26 min serial (the not-current adversarial worlds), which no split can shorten
+    # The not-current adversarial worlds took ~22-26 min serial on CI as one case (2 min a world; ~10 min a world on a loaded workstation, past the
+    # case's hour). They are now six cases of two worlds, two cases to a shard (1, 9, 10), so each of those shards stays well inside its cap.
     timeout-minutes: ${{ matrix.shard == 1 && 60 || 45 }}
     strategy:
       fail-fast: false
@@ -144,27 +147,33 @@ jobs:
         # scripts/test_pg_runtime_shards.py checks that every case runs exactly once; each shard checks its run against its own
         # collection, so no count is written here. The jobs are sized to about 25 min of the 45 min limit (shard 1: 30-40 of
         # 60); --durations in the graph step prints the per-test times to rebalance by.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         include:
-          # test_conformance_kh_pg.py alone is longer than a shard should be: its two slowest cases run on their own, and the
-          # rest is split by the state of the copy
+          # test_conformance_kh_pg.py alone is longer than a shard should be: its not-current adversarial cases run two to a
+          # shard (1, 9, 10), the current adversarial ones in shard 2, and the rest is split by the state of the copy (3, 6)
           - shard: 1
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: '[not_current-adversarial]'
+            graph_k: '[not_current-adversarial-1of6] or [not_current-adversarial-2of6]'
           # also runs tests/integration/db and tests/integration/pg_runtime
           - shard: 2
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: not [not_current-adversarial] and [current-adversarial]
+            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and [current-adversarial-'
           - shard: 3
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: not [not_current-adversarial] and not [current-adversarial] and not_current
+            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and not [current-adversarial- and not_current'
           - shard: 6
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current and not each_window_is_decided
-          # the window-classes case alone (14 min on 18, more on 17): with shard 3 or 6 it passed their 45 min limit
+            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and not [current-adversarial- and not not_current and not each_window_is_decided'
           - shard: 9
             graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: not [not_current-adversarial] and not [current-adversarial] and not not_current and each_window_is_decided
+            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and ([not_current-adversarial-3of6] or [not_current-adversarial-4of6])'
+          - shard: 10
+            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
+            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and ([not_current-adversarial-5of6] or [not_current-adversarial-6of6])'
+          # the window-classes case alone (14 min on 18, more on 17): with shard 3 or 6 it passed their 45 min limit
+          - shard: 11
+            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
+            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and not [current-adversarial- and not not_current and each_window_is_decided'
           # test_kg_read.py stays in shard 5, behind most of the files that run before it in the whole folder: its plan gate
           # depends on the statistics they leave. From shard 5, by test: the corpus of test_kh_all_records_grants.py (4-5 min).
           - shard: 4
