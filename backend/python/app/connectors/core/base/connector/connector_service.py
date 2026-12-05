@@ -25,6 +25,7 @@ from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
 from app.connectors.core.registry.filters import (
     FilterCollection,
+    FilterOption,
     FilterOptionsResponse,
     SyncFilterCheck,
 )
@@ -636,6 +637,13 @@ class BaseConnector(ABC):
             FilterOptionsResponse object with options and pagination metadata
         """
         raise NotImplementedError("This method should be implemented by the subclass")
+
+    async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
+        """The labels of saved values of a dynamic filter, so the form shows them again when it reopens: one option
+        per value that still names something, with that value as its id. A value left out names nothing any more.
+        None (the default) when this connector cannot look the filter's values up; the form then keeps the labels it
+        saved."""
+        return None
 
     def _get_inherited_org_id(self, auth_config: dict) -> str | None:
         return None

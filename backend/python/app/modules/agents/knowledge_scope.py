@@ -28,7 +28,10 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import AccessLimit, CollectionNames, Connectors
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    gated,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.modules.agents.capability_summary import PROJECT_FILES_KEY
 from app.modules.agents.qna.chat_state import (
@@ -252,7 +255,7 @@ async def admit_caller_project_collections(
     if not candidates or not caller_user_id:
         return []
     try:
-        caller = await get_caller_user(graph_provider, caller_user_id)
+        caller = await get_caller_user(graph_provider, caller_user_id, org_id=org_id)
         caller_key = (caller or {}).get("_key") or (caller or {}).get("id")
         if not caller_key:
             return []
@@ -277,7 +280,7 @@ async def admit_caller_project_collections(
     admitted: list[str] = []
     for kb_id in [k for k in candidates if k in hidden][:MAX_CALLER_COLLECTIONS]:
         try:
-            if await graph_provider.get_user_kb_permission(kb_id, caller_key):
+            if await graph_provider.get_user_kb_permission(kb_id, caller_key, org_id=org_id):
                 admitted.append(kb_id)
         except Exception:
             logger.warning(
@@ -344,25 +347,32 @@ async def service_account_knowledge(
     logger: Logger,
     *,
     bound: bool,
+    licensed: bool,
 ) -> list[dict[str, Any]]:
     """The part of a service-account agent's knowledge it may search.
 
     Anyone in the org runs such an agent on one identity, so it keeps only what
     is shared with the whole org: the org's team connectors, never a personal
-    one. Collections have no org-wide grant, so one is kept only when the agent
+    one, nor one whose access limit admits less than the whole org (the agent's
+    creator passes a limit to the creator, its callers must not). Collections have no org-wide grant, so one is kept only when the agent
     runs as a bound service account, whose own grants then decide what of it is
     read. A failed connector lookup keeps no connector, and a source whose app
     could not be read is kept only if the lookup lists it as a team connector.
+    Without a licence key, an unbound agent searches as its creator, so it keeps only the
+    connectors everyone in the org can already see (``permission_sync_gate``).
     """
     knowledge = [k for k in agent_knowledge or [] if isinstance(k, dict)]
     team: set[str] = set()
     if any(not _is_collection(k) for k in knowledge):
         instances = await fetch_user_connector_instances(graph_provider, user_id, org_id, logger)
+        open_only = not bound and not licensed
         # Typed from the lookup, not the entry: an entry the graph could not resolve is typed UNKNOWN.
         team = {
             str(i.get("_key") or i.get("id"))
             for i in instances
             if isinstance(i, dict) and i.get("scope") == ConnectorScope.TEAM.value and not _is_collection(i)
+            and i.get("accessLimit") in (None, AccessLimit.ORG.value)
+            and not (open_only and gated(i))
         }
     kept = [
         k for k in knowledge

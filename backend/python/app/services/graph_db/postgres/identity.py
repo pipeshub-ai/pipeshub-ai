@@ -32,6 +32,7 @@ from app.services.graph_db.common.utils import (
     dedupe_agents_by_id,
     is_full_address,
 )
+from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     NotImplementedInPostgres,
@@ -227,10 +228,12 @@ class IdentityMixin(PgBase):
         if org_id == "" or not self._mine(org_id):      # an empty org matches no user, as on the other stores
             return None
         org = current_org_id()
+        # Only the user's own row in this org (its orgId names it, graph_0031): another org's user gets nothing here, as on the other stores.
         if isinstance(user_id, str) and 0 < len(user_id) <= 200:      # the vetted read of graph_0004
             d = await self._one("/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)", user_id)
         else:
-            d = await self._one("/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2 LIMIT 1",
+            d = await self._one("/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
+                                " AND doc->>'orgId' = $1 LIMIT 1",
                                 org, user_id)
         return _arango(d, "users") if d else None
 
@@ -241,9 +244,11 @@ class IdentityMixin(PgBase):
             return None
         rows = await self._principals_by_email(["users"], [email], transaction)
         if rows is not None:
-            d = _doc(rows[0]["doc"]) if rows else None
+            # Only a user whose own orgId names the org, as on the other stores: the partition alone does not make a row this org's user.
+            d = next((doc for r in rows if (doc := _doc(r["doc"])).get("orgId") == org_id), None)
         else:
-            d = await self._one("/* pipeshub:graph.get_user_by_email */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND lower(doc->>'email') = lower($2) LIMIT 1",
+            d = await self._one("/* pipeshub:graph.get_user_by_email */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND lower(doc->>'email') = lower($2)"
+                                " AND doc->>'orgId' = $1 LIMIT 1",
                                 current_org_id(), email, transaction=transaction)
         return User.from_arango_user(_arango(d, "users")) if d else None
 
@@ -262,6 +267,8 @@ class IdentityMixin(PgBase):
         out: dict[str, User] = {}
         for r in rows:
             d = _arango(_doc(r["doc"]), "users")
+            if org_id is not None and d.get("orgId") != org:      # asked for an org's users: only rows whose own orgId names it, as on the other stores
+                continue
             out.setdefault(d["email"].lower(), User.from_arango_user(d))
         return out
 
@@ -858,8 +865,10 @@ class IdentityMixin(PgBase):
         rows = await self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
-    async def get_user_app_ids(self, user_key: str, transaction: str | None = None) -> list[str]:
+    async def get_user_app_ids(self, user_key: str, transaction: str | None = None, *, org_id: str | None = None) -> list[str]:
         """Apps the user is linked to, directly, through a team, or by authenticating as another account; hidden ones left out."""
+        if org_id is not None and org_id != current_org_id():     # a request of another org than the one the read is bound to: nothing
+            return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_app_ids */ WITH ids AS (
               SELECT e.to_id AS app FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'apps'
               UNION SELECT t.to_id FROM graph.edges p JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
@@ -893,18 +902,22 @@ class IdentityMixin(PgBase):
             return [], 0
         # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound
         # parameter of one fixed statement (NULL: not asked).
+        # With no scope a member's list hides a limited team connector its limit does not admit, as the team list does; an unlimited one stays.
         rows = await self._id_rows("""/* pipeshub:graph.get_filtered_connector_instances */ WITH f AS (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
               AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
               AND ($5::text IS NULL OR n.doc->>'type' <> $5)
               AND (NOT $6::boolean OR (n.doc->>'scope' = 'personal' AND n.doc->>'createdBy' = $4))
-              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR n.id IN (
+              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__)
+                OR (n.doc->>'accessLimit' IS NULL AND n.id IN (
                     SELECT e.to_id FROM graph.nodes u JOIN graph.edges e ON e.org_id = u.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = u.id
-                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4
+                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id
                     UNION SELECT t.to_id FROM graph.nodes u JOIN graph.edges p ON p.org_id = u.org_id AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = u.id AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                     JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
                     JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'userAppRelation' AND t.from_coll = 'teams' AND t.from_id = tm.id
-                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4))))
+                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id)))))
+              AND ($6::boolean OR $7::boolean OR $8::boolean OR n.doc->>'scope' <> 'team' OR n.doc->>'accessLimit' IS NULL
+                   OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__))
               AND ($9::text IS NULL OR position(lower($9) in lower(coalesce(n.doc->>'name', ''))) > 0 OR position(lower($9) in lower(coalesce(n.doc->>'type', ''))) > 0
                    OR position(lower($9) in lower(coalesce(n.doc->>'appGroup', ''))) > 0)
               AND ($10::boolean IS NULL OR n.doc->'isAuthenticated' = to_jsonb($10::boolean))
@@ -913,7 +926,13 @@ class IdentityMixin(PgBase):
               AND ($13::boolean IS NULL OR coalesce((n.doc->>'isConfigured')::boolean, false) = $13)
               AND ($14::boolean IS NULL OR coalesce((n.doc->>'isAgentActive')::boolean, false) = $14)
               AND ($15::text[] IS NULL OR n.doc->>'type' = ANY($15))), cnt AS (SELECT count(*) AS total FROM f)
-            SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""",
+            SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""".replace(
+                # a limited team connector is listed for whom its limit admits, whatever edges exist (the gate, PermissionsMixin._gate)
+                "__LIMIT_ADMITS__", access_sql.limit_admits(
+                    "n", "n.org_id",
+                    # the user's own row in this org only (its orgId names it): a row of another org's user gets nothing, as on the other stores
+                    "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id LIMIT 1)",
+                    "(SELECT u.id FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id LIMIT 1)")),
                                   [current_org_id(), collection, edge_collection, user_id, kb_connector_type if exclude_kb and kb_connector_type else None,
                                    scope == "personal", scope == "team", is_admin, search or None, is_authenticated, is_active, connector_type_filter or None,
                                    is_configured, is_agent_active, list(allowed_connector_types) if allowed_connector_types is not None else None,
@@ -1465,6 +1484,7 @@ class IdentityMixin(PgBase):
               AND ((p.from_coll = 'users' AND p.from_id = $2 AND p.doc->>'type' = 'USER') OR (p.from_coll = 'organizations' AND p.from_id = $3 AND p.doc->>'type' = 'ORG'))
             JOIN graph.nodes g ON g.org_id = $1 AND g.coll = p.from_coll AND g.id = p.from_id
             WHERE a.org_id = $1 AND a.coll = 'agentInstances' AND coalesce(a.doc->>'isDeleted' = 'true', false) = $4
+              AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)
               AND ($5::text IS NULL OR strpos(lower(a.doc->>'name'), $5) > 0 OR strpos(lower(a.doc->>'description'), $5) > 0
                 OR (jsonb_typeof(a.doc->'tags') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.doc->'tags') t WHERE strpos(lower(t #>> '{}'), $5) > 0)))
             ORDER BY a.id, (p.doc->>'type' = 'USER') DESC""", [current_org_id(), user_id, org_id or None, bool(is_deleted), q], transaction)

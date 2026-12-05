@@ -1897,6 +1897,8 @@ export function MessageList({
         <JumpToLatest label={t('chat.latestMessages')} onJump={handleJumpToNewest} />
       </Flex>
     )}
+    {/* The header's end of the transcript dissolves like the composer's end, instead of
+        being cut at a line. Sits over the scroller, under the header controls. */}
     </Box>
   );
 }

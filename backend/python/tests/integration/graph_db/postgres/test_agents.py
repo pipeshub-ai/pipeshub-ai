@@ -293,7 +293,7 @@ async def test_a_user_lists_their_own_agents_and_the_orgs_shared_ones_and_nothin
     assert next(a for a in got if a["_key"] == "mine")["name"] == "Sales Helper"                # this org's agent, not the other org's of the same id
     assert [a["_key"] for a in await p.get_all_agents("ann", w.org)] == ["private", "both", "shared"]       # ann: hers and the org's, not boss's private ones
     assert [a["_key"] for a in await p.get_all_agents("u", w.org)] == ["both", "shared"]              # a member with no grant of their own: the org's
-    assert [a["_key"] for a in await p.get_all_agents("nobody", w.org)] == ["both", "shared"]             # no user node: the org's share only, as on Neo4j
+    assert await p.get_all_agents("nobody", w.org) == []                                              # no user node of the org: not even the org's share
     assert await p.get_all_agents("boss", other) == []                                                # an org that is not the ambient one reads nothing
     with in_org(other):
         assert [(a["_key"], a["name"]) for a in await p.get_all_agents("boss", other)] == [("mine", "Not yours"), ("theirs", "Theirs")]
