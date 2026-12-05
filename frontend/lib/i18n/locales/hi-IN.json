@@ -3729,11 +3729,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "उत्तर की भाषा",
+        "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
+        "default": "प्रश्न की भाषा के अनुसार (डिफ़ॉल्ट)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
+        "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -3992,7 +3999,11 @@
         "confirm": "कनेक्टर हटाएं",
         "alreadyRemovingTitle": "पहले से हटाया जा रहा है",
         "alreadyRemovingDescription": "यह कनेक्टर पहले से हटाया जा रहा है।",
-        "successTitle": "कनेक्टर हटाया गया",
+        "startedTitle": "{{name}} हटाया जा रहा है",
+        "startedDescription": "इसके रिकॉर्ड हटाए जा रहे हैं। बड़े कनेक्टर में कुछ मिनट लग सकते हैं।",
+        "removedTitle": "{{name}} हटाया गया",
+        "revertedTitle": "{{name}} हटाया नहीं जा सका",
+        "revertedDescription": "इसे पहले जैसा वापस रख दिया गया। फिर से हटाने का प्रयास करें।",
         "errorTitle": "कनेक्टर हटाने में विफल",
         "errorDescription": "कृपया पुनः प्रयास करें; यदि यह बार-बार हो, तो अपने वर्कस्पेस व्यवस्थापक से संपर्क करें।"
       },
@@ -4200,6 +4211,10 @@
         "lastSynced": "अंतिम सिंक",
         "syncEnabled": "सिंक सक्षम",
         "removing": "यह कनेक्टर हटाया जा रहा है।",
+        "removalStarted": "{{time}} शुरू हुआ",
+        "removalProgress": "शेष रिकॉर्ड: {{records}} · {{time}} शुरू हुआ",
+        "removalRetrying": "सामान्य से अधिक समय लग रहा है। {{time}} पर अपने आप फिर से प्रयास होगा।",
+        "removalRetryingSoon": "सामान्य से अधिक समय लग रहा है। अपने आप फिर से प्रयास होगा।",
         "configureFirst": "सिंक सक्षम करने से पहले कॉन्फ़िगरेशन पूरा करें।",
         "authenticateFirst": "सिंक सक्षम करने से पहले इस कनेक्टर को प्रमाणित करें।",
         "selected": "{{field}} चयनित",
@@ -4231,7 +4246,9 @@
           "queuedTooltip": "खाली सिंक स्लॉट की प्रतीक्षा कर रहा है। स्लॉट खाली होते ही यह अपने आप शुरू हो जाएगा।",
           "removing": "हटाया जा रहा है",
           "removingTooltip": "यह इंस्टेंस हटाई जा रही है।"
-        }
+        },
+        "limited": "सीमित",
+        "limitedTooltip": "इस कनेक्टर तक पहुँच सीमित है। केवल वही लोग इसे देख सकते हैं या इसकी सामग्री खोल सकते हैं जिन्हें इसकी सीमा अनुमति देती है। एडमिन के रूप में आप इसे यहाँ देखते हैं ताकि आप इसे प्रबंधित कर सकें।"
       },
       "localFsDesktop": {
         "offlineToast": "सिंक करने के लिए उस मशीन पर PipesHub डेस्कटॉप ऐप खोलें जिसका यह फ़ोल्डर है।",

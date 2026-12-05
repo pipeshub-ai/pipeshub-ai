@@ -3725,11 +3725,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Response language",
+        "description": "Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.",
+        "default": "Match the question (default)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Response language saved",
+        "languageSaveSuccessDescription": "New answers use it from the next message",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -3988,7 +3995,11 @@
         "confirm": "Remove connector",
         "alreadyRemovingTitle": "Already being removed",
         "alreadyRemovingDescription": "This connector is already being removed.",
-        "successTitle": "Connector removed",
+        "startedTitle": "Removing {{name}}",
+        "startedDescription": "Its records are being deleted. A large connector can take several minutes.",
+        "removedTitle": "{{name}} removed",
+        "revertedTitle": "{{name}} could not be removed",
+        "revertedDescription": "It was put back as it was. Try removing it again.",
         "errorTitle": "Failed to remove connector",
         "errorDescription": "Please try again; if it keeps happening, contact your workspace admin."
       },
@@ -4196,6 +4207,10 @@
         "lastSynced": "Last synced",
         "syncEnabled": "Sync enabled",
         "removing": "This connector is being removed.",
+        "removalStarted": "Started {{time}}",
+        "removalProgress": "Records left: {{records}} · started {{time}}",
+        "removalRetrying": "Taking longer than usual. Retrying automatically at {{time}}.",
+        "removalRetryingSoon": "Taking longer than usual. Retrying automatically.",
         "configureFirst": "Finish configuration before you can enable sync.",
         "authenticateFirst": "Authenticate this connector before you can enable sync.",
         "selected": "{{field}} selected",
@@ -4227,7 +4242,9 @@
           "queuedTooltip": "Waiting for a free sync slot. It will start automatically when one frees up.",
           "removing": "Removing",
           "removingTooltip": "This instance is being deleted."
-        }
+        },
+        "limited": "Limited",
+        "limitedTooltip": "Access to this connector is limited. Only the people its limit admits can see it or open its content. As an admin, you see it here so you can manage it."
       },
       "localFsDesktop": {
         "offlineToast": "Open the PipesHub desktop app on the machine that owns this folder to sync.",
