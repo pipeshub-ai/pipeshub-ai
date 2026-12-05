@@ -43,7 +43,7 @@ export function variantOfTarget(target: Pick<RecordPreviewTarget, 'recordName' |
 
 function sameCitationSet(a: PreviewCitation[] | undefined, b: PreviewCitation[]): boolean {
   if (!a || a.length !== b.length) return false;
-  return a.every((x, i) => x.id === b[i].id && x.content === b[i].content);
+  return a.every((x, i) => x.id === b[i].id && x.content === b[i].content && x.sheetName === b[i].sheetName);
 }
 
 interface Anchor {
