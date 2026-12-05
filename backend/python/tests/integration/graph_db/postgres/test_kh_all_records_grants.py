@@ -242,12 +242,12 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
 async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any] | None:
     """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts.
     None when the service refuses the viewer as not found (404 on the first page) and its own user node is not of this org (``own_node_elsewhere``,
-    RULE-L23/L24); a 404 for a viewer with a node in the org fails."""
+    RULE-L23 to L25); a 404 for a viewer with a node in the org fails."""
     ns = await layer._ns(world)
     svc, out, cursor = KnowledgeHubService(logging.getLogger("kh-all-records"), layer._provider, khl._Config()), [], None
     for _ in range(khl.MAX_PAGES):
         resp = await svc.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, include=["counts"], limit=khl.PAGE, sort_by="name", sort_order="asc", cursor=cursor)
-        if not resp.success and resp.errorCode == 404 and not out and own_node_elsewhere(world, viewer):
+        if not resp.success and (resp.errorCode, resp.error) == (404, "User not found") and not out and own_node_elsewhere(world, viewer):
             return None
         assert resp.success, resp.error
         out.append(([(ns.local(i.id), i.parentId and ns.local(i.parentId), i.hasChildren) for i in resp.items], resp.pagination.totalItems,
