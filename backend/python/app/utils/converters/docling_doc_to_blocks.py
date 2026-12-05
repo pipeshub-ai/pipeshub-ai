@@ -95,6 +95,43 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
 
 
 
+
+def table_row_citation(
+    table_citation: CitationMetadata | None,
+    grid_row: Any,
+    page_width: float,
+    page_height: float,
+) -> CitationMetadata | None:
+    """The citation for one table row: the table's page with a box around this row's cells.
+
+    A row given the table's own box highlights the whole table when cited. The row box is the
+    union of the row's cells that span this row only (a cell merged down several rows would
+    stretch it); without such a cell, or without a page size, the table's citation stands.
+    """
+    if table_citation is None or not table_citation.page_number or page_width <= 0 or page_height <= 0:
+        return table_citation
+    cells = [c for c in (grid_row or []) if isinstance(c, dict) and isinstance(c.get("bbox"), dict)]
+    single = [c for c in cells if (c.get("row_span") or 1) == 1]
+    if not single:
+        return table_citation
+    boxes = [c["bbox"] for c in single]
+    origin = boxes[0].get("coord_origin")
+    if any(b.get("coord_origin") != origin for b in boxes):
+        return table_citation
+    try:
+        left, right = min(b["l"] for b in boxes), max(b["r"] for b in boxes)
+        if origin == "BOTTOMLEFT":
+            top, bottom = max(b["t"] for b in boxes), min(b["b"] for b in boxes)
+        else:
+            top, bottom = min(b["t"] for b in boxes), max(b["b"] for b in boxes)
+        corners = normalize_corner_coordinates(
+            transform_bbox_to_corners({"l": left, "t": top, "r": right, "b": bottom, "coord_origin": origin}),
+            page_width, page_height, origin,
+        )
+    except (KeyError, TypeError, ValueError):
+        return table_citation
+    return table_citation.model_copy(update={"bounding_boxes": [Point(x=c[0], y=c[1]) for c in corners]})
+
 class DoclingDocToBlocksConverter():
     def __init__(self, logger: Any, config: Any) -> None:  # noqa: ANN401
         self.logger = logger
@@ -416,8 +453,17 @@ class DoclingDocToBlocksConverter():
             )
             _enrich_metadata(block_group, item, doc_dict, default_page_number=page_number)
 
+            page_size = (doc_dict.get("pages", {}).get(str((block_group.citation_metadata or CitationMetadata()).page_number), {}) or {}).get("size", {})
+            header_row_count = enrichment.header_row_count or 0
             table_row_block_indices = []
             for i, row_text in enumerate(table_rows_text):
+                grid_index = header_row_count + i
+                row_citation = table_row_citation(
+                    block_group.citation_metadata,
+                    table_grid[grid_index] if grid_index < len(table_grid) else None,
+                    page_size.get("width", 0),
+                    page_size.get("height", 0),
+                )
                 index = len(blocks)
                 block = Block(
                     id=str(uuid.uuid4()),
@@ -435,9 +481,8 @@ class DoclingDocToBlocksConverter():
                         "row_natural_language_text": row_text,
                         "row_number": i+1
                     }, row_digests, i),
-                    citation_metadata=block_group.citation_metadata
+                    citation_metadata=row_citation,
                 )
-                # _enrich_metadata(block, row, doc_dict)
                 blocks.append(block)
                 table_row_block_indices.append(index)
 
