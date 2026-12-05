@@ -22505,7 +22505,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     f" AND EXISTS {{ ({v})<-[{p}:PERMISSION]-({g})"
                     f" WHERE ({g}:User OR {g}:SourceAccount OR {g}:Group OR {g}:Role OR {g}:Teams"
                     f" OR ({g}:Organization AND {p}.type IN {_ORG_SHARE_TYPES_CYPHER}))"
-                    f" AND ({Neo4jProvider._kh_holder_key(g)} IN $kh_x.common"
+                    # vocabulary: closed (the holder-key CASE of a probe variable, one text per variable the pattern names)
+                    f" AND ({Neo4jProvider._kh_holder_key(g)} IN $kh_x.common"  # vocabulary: closed (as the line before)
                     f" OR {Neo4jProvider._kh_holder_key(g)} IN coalesce($kh_x.scoped[{v}.connectorId], [])) }})")
 
         return Neo4jProvider._KH_CROSS_TEST.sub(probe, query)
@@ -22706,7 +22707,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND EXISTS {{ (c)<-[kh_gp:PERMISSION]-(kh_gr)
                              WHERE (kh_gr:User OR kh_gr:SourceAccount OR kh_gr:Group OR kh_gr:Role OR kh_gr:Teams
                                     OR (kh_gr:Organization AND kh_gp.type IN {_ORG_SHARE_TYPES_CYPHER}))
-                               AND {self._kh_holder_key("kh_gr")} IN $kh_grantees }}
+                               AND (CASE WHEN kh_gr:SourceAccount THEN 'sourceAccounts/' + kh_gr.id ELSE kh_gr.id END) IN $kh_grantees }}
             WITH DISTINCT c
             WITH [g IN {self._kh_v3_chain_top_owns("c")} | g.id] AS ownGroups, collect(c.id) AS ids
             RETURN collect({{ownGroups: ownGroups, ids: ids}}) AS byGroups
