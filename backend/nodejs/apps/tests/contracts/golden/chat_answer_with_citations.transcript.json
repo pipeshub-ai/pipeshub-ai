@@ -93,6 +93,12 @@
         }
       ],
       "labelVer": "oid-7",
+      "sourcesRead": {
+        "recordIds": [
+          "rec-refund"
+        ],
+        "complete": true
+      },
       "_id": "oid-8",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

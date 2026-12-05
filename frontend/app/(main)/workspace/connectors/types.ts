@@ -452,6 +452,8 @@ export interface FilterOptionsResponse {
   hasMore: boolean;
   cursor?: string;
   message?: string;
+  /** Only for a lookup of saved values (`ids`): the values that name nothing any more. */
+  missing?: string[];
 }
 
 // ========================================
@@ -827,4 +829,14 @@ export interface UserAccessLinkInfo {
   connected: boolean;
   signInAvailable: boolean;
   expiresAt: number;
+}
+
+/** GET /connectors/:id/deletion: how far a removal has got. 404 once the connector is gone. */
+export interface ConnectorDeletionStatus {
+  connectorId: string;
+  /** DELETING while it is being removed; anything else means the removal failed and it was put back. */
+  status: string | null;
+  startedAt: number | null;
+  recordsLeft: number | null;
+  retry: { attempts: number; nextAttemptAt: number | null } | null;
 }

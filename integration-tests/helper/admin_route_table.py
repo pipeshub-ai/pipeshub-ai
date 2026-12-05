@@ -160,8 +160,6 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", f"{_CM}/metricsCollection"),
     AdminRoute("PATCH", f"{_CM}/metricsCollection/pushInterval", admin="invalid"),
     AdminRoute("PATCH", f"{_CM}/metricsCollection/serverUrl", admin="invalid"),
-    # agent_activity/agent-activity.routes.ts
-    AdminRoute("GET", "/api/v1/agent-activity"),
     # crawling_manager/routes/cm_routes.ts
     AdminRoute("GET", "/api/v1/crawlingManager/schedule/all"),
     _no_admin("DELETE", "/api/v1/crawlingManager/schedule/all",
@@ -341,6 +339,7 @@ PYTHON_CONDITIONAL_ADMIN = {
     # Team-scoped connectors need an admin; a personal one is its creator's alone.
     "connectors/api/router.py::create_connector_instance": "team scope needs admin",
     "connectors/api/router.py::delete_connector_instance": "creator or admin",
+    "connectors/api/router.py::get_connector_deletion_status": "creator or admin, the delete's gate",
     "connectors/api/router.py::get_connector_instance": "team connectors need admin",
     "connectors/api/router.py::get_connector_instance_config": "team connectors need admin",
     "connectors/api/router.py::get_connector_instance_filters": "team connectors need admin",

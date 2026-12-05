@@ -190,6 +190,36 @@ describe('Connector routes over HTTP', () => {
     })
   })
 
+  describe('GET /:connectorId/deletion', () => {
+    const PATH = `/api/v1/connectors/${CONNECTOR_ID}/deletion`
+
+    it('forwards the call with the caller\'s own token and returns the progress as it comes', async () => {
+      const progress = { connectorId: CONNECTOR_ID, status: 'DELETING', startedAt: 1, recordsLeft: 40, retry: null }
+      h.backend.on('GET', PATH, { status: 200, body: progress })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, admin))
+
+      expect(r.status).to.equal(200)
+      expect(r.body).to.deep.equal(progress)
+      expect(single(h.backend.callsTo('GET', PATH)).headers.authorization).to.match(/^Bearer /)
+    })
+
+    it('passes on the 404 of a connector that is gone', async () => {
+      h.backend.on('GET', PATH, { status: 404, body: { detail: 'This connector was removed, or you no longer have access.' } })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, member))
+
+      expect(r.status).to.equal(404)
+    })
+
+    it('rejects a request with no token without asking the connector service', async () => {
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`)
+
+      expect(r.status).to.equal(401)
+      expect(h.backend.calls).to.have.length(0)
+    })
+  })
+
   describe('PATCH /:connectorId/permissions/filter', () => {
     const PATH = `/api/v1/connectors/${CONNECTOR_ID}/permissions/filter`
 
@@ -482,6 +512,55 @@ describe('Connector routes over HTTP', () => {
       expect(forwarded.query.getAll('excludeContextGroupPath')).to.deep.equal(['Archive', 'Old'])
       expect(forwarded.query.get('page')).to.equal('2')
       expect(forwarded.query.get('limit')).to.equal('50')
+    })
+
+    it('forwards saved values to look up as repeated ids, one or many', async () => {
+      h.backend.on('GET', `/api/v1/connectors/${CONNECTOR_ID}/filters/folders/options`, {
+        status: 200,
+        body: { options: [], missing: ['9'] },
+      })
+
+      const one = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?ids=101`, sessionToken(h, member))
+      const many = await call(
+        h,
+        'GET',
+        `/${CONNECTOR_ID}/filters/folders/options?ids=101&ids=a%40b.test&ids=`,
+        sessionToken(h, member),
+      )
+
+      expect([one.status, many.status]).to.deep.equal([200, 200])
+      const [first, second] = h.backend.calls
+      expect(first.query.getAll('ids')).to.deep.equal(['101'])
+      expect(second.query.getAll('ids')).to.deep.equal(['101', 'a@b.test'])
+    })
+
+    // Express's query parser gives an object keyed by index, not an array, for more than 20 values of one key.
+    for (const form of ['repeated', 'bracketed']) {
+      for (const n of [20, 21, 100]) {
+        it(`forwards ${n} ${form} ids in order (the documented limit is 100)`, async () => {
+          h.backend.on('GET', `/api/v1/connectors/${CONNECTOR_ID}/filters/folders/options`, {
+            status: 200,
+            body: { options: [], missing: [] },
+          })
+          const key = form === 'bracketed' ? 'ids%5B%5D' : 'ids'
+          const sent = Array.from({ length: n }, (_, i) => String(1000 + i))
+          const q = sent.map((id) => `${key}=${id}`).join('&')
+
+          const r = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?${q}`, sessionToken(h, member))
+
+          expect(r.status, JSON.stringify(r.body)).to.equal(200)
+          expect(single(h.backend.calls).query.getAll('ids')).to.deep.equal(sent)
+        })
+      }
+    }
+
+    it('refuses more than 100 ids, or ids keyed by anything but an index, and forwards nothing', async () => {
+      const tooMany = Array.from({ length: 101 }, (_, i) => `ids=${i + 1}`).join('&')
+      const over = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?${tooMany}`, sessionToken(h, member))
+      const named = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?ids%5Ba%5D=1`, sessionToken(h, member))
+
+      expect([over.status, named.status]).to.deep.equal([400, 400])
+      expect(h.backend.calls).to.have.length(0)
     })
 
     it('refuses a page size above 100, which the connector service would not accept, with a clear message', async () => {

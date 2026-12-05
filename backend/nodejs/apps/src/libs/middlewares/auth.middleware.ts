@@ -46,7 +46,7 @@ import {
   setContextIdentity,
   setContextKnowledgeLimit,
 } from '../context/request-context';
-import { recordAgentCall } from './agent-call-recorder';
+import { recordAgentCall } from './agent-call-hooks';
 import { admitRequest } from '../../edition';
 import { MCP_PATH } from './rate-limit.middleware';
 import {
