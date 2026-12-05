@@ -253,10 +253,13 @@ async def current_target_fingerprint(store: ApiToolsetStore, instance: ApiToolse
     return fingerprint(connection_target(instance), app.client_id if app else None)
 
 
-async def usable_credentials(store: ApiToolsetStore, instance: ApiToolsetInstance, owner_id: str) -> Optional[ApiToolsetCredentials]:
-    """The stored credentials of `owner_id`, unless they were given for another target than the toolset's current one:
-    then None (as if absent), however the edit that moved the target ended."""
-    stored = await store.get_credentials(instance.id, owner_id)
+async def usable_credentials(
+    store: ApiToolsetStore, instance: ApiToolsetInstance, owner_id: str, *, stored: Optional[ApiToolsetCredentials] = None,
+) -> Optional[ApiToolsetCredentials]:
+    """The stored credentials of `owner_id` (`stored` when already read), unless they were given for another target than
+    the toolset's current one: then None (as if absent), however the edit that moved the target ended."""
+    if stored is None:
+        stored = await store.get_credentials(instance.id, owner_id)
     if stored is None:
         return None
     current = await current_target_fingerprint(store, instance)
@@ -368,7 +371,7 @@ async def build_executor(
     scheme = instance.auth_scheme
     creds = ApiToolsetCredentials()
     if scheme.type is not AuthType.NONE:
-        stored = await usable_credentials(store, instance, owner_id)
+        stored = await store.get_credentials(instance.id, owner_id)
         if stored is None:
             raise ApiToolsetAuthError(f"{instance.name} is not connected yet. Add its credentials first.")
         creds = stored
@@ -385,6 +388,9 @@ async def build_executor(
         if oauth_app is None:
             # Saved for other settings: without its client credentials a renewal could still spend the refresh token.
             raise ApiToolsetAuthError(_NO_APP_FOR_SETTINGS)
+    if scheme.type is not AuthType.NONE and await usable_credentials(store, instance, owner_id, stored=creds) is None:
+        what = "you signed in. Sign in again" if signs_in else "its credentials were saved. Enter them again"
+        raise ApiToolsetAuthError(f"{instance.name} changed since {what}.")
 
     if oauth_app is not None:
         creds = creds.model_copy(update={"client_id": oauth_app.client_id, "client_secret": oauth_app.client_secret})
@@ -396,7 +402,8 @@ async def build_executor(
         await store.save_credentials(instance.id, owner_id, updated, replaces=replaces)
 
     async def load_tokens() -> Optional[ApiToolsetCredentials]:
-        return await usable_credentials(store, instance, owner_id)
+        # As stored: `instance` may be older than the record, so the auth layer holds a newer sign-in to `target` itself.
+        return await store.get_credentials(instance.id, owner_id)
 
     auth = build_auth(scheme, creds, base_url=instance.base_url, allow_private=private_network_allowed(),
                       scopes=instance.scopes or None, save_tokens=save_tokens, load_tokens=load_tokens,
