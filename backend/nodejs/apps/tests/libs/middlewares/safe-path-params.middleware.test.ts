@@ -30,6 +30,7 @@ import { createCrawlingManagerRouter } from '../../../src/modules/crawling_manag
 import { createMcpServersRouter } from '../../../src/modules/mcp_servers/routes/mcp_servers.routes'
 import { createSkillsRouter } from '../../../src/modules/skills/routes/skills.routes'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createServiceTokenRouter } from '../../../src/modules/oauth_provider/routes/service-token.routes'
 
 describe('safe path params', () => {
   describe('isSafePathSegment', () => {
@@ -270,6 +271,7 @@ describe('safe path params', () => {
       { label: 'MCP servers', create: () => createMcpServersRouter(container), params: ['typeId', 'instanceId', 'agentKey'] },
       { label: 'skills', create: () => createSkillsRouter(container), params: ['name', 'version', 'candidateId'] },
       { label: 'configuration manager', create: () => createConfigurationManagerRouter(container), params: ['providerId'] },
+      { label: 'service tokens', create: () => createServiceTokenRouter(container), params: ['parentType', 'parentId'] },
     ]
 
     type ParamHandler = (req: Request, res: Response, next: NextFunction, value: unknown) => void

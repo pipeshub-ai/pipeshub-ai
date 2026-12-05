@@ -6295,7 +6295,14 @@
         "revokeTitle": "¿Revocar este token?",
         "revokeDescription": "\"{{name}}\" deja de funcionar de inmediato y no se puede recuperar. Todo lo que siga usándolo empezará a fallar. Si está rotando, cree primero el sustituto y pase la integración a él.",
         "selectAllScopes": "Seleccionar todo",
-        "clearAllScopes": "Borrar todo"
+        "clearAllScopes": "Borrar todo",
+        "knowledgeLimitLaterHint": "Puede cambiarlo más adelante sin reemplazar el token.",
+        "changeAccess": "Cambiar acceso",
+        "changeAccessAria": "Cambiar lo que puede ver {{name}}",
+        "accessIntro": "El token sigue funcionando y el cambio se aplica desde su próxima solicitud, así que no necesita actualizar nada que lo use.",
+        "accessSave": "Guardar",
+        "accessSavedTitle": "Acceso cambiado",
+        "accessErrorTitle": "No se pudo cambiar el acceso"
       },
       "disableTitle": "¿Desactivar esta cuenta de servicio?",
       "disableDescription": "{{name}} deja de funcionar de inmediato, incluidos todos los tokens que ya tenga, no solo en el siguiente inicio de sesión. Todo lo que use uno de esos tokens empezará a fallar hasta que vuelva a activarla.",
@@ -7791,7 +7798,22 @@
       "thisApp": "esta aplicación",
       "help": "Los usuarios que conecten esta aplicación solo pueden buscar y leer lo que elijas aquí, y nunca más de lo que ellos mismos pueden ver.",
       "everything": "Todo lo que cada usuario puede ver",
-      "everythingHint": "Incluye las fuentes que se añadan después."
+      "everythingHint": "Incluye las fuentes que se añadan después.",
+      "clientCredentials": {
+        "title": "Permisos granulares para cuentas de servicio",
+        "description": "Limita una aplicación que usa client_credentials a las fuentes, espacios, carpetas y archivos que elijas.",
+        "kept_one": "Esta aplicación tiene un límite anterior: puede ver {{count}} elemento elegido. No recibe tokens de client_credentials hasta que quites el límite.",
+        "kept_many": "Esta aplicación tiene un límite anterior: puede ver {{count}} de elementos elegidos. No recibe tokens de client_credentials hasta que quites el límite.",
+        "kept_other": "Esta aplicación tiene un límite anterior: puede ver {{count}} elementos elegidos. No recibe tokens de client_credentials hasta que quites el límite.",
+        "remove": "Quitar el límite",
+        "removeToSave": "Quita el límite de conocimiento en la pestaña Permisos granulares para usar client_credentials."
+      }
+    },
+    "serviceAccount": {
+      "help": "Solo puede buscar y leer lo que elija aquí, y nunca más de lo que puede ver la cuenta de servicio. La lista muestra lo que puede ver la cuenta de servicio.",
+      "everything": "Todo lo que puede ver la cuenta de servicio",
+      "everythingHint": "Incluye las fuentes a las que tenga acceso más adelante.",
+      "canSeeEverything": "Puede ver: todo lo que puede ver la cuenta de servicio"
     },
     "appLimited_one": "{{appName}} solo puede ver {{count}} elemento elegido por su creador, y solo si tú puedes verlo.",
     "appLimited_many": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver.",

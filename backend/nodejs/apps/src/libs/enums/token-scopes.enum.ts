@@ -52,6 +52,10 @@ export const TokenScopes = Object.freeze({
   // Connectors' project purge -> Node: remove the token's org's projects
   // deleted longer ago than the grace window. Never accepted by the Python services.
   PROJECT_PURGE: 'project:purge',
+  // Node -> connectors only: an administrator browsing the knowledge hub as a
+  // service account, to pick what one of its tokens may see. Minted per request
+  // for two minutes and never handed to a client (service-token.controller).
+  KNOWLEDGE_HUB_BROWSE: 'knowledge_hub:browse',
 } as const);
 
 // Create a type for the TokenScopes keys

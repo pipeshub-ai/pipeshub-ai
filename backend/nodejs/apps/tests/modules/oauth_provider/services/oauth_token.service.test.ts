@@ -559,6 +559,22 @@ describe('OAuthTokenService', () => {
         expect(result.knowledgeLimit).to.deep.equal(storedLimit)
       })
 
+      it("answers with a service token's stored limit, which an administrator may have changed", async () => {
+        sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult({ isRevoked: false, knowledgeLimit: storedLimit } as any))
+
+        const result = await service.verifyAccessToken(`phsvc_${signed('svc-system:org-1')}`)
+
+        expect(result.knowledgeLimit).to.deep.equal(storedLimit)
+      })
+
+      it('drops the signed limit of a service token whose limit an administrator lifted', async () => {
+        sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult({ isRevoked: false, knowledgeLimit: null } as any))
+
+        const result = await service.verifyAccessToken(`phsvc_${signed('svc-system:org-1')}`)
+
+        expect(result.knowledgeLimit).to.equal(undefined)
+      })
+
       it('drops the signed limit of a personal access token whose owner removed it', async () => {
         sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult({ isRevoked: false } as any))
 

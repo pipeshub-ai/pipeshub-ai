@@ -42,6 +42,7 @@ export const USER_AUDIT_REASONS = {
     'not_found',
   ],
   'service_account.token.revoke': ['not_found'],
+  'service_account.token.access_change': ['not_found'],
   'team.create': ['name_taken'],
   'team.update': ['not_owner', 'not_found', 'name_taken'],
   'team.delete': ['not_owner', 'not_found', 'protected_team'],

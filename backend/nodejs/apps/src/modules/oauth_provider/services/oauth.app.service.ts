@@ -19,6 +19,7 @@ import {
   sameKnowledgeLimit,
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
+import { clientCredentialsKnowledgeLimit } from './client-credentials-knowledge-limit';
 import {
   InvalidClientError,
   InvalidRedirectUriError,
@@ -241,6 +242,12 @@ export class OAuthAppService {
         data.tokenIdentityUserId,
         orgId,
       );
+      await clientCredentialsKnowledgeLimit().checkSave(
+        toKnowledgeLimit(data.knowledgeLimit),
+        undefined,
+        false,
+        { orgId, identityUserId: tokenIdentityUserId, identityChanged: true },
+      );
     }
 
     const redirectUris = data.redirectUris || [];
@@ -393,6 +400,21 @@ export class OAuthAppService {
       serviceAccountId === null
         ? undefined
         : await this.requireUsableServiceAccount(serviceAccountId, orgId);
+
+    // A limit the application keeps is now judged for the account it moves to.
+    if (
+      newIdentity !== undefined &&
+      app.allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS)
+    ) {
+      const kept = toKnowledgeLimit(app.knowledgeLimit);
+      await clientCredentialsKnowledgeLimit().checkSave(kept, kept, true, {
+        orgId,
+        identityUserId: newIdentity,
+        identityChanged:
+          previousIdentity === undefined ||
+          idOf(previousIdentity) !== newIdentity,
+      });
+    }
 
     const updated = await repo.updateOwned(orgId, userId, appId, {
       tokenIdentityUserId: newIdentity,
@@ -760,6 +782,25 @@ export class OAuthAppService {
       data.knowledgeLimit !== undefined
         ? toKnowledgeLimit(data.knowledgeLimit)
         : previousLimit;
+    const hadClientCredentials = app.allowedGrantTypes.includes(
+      OAuthGrantType.CLIENT_CREDENTIALS,
+    );
+    const hasClientCredentials = (
+      data.allowedGrantTypes ?? app.allowedGrantTypes
+    ).includes(OAuthGrantType.CLIENT_CREDENTIALS);
+    if (hasClientCredentials) {
+      await clientCredentialsKnowledgeLimit().checkSave(
+        newLimit,
+        previousLimit,
+        hadClientCredentials,
+        {
+          orgId,
+          identityUserId: idOf(app.tokenIdentityUserId ?? app.createdBy),
+          identityChanged: false,
+        },
+      );
+    }
+
     const limitNarrowed = !isKnowledgeLimitWithin(previousLimit, newLimit);
     const limitWidened =
       !limitNarrowed && !sameKnowledgeLimit(newLimit, previousLimit);

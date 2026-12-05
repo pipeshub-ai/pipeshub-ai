@@ -56,6 +56,23 @@ export const SERVICE_TOKEN_PREFIX = 'phsvc_'
  */
 export const SERVICE_TOKEN_APP_CLIENT_ID_PREFIX = 'svc-system:'
 
+/** Whether a token's client is an org's service-token app. Delegated tokens
+ * are minted against the same client, so this is true for them too. */
+export const isServiceTokenClientId = (clientId: unknown): boolean =>
+  typeof clientId === 'string' &&
+  clientId.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX);
+
+/**
+ * Whether a token's knowledge limit can change after it is signed, so the one
+ * stored against the token, not the signed claim, is the limit.
+ *
+ * True for personal access tokens (their owner edits it) and service tokens
+ * (an administrator edits it). An OAuth app's token keeps the limit its user
+ * agreed to, which is the one it was signed with.
+ */
+export const hasEditableKnowledgeLimit = (clientId: unknown): boolean =>
+  isPatClientId(clientId) || isServiceTokenClientId(clientId);
+
 /**
  * Every display-only prefix a credential may carry ahead of its JWT.
  *

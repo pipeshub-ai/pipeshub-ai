@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import type { KnowledgeLimit } from '@/app/components/knowledge-limit';
 import type {
   CreateServiceAccountPayload,
   Delegation,
@@ -13,6 +14,7 @@ import type {
   ServiceTokenListApiResponse,
   ServiceTokenScopesApiResponse,
   UpdateServiceAccountPayload,
+  UpdateServiceTokenKnowledgeLimitApiResponse,
 } from './types';
 
 const ACCOUNTS_URL = '/api/v1/service-accounts';
@@ -77,6 +79,24 @@ export const ServiceTokensApi = {
     const { data } = await apiClient.post<CreateServiceTokenApiResponse>(
       TOKENS_URL,
       body
+    );
+    return data;
+  },
+
+  /**
+   * PATCH /api/v1/service-tokens/:tokenId?serviceAccountId=
+   * Changes what the token can see; null for everything the account can. The
+   * token and its secret stay the same.
+   */
+  async updateKnowledgeLimit(
+    tokenId: string,
+    serviceAccountId: string,
+    knowledgeLimit: KnowledgeLimit | null
+  ): Promise<UpdateServiceTokenKnowledgeLimitApiResponse> {
+    const { data } = await apiClient.patch<UpdateServiceTokenKnowledgeLimitApiResponse>(
+      `${TOKENS_URL}/${tokenId}`,
+      { knowledgeLimit },
+      { params: { serviceAccountId } }
     );
     return data;
   },

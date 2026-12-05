@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { CollectionsTab } from '@/chat/components/chat-panel/expansion-panels/connectors-collections';
+import { KnowledgeHubViewerContext } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 import {
   EMPTY_SELECTION,
   MAX_KNOWLEDGE_LIMIT_IDS,
@@ -21,6 +22,11 @@ export interface KnowledgeLimitChoiceProps {
   idPrefix: string;
   /** An OAuth app's creator picks for every user who connects it, not for themselves. */
   forApp?: boolean;
+  /**
+   * An administrator picks for a token of this service account, which sees no
+   * more than the account, so the list is what the account can see.
+   */
+  serviceAccountId?: string;
 }
 
 /**
@@ -28,10 +34,18 @@ export interface KnowledgeLimitChoiceProps {
  * only the sources, spaces, folders and files they pick. On an OAuth app the
  * creator decides for every user who connects it.
  */
-export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forApp = false }: KnowledgeLimitChoiceProps) {
+export function KnowledgeLimitChoice({
+  appName,
+  value,
+  onChange,
+  idPrefix,
+  forApp = false,
+  serviceAccountId,
+}: KnowledgeLimitChoiceProps) {
+  const forServiceAccount = serviceAccountId !== undefined;
   const { t } = useTranslation();
   const size = value === null ? 0 : limitSize(limitFromSelection(value));
-  const copy = forApp ? 'knowledgeLimit.app' : 'knowledgeLimit';
+  const copy = forApp ? 'knowledgeLimit.app' : forServiceAccount ? 'knowledgeLimit.serviceAccount' : 'knowledgeLimit';
   // Switching to "everything" and back must not lose what was picked, nor a
   // selection the parent filled in after mounting (a saved limit loading in).
   const [lastPick, setLastPick] = useState(value ?? EMPTY_SELECTION);
@@ -82,7 +96,9 @@ export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forAp
               padding: 'var(--space-2)',
             }}
           >
-            <CollectionsTab selection={value} onSelectionChange={onChange} />
+            <KnowledgeHubViewerContext.Provider value={serviceAccountId ?? null}>
+              <CollectionsTab selection={value} onSelectionChange={onChange} />
+            </KnowledgeHubViewerContext.Provider>
           </Box>
           <Text
             size="1"

@@ -6515,8 +6515,10 @@ components:
         Omit it for everything the user can see. Sent, it must name at least one id and at
         most 50 in all, since it is signed into every token the app gets. A
         personal access token's owner can change its limit later with
-        `PATCH /personal-access-tokens/{tokenId}`; the stored limit, not the
-        signed one, is then what the token can reach.
+        `PATCH /personal-access-tokens/{tokenId}`, and an administrator a
+        service token's with `PATCH /service-tokens/{tokenId}`; the stored
+        limit, not the signed one, is then what the token can reach. A service
+        token's limit stays inside what its service account can see.
       properties:
         apps:
           type: array
@@ -8863,6 +8865,8 @@ components:
         lastUsedAt:
           type: string
           format: date-time
+        knowledgeLimit:
+          $ref: '#/components/schemas/KnowledgeLimit'
     ServiceTokenWithSecret:
       type: object
       additionalProperties: false
@@ -8903,6 +8907,8 @@ components:
             again. Carries a `phsvc_` prefix ahead of the JWT, which is
             display-only and stripped before the token is verified.
           example: "phsvc_eyJhbGciOi..."
+        knowledgeLimit:
+          $ref: '#/components/schemas/KnowledgeLimit'
     ServiceTokenCreateRequest:
       type: object
       description: |
@@ -8940,6 +8946,50 @@ components:
           description: |
             There is no "never". A credential for an unattended process is the
             one most likely to outlive the reason it was created.
+        knowledgeLimit:
+          $ref: '#/components/schemas/KnowledgeLimit'
+    UpdateServiceTokenKnowledgeLimitRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        Request body for `PATCH /service-tokens/{tokenId}`. `knowledgeLimit`
+        is required, so a body that leaves it out is refused rather than read
+        as "everything".
+      required:
+        - knowledgeLimit
+      properties:
+        knowledgeLimit:
+          # The same shape as KnowledgeLimit, written out because OpenAPI 3.0
+          # does not carry `nullable` into an allOf/$ref branch.
+          description: |
+            What the token may see from now on, the same shape as
+            `KnowledgeLimit`, or `null` for everything its service account can
+            see (including sources added later). Sent, it must name at least
+            one id and at most 50 in all.
+          type: object
+          nullable: true
+          additionalProperties: false
+          properties:
+            apps:
+              type: array
+              items: { type: string, format: uuid }
+              description: Whole connectors and collections.
+            recordGroups:
+              type: array
+              items: { type: string, format: uuid }
+              description: Record groups (a drive, space or project), with the groups nested in them.
+            records:
+              type: array
+              items: { type: string, format: uuid }
+              description: Folders or records, with everything under them.
+    UpdateServiceTokenKnowledgeLimitResponse:
+      type: object
+      description: Response body for `PATCH /service-tokens/{tokenId}` (`updateServiceTokenKnowledgeLimit`).
+      required:
+        - token
+      properties:
+        token:
+          $ref: '#/components/schemas/ServiceToken'
     TeamCreateRequest:
       type: object
       additionalProperties: false
@@ -34420,6 +34470,11 @@ paths:
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
             - `unauthorized_client` - the app does not have the grant
+            - `unauthorized_client` - a `client_credentials` grant for an app that still stores a
+              `knowledgeLimit`, which `client_credentials` tokens do not carry ("This application has a
+              knowledge limit, which client_credentials tokens cannot carry. ..."). Remove the limit from
+              the app to get a token. Also a stored limit that names nothing or cannot be read ("This
+              application's knowledge limit could not be read. ..."), in place of a token without a limit.
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -35171,7 +35226,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
@@ -35396,7 +35451,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -41719,6 +41774,12 @@ paths:
             this instance"), a disabled service account, or an account that
             already holds 50 active tokens (the new token is revoked again).
 
+            Also `HTTP_BAD_REQUEST` when `knowledgeLimit` names a source,
+            folder or item the service account cannot open ("N of the picked
+            sources, folders or items are not visible to this service account.
+            Pick only from what it can see."). Each id is checked as the
+            account before the token is minted; nothing is minted on refusal.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -41750,6 +41811,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such service account in this organisation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The knowledge hub gave no verdict on an id in `knowledgeLimit`
+            (`HTTP_SERVICE_UNAVAILABLE`, "Could not check what this service
+            account can see. Try again."). Nothing is minted.
           content:
             application/json:
               schema:
@@ -41815,7 +41885,259 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /service-tokens/knowledge-hub/nodes:
+    get:
+      summary: Browse the knowledge hub as a service account
+      operationId: browseKnowledgeHubAsServiceAccount
+      tags:
+        - Service Tokens
+      description: |
+        The knowledge hub's browse route (`GET /knowledgeBase/knowledge-hub/nodes`), answered **as the service
+        account** named by `serviceAccountId` rather than as the caller, so an
+        administrator picks what one of the account's tokens may see from what
+        the account can see. Every other query parameter is the knowledge
+        hub's own and is passed through unchanged.
+
+        The listing is everything the account can see, with no token's limit
+        applied. It is asked with a short-lived internal credential for the
+        account; nothing of the caller's is forwarded.
+
+        Takes an interactive session of an administrator: personal access
+        tokens, OAuth tokens and service tokens are refused.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: serviceAccountId
+          in: query
+          required: true
+          description: The service account to browse as.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+      responses:
+        '200':
+          description: As the knowledge hub's own route, as seen by the service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeHubNodesResponse'
+        '400':
+          description: |
+            `serviceAccountId` is missing or not a 24-character hex id (`VALIDATION_ERROR`), or a knowledge hub parameter is refused as it would be on the knowledge hub's own route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The bearer token is not an interactive user session (`HTTP_FORBIDDEN`), or the caller is not an admin of this organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No such service account in this organisation ("Service account not found"), or, on the child route, a node the service account cannot see.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /service-tokens/knowledge-hub/nodes/{parentType}/{parentId}:
+    get:
+      summary: Browse a knowledge hub node's children as a service account
+      operationId: browseKnowledgeHubChildrenAsServiceAccount
+      tags:
+        - Service Tokens
+      description: |
+        The knowledge hub's browse route (`GET /knowledgeBase/knowledge-hub/nodes/{parentType}/{parentId}`), answered **as the service
+        account** named by `serviceAccountId` rather than as the caller, so an
+        administrator picks what one of the account's tokens may see from what
+        the account can see. Every other query parameter is the knowledge
+        hub's own and is passed through unchanged.
+
+        The listing is everything the account can see, with no token's limit
+        applied. It is asked with a short-lived internal credential for the
+        account; nothing of the caller's is forwarded.
+
+        Takes an interactive session of an administrator: personal access
+        tokens, OAuth tokens and service tokens are refused.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: parentType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: parentId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: serviceAccountId
+          in: query
+          required: true
+          description: The service account to browse as.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+      responses:
+        '200':
+          description: As the knowledge hub's own route, as seen by the service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeHubNodesResponse'
+        '400':
+          description: |
+            `serviceAccountId` is missing or not a 24-character hex id, or `parentType` / `parentId` is empty (`VALIDATION_ERROR`), or a knowledge hub parameter is refused as it would be on the knowledge hub's own route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The bearer token is not an interactive user session (`HTTP_FORBIDDEN`), or the caller is not an admin of this organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No such service account in this organisation ("Service account not found"), or, on the child route, a node the service account cannot see.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /service-tokens/{tokenId}:
+    patch:
+      tags:
+        - Service Tokens
+      summary: Change what a service token can see
+      description: |
+        Replaces the token's knowledge limit. The token and its secret stay
+        the same, so the integration using it needs no change; the new limit
+        applies from the token's next request, and never reaches more than
+        the service account can see. Send `null` to let the token see
+        everything its service account can.
+
+        Works while the account is disabled. Only the account's own tokens
+        are reachable: a delegated token (one this token was exchanged for, to
+        act as a person) is stored against that person and copied the limit
+        when it was issued. So that a narrowing holds at once, every change,
+        a widening included, revokes the service account's delegated tokens;
+        the integration exchanges again and gets the new limit.
+
+        Takes an interactive session: personal access tokens, OAuth tokens
+        and service tokens are refused.
+      operationId: updateServiceTokenKnowledgeLimit
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+        - name: serviceAccountId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{24}$'
+      requestBody:
+        description: The token's new knowledge limit, or null for everything the service account can see
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateServiceTokenKnowledgeLimitRequest'
+            examples:
+              onlyPicked:
+                summary: Limit the token to one source
+                value:
+                  knowledgeLimit:
+                    apps: ['3f1c2a4e-9b7d-4c1a-8e2f-5a6b7c8d9e0f']
+                    recordGroups: []
+                    records: []
+      responses:
+        '200':
+          description: The token, with its new limit (`knowledgeLimit` absent means everything the service account can see)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateServiceTokenKnowledgeLimitResponse'
+        '400':
+          description: |
+            `tokenId` is not a 24-character hex id, `serviceAccountId` is missing or not one, `knowledgeLimit` is missing, or the limit names no ids, more than 50, or an id that is not a UUID (`VALIDATION_ERROR`).
+
+            Also `HTTP_BAD_REQUEST` when the limit names a source, folder or item the service account cannot open ("N of the picked sources, folders or items are not visible to this service account. Pick only from what it can see."). Each id is checked as the account before the limit is saved; nothing changes on refusal. A `null` limit is not checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+
+            The caller is not an admin of this organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            No such service account in this organisation ("Service account not
+            found"), or no active token with that id held by that service
+            account ("Service token not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The knowledge hub gave no verdict on an id in the limit
+            (`HTTP_SERVICE_UNAVAILABLE`, "Could not check what this service
+            account can see. Try again."). The limit is not changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     delete:
       tags:
         - Service Tokens

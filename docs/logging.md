@@ -1029,9 +1029,10 @@ Team decisions are made by the team service (Python). Node writes the line from 
 | `service_account.delete` | `success`, `failure` | failure: `not_found` | the key revocations it causes are part of this line |
 | `service_account.token.create` | `success`, `failure` | failure: `account_disabled`, `scope_denied` (`agent:execute`), `token_limit`, `not_found` | `key_id` and `scopes` on success |
 | `service_account.token.revoke` | `success`, `failure` | failure: `not_found` | `key_id` on both |
+| `service_account.token.access_change` | `success`, `failure` | failure: `not_found` (also an expired or revoked key, or one of another account) | `key_id` on both; what the key may see now is not written, only the service's own log line counts the items |
 
 A key rotation is a `service_account.token.create` followed by a `service_account.token.revoke` of the old `key_id` on the same
-target: no endpoint changes a key's scopes after it is minted. `not_found` on a service account also covers an id from another
+target: no endpoint changes a key's scopes after it is minted. What a key may see can change in place (`service_account.token.access_change`). `not_found` on a service account also covers an id from another
 org, so a probe across orgs is audited.
 
 Not audited: route-guard refusals (`userAdminCheck`, `requireScopes`), validation 400s (including an unknown scope and the team

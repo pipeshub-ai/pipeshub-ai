@@ -106,6 +106,10 @@ class TokenScopes(Enum):
     # The project purge -> Node: remove the token's org's projects deleted longer ago than the grace window.
     # Never accepted by the Python services.
     PROJECT_PURGE = "project:purge"
+    # Node -> connectors: an administrator browsing the knowledge hub as a
+    # service account, to pick what one of its tokens may see. Admitted only by
+    # the knowledge hub's two browse routes.
+    KNOWLEDGE_HUB_BROWSE = "knowledge_hub:browse"
 
 
 class OAuthScopes(str, Enum):
