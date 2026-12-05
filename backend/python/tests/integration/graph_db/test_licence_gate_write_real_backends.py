@@ -26,6 +26,9 @@ from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERMISSION_SYNC_LICENCE_KEY,
+)
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
@@ -44,6 +47,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -81,7 +85,7 @@ async def _seed(graph: object, org_id: str) -> _Sync:
          for key in (alice, bob)],
         collection=CollectionNames.USER_APP_RELATION.value,
     )
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
     processor.org_id = org_id
     producer = MagicMock()
     producer.send_messages = AsyncMock(side_effect=lambda topic, messages: [True] * len(messages))
@@ -143,15 +147,29 @@ async def sync(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
 
 # --- helpers ------------------------------------------------------------------------------------------------------
 
+class _LicenceConfig(InMemoryConfigService):
+    """The config store with the licence the Node backend publishes; every other key (a connector's source-account state)
+    is kept as the store keeps it."""
+
+    def __init__(self, licence: object, values: dict | None = None) -> None:
+        super().__init__()
+        self.licence = licence
+        self.values = values if values is not None else {}
+
+    async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
+        if key == PERMISSION_SYNC_LICENCE_KEY:
+            if isinstance(self.licence, BaseException):
+                raise self.licence
+            return self.licence
+        return await super().get_config(key, *args, **kwargs)
+
+
 def _licence(proc: DataSourceEntitiesProcessor, value: object) -> None:
     """The licence the Node backend publishes. A new config service each time, so the answer cached for the old one
-    (``permission_sync_licensed``) is not reused: the change is seen at once, as it is once the cache has aged."""
+    (``permission_sync_licensed``) is not reused: the change is seen at once, as it is once the cache has aged. The
+    store's other values carry over, as they do in the product's store."""
     proc._reads_licence = True
-    proc.config_service = MagicMock()
-    if isinstance(value, BaseException):
-        proc.config_service.get_config = AsyncMock(side_effect=value)
-    else:
-        proc.config_service.get_config = AsyncMock(return_value=value)
+    proc.config_service = _LicenceConfig(value, getattr(proc.config_service, "values", None))
 
 
 LICENSED = {"allowed": True}
@@ -160,7 +178,7 @@ UNLICENSED = {"allowed": False}
 
 def _restart(sync: _Sync, licence: object) -> None:
     """A new process: a fresh processor (nothing remembered in memory) on the same store."""
-    proc = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, sync.graph), MagicMock())
+    proc = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, sync.graph), _LicenceConfig(None, sync.processor.config_service.values))
     proc.org_id = sync.org_id
     proc.messaging_producer = sync.processor.messaging_producer
     sync.processor = proc
