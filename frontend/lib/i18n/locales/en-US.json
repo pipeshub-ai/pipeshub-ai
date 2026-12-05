@@ -2036,6 +2036,7 @@
       "kindAction": "Action",
       "showMore": "Show {{count}} more",
       "askAdmin": "Ask an admin to connect it",
+      "askOwner": "Personal action. Ask the agent's owner to switch it.",
       "serviceAccount": "This agent uses its own connections. Ask an admin to connect {{tools}} in Agent Builder.",
       "toolsetUnavailable": "Couldn't start the sign-in here. Connect it in Workspace → Actions.",
       "connectedAskAgain": "Connected. Ask again to use it.",

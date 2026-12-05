@@ -3,6 +3,7 @@ import type { ThreadMessageLike } from '@assistant-ui/react';
 import {
   connectableHere,
   parseUnavailableTools,
+  someoneElsesPersonalAction,
   toolsUnavailableNotice,
   type UnavailableTool,
 } from '../unavailable-tools';
@@ -59,6 +60,24 @@ describe('tools_unavailable event', () => {
     ).toEqual([{ kind: 'mcp', instanceId: 'y', displayName: 'y', problem: 'not_found', sharedCredential: false, userCanConnect: false }]);
     expect(toolsUnavailableNotice({ items: [{ nope: true }] })).toBeNull();
     expect(toolsUnavailableNotice('x')).toBeNull();
+  });
+});
+
+describe('an action’s scope', () => {
+  it('keeps org or personal, and nothing else', () => {
+    expect(parseUnavailableTools([{ ...GMAIL, scope: 'personal' }, { ...GITHUB, scope: 'everyone' }])).toEqual([
+      { ...GMAIL, scope: 'personal' },
+      GITHUB,
+    ]);
+  });
+
+  it('names another person’s own action, which nobody here can connect', () => {
+    const theirs = { ...GMAIL, userCanConnect: false, scope: 'personal' as const };
+    expect(someoneElsesPersonalAction(theirs)).toBe(true);
+    expect(connectableHere(theirs, false)).toBe(false);
+    expect(someoneElsesPersonalAction({ ...GMAIL, scope: 'personal' })).toBe(false);
+    expect(someoneElsesPersonalAction({ ...GMAIL, userCanConnect: false, scope: 'org' })).toBe(false);
+    expect(someoneElsesPersonalAction({ ...GMAIL, userCanConnect: false })).toBe(false);
   });
 });
 

@@ -189,6 +189,22 @@ describe('ConnectToolsCard', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
+  it("someone else's personal action offers no Connect and sends the asker to the agent's owner", () => {
+    renderInTheme(
+      <ConnectToolsCard
+        items={[{ ...JIRA, userCanConnect: false, scope: 'personal' }, GMAIL]}
+        serviceAccount={false}
+        question={QUESTION}
+        blocked
+      />,
+    );
+
+    expect(screen.getByText("Personal action. Ask the agent's owner to switch it.")).toBeTruthy();
+    expect(screen.queryByText('Ask an admin to connect it')).toBeNull();
+    // Only the org action the asker can connect has a button.
+    expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(1);
+  });
+
   it('a service account agent asks an admin and connects nothing here', () => {
     renderInTheme(
       <ConnectToolsCard

@@ -1974,6 +1974,7 @@
       "kindAction": "Acción",
       "showMore": "Mostrar {{count}} más",
       "askAdmin": "Pide a un administrador que la conecte",
+      "askOwner": "Acción personal. Pide al propietario del agente que la cambie.",
       "serviceAccount": "Este agente usa sus propias conexiones. Pide a un administrador que conecte {{tools}} en Agent Builder.",
       "toolsetUnavailable": "No se pudo iniciar el inicio de sesión aquí. Conéctala en Workspace → Acciones.",
       "connectedAskAgain": "Conectada. Vuelve a preguntar para usarla.",

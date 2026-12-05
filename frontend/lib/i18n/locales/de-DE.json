@@ -1946,6 +1946,7 @@
       "kindAction": "Aktion",
       "showMore": "{{count}} weitere anzeigen",
       "askAdmin": "Bitten Sie einen Admin, es zu verbinden",
+      "askOwner": "Persönliche Aktion. Bitten Sie den Eigentümer des Agenten, sie umzustellen.",
       "serviceAccount": "Dieser Agent nutzt eigene Verbindungen. Bitten Sie einen Admin, {{tools}} im Agent Builder zu verbinden.",
       "toolsetUnavailable": "Die Anmeldung konnte hier nicht gestartet werden. Verbinden Sie es unter Workspace → Aktionen.",
       "connectedAskAgain": "Verbunden. Fragen Sie erneut, um es zu nutzen.",

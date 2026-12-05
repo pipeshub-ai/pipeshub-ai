@@ -2114,6 +2114,7 @@
       "kindAction": "Akce",
       "showMore": "Zobrazit další ({{count}})",
       "askAdmin": "Požádejte správce o připojení",
+      "askOwner": "Osobní akce. Požádejte vlastníka agenta, aby ji změnil.",
       "serviceAccount": "Tento agent používá vlastní připojení. Požádejte správce, aby v nástroji Agent Builder připojil {{tools}}.",
       "toolsetUnavailable": "Přihlášení zde nelze spustit. Připojte ho v části Pracovní prostor → Akce.",
       "connectedAskAgain": "Připojeno. Zeptejte se znovu, abyste ho použili.",

@@ -14891,6 +14891,13 @@ components:
         userCanConnect:
           type: boolean
           description: The requester can connect it themselves.
+        scope:
+          type: string
+          enum: [org, personal]
+          description: |
+            An action's instance: the organization's (`org`, anyone may
+            connect it), or one person's own (`personal`, only they can). MCP
+            servers always read `org`. An answer saved before scopes has none.
         needed:
           type: boolean
           description: |

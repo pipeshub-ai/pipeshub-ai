@@ -268,6 +268,8 @@ export interface IUnavailableTool {
   sharedCredential: boolean;
   /** The requester can connect it themselves. */
   userCanConnect: boolean;
+  /** An action's instance: the organization's, or one person's own (`personal`), which only they can connect. */
+  scope?: 'org' | 'personal';
   /** The answer called the tool's stub: it needed the tool. A list saved before stubs has none. */
   needed?: boolean;
 }
