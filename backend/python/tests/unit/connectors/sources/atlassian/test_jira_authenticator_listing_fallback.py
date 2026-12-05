@@ -199,6 +199,7 @@ def _by_query(creator_rows: list[dict], token_rows: list[dict] | None = None) ->
 def _cloud(find_users, *, creator: str | None = CREATOR, token: str | None = TOKEN) -> MagicMock:
     conn = MagicMock(spec=JiraConnector)
     conn._authenticated_jira_email = token
+    conn._authenticated_jira_account_id = None
     conn.logger = MagicMock()
     conn.data_source = MagicMock()
     conn.connector_name = "JIRA"
