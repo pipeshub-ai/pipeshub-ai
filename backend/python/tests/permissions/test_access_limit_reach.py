@@ -91,7 +91,8 @@ async def test_the_connector_lists_show_a_limited_connector_exactly_as_its_limit
                         [{"from_id": ns.org_node, "from_collection": CollectionNames.ORGS.value, "to_id": a,
                           "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": TS} for a in apps],
                         collection=CollectionNames.ORG_APP_RELATION.value)
-                bad = await list_findings(world, graph, ns, _listed(layer._provider, ns.org))
+                with world_org(ns):  # the lists run under the world's org, as the connectors routes bind it
+                    bad = await list_findings(world, graph, ns, _listed(layer._provider, ns.org))
                 found += [f"{layer.name} {kind}-{start + offset}: {b}" for b in bad]
             await layer.release(chunk)
         assert not found, "\n".join(found[:40])
