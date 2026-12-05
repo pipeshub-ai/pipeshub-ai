@@ -267,14 +267,16 @@ def _redact_pairs_in(text: str, *, literals_only: bool = False) -> str:
     return "".join(out)
 
 
-def _url_stop(word: str) -> int:
-    """Where the URL in *word* ends: trailing quotes, sentence punctuation and closers that no opener
-    in the URL balances are cut, but the ``]`` that closes an IPv6 authority is kept."""
-    end = len(word)
+def _url_stop(word: str, start: int) -> int:
+    """Where the URL that starts at *start* in *word* ends: trailing quotes, sentence punctuation and
+    closers that no opener in the URL balances are cut, but the ``]`` that closes an IPv6 authority is
+    kept. Only the URL's own text is counted, so a ``(`` before the scheme balances nothing."""
+    end = len(word) - start
+    url = word[start:]
     while True:
-        cut = url_end(word[:end].rstrip("'\""))
+        cut = url_end(url[:end].rstrip("'\""))
         if cut == end:
-            return end
+            return start + end
         end = cut
 
 
@@ -289,7 +291,7 @@ def _redact_urls(text: str) -> str:
         start = sep
         while start > sep - _MAX_SCHEME_LENGTH and start and word[start - 1] in _SCHEME_CHARS:
             start -= 1
-        end = _url_stop(word)
+        end = _url_stop(word, start)
         if end <= sep:
             continue
         url = word[start:end]

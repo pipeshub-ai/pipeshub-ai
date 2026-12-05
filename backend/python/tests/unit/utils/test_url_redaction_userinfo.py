@@ -120,6 +120,8 @@ def test_a_url_both_readings_agree_on_shows_its_host(url: str, shown: str) -> No
         ("see <http://[::1]>", "see <http://[::1]>"),
         ("[http://[::1]]", "[http://[::1]]"),
         ("see https://us/er:hunter2@host.example/v1.", "see <redacted-url>."),
+        ("(http://10.0.0.5:9200)", "(http://10.0.0.5:9200)"),
+        ("(https://host/p?token=sekret)", "(https://host/p)"),
     ],
 )
 def test_a_url_in_prose_keeps_its_host_when_punctuation_follows(text: str, shown: str) -> None:
@@ -203,3 +205,19 @@ def test_the_ipv6_literal_pattern_does_not_span_an_opening_bracket() -> None:
     """A class that accepts ``[`` restarts at every bracket of a run and is quadratic in it."""
     assert url_redaction._IPV6_LITERAL.fullmatch("[a[b]") is None
     assert url_redaction._IPV6_LITERAL.fullmatch("[fe80::1%25eth0]") is not None
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        # An opener before the scheme belongs to the prose, not the URL: its closer is cut, not kept.
+        ("(http://10.0.0.5:9200)", "(http://10.0.0.5:9200)"),
+        ("(http://host:8080)", "(http://host:8080)"),
+        ("[http://host:8080]", "[http://host:8080]"),
+        ("(https://host/p?token=sekret)", "(https://host/p?token=[REDACTED])"),
+        ("(see https://us/er:hunter2@host.example/v1)", "(see <redacted-url>)"),
+        ("[http://[::1]:8080]", "[http://[::1]:8080]"),
+    ],
+)
+def test_the_log_path_keeps_the_closer_of_prose_brackets_around_a_url(text: str, shown: str) -> None:
+    assert redact_secrets_in_text(text) == shown
