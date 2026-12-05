@@ -12,7 +12,7 @@ import type { ProcessedError } from '@/lib/api/api-error';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { useConnectorsStore } from '../../store';
-import type { Connector, ConnectorInstance } from '../../types';
+import type { ConnectorInstance } from '../../types';
 
 export const DELETION_POLL_MS = 10_000;
 
@@ -53,7 +53,7 @@ export const removalStarted = {
 export function DeletionProgress({ instance }: { instance: ConnectorInstance }) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
-  const upsertConnectorInstance = useConnectorsStore((s) => s.upsertConnectorInstance);
+  const setInstanceRemoving = useConnectorsStore((s) => s.setInstanceRemoving);
   const removeConnectorInstance = useConnectorsStore((s) => s.removeConnectorInstance);
   const id = instance._key;
   const name = instance.name?.trim() || instance.type;
@@ -97,13 +97,13 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
     if (!id || revertedTo === undefined) return;
     setStopped(true);
     removalStarted.forget(id);
-    upsertConnectorInstance({ _key: id, status: revertedTo } as Connector);
+    setInstanceRemoving(id, false, revertedTo);
     addToast({
       variant: 'error',
       title: t('workspace.connectors.removeInstanceDialog.revertedTitle', { name }),
       description: t('workspace.connectors.removeInstanceDialog.revertedDescription'),
     });
-  }, [id, revertedTo, name, upsertConnectorInstance, addToast, t]);
+  }, [id, revertedTo, name, setInstanceRemoving, addToast, t]);
 
   if (data?.status !== CONNECTOR_INSTANCE_STATUS.DELETING) return null;
   const started = formatRelativeTime(data.startedAt);

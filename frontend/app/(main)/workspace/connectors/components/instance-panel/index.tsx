@@ -19,7 +19,7 @@ import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
 import { removeElectronLocalSync } from '../../utils/electron-local-sync';
-import type { Connector, ConnectorScope, InstancePanelTab } from '../../types';
+import type { ConnectorScope, InstancePanelTab } from '../../types';
 import { OverviewTab } from './overview-tab';
 import { SettingsTab } from './settings-tab';
 import { DisableFirstDialog } from '../disable-first-dialog';
@@ -48,7 +48,7 @@ export function InstanceManagementPanel() {
     setInstancePanelTab,
     openPanel,
     openInstancePanel,
-    upsertConnectorInstance,
+    setInstanceRemoving,
   } = useConnectorsStore();
 
   const [statsLoading, setStatsLoading] = useState(false);
@@ -102,7 +102,7 @@ export function InstanceManagementPanel() {
     if (!id || deleteBusy) return;
     setDeleteBusy(true);
     try {
-      const removing = await ConnectorsApi.deleteConnectorInstance(id);
+      await ConnectorsApi.deleteConnectorInstance(id);
       const target = instances.find((i) => i._key === id) ?? selectedInstance;
       const name = target?.name?.trim() || target?.type || '';
       setDeleteOpen(false);
@@ -110,7 +110,7 @@ export function InstanceManagementPanel() {
       closeInstancePanel();
       // The card stays, marked DELETING, and follows the removal until the connector is gone.
       removalStarted.mark(id);
-      upsertConnectorInstance({ _key: id, status: removing.status } as Connector);
+      setInstanceRemoving(id, true);
       addToast({
         variant: 'success',
         title: t('workspace.connectors.removeInstanceDialog.startedTitle', { name }),
@@ -140,7 +140,7 @@ export function InstanceManagementPanel() {
     deleteBusy,
     instances,
     selectedInstance,
-    upsertConnectorInstance,
+    setInstanceRemoving,
     addToast,
     closeInstancePanel,
     t,
