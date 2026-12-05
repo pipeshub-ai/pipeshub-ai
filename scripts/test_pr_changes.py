@@ -586,13 +586,16 @@ class TestExtraConnectorRoots(unittest.TestCase):
             listed.write_text("root tools/connectors\ncore tools/framework.py\nroot tools/gone\n")
             self.assertEqual(sorted(_not_folders(listed, repo)), ["tools/framework.py", "tools/gone"])
 
-    def test_every_workflow_filtered_on_the_script_also_lists_its_roots_file(self) -> None:
-        # Loading the script reads the file, so whatever runs on a change to the script runs on a change to it.
+    def test_a_workflow_that_runs_the_action_on_some_paths_lists_what_runs_everything(self) -> None:
+        # A path filter that missed one would skip the workflow on the very change that should run all of it.
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
             text = workflow.read_text()
-            if "      - 'scripts/pr_changes.py'\n" in text:
-                with self.subTest(workflow=workflow.name):
-                    self.assertIn("      - 'scripts/extra-connector-roots.txt'\n", text)
+            triggers = text.split("\njobs:", 1)[0]
+            if "uses: ./.github/actions/pr-changes" not in text or "\n    paths:\n" not in triggers:
+                continue
+            for glob in pc.EVERYTHING:
+                with self.subTest(workflow=workflow.name, path=glob):
+                    self.assertIn(f"      - '{glob}'\n", triggers)
 
     def test_a_change_to_the_file_runs_everything(self) -> None:
         self.assertEqual(runs("scripts/extra-connector-roots.txt"), set(pc.NAMES))
