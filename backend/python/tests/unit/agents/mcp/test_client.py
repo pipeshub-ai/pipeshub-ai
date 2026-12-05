@@ -465,15 +465,16 @@ class TestStderrHelpers:
 
         assert said == "bad header [REDACTED]"
 
-    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self) -> None:
+    @pytest.mark.parametrize("key", ["q7Rz2mXv9LpT4wKsN3bY", "q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L#pT4wKsN3bY"])
+    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self, key: str) -> None:
         import httpx
 
         from app.agents.mcp.client import _describe_error
 
-        request = httpx.Request("GET", "https://mcp.example.com/keys/q7Rz2mXv9LpT4wKsN3bY/mcp?token=x")
+        request = httpx.Request("GET", f"https://mcp.example.com/keys/{key}/mcp?token=x")
         error = httpx.HTTPStatusError("boom", request=request, response=httpx.Response(403, request=request))
 
-        described = _describe_error(error, ("q7Rz2mXv9LpT4wKsN3bY",))
+        described = _describe_error(error, (key,))
 
         assert "q7Rz2m" not in described
         assert described.startswith("HTTP 403 Forbidden from ")

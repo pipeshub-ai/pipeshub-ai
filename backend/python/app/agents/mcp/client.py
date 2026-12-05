@@ -320,8 +320,9 @@ def _describe_error(exc: BaseException, sent: tuple[str, ...] = ()) -> str:
         return _describe_error(exc.exceptions[0], sent)
     if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
         response = exc.response
-        # The path survives `redact_url`, and a sent value can be in it.
-        return redact_values(f"HTTP {response.status_code} {response.reason_phrase} from {redact_url(str(exc.request.url))}", sent)
+        # Masked before `redact_url`, which cuts a value holding `?` or `#`, and after it, because the path survives.
+        url = redact_url(redact_values(str(exc.request.url), sent))
+        return redact_values(f"HTTP {response.status_code} {response.reason_phrase} from {url}", sent)
     return redact_urls_in_text(redact_values(str(exc), sent)) or type(exc).__name__
 
 
