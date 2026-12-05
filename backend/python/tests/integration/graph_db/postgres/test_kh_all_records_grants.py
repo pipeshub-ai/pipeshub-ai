@@ -233,11 +233,13 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
 # ---- the permission corpus and the generated worlds ------------------------------------------------------------------------------------------------------------------------------
 
 async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any]:
-    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts."""
+    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts. A viewer who is not a person of the org gets no pages."""
     ns = await layer._ns(world)
     svc, out, cursor = KnowledgeHubService(logging.getLogger("kh-all-records"), layer._provider, khl._Config()), [], None
     for _ in range(khl.MAX_PAGES):
         resp = await svc.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, include=["counts"], limit=khl.PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        if not resp.success and (resp.errorCode, resp.error) == (404, "User not found") and not out:
+            return out      # a viewer with no node of the world's org is not a person of it (since 4c77ad5833, 769eb118a4: RULE-L23-25) and lists nothing
         assert resp.success, resp.error
         out.append(([(ns.local(i.id), i.parentId and ns.local(i.parentId), i.hasChildren) for i in resp.items], resp.pagination.totalItems,
                     resp.counts.model_dump() if resp.counts else None))
