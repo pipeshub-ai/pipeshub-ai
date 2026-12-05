@@ -105,8 +105,6 @@ _MAX_SERVER_ERROR_CHARS = 4_000
 # A server's progress on the activity row: at most this often, this long.
 _PROGRESS_INTERVAL_SECONDS = 0.5
 _MAX_PROGRESS_MESSAGE_CHARS = 200
-# Longer than any credential: text cut this far past a cap, then masked, holds no part of one inside the cap.
-_MASK_MARGIN_CHARS = 4_096
 
 
 def _plural(count: int, noun: str) -> str:
@@ -367,8 +365,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             if now - last_shown < _PROGRESS_INTERVAL_SECONDS:
                 return
             last_shown = now
-            text = " ".join(message.split()) if message else ""
-            text = self._masked(text[:_MAX_PROGRESS_MESSAGE_CHARS + _MASK_MARGIN_CHARS])[:_MAX_PROGRESS_MESSAGE_CHARS]
+            # Masked whole, then cut: a cut through a sent value would leave a part that no longer matches it.
+            text = self._masked(" ".join(message.split()))[:_MAX_PROGRESS_MESSAGE_CHARS] if message else ""
             for event in context.formatter.tool_progress(
                 context, tool=self.name, progress=progress, total=total, message=text or None,
             ):
@@ -402,8 +400,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             return f"The {server} MCP server rejected the stored credentials (HTTP 401). Update them in Workspace → MCP Servers."
         # Some SDK paths raise the transport task group's ExceptionGroup rather than its member.
         exc = first_leaf(exc)
-        # Masked before the cap: a cut through a secret would leave a part that no longer matches it.
-        if said := self._masked(server_error_message(exc, _MAX_SERVER_ERROR_CHARS + _MASK_MARGIN_CHARS))[:_MAX_SERVER_ERROR_CHARS]:
+        # Masked whole, then cut: a cut through a sent value would leave a part that no longer matches it.
+        if said := self._masked(server_error_message(exc))[:_MAX_SERVER_ERROR_CHARS]:
             # The server's own refusal, whole: which argument was wrong is what the model corrects.
             return f"The {server} MCP server returned an error: {said}"
         if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):

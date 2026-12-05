@@ -1065,6 +1065,28 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert _RAW_KEY[:5] not in output.error
 
+    async def test_a_tool_error_that_starts_with_a_longest_allowed_token_shows_none_of_it(self) -> None:
+        big_key = "k" + "Q7z" * 5_461  # 16,384 characters, the longest token a sign-in accepts
+        server = _server_sent("api_token", {"credentials": {"apiToken": big_key}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"{big_key} rejected")))
+
+        output = await adapter.execute(query="PA")
+
+        assert big_key[:20] not in output.error
+        assert output.error.endswith("[REDACTED] rejected")
+
+    async def test_a_progress_message_of_a_longest_allowed_token_shows_none_of_it(self) -> None:
+        big_key = "k" + "Q7z" * 5_461
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        adapter = MCPToolAdapter(_server_sent("api_token", {"credentials": {"apiToken": big_key}}), _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, big_key)
+
+        assert big_key[:20] not in sink.events[0]["data"]["snapshot"]["progress_message"]
+
     async def test_an_http_5xx_still_gives_only_its_status(self) -> None:
         request = httpx.Request("POST", "https://mcp.example.com/mcp")
         response = httpx.Response(502, request=request, text=f"token 'Bearer {_RAW_KEY}' was rejected")

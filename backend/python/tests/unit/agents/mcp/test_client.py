@@ -407,6 +407,30 @@ class TestStderrHelpers:
 
         assert _read_stderr_tail(None) == ""
 
+    def test_read_stderr_tail_masks_a_sent_value_the_cut_would_split(self, tmp_path: Path) -> None:
+        from app.agents.mcp.client import _read_stderr_tail
+
+        big_key = "k" + "Q7z" * 5_461
+        log = tmp_path / "stderr.log"
+        log.write_text(f"auth {big_key} refused\n")
+
+        tail = _read_stderr_tail(log, (big_key,))
+
+        assert big_key[-20:] not in tail
+        assert tail == "auth [REDACTED] refused"
+
+    def test_a_status_line_masks_a_longest_allowed_token_that_is_the_whole_first_line(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        from app.agents.mcp.client import _server_said
+
+        big_key = "k" + "Q7z" * 5_461
+        said = _server_said(MCPError(INVALID_PARAMS, f"{big_key}\nsecond line"), (f"Bearer {big_key}",))
+
+        assert big_key[:20] not in said
+        assert said == "[REDACTED]"
+
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
 

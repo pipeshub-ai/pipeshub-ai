@@ -299,16 +299,17 @@ def _cleanup_stderr_capture_path(path: Optional[Path]) -> None:
     remove_owned(str(path))
 
 
-def _read_stderr_tail(path: Optional[Path]) -> str:
+def _read_stderr_tail(path: Optional[Path], sent: tuple[str, ...] = ()) -> str:
     """Best-effort read of the captured subprocess stderr, truncated to the last
-    `_STDERR_TAIL_MAX_CHARS` characters (the useful part of a crash is at the end)."""
+    `_STDERR_TAIL_MAX_CHARS` characters (the useful part of a crash is at the end). `sent` (the
+    env values the process got) is masked on the whole text first, so the cut can't split one."""
     if path is None:
         return ""
     try:
         text = path.read_text(errors="replace")
     except OSError:
         return ""
-    return text[-_STDERR_TAIL_MAX_CHARS:].strip()
+    return redact_values(text, sent)[-_STDERR_TAIL_MAX_CHARS:].strip()
 
 
 def _describe_error(exc: BaseException) -> str:
@@ -467,7 +468,7 @@ def _http_failure_message(status: int, url: str, server_said: str = "") -> str:
     return f"The MCP server answered HTTP {status} at {url}{said}"
 
 
-def server_error_message(error: BaseException, max_chars: int) -> str:
+def server_error_message(error: BaseException, max_chars: Optional[int] = None) -> str:
     """A JSON-RPC error's own message as the server wrote it, every line of it (an invalid-params
     error names the bad argument on a later line), URLs reduced, credentials masked. "" for anything else,
     including the SDK's own stand-ins."""
@@ -478,9 +479,10 @@ def server_error_message(error: BaseException, max_chars: int) -> str:
 
 def _server_said(error: BaseException, sent: tuple[str, ...] = ()) -> str:
     """A JSON-RPC error's own message, when the server sent one: its first line, for a status line.
-    `sent` (the credential values this client sent) is masked before the cut, which could split one."""
-    said = redact_values(server_error_message(error, max_chars=10_000), sent)
-    return said.splitlines()[0][:300] if said else ""
+    `sent` (the credential values this client sent) is masked on the whole line before the cut,
+    which could split one."""
+    said = server_error_message(error)
+    return redact_values(said.splitlines()[0], sent)[:300] if said else ""
 
 
 def _wire_failure(record: wire.WireRecord, *, what: str) -> Optional[MCPConnectionError]:
@@ -722,7 +724,7 @@ class MCPClientManager:
             _cleanup_stderr_capture_path(stderr_path)
             raise
         except (Exception, BaseExceptionGroup) as e:
-            stderr_tail = _read_stderr_tail(stderr_path)
+            stderr_tail = _read_stderr_tail(stderr_path, tuple(self.env.values()))
             await runner.stop()
             _cleanup_stderr_capture_path(stderr_path)
             if (refused := typed_refusal(e)) is not None:
