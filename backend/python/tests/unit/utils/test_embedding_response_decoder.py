@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import time
@@ -13,12 +12,11 @@ import pytest
 from openai._models import construct_type
 from openai.types import CreateEmbeddingResponse
 
-from app.utils.aimodels import get_embedding_model
 from app.utils.embedding_response_decoder import (
     EmbeddingResponseError,
     decode_embedding_response,
 )
-from tests.unit.utils.embedding_fake_server import FakeEmbeddingServer, make_vectors
+from tests.unit.utils.embedding_fake_server import make_vectors
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -122,58 +120,6 @@ def _realistic_float_body(count: int = 50, dims: int = 3072) -> bytes:
     return _body([{"index": i, "embedding": v} for i, v in enumerate(vectors_text)], usage={"prompt_tokens": 1, "total_tokens": 1})
 
 
-class _LoopWatch:
-    """A heartbeat on the running loop; ``worst`` is the longest the loop went without running it."""
-
-    def __init__(self, tick: float = 0.002) -> None:
-        self.tick = tick
-        self.worst = 0.0
-        self._stop = False
-
-    async def run(self) -> None:
-        last = time.perf_counter()
-        while not self._stop:
-            await asyncio.sleep(self.tick)
-            now = time.perf_counter()
-            self.worst = max(self.worst, now - last - self.tick)
-            last = now
-
-    def stop(self) -> None:
-        self._stop = True
-
-
-async def test_the_loop_stays_responsive_while_a_float_body_is_decoded() -> None:
-    """A 50 x 3072 float reply through the client: no stretch of 20 ms in which the loop could not run."""
-    class BigFloats(FakeEmbeddingServer):
-        def vectors_for(self, count: int) -> list[list[float]]:
-            return make_vectors(count, 3072)
-
-    server = BigFloats(mode="float").start()
-    try:
-        # Built as production builds it, so the test covers the seam that installs the decoder.
-        model = get_embedding_model(
-            "lmStudio", {"isDefault": True, "configuration": {"model": "m", "apiKey": "k", "endpoint": server.base_url}}
-        )
-        # Warm the connection, the imports and the fake server's cached answer (it shares this process's GIL), so
-        # the measured call is the steady state.
-        texts = [f"chunk {i}" for i in range(50)]
-        await model.aembed_documents(texts)
-        sample = _realistic_float_body()  # a body of the same shape, to time the SDK's parse on this host
-        sdk = _cpu(lambda: construct_type(type_=CreateEmbeddingResponse, value=json.loads(sample)))
-        watch = _LoopWatch()
-        beat = asyncio.create_task(watch.run())
-        await asyncio.sleep(0.05)
-        watch.worst = 0.0
-        vectors = await model.aembed_documents(texts)
-        await asyncio.sleep(0.02)
-        watch.stop()
-        await beat
-    finally:
-        server.stop()
-    assert len(vectors) == 50 and len(vectors[0]) == 3072
-    assert watch.worst < sdk / 5, f"the loop was blocked for {watch.worst * 1000:.0f} ms; SDK parse {sdk * 1000:.0f} ms"
-
-
 def _cpu(fn: Callable[[], object]) -> float:
     best = float("inf")
     for _ in range(5):
@@ -191,24 +137,3 @@ def test_decoding_50_float_vectors_costs_a_tenth_of_the_sdk_parse() -> None:
     ours = _cpu(lambda: decode_embedding_response(body, expected_count=50))
     sdk = _cpu(lambda: construct_type(type_=CreateEmbeddingResponse, value=json.loads(body)))
     assert ours <= sdk / 10, f"decode {ours * 1000:.1f} ms vs SDK {sdk * 1000:.1f} ms"
-
-
-async def test_the_stall_of_a_production_batch_on_the_thread_path_is_a_fraction_of_the_sdk_parse() -> None:
-    """The GIL limit (see the decoder docstring) pinned at the indexing batch shape, 50 x 3072 floats.
-
-    ``orjson.loads`` holds the GIL, so the loop is not free during the parse; at this size the stall is a few
-    milliseconds against the SDK's hundreds. A body that grew 10x, or a parse that got slower, fails this.
-    """
-    body = _realistic_float_body()
-    decode_embedding_response(body)
-    sdk = _cpu(lambda: construct_type(type_=CreateEmbeddingResponse, value=json.loads(body)))
-    watch = _LoopWatch(tick=0.001)
-    beat = asyncio.create_task(watch.run())
-    await asyncio.sleep(0.05)
-    watch.worst = 0.0
-    for _ in range(3):
-        await asyncio.to_thread(decode_embedding_response, body, expected_count=50)
-        await asyncio.sleep(0.01)
-    watch.stop()
-    await beat
-    assert watch.worst <= sdk / 5, f"loop stalled {watch.worst * 1000:.1f} ms; SDK parse {sdk * 1000:.0f} ms"

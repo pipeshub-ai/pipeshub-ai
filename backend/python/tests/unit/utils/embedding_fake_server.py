@@ -69,7 +69,7 @@ class FakeEmbeddingServer:
         return list(inputs) if isinstance(inputs, list) else [inputs]
 
     def _vectors(self, inputs: object, count: int) -> list[list[float]]:
-        if self.by_content and isinstance(inputs, list):
+        if self.by_content and isinstance(inputs, (list, str)):
             vectors = [content_vector(str(item), self.dims) for item in self.input_items(inputs)]
         else:
             vectors = self.vectors_for(count)
