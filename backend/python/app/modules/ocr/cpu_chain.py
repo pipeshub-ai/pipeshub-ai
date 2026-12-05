@@ -122,7 +122,7 @@ class CpuOcrProvider:
             "other": rapidocr_identity().digest,
             "fallback": tesseract_identity(tesseract_version() or "unknown", self._limits).digest,
         }
-        return OcrIdentity.of("cpu_local", "cpu-chain", "1", **parts)
+        return OcrIdentity.of("cpu_local", "cpu-chain", "2", **parts)
 
     async def _run(self, fn: Any, pdf: bytes, pages: Sequence[int], timeout_s: float, *extra: object) -> OcrResult:  # noqa: ANN401
         from app.modules.parsers import parse_pool
