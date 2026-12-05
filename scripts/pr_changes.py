@@ -306,7 +306,7 @@ CONNECTOR_SHARDS = {
         "sharepoint",
     ),
     "connectors-2": (
-        "jira", "jira_sim", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual",
+        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual",
         "servicenow", "zammad_sim",
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
@@ -390,7 +390,8 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "azure_blob": ("azure_blob",),
     "azure_files": ("azure_files",),
     "bookstack": ("bookstack", "bookstack_sim"),
-    "box": ("box_sim",),
+    # box_sim runs on dispatch only, so a Box code change runs core alone.
+    "box": (),
     "cifs": ("smb",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
@@ -419,8 +420,9 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
-    "box": ("box_sim",),
-    "jira": ("jira", "jira_sim"),
+    # Marked box_sim, which no shard selects: it runs on dispatch only.
+    "box": (),
+    "jira": ("jira",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
     "github_teams": ("github_teams", "github_teams_sim"),
