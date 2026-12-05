@@ -269,6 +269,11 @@ function postCancelUntilAcknowledged(
   const stop: PendingStop = { runId, convId: knownConvId };
   pendingStops.set(runId, stop);
 
+  // `cancelled: true` came for a run id the stream replaced while it was in flight. Some servers stop the
+  // run the client id named; others only acknowledge an id nobody owns. So the current id is asked too,
+  // and once it answers, the run is stopped (`true`) or already gone (`false`).
+  let staleAcknowledged = false;
+
   const done = new Promise<void>((resolve) => {
     const finish = (): void => {
       if (pendingStops.get(stop.runId) === stop) pendingStops.delete(stop.runId);
@@ -276,15 +281,18 @@ function postCancelUntilAcknowledged(
     };
     const attempt = async (): Promise<void> => {
       const convId = stop.convId;
+      let askAgainNow = false;
       if (convId) {
+        const attemptedRunId = stop.runId;
         try {
           const result = await withTimeout(
-            ChatApi.cancelStream(convId, stop.runId, agentId ?? undefined),
+            ChatApi.cancelStream(convId, attemptedRunId, agentId ?? undefined),
             STOP_CANCEL_ATTEMPT_TIMEOUT_MS,
           );
-          // An answer for the client id the stream has since replaced still counts: the server stops the
-          // run the lease holds when the client id names it, and answers `cancelled: false` otherwise.
-          if (result?.cancelled) {
+          if (attemptedRunId !== stop.runId) {
+            staleAcknowledged ||= result?.cancelled === true;
+            askAgainNow = true;
+          } else if (result?.cancelled || (staleAcknowledged && result)) {
             acknowledged = true;
             finish();
             return;
@@ -295,6 +303,10 @@ function postCancelUntilAcknowledged(
       }
       if (Date.now() >= deadline) {
         finish();
+        return;
+      }
+      if (askAgainNow) {
+        setTimeout(() => void attempt(), 0);
         return;
       }
       const wait = convId ? delay : STOP_CANCEL_CONV_ID_POLL_MS;
