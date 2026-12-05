@@ -652,7 +652,7 @@ describe('FileProcessorService - partial upload content signature check', () => 
     }))
     const req = createMockRequest({ files })
     const next = createMockNext()
-    service.processFiles()(req, createMockResponse(), next)
+    void service.processFiles()(req, createMockResponse(), next)
     expect(next.firstCall.args).to.have.length(0)
     return req
   }
@@ -679,9 +679,11 @@ describe('FileProcessorService - partial upload content signature check', () => 
       file('shell.txt', PHP, 'image/png'),
       file('fake.pdf', PHP, 'application/pdf'),
       file('fake.docx', PHP, MIMES.docx!),
+      // a matching MIME does not excuse the extension it is stored and served as
+      file('real.pdf', Buffer.from('89504e470d0a1a0a0000', 'hex'), 'image/png'),
     ])
     expect(req.body.fileBuffers).to.deep.equal([])
-    expect(req.body.rejectedFiles).to.have.length(5)
+    expect(req.body.rejectedFiles).to.have.length(6)
     for (const r of req.body.rejectedFiles) {
       expect(r.reason).to.equal(FileRejectionReason.UNSUPPORTED_TYPE)
       expect(r.error).to.equal("This file's content doesn't match its type. Upload the original file.")

@@ -35,6 +35,8 @@ const startsWith =
     sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
 const ZIP = startsWith('504b0304');
 const OLE = startsWith('d0cf11e0a1b11ae1');
+const CONTENT_MISMATCH_MESSAGE =
+  "This file's content doesn't match its type. Upload the original file.";
 const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   'image/png': startsWith('89504e470d0a1a0a'),
   'image/jpeg': startsWith('ffd8ff'),
@@ -44,9 +46,11 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
     b.subarray(8, 12).toString('latin1') === 'WEBP',
   // Readers accept a header anywhere in the first 1 KB.
   'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ZIP,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    ZIP,
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ZIP,
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': ZIP,
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    ZIP,
   'application/msword': OLE,
   'application/vnd.ms-excel': OLE,
   'application/vnd.ms-powerpoint': OLE,
@@ -112,7 +116,8 @@ function createCappedMemoryStorage(
       stream.on('data', (chunk: Buffer) => {
         if (finished) return;
         size += chunk.length;
-        const requestBytes = (reqState.__cappedRequestBytes ?? 0) + chunk.length;
+        const requestBytes =
+          (reqState.__cappedRequestBytes ?? 0) + chunk.length;
         reqState.__cappedRequestBytes = requestBytes;
 
         if (requestBytes > maxRequestBytes) {
@@ -309,19 +314,23 @@ export class FileProcessorService implements IFileUploadService {
   }
 
   /**
-   * Whether the leading bytes match at least one type the file claims (by its
-   * extension or its MIME type). A file that claims no type with a known
-   * signature passes.
+   * Whether the leading bytes match every type the file claims that has a known
+   * signature: the type of its stored path's extension (what it is later
+   * served as) and the MIME type the client sent. A file that claims no such
+   * type passes.
    */
   private contentMatchesClaim(file: Express.Multer.File): boolean {
-    const ext = getFileExtension(file.originalname);
-    const checks = [
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a batch can hold holes, as processBufferFiles allows
+    if (!file?.buffer) return true;
+    const ext = getFileExtension(
+      (file as CustomMulterFile).filePath ?? file.originalname,
+    );
+    return [
       ext ? this.configuration.resolveMimeType?.(ext) : null,
-      this.effectiveMimeType(file),
+      file.mimetype,
     ]
       .map((mime) => (mime ? CONTENT_SIGNATURES[mime] : undefined))
-      .filter((check) => check !== undefined);
-    return checks.length === 0 || checks.some((check) => check(file.buffer));
+      .every((check) => check === undefined || check(file.buffer));
   }
 
   private recordRejection(
@@ -534,6 +543,16 @@ export class FileProcessorService implements IFileUploadService {
         return next();
       }
 
+      // The client's name and MIME type are not proof of what the bytes are.
+      // Partial uploads report this per file in processBufferFiles.
+      if (
+        this.configuration.processingType === FileProcessingType.BUFFER &&
+        !this.configuration.partialUpload &&
+        files.some((file) => !this.contentMatchesClaim(file))
+      ) {
+        return next(new BadRequestError(CONTENT_MISMATCH_MESSAGE));
+      }
+
       try {
         switch (this.configuration.processingType) {
           case FileProcessingType.JSON:
@@ -623,13 +642,12 @@ export class FileProcessorService implements IFileUploadService {
             );
             return false;
           }
-          // The client's name and MIME type are not proof of what the bytes are.
           if (!this.contentMatchesClaim(file)) {
             this.recordRejection(
               req,
               file,
               FileRejectionReason.UNSUPPORTED_TYPE,
-              "This file's content doesn't match its type. Upload the original file.",
+              CONTENT_MISMATCH_MESSAGE,
             );
             return false;
           }

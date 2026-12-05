@@ -422,7 +422,7 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
 
     const replace = (name: string, bytes = 16) => {
       const f = new FormData()
-      f.append('file', new Blob([Buffer.alloc(bytes, 'b')], { type: 'application/pdf' }), name)
+      f.append('file', new Blob([Buffer.alloc(bytes, '%PDF-')], { type: 'application/pdf' }), name)
       return call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
     }
 
