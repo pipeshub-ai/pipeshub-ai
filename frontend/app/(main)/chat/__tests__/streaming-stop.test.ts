@@ -65,6 +65,7 @@ const {
   trailingStoppedReplyId,
 } = await import('../streaming');
 const { streamSSERequest } = await import('@/lib/api');
+const { chatExtension } = await import('@/config');
 
 const SLOT_ID = 'slot-under-test';
 
@@ -267,6 +268,56 @@ describe('cancelStreamForSlot — Stop before the conversation id is known (firs
 
     expect(mockedCancelStream).toHaveBeenCalledWith('conv-late', runId, undefined);
     streamSpy.mockRestore();
+  });
+});
+
+describe('cancelStreamForSlot — early Stop when the stream adopts the server run id (collaborative chats)', () => {
+  let callbacks: { onRunId?: (id: string) => void; onConnected?: (data: unknown) => void } = {};
+  let streamSpy: ReturnType<typeof vi.spyOn>;
+  let beginSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    callbacks = {};
+    streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: typeof callbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    beginSpy = vi.spyOn(chatExtension.stream, 'begin').mockReturnValue({ adoptServerRunId: true } as never);
+    seedSlot({ convId: null, isTemp: true, isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'first question', { query: 'first question' } as never);
+  });
+
+  afterEach(() => {
+    streamSpy.mockRestore();
+    beginSpy.mockRestore();
+  });
+
+  it('posts the cancel with the conversation id and the server run id', async () => {
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+    callbacks.onConnected?.({ conversationId: 'conv-new', runId: 'server-run' });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-new', 'server-run', undefined);
+  });
+
+  it('settles the UI at the grace timeout after the server run id was adopted', async () => {
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(useChatStore.getState().slots[SLOT_ID]?.isStreaming).toBe(false);
+    expect(useChatStore.getState().slots[SLOT_ID]?.stopping).toBe(false);
+  });
+
+  it('still cancels the server run id when it and the conversation id arrive after the grace timeout', async () => {
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    callbacks.onRunId?.('server-run');
+    callbacks.onConnected?.({ conversationId: 'conv-late', runId: 'server-run' });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-late', 'server-run', undefined);
   });
 });
 
