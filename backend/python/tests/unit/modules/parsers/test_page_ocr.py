@@ -555,3 +555,46 @@ async def test_an_admission_timeout_leaves_the_processor_unwrapped(pdf: bytes, l
             pass
     assert type(raised.value) is ParseAdmissionTimeout
     assert labels[-1] == label
+
+
+LOCAL_VISION = {
+    "provider": "openAICompatible", "isMultimodal": True, "isDefault": True, "locality": "local",
+    "configuration": {"model": "gemma", "endpoint": "http://10.0.0.5:8080/v1"},
+}
+
+
+@pytest.mark.parametrize(("mode", "sent"), [("cpu", False), ("gpu_small", False), ("cloud", True), (None, True)])
+async def test_private_modes_never_send_textless_pages_to_a_vision_model(
+    pdf: bytes, mode: str | None, sent: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a Private mode the OCR route read these pages with its own provider before this step ran; this step
+    sends nothing, even to a local multimodal model."""
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig(mode)
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    _, parsed = await _parse(pdf)
+    handler = _stub_handler()
+    built = MagicMock(return_value=handler)
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"), caplog.at_level(logging.INFO):
+        replaced = await page_ocr.ocr_textless_pages(pdf, parsed, config, logging.getLogger("t"))
+    assert (built.call_count, handler.process_document.await_count) == ((1, 1) if sent else (0, 0))
+    assert replaced == ([2] if sent else [])
+    if not sent:
+        assert any(r.getMessage() == "page_ocr.skipped" and getattr(r, "reason", "") == "ai_mode" for r in caplog.records)
+
+
+async def test_an_undecidable_mode_sends_nothing(pdf: bytes) -> None:
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig("a-mode-from-the-future")
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    _, parsed = await _parse(pdf)
+    built = MagicMock(return_value=_stub_handler())
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"):
+        assert await page_ocr.ocr_textless_pages(pdf, parsed, config, logging.getLogger("t")) == []
+    built.assert_not_called()

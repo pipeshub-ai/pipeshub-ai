@@ -5,6 +5,9 @@ schedule, a chart with its labels) inside a document that is otherwise text is n
 about as many characters as a page number and thousands of curves. ``ocr_textless_pages`` finds those
 pages (``pdf_inspection.textless_pages``), reads only them with the configured VLM OCR and replaces
 each page's text regions with the OCR text (pictures stay), so page order, page numbers and every other page stay as they were.
+
+In a Private AI mode this step sends nothing: the generic OCR route (``app.modules.ocr``) already decided every page
+with the same drawn-content score and read these pages with the mode's own provider before the layout parse.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegionType,
 )
 from app.modules.parsers.pdf.pdf_inspection import extract_pages, textless_pages
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
@@ -164,6 +168,10 @@ async def ocr_textless_pages(
             found, len(numbers), PAGE_OCR_MAX_PAGES_ENV, cap,
         )
     try:
+        # Read before any model is built: an outage is retried, a mode this release does not know sends nothing.
+        if (await indexing_mode()).private:
+            logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(numbers)})
+            return []
         handler = await _vlm_ocr_handler(config, logger)
         if handler is None:
             logger.info(
