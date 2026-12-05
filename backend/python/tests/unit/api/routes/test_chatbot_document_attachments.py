@@ -945,13 +945,15 @@ async def test_describing_images_never_runs_past_the_upload_budget() -> None:
         MagicMock(side_effect=lambda **kwargs: contexts.append(kwargs) or MagicMock()),
     ), patch(
         "app.api.routes.chatbot._build_csv_blocks", new_callable=AsyncMock, return_value=fake_blocks,
-    ), patch("app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", 2.0):
+    ), patch("app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", 25.0):
         mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
         mock_sink_cls.return_value = AsyncMock()
 
         await upload_chat_attachments(req, gp, AsyncMock())
 
-    assert 0 < contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] <= 2.0
+    # 25s is below the 40s description budget, so the cap shown is the upload's; a 2s budget was spent before the
+    # describe step on a loaded CI worker, leaving 0.
+    assert 0 < contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] <= 25.0
 
 
 def test_the_chat_pdf_page_cap_is_fifty_pages() -> None:
