@@ -58,7 +58,7 @@ from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.org_context import MissingOrgContext, org_optional, require_system
-from app.edition import extra_node_collections
+from app.edition import extra_edge_schemas, extra_node_collections
 from app.exceptions.graph_db_exceptions import (
     GraphLockUnavailableError,
     GraphQueryError,
@@ -571,6 +571,7 @@ EDGE_COLLECTIONS = [
     (CollectionNames.SOLD_IN.value, sold_in_schema),
     (CollectionNames.MEMBER_OF.value, member_of_schema),
 ]
+EDGE_COLLECTIONS.extend(extra_edge_schemas().items())
 
 
 _HIERARCHY_AQL = '["PARENT_CHILD", "ATTACHMENT"]'

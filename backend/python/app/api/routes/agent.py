@@ -4018,7 +4018,9 @@ async def get_assistant_agent(
 
     try:
         # Get active connector instances accessible to the user
-        user = user_doc or await get_caller_user(graph_provider, user_id)
+        from app.edition_config import user_lookup_scope
+
+        user = user_doc or await get_caller_user(graph_provider, user_id, **user_lookup_scope(org_id))
         if not user:
             logger.error(f"User not found: {user_id}")
             return {}, toolset_auth_by_instance
