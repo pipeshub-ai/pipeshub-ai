@@ -107,6 +107,7 @@ from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
+    packs_source_lines,
     reads_as_source_text,
 )
 from app.modules.parsers.text_decoding import decode_text
@@ -3270,6 +3271,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    source_lines=packs_source_lines(record_name),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

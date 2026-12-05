@@ -644,6 +644,33 @@ def _batch_documents_by_tokens(
     return batches
 
 
+def _distinct_points(documents: list[Document]) -> list[Document]:
+    """*documents* with one per point id, in the order each id first appears.
+
+    The id follows the virtual record, block, kind and text, so a sentence repeated in a block is one point: the store
+    keeps one copy of it (the last written), and embedding the others is waste. Copies share their payload.
+    """
+    return list({deterministic_point_id(d.metadata, d.page_content): d for d in documents}.values())
+
+
+# _process_document_chunks plans fewer documents than this on the loop, and more in a _RECORD_CPU thread.
+_INLINE_PLAN_MAX_DOCUMENTS = 64
+
+
+def _plan_batches(
+    documents: list[Document], by_tokens: bool, max_documents: int, max_chars: int
+) -> list[tuple[int, list[Document]]]:
+    """The embedding batches of *documents*, each point once. CPU work (an id per document, tokens): run it in a thread.
+
+    *max_documents* and *max_chars* bound size batches only; token batches have their own limits
+    (``_TOKEN_BATCH_MAX_DOCUMENTS``, ``_TOKEN_BATCH_MAX_TOKENS``).
+    """
+    documents = _distinct_points(documents)
+    if by_tokens:
+        return _batch_documents_by_tokens(documents, _TOKEN_BATCH_MAX_DOCUMENTS, _TOKEN_BATCH_MAX_TOKENS)
+    return _batch_documents_by_size(documents, max_documents, max_chars)
+
+
 def _detect_record_language(text_blocks: List) -> str:
     """Detect language once per record from a sample of its text blocks.
 
@@ -3374,9 +3401,6 @@ class VectorStore(Transformer):
         collection_name: str,
         fence: Fence | None = None,
     ) -> None:
-        self.logger.debug(
-            f"Embedding {len(langchain_document_chunks)} document chunks"
-        )
         presence = _RecordPresence(
             self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S
         )
@@ -3399,18 +3423,13 @@ class VectorStore(Transformer):
             )
             return len(batch)
 
-        if not use_local_sequential and self._batches_by_tokens():
-            batches = await to_thread_in(
-                _RECORD_CPU,
-                _batch_documents_by_tokens,
-                langchain_document_chunks,
-                _TOKEN_BATCH_MAX_DOCUMENTS,
-                _TOKEN_BATCH_MAX_TOKENS,
-            )
-        else:
-            batches = _batch_documents_by_size(
-                langchain_document_chunks, max_documents, max_chars
-            )
+        plan_args = (langchain_document_chunks, not use_local_sequential and self._batches_by_tokens(), max_documents, max_chars)
+        # A few documents (a summary, a residue) are planned inline: a _RECORD_CPU slot can be held by another record's chunking for seconds.
+        batches = (
+            _plan_batches(*plan_args) if len(langchain_document_chunks) < _INLINE_PLAN_MAX_DOCUMENTS
+            else await to_thread_in(_RECORD_CPU, _plan_batches, *plan_args)
+        )
+        self.logger.debug(f"Embedding {sum(len(batch) for _, batch in batches)} document chunks")
 
         if use_local_sequential:
             for idx, (start, batch) in enumerate(batches):

@@ -736,8 +736,8 @@ class TestProcessDocumentChunksBatching:
         )
 
         chunks = [
-            Document(page_content="x" * 50_000, metadata={})
-            for _ in range(_DEFAULT_DOCUMENT_BATCH_SIZE)
+            Document(page_content=f"{i}" + "x" * 50_000, metadata={})
+            for i in range(_DEFAULT_DOCUMENT_BATCH_SIZE)
         ]
         await vs._process_document_chunks(chunks, "rec-1", "test_collection")
 
@@ -775,6 +775,36 @@ class TestProcessDocumentChunksBatching:
         chunks = [Document(page_content="test", metadata={})]
         with pytest.raises(VectorStoreError):
             await vs._process_document_chunks(chunks, "rec-1", "test_collection")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("provider", [None, "openai"], ids=["local", "remote"])
+    @pytest.mark.parametrize("copies", [1, 40], ids=["planned_inline", "planned_in_a_thread"])
+    async def test_a_point_repeated_in_a_block_is_embedded_once(self, provider, copies):
+        """The same sentence twice in a block is one point id; the store keeps one copy, so one is embedded."""
+        from langchain_core.documents import Document
+
+        vs = _make_vectorstore()
+        vs.embedding_provider = provider
+        embedded: list[str] = []
+        vs._embed_and_upsert_documents = AsyncMock(
+            side_effect=lambda batch, *_: embedded.extend(d.page_content for d in batch)
+        )
+
+        def sentence(block: str, text: str) -> Document:
+            return Document(page_content=text, metadata={
+                "virtualRecordId": "vr-1", "blockId": block, "isBlock": False, "isBlockGroup": False,
+            })
+
+        chunks = [
+            sentence("b1", '"today": "आज",'), sentence("b1", '"save": "Save",'), sentence("b1", '"today": "आज",'),
+            sentence("b2", '"today": "आज",'),  # another block: its own point
+        ] * copies
+        from app.modules.transformers.vectorstore import _INLINE_PLAN_MAX_DOCUMENTS
+
+        assert (len(chunks) < _INLINE_PLAN_MAX_DOCUMENTS) is (copies == 1)
+        await vs._process_document_chunks(chunks, "rec-1", "test_collection")
+
+        assert sorted(embedded) == sorted(['"today": "आज",', '"save": "Save",', '"today": "आज",'])
 
 
 # ===================================================================
