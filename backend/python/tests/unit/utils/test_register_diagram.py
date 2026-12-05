@@ -148,3 +148,11 @@ async def test_pdfplumber_plain_rows_without_llm_store_the_pairing() -> None:
     await proc._build_table_group(region, page, blocks, [], skip_llm_enrichment=True)
     (block,) = blocks
     assert block.data["row_natural_language_text"].startswith("WPRI: bits 47:43; MDT: bit 42;")
+
+
+def test_a_cell_holding_two_field_names_is_not_paired() -> None:
+    # Privileged manual, hstatus (page 159): the grid merged VTVM and WPRI under "20 19".
+    assert pair_text(
+        ["31", "23", "22", "21", "20 19", "18", "17", "16"],
+        ["WPRI", "", "VTSR", "VTW", "VTVM WPRI", "", "VGEIN", ""],
+    ) is None

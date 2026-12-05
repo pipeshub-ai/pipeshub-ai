@@ -107,10 +107,13 @@ def pair_text(label_row: Sequence[str], name_row: Sequence[str]) -> Optional[str
             if len(nums) == 2 and nums[0] <= nums[1]:
                 return None
             labels.extend((n, c) for n in nums)
+        # Two names in one cell ("VTVM WPRI") means the grid merged boxes, so the bits can't be split between them.
+        if len(merged_name.split()) > 1 or len(name.split()) > 1:
+            return None
         if merged_name:
             fields.append((merged_name, c))
         if name.strip():
-            fields.append((" ".join(name.split()), c))
+            fields.append((name.strip(), c))
 
     values = [n for n, _ in labels]
     named = [name for name, _ in fields if not _INTEGER.fullmatch(name)]
