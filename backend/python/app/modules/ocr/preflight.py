@@ -1,7 +1,9 @@
-"""Caps checked before any page is rasterised: the page count, and each page's largest image in pixels.
+"""Caps checked before any page is rasterised: the page count, and the pixels of each page's images together.
 
 Pixel sizes come from the image dictionaries, so a decompression bomb (a 300 KB file that inflates to gigabytes)
-is refused in milliseconds without being decoded. Run in a parse worker.
+is refused in milliseconds without being decoded. The cap is on a page's images together, not on its largest one: a
+page renders with all its images decoded at once, so forty images each under the cap cost forty times one. Run in a
+parse worker.
 """
 
 from __future__ import annotations
@@ -39,16 +41,16 @@ def preflight(pdf: bytes | str, max_pages: int, max_page_mpixels: float, candida
             try:
                 page = document[number - 1]
                 try:
-                    largest = 0
+                    pixels = 0
                     for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=4):
                         width, height = obj.get_px_size()
-                        largest = max(largest, int(width) * int(height))
+                        pixels += int(width) * int(height)
                 finally:
                     page.close()
             except Exception:
                 skipped[number] = "unreadable_page"
                 continue
-            if largest > limit:
+            if pixels > limit:
                 skipped[number] = "image_too_large"
             else:
                 allowed.append(number)

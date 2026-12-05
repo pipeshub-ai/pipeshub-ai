@@ -24,6 +24,7 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.utils.process_hardening import memory_cap
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -107,16 +108,22 @@ def rapidocr_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, d
     import numpy as np
 
     started = time.monotonic()
-    engine = _engine(limits.jobs)
     pages, failed = [], []
-    for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
-        if image is None or time.monotonic() - started > deadline_s:
-            failed.append(number)
-            continue
+    # As OnnxTR: the job's images and model are bounded by OCR_MEMORY_MB in this worker.
+    with memory_cap(limits.memory_bytes):
         try:
-            output = engine(np.asarray(image), return_word_box=True)
-        except Exception:
-            failed.append(number)
-            continue
-        pages.append(page_from_output(output, number, *image.size))
+            engine = _engine(limits.jobs)
+            for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
+                if image is None or time.monotonic() - started > deadline_s:
+                    failed.append(number)
+                    continue
+                try:
+                    output = engine(np.asarray(image), return_word_box=True)
+                except Exception:
+                    failed.append(number)
+                    continue
+                pages.append(page_from_output(output, number, *image.size))
+        except MemoryError:
+            done = {p.page_number for p in pages} | set(failed)
+            failed.extend(n for n in page_numbers if n not in done)
     return OcrResult(rapidocr_identity(), tuple(pages), tuple(failed))

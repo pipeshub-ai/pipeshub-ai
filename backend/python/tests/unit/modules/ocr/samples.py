@@ -160,3 +160,69 @@ def image_bomb_pdf(width: int = 50_000, height: int = 50_000, pages: int = 1) ->
         out.write(f"{offset:010d} 00000 n \n".encode())
     out.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
     return out.getvalue()
+
+
+def _pdf(objects: list[bytes]) -> bytes:
+    out = io.BytesIO()
+    out.write(b"%PDF-1.7\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(out.tell())
+        out.write(f"{number} 0 obj\n".encode() + body + b"\nendobj\n")
+    xref = out.tell()
+    out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        out.write(f"{offset:010d} 00000 n \n".encode())
+    out.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return out.getvalue()
+
+
+def _gray_image(width: int, height: int) -> bytes:
+    """An 8-bit gray image object of ``width`` x ``height`` zeros: a few KB of Flate, ``width * height`` bytes decoded."""
+    compressor = zlib.compressobj(9)
+    row = b"\x00" * width
+    data = b"".join(compressor.compress(row) for _ in range(height)) + compressor.flush()
+    return (
+        f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
+        f"/BitsPerComponent 8 /Filter /FlateDecode /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+    )
+
+
+def _stream(data: bytes, entries: str = "") -> bytes:
+    return f"<< {entries} /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+
+
+def many_images_pdf(count: int, width: int, height: int) -> bytes:
+    """One page drawing ``count`` separate images of ``width`` x ``height`` pixels, each under a per-image cap that
+    their sum is over."""
+    image = _gray_image(width, height)
+    names = " ".join(f"/Im{i} {5 + i} 0 R" for i in range(count))
+    draw = b"".join(f"q 612 0 0 792 0 0 cm /Im{i} Do Q ".encode() for i in range(count))
+    return _pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << {names} >> >> "
+        f"/Contents 4 0 R >>".encode(),
+        _stream(draw),
+        *([image] * count),
+    ])
+
+
+def nested_image_pdf(depth: int, width: int = 100, height: int = 100) -> bytes:
+    """One page whose only content is an image inside ``depth`` nested form XObjects (0: drawn by the page)."""
+    first = "/Im0 5 0 R" if depth == 0 else "/Fm0 6 0 R"
+    name = b"/Im0" if depth == 0 else b"/Fm0"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << {first} >> >> "
+        f"/Contents 4 0 R >>".encode(),
+        _stream(b"q 612 0 0 792 0 0 cm " + name + b" Do Q"),
+        _gray_image(width, height),
+    ]
+    for level in range(depth):
+        last = level == depth - 1
+        child = "/Im0 5 0 R" if last else f"/Fm0 {7 + level} 0 R"
+        objects.append(_stream(b"/Im0 Do" if last else b"/Fm0 Do",
+                               f"/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {child} >> >>"))
+    return _pdf(objects)

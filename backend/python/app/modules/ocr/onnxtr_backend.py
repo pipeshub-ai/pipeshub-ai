@@ -29,6 +29,7 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.utils.process_hardening import memory_cap
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -109,16 +110,22 @@ def onnxtr_pages(
     import numpy as np
 
     started = time.monotonic()
-    predictor = _predictor(model_dir, limits.jobs)
     pages, failed = [], []
-    for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
-        if image is None or time.monotonic() - started > deadline_s:
-            failed.append(number)
-            continue
+    # The page images and the model live in this worker: past OCR_MEMORY_MB the job fails here, not the container.
+    with memory_cap(limits.memory_bytes):
         try:
-            document = predictor([np.asarray(image)])
-        except Exception:
-            failed.append(number)
-            continue
-        pages.append(page_from_document(document.pages[0], number))
+            predictor = _predictor(model_dir, limits.jobs)
+            for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
+                if image is None or time.monotonic() - started > deadline_s:
+                    failed.append(number)
+                    continue
+                try:
+                    document = predictor([np.asarray(image)])
+                except Exception:
+                    failed.append(number)
+                    continue
+                pages.append(page_from_document(document.pages[0], number))
+        except MemoryError:
+            done = {p.page_number for p in pages} | set(failed)
+            failed.extend(n for n in page_numbers if n not in done)
     return OcrResult(onnxtr_identity(limits), tuple(pages), tuple(failed))

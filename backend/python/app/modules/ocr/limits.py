@@ -25,8 +25,9 @@ NON_LATIN_CONFIDENCE_ENV: Final = "OCR_NON_LATIN_CONFIDENCE"
 class OcrLimits:
     # Pages past this are not read; the record is partial.
     max_pages: int = 300
-    # A page whose largest image holds more pixels than this (megapixels, from the image dictionary, never decoded)
-    # is not read: it is how a decompression bomb is stopped before any raster exists.
+    # A page whose images together hold more pixels than this (megapixels, from the image dictionaries, never
+    # decoded) is not read: it is how a decompression bomb is stopped before any raster exists. The same figure that
+    # bounds one image bounds their sum, so a page of many images costs no more than a page of one at the cap.
     max_page_mpixels: float = 50.0
     # Pages are rendered for OCR at 300 DPI or less, so the raster stays under this.
     max_ocr_mpixels: float = 9.0

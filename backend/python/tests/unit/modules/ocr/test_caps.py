@@ -10,7 +10,7 @@ import pytest
 
 from app.modules.ocr.limits import OcrLimits, limits_from_env, with_memory_limit
 from app.modules.ocr.preflight import preflight
-from tests.unit.modules.ocr.samples import image_bomb_pdf, scan_pdf
+from tests.unit.modules.ocr.samples import image_bomb_pdf, many_images_pdf, scan_pdf
 
 
 def test_a_decompression_bomb_is_refused_from_its_dictionary_in_milliseconds() -> None:
@@ -30,6 +30,21 @@ def test_a_page_under_the_pixel_cap_is_allowed() -> None:
     checked = preflight(image_bomb_pdf(4000, 5000), 300, 50.0)
 
     assert (checked.allowed, checked.skipped) == ((1,), {})
+
+
+@pytest.mark.parametrize(("count", "side"), [(40, 7000), (20, 7000), (2, 6000)])
+def test_many_images_under_the_cap_are_refused_when_their_sum_is_over_it(count: int, side: int) -> None:
+    """A page's decoded images are held together while it renders, so the cap is on their sum (each is under it)."""
+    started = time.monotonic()
+    checked = preflight(many_images_pdf(count, side, side), 300, 50.0)
+
+    # wall-clock-ok: decoding these images takes gigabytes; the bound shows they were never decoded
+    assert time.monotonic() - started < 2.0
+    assert (checked.allowed, checked.skipped) == ((), {1: "image_too_large"})
+
+
+def test_one_large_image_under_the_cap_is_still_allowed() -> None:
+    assert preflight(many_images_pdf(1, 7000, 7000), 300, 50.0).allowed == (1,)
 
 
 def test_pages_past_the_page_cap_are_skipped_and_named() -> None:
@@ -83,3 +98,32 @@ def test_the_memory_limit_holds_in_the_child_process() -> None:
     assert int(limited.stdout) == 256 * 1024 * 1024
     assert hog.returncode != 0
     assert with_memory_limit(probe, None) == probe
+
+
+@pytest.mark.parametrize(("module", "job", "loader"), [
+    ("app.modules.ocr.onnxtr_backend", "onnxtr_pages", "_predictor"),
+    ("app.modules.ocr.rapidocr_backend", "rapidocr_pages", "_engine"),
+])
+def test_an_engine_job_runs_under_the_address_space_cap(
+    monkeypatch: pytest.MonkeyPatch, module: str, job: str, loader: str
+) -> None:
+    """The engines render and read in the parse worker itself; an allocation past ``OCR_MEMORY_MB`` fails there (the
+    pages are not read) instead of growing the worker until the container runs out of memory."""
+    import importlib
+    import resource
+
+    backend = importlib.import_module(module)
+    held: list[bytearray] = []
+
+    def renders(pdf: bytes, pages: list[int], limits: OcrLimits, deadline_s: float, **_: object):  # noqa: ANN202
+        held.append(bytearray(4 * limits.memory_bytes))  # what a page full of large images would decode to
+        yield from ()
+
+    monkeypatch.setattr(backend, loader, lambda *_: object())
+    monkeypatch.setattr(backend, "page_images", renders)
+    before = resource.getrlimit(resource.RLIMIT_AS)
+
+    result = getattr(backend, job)(b"%PDF", [1, 2], OcrLimits(memory_mb=256), 60.0)
+
+    assert (result.pages, result.failed_pages, held) == ((), (1, 2), [])
+    assert resource.getrlimit(resource.RLIMIT_AS) == before

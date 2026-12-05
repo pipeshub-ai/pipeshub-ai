@@ -36,7 +36,7 @@ def oracle(kind: str, size: int, covered: bool = False) -> int:
     if kind == "pdf_layout":
         return int(1.25 * GIB + size)
     if kind == "render":
-        return int(0.65 * GIB)
+        return int(1.1 * GIB)
     if kind in SLOPE:
         return int(min(max(0.064 * GIB + SLOPE[kind] * size, 0.10 * GIB), 1.75 * GIB))
     if kind == "excel_load":
@@ -330,8 +330,9 @@ def test_scale_is_bounded() -> None:
 
 # -- the calibration fixture (T87) ----------------------------------------------------
 
-# Kinds whose charge is a deliberate cap, not a fit: no upper bound is checked for them.
-CAPPED = {"inspect", "unknown", "excel_load"}
+# Kinds whose charge is a deliberate cap, not a fit: no upper bound is checked for them. ``render`` is charged for
+# an OCR engine job (about 1.06 GB measured), which these raster cells do not cover.
+CAPPED = {"inspect", "unknown", "excel_load", "render"}
 # Kinds whose peak follows the content, not the size: bounded against the kind's largest measured peak.
 CONTENT_DEPENDENT = {"pdf_layout", "render"}
 

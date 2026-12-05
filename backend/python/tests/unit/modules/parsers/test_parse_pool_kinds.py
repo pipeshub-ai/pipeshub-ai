@@ -373,7 +373,7 @@ def test_a_spawn_is_charged_by_its_kind(
     ]
     assert wait_for(lambda: pool.stats()["busy"] == 3)
     charges = sorted(e.charged_bytes for e in entries(pool))
-    assert charges == sorted([int(1.25 * GIB) + MIB, int(0.65 * GIB), int(0.064 * GIB + 64 * 5 * MIB)])
+    assert charges == sorted([int(1.25 * GIB) + MIB, int(1.1 * GIB), int(0.064 * GIB + 64 * 5 * MIB)])
     stats = pool.stats()
     assert stats["charged_resident_bytes"] == sum(charges)
     assert stats["by_kind"] == {"pdf_layout": {"spawns": 1}, "render": {"spawns": 1}, "code": {"spawns": 1}}

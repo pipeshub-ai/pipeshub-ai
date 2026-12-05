@@ -36,12 +36,9 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
+from app.utils.process_hardening import memory_cap
 
 _logger = logging.getLogger(__name__)
 
@@ -59,34 +56,6 @@ _ADMISSION_POLL_SECONDS = 0.02
 _REAP_WAIT_SECONDS = 0.2
 _PYTHON_ROOT = str(Path(__file__).resolve().parents[4])
 _MODULE = "app.modules.parsers.image_parser.svg_worker"
-
-
-@contextlib.contextmanager
-def memory_cap(extra_bytes: int = SVG_EXTRA_MEMORY_BYTES) -> Iterator[None]:
-    """Limit the address space to what is in use now plus ``extra_bytes``.
-
-    Soft limit only, restored afterwards, so a long-lived pool worker is not
-    left capped. Where the size in use cannot be read, no cap is set.
-    """
-    try:
-        import resource
-
-        with open("/proc/self/statm") as statm:
-            in_use = int(statm.read().split()[0]) * resource.getpagesize()
-        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-    except (ImportError, OSError, ValueError):
-        yield
-        return
-    cap = in_use + extra_bytes
-    if hard != resource.RLIM_INFINITY:
-        cap = min(cap, hard)
-    if soft != resource.RLIM_INFINITY:
-        cap = min(cap, soft)
-    resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
-    try:
-        yield
-    finally:
-        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
 
 
 def _request(svg: str, width: int | None, height: int | None, scale: float, background: str | None) -> dict:
@@ -517,7 +486,7 @@ def main() -> None:
     replies = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)
     # The cap is for the life of the process: it only ever renders.
-    cap = memory_cap()
+    cap = memory_cap(SVG_EXTRA_MEMORY_BYTES)
     cap.__enter__()
     for line in sys.stdin:
         try:

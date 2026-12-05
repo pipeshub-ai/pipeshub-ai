@@ -41,7 +41,9 @@ MIB = 2**20
 FALLBACK_LANE_GB = 1.25
 FALLBACK_PARENT_GB = 1.5
 PDF_LAYOUT_LANE_GB = 1.25
-RENDER_LANE_GB = 0.65
+# An OCR engine job (OnnxTR or RapidOCR with its page images) peaks at about 1.06 GB measured; page rasters for the
+# vision model are lighter, and are charged the same.
+RENDER_LANE_GB = 1.1
 TEXT_BASE_GB = 0.064
 TEXT_MIN_GB = 0.10
 TEXT_MAX_GB = 1.75
