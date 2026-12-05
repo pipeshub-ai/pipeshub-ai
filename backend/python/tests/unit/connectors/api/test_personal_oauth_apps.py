@@ -527,6 +527,24 @@ class TestDeletedUser:
         assert [app["_id"] for app in store.apps()] == ["org-app", "bob-app", "elsewhere"]
         assert store.values["/services/oauth/gmail"] == []
 
+    @pytest.mark.parametrize(
+        "then",
+        [[_personal_app(BOB, "bob-app")], {"not": "a list"}, []],
+        ids=["their-app-already-gone", "no-longer-a-list", "none-of-theirs"],
+    )
+    async def test_a_retry_that_finds_nothing_of_theirs_removes_nothing_and_does_not_fail(self, then: object) -> None:
+        # The first attempt drops Alice's app but loses the compare-and-set; the retry reads ``then``.
+        class _LostFirstWrite:
+            async def list_keys_in_directory(self, _prefix: str) -> list[str]:
+                return [APPS_PATH]
+
+            async def update_config(self, _key: str, mutate: Any, **_kw: Any) -> bool:  # noqa: ANN401
+                mutate([_personal_app(ALICE, "alice-app"), _personal_app(BOB, "bob-app")])
+                mutate(copy.deepcopy(then))
+                return True
+
+        assert await remove_personal_oauth_apps(_LostFirstWrite(), ORG_ID, ALICE) == 0
+
     async def test_the_event_handler_reads_the_edition_s_store_for_the_org(self) -> None:
         # EE keeps each org's apps under that org: the cleanup goes through the edition's resolver.
         from app.services.messaging.kafka.handlers.entity import EntityEventService
