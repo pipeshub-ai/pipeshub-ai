@@ -10,10 +10,11 @@ from __future__ import annotations
 import ast
 import re
 from functools import lru_cache
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Mapping
 
 
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
@@ -36,13 +37,11 @@ def segment(lines: list[bytes], node: ast.AST) -> str:
 
 
 @lru_cache(maxsize=None)
-def functions_of_source(source: str) -> dict[str, str]:
-    """name -> text of every (async) function in ``source``; a later function of the same name replaces an earlier one, as in the guards' own dict."""
+def functions_of_source(source: str) -> Mapping[str, str]:
+    """name -> text of every (async) function in ``source``; a later function of the same name replaces an earlier one, as in the guards' own dict.
+    Memoised by the source text itself and read-only, so no test can change what a later one is handed: it needs no reset between tests."""
     tree = ast.parse(source)
     lines = split_lines(source)
-    return {n.name: segment(lines, n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
-
-
-@lru_cache(maxsize=None)
-def functions_of_file(path: Path) -> dict[str, str]:
-    return functions_of_source(path.read_text())
+    return MappingProxyType(
+        {n.name: segment(lines, n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
+    )
