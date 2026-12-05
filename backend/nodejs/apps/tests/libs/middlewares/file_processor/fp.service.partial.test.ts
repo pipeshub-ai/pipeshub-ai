@@ -78,7 +78,7 @@ function makeFile(
   mimetype = 'application/pdf',
 ): any {
   return {
-    buffer: Buffer.alloc(Math.min(size, 16)),
+    buffer: Buffer.alloc(Math.min(size, 16), '%PDF-'),
     originalname,
     mimetype,
     size,
@@ -613,3 +613,78 @@ describe('FileProcessorService - uploadErrorMessage', () => {
   })
 })
 
+describe('FileProcessorService - partial upload content signature check', () => {
+  beforeEach(() => {
+    const loggerInstance = Logger.getInstance()
+    sinon.stub(loggerInstance, 'error')
+    sinon.stub(loggerInstance, 'warn')
+    sinon.stub(loggerInstance, 'debug')
+    sinon.stub(loggerInstance, 'info')
+  })
+
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  const MIMES: Record<string, string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    pdf: 'application/pdf',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    txt: 'text/plain',
+    csv: 'text/csv',
+  }
+  const PHP = Buffer.from('<?php system($_GET["c"]); ?>')
+  const file = (name: string, buffer: Buffer, mimetype: string): any => ({
+    buffer,
+    originalname: name,
+    mimetype,
+    size: buffer.length,
+    filePath: `KB/${name}`,
+  })
+  const run = (files: any[]): any => {
+    const service = new FileProcessorService(createPartialConfig({
+      allowedExtensions: Object.keys(MIMES),
+      allowedMimeTypes: Object.values(MIMES),
+      resolveMimeType: (ext: string) => MIMES[ext],
+    }))
+    const req = createMockRequest({ files })
+    const next = createMockNext()
+    service.processFiles()(req, createMockResponse(), next)
+    expect(next.firstCall.args).to.have.length(0)
+    return req
+  }
+
+  it('keeps files whose bytes match their type, and files of types with no signature', () => {
+    const req = run([
+      file('a.png', Buffer.from('89504e470d0a1a0a0000', 'hex'), 'image/png'),
+      file('a.jpg', Buffer.from('ffd8ffe000', 'hex'), 'image/jpeg'),
+      file('a.gif', Buffer.from('GIF89a..'), 'image/gif'),
+      file('a.webp', Buffer.from('RIFF\0\0\0\0WEBPVP8 '), 'image/webp'),
+      file('a.pdf', Buffer.from('%PDF-1.7\n'), 'application/pdf'),
+      file('a.docx', Buffer.from('504b030414000600', 'hex'), MIMES.docx!),
+      file('a.txt', PHP, 'text/plain'),
+      file('a.csv', PHP, 'application/octet-stream'),
+    ])
+    expect(req.body.rejectedFiles).to.deep.equal([])
+    expect(req.body.fileBuffers).to.have.length(8)
+  })
+
+  it('rejects a script named .png, or sent as image/png under a text name', () => {
+    const req = run([
+      file('shell.png', PHP, 'image/png'),
+      file('shell.png', PHP, 'application/octet-stream'),
+      file('shell.txt', PHP, 'image/png'),
+      file('fake.pdf', PHP, 'application/pdf'),
+      file('fake.docx', PHP, MIMES.docx!),
+    ])
+    expect(req.body.fileBuffers).to.deep.equal([])
+    expect(req.body.rejectedFiles).to.have.length(5)
+    for (const r of req.body.rejectedFiles) {
+      expect(r.reason).to.equal(FileRejectionReason.UNSUPPORTED_TYPE)
+      expect(r.error).to.equal("This file's content doesn't match its type. Upload the original file.")
+    }
+  })
+})

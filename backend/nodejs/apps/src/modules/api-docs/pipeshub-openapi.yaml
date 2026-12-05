@@ -11847,7 +11847,9 @@ components:
 
         - `EXCEEDS_SIZE_LIMIT` / `UNSUPPORTED_TYPE` / `EMPTY_FILE` — rejected up
           front by the file processor. Programs and libraries (`.exe`, `.dll`,
-          `.so`, `.dylib`) are `UNSUPPORTED_TYPE`; a file with no bytes is `EMPTY_FILE`.
+          `.so`, `.dylib`) are `UNSUPPORTED_TYPE`, as is a file whose leading
+          bytes do not match its claimed type (PNG, JPEG, GIF, WebP, PDF,
+          Office); a file with no bytes is `EMPTY_FILE`.
         - `DUPLICATE_NAME` — skipped because a record with the same name already
           exists in the target KB/folder (or collided with another file in the
           same upload). The file was not added.

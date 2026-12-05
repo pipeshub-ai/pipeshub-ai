@@ -27,6 +27,31 @@ const logger = Logger.getInstance({ service: 'FileProcessorService' });
 // parsing cannot clobber it.
 const REJECTED_FILES_KEY = '__fpRejectedFiles';
 
+// Leading bytes of types with a well-known signature, keyed by MIME type.
+// Types without one (txt, csv, md, html, svg, ...) are not checked.
+const startsWith =
+  (...sigs: string[]) =>
+  (b: Buffer): boolean =>
+    sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
+const ZIP = startsWith('504b0304');
+const OLE = startsWith('d0cf11e0a1b11ae1');
+const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
+  'image/png': startsWith('89504e470d0a1a0a'),
+  'image/jpeg': startsWith('ffd8ff'),
+  'image/gif': startsWith('474946383761', '474946383961'),
+  'image/webp': (b) =>
+    b.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    b.subarray(8, 12).toString('latin1') === 'WEBP',
+  // Readers accept a header anywhere in the first 1 KB.
+  'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ZIP,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ZIP,
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': ZIP,
+  'application/msword': OLE,
+  'application/vnd.ms-excel': OLE,
+  'application/vnd.ms-powerpoint': OLE,
+};
+
 /**
  * Memory storage that enforces a hard per-file byte ceiling WITHOUT aborting the
  * whole multipart batch.
@@ -283,10 +308,27 @@ export class FileProcessorService implements IFileUploadService {
     return resolved || file.mimetype;
   }
 
+  /**
+   * Whether the leading bytes match at least one type the file claims (by its
+   * extension or its MIME type). A file that claims no type with a known
+   * signature passes.
+   */
+  private contentMatchesClaim(file: Express.Multer.File): boolean {
+    const ext = getFileExtension(file.originalname);
+    const checks = [
+      ext ? this.configuration.resolveMimeType?.(ext) : null,
+      this.effectiveMimeType(file),
+    ]
+      .map((mime) => (mime ? CONTENT_SIGNATURES[mime] : undefined))
+      .filter((check) => check !== undefined);
+    return checks.length === 0 || checks.some((check) => check(file.buffer));
+  }
+
   private recordRejection(
     req: Request,
     file: Express.Multer.File,
     reason: FileRejectionReason,
+    error?: string,
   ): void {
     const customFile = file as CustomMulterFile;
     const ext = getFileExtension(file.originalname);
@@ -296,7 +338,7 @@ export class FileProcessorService implements IFileUploadService {
       size: file.size ?? 0,
       mimetype: file.mimetype,
       reason,
-      error: this.rejectionMessage(reason, ext),
+      error: error ?? this.rejectionMessage(reason, ext),
     });
   }
 
@@ -578,6 +620,16 @@ export class FileProcessorService implements IFileUploadService {
               req,
               file,
               FileRejectionReason.EXCEEDS_SIZE_LIMIT,
+            );
+            return false;
+          }
+          // The client's name and MIME type are not proof of what the bytes are.
+          if (!this.contentMatchesClaim(file)) {
+            this.recordRejection(
+              req,
+              file,
+              FileRejectionReason.UNSUPPORTED_TYPE,
+              "This file's content doesn't match its type. Upload the original file.",
             );
             return false;
           }

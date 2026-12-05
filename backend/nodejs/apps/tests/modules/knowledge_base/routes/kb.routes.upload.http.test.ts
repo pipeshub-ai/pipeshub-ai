@@ -46,7 +46,7 @@ const form = (files: FileSpec[], extra: Record<string, string> = {}): FormData =
   const f = new FormData()
   for (const [k, v] of Object.entries(extra)) f.append(k, v)
   for (const file of files) {
-    f.append('files', new Blob([Buffer.alloc(file.bytes ?? 16, 'a')], { type: file.type ?? 'application/pdf' }), file.name)
+    f.append('files', new Blob([Buffer.alloc(file.bytes ?? 16, '%PDF-')], { type: file.type ?? 'application/pdf' }), file.name)
   }
   return f
 }
