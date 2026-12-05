@@ -7,8 +7,6 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from mcp.shared.exceptions import MCPError
-
 from app.agents.mcp import step_up, tool_cache
 from app.agents.mcp.client import (
     MCPClientManager,
@@ -35,6 +33,7 @@ from app.agents.mcp.service import (
 )
 from app.agents.mcp.stdio_policy import is_allowed_env_name
 from app.agents.mcp.token_refresh import refresh_credential_record
+from mcp.shared.exceptions import MCPError
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
