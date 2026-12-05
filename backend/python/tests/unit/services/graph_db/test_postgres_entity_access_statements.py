@@ -67,3 +67,20 @@ def test_every_partitioned_table_is_bound_to_the_org(name: str) -> None:
     from tests.unit.services.graph_db.test_postgres_org_predicates import unbound_tables
 
     assert unbound_tables(STATEMENTS[name]) == []
+
+
+def test_the_listed_statement_swaps_the_indexing_gate_once_and_is_tagged() -> None:
+    """The listed read is the indexed read with its gate replaced, never the indexed read left in by a text that no longer
+    matches."""
+    listed = ea._PERSON_ANY_ORDER_LISTED_SQL
+    assert listed != ea._PERSON_ANY_ORDER_SQL
+    assert ea._INDEXED_RECORD not in listed and listed.count(ea._LISTED_RECORD) == 1
+    assert listed.startswith("/* pipeshub:graph.get_entity_candidate_records_person_any_listed */")
+
+
+def test_a_statement_without_the_indexing_gate_is_refused_at_build_time() -> None:
+    with pytest.raises(AssertionError):
+        ea._listed_variant("/* pipeshub:graph.get_entity_candidate_records_person_any */ SELECT 1", "person_any")
+    twice = f"/* pipeshub:graph.get_entity_candidate_records_person_any */ {ea._INDEXED_RECORD} {ea._INDEXED_RECORD}"
+    with pytest.raises(AssertionError):
+        ea._listed_variant(twice, "person_any")

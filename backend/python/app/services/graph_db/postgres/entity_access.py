@@ -144,8 +144,18 @@ _PERSON_ANY_ORDER_SQL = """/* pipeshub:graph.get_entity_candidate_records_person
 _INDEXED_RECORD = "AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))"
 _LISTED_RECORD = ("AND r.doc->'isPlaceholder' IS DISTINCT FROM 'true'::jsonb "
                   "AND r.doc->'isInternal' IS DISTINCT FROM 'true'::jsonb")
-_PERSON_ANY_ORDER_LISTED_SQL = _PERSON_ANY_ORDER_SQL.replace(_INDEXED_RECORD, _LISTED_RECORD).replace(
-    "get_entity_candidate_records_person_any */", "get_entity_candidate_records_person_any_listed */")
+def _listed_variant(sql: str, tag: str) -> str:
+    """``sql`` read over the listing's records: the indexing gate (exactly once) swapped for the listing's rule, and the
+    statement tag renamed. Fails at import if either text is no longer in ``sql``, never silently the indexed read."""
+    marker = f"get_entity_candidate_records_{tag} */"
+    if sql.count(_INDEXED_RECORD) != 1 or sql.count(marker) != 1:
+        raise AssertionError(f"the {tag} statement no longer holds the indexing gate and its tag exactly once")
+    listed = sql.replace(_INDEXED_RECORD, _LISTED_RECORD).replace(marker, f"get_entity_candidate_records_{tag}_listed */")
+    assert listed != sql
+    return listed
+
+
+_PERSON_ANY_ORDER_LISTED_SQL = _listed_variant(_PERSON_ANY_ORDER_SQL, "person_any")
 
 
 class EntityAccessMixin(PgBase):
