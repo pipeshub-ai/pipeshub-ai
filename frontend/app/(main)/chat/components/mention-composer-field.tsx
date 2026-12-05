@@ -34,10 +34,11 @@ const NO_GROUPS: MentionGroupsResult = { groups: [] };
 const useNoMentionGroups = (_ctx: MentionGroupsContext): MentionGroupsResult => NO_GROUPS;
 const useNoComposerTrigger = (_ctx: ComposerTriggerContext): ComposerTriggerMenu | null => null;
 
-/** The typed text a menu runs on, as it stood when something was ticked from it. */
+/** The typed text a menu runs on, as it stood when something was ticked from it, and the menu it belongs to. */
 interface TypedToken {
   start: number;
   typed: string;
+  owner: 'mention' | 'host';
 }
 
 interface Box2D {
@@ -130,7 +131,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     // A dismissed `@query` stays closed while the user types on after it.
     const [dismissed, setDismissed] = useState<ActiveMention | null>(null);
     // The same for the host's trigger menu, by the text it ran on.
-    const [triggerDismissed, setTriggerDismissed] = useState<TypedToken | null>(null);
+    const [triggerDismissed, setTriggerDismissed] = useState<Pick<TypedToken, 'start' | 'typed'> | null>(null);
     // Kept with the text it was measured against, so any change to the text hides it.
     const [hovered, setHovered] = useState<HoveredChip | null>(null);
     const [menuBox, setMenuBox] = useState<{ left: number; width: number; bottom: number; maxHeight: number } | null>(null);
@@ -179,8 +180,9 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     const triggerMenu = useComposerTrigger({
       value,
       caret,
-      enabled: !readOnly && active === null,
-      selection,
+      enabled: !readOnly && active === null && listboxControls === undefined,
+      // An agent's or a project's scope rides in the context, where the field's own selection is unset.
+      selection: selection ?? context?.sourceScope ?? undefined,
       surface: context?.surface ?? 'chat',
     });
     const triggerDismissedIntact =
@@ -188,7 +190,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       value.slice(triggerDismissed.start, triggerDismissed.start + triggerDismissed.typed.length) === triggerDismissed.typed;
     const triggerOpen =
       !readOnly &&
-      active === null &&
+      active === null && listboxControls === undefined &&
       triggerMenu !== null &&
       triggerMenu.groups.some((group) => group.items.length > 0) &&
       !(
@@ -208,12 +210,11 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       surface: context?.surface ?? 'chat',
     });
 
-    // However the menu closes after a tick (Escape, a click elsewhere, no more matches), the `@query` goes.
+    // However the menu the tick came from closes (Escape, a click elsewhere, no more matches, the other menu opening), its typed text goes.
     useEffect(() => {
-      if (anyMenuOpen) return;
       const token = tickedTokenRef.current;
+      if (!token || (token.owner === 'host' ? triggerOpen : menuOpen)) return;
       tickedTokenRef.current = null;
-      if (!token) return;
       const text = valueRef.current;
       const typed = token.typed;
       if (text.slice(token.start, token.start + typed.length) !== typed) return;
@@ -231,7 +232,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       if (field && document.activeElement === field) {
         requestAnimationFrame(() => field.setSelectionRange(next, next));
       }
-    }, [anyMenuOpen, onChange]);
+    }, [menuOpen, triggerOpen, onChange]);
 
     const placeMenu = () => {
       const el = innerRef.current;
@@ -481,6 +482,8 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
             }}
           >
             <MentionMenu
+              // One menu per kind, so a drill-in opened under `@` is not carried over to the host's rows.
+              key={active ? 'mention' : 'host'}
               ref={menuRef}
               query={active ? active.query : (triggerMenu?.query ?? '')}
               parent={parent}
@@ -488,7 +491,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
               onSelectionChange={
                 onSelectionChange
                   ? (next) => {
-                      if (active) tickedTokenRef.current = { start: active.start, typed: `@${active.query}` };
+                      if (active) tickedTokenRef.current = { start: active.start, typed: `@${active.query}`, owner: 'mention' };
                       onSelectionChange(next);
                     }
                   : undefined
@@ -499,7 +502,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
                   : (picked) => {
                       // The host's rows; the text the menu ran on goes when the menu closes.
                       if (picked.kind !== 'item' || !triggerMenu) return;
-                      tickedTokenRef.current = { start: triggerMenu.start, typed: triggerMenu.typed };
+                      tickedTokenRef.current = { start: triggerMenu.start, typed: triggerMenu.typed, owner: 'host' };
                       triggerMenu.onPick(picked.item);
                     }
               }

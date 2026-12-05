@@ -679,8 +679,10 @@ function searchRow(item: KnowledgeHubNode, metaCache: Record<string, { name: str
   };
 }
 
+// Source rows are known by identity, so a host item whose key or value looks like one is never read as one.
+const SOURCE_ROWS = new WeakSet<object>();
 const rowOfItem = (item: MentionMenuItem): Row | null =>
-  item.key.startsWith('source:') ? (item.value as Row) : null;
+  typeof item.value === 'object' && item.value !== null && SOURCE_ROWS.has(item.value) ? (item.value as Row) : null;
 
 // ── The menu ──
 
@@ -743,7 +745,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   const filter = query.trim();
   const searching = filter.length >= MENTION_SEARCH_MIN_CHARS;
   const preferred = sources.preferred && sources.preferred.length > 0 && top === null ? sources.preferred : null;
-  const sourcesShown = !sources.hidden || top !== null;
+  const sourcesShown = !sources.hidden || (top !== null && top.kind !== 'group');
   const roots = useHubRoots(sourcesShown && level === null && (preferred === null || top?.kind === 'browse'));
   const children = useNodeChildren(sourcesShown ? (level?.nodeType ?? '') : '', sourcesShown ? (level?.id ?? '') : '');
   const search = useMentionSearch(sourcesShown && searching ? filter : '', level);
@@ -768,15 +770,18 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `recentTick` re-reads what a pick stored
   const recent = useMemo(() => recentSourceTimes(readRecentSources(userId)), [userId, recentTick]);
   const sourceItem = useCallback(
-    (row: Row): MentionMenuItem => ({
-      key: `source:${row.node.id}`,
-      label: row.node.name,
-      description: row.node.subtitle,
-      icon: <NodeIcon row={row} size={18} />,
-      canOpen: Boolean(row.node.hasChildren),
-      recentAt: recent.get(row.node.id),
-      value: row,
-    }),
+    (row: Row): MentionMenuItem => {
+      SOURCE_ROWS.add(row);
+      return {
+        key: `source:${row.node.id}`,
+        label: row.node.name,
+        description: row.node.subtitle,
+        icon: <NodeIcon row={row} size={18} />,
+        canOpen: Boolean(row.node.hasChildren),
+        recentAt: recent.get(row.node.id),
+        value: row,
+      };
+    },
     [recent]
   );
 
@@ -932,7 +937,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     listRef.current?.scrollTo?.({ top: 0 });
   }, [viewKey]);
 
-  const { fromPointer } = useActiveOptionInView(listRef, '[data-mention-active]', clampedIndex);
+  const { fromPointer } = useActiveOptionInView(listRef, '[data-mention-active]', idle ? undefined : clampedIndex);
 
   const activeId = rows.length > 0 && !idle ? `${listId}-${clampedIndex}` : undefined;
   useEffect(() => {

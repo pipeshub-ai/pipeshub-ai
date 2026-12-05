@@ -11,6 +11,8 @@ const host = vi.hoisted(() => ({
   rows: [] as { key: string; label: string }[],
   picked: [] as string[],
   seen: [] as boolean[],
+  limit: 100,
+  roots: vi.fn(async () => ({ knowledgeBases: [] as unknown[], nextCursor: null })),
 }));
 
 vi.mock('@/config', async (importOriginal) => {
@@ -33,7 +35,7 @@ vi.mock('@/config', async (importOriginal) => {
           start,
           typed: `#${query}`,
           query,
-          groups: [{ key: 'rows', items, limit: 100, status: 'ready', noMore: true }],
+          groups: [{ key: 'rows', items, limit: host.limit, status: 'ready', noMore: host.limit >= 100 }],
           footer: null,
           label: 'Stub suggestions',
           onPick: (item) => host.picked.push(item.key),
@@ -41,6 +43,11 @@ vi.mock('@/config', async (importOriginal) => {
       },
     },
   };
+});
+
+vi.mock('@/chat/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/chat/api')>();
+  return { ...actual, ChatApi: { ...actual.ChatApi, listCollectionsForChat: host.roots } };
 });
 
 import { MentionComposerField } from '../mention-composer-field';
@@ -77,6 +84,8 @@ afterEach(() => {
   host.rows = [];
   host.picked = [];
   host.seen = [];
+  host.limit = 100;
+  host.roots.mockClear();
 });
 
 describe('a host trigger menu in the composer', () => {
@@ -142,6 +151,47 @@ describe('a host trigger menu in the composer', () => {
     fireEvent.keyDown(field(), { key: 'Enter' });
     expect(host.picked).toEqual(['b']);
     expect(keys).toEqual(['Enter']);
+  });
+
+  it('reads a host row keyed like a source as the host\'s own row', async () => {
+    host.rows = [{ key: 'source:legal', label: 'Legal review' }];
+    render(<Composer />);
+    type('#');
+    fireEvent.click(await screen.findByRole('option', { name: /Legal review/ }));
+    expect(host.picked).toEqual(['source:legal']);
+  });
+
+  it('keeps Sources out when a host group opens from its "more" row', async () => {
+    host.rows = [{ key: 'a', label: 'Legal review' }, { key: 'b', label: 'Legal hold' }];
+    host.limit = 1;
+    render(<Composer />);
+    type('#');
+    fireEvent.click(await screen.findByRole('option', { name: /1 more/ }));
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2));
+    expect(host.roots).not.toHaveBeenCalled();
+  });
+
+  it('scrolls the row the first arrow key highlights into view', async () => {
+    host.rows = [{ key: 'a', label: 'Legal review' }, { key: 'b', label: 'Legal hold' }];
+    render(<Composer />);
+    type('#leg');
+    await screen.findByRole('listbox');
+    vi.mocked(Element.prototype.scrollIntoView).mockClear();
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+  });
+
+  it('takes the typed text away when its menu closes because `@` opened, and starts `@` on a menu of its own', async () => {
+    host.rows = [{ key: 'a', label: 'Legal review' }];
+    render(<Composer />);
+    type('x #leg');
+    fireEvent.click(await screen.findByRole('option', { name: /Legal review/ }));
+    const hostList = screen.getByRole('listbox', { name: 'Stub suggestions' });
+    type('x #leg @');
+    await waitFor(() => expect(field().value).toBe('x @'));
+    const mentionList = await screen.findByRole('listbox', { name: 'Mention suggestions' });
+    expect(hostList.isConnected).toBe(false);
+    expect(mentionList.isConnected).toBe(true);
   });
 
   it('is off in a read-only field', () => {
