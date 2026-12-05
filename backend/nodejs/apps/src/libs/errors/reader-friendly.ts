@@ -83,15 +83,17 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
 /**
  * Messages written for a reader that name the file they are about. Only the
  * file name varies, and it is the one the reader uploaded, so it tells them
- * nothing about PipesHub's machines.
+ * nothing about PipesHub's machines. The Python sentences are f-strings, so
+ * backend/python/tests/unit/services/chat_attachments/test_reader_written_tails.py
+ * builds each one and fails when its tail and this list differ.
  */
 const READER_WRITTEN_FILE_MESSAGES: readonly string[] = [
   // backend/python/app/services/chat_attachments/presentations.py (busy,
   // unavailable) — the 503 when a chat upload's deck cannot be read now.
   "wasn't attached because other presentations are being read right now. Try again in a minute.",
   "wasn't attached because presentations can't be read on this server right now. Try again later, or attach it as a PDF.",
-  // backend/python/app/services/chat_attachments/documents.py (_busy, and its
-  // conversion failure) — the same for a Word document.
+  // backend/python/app/services/chat_attachments/documents.py (_busy,
+  // _unavailable) — the same for a Word document.
   "wasn't attached because other documents are being read right now. Try again in a minute.",
   "wasn't attached because documents can't be read on this server right now. Try again later, or attach it as a PDF.",
 ];
