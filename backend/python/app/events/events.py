@@ -95,8 +95,8 @@ from app.modules.parse_engine.inspection import (
     wants_inspection,
 )
 from app.modules.parsers.code_parser.routing import (
-    CodeFileRoute,
     CodeFilePlan,
+    CodeFileRoute,
     has_grammar,
     plan_code_file,
     plan_reads_as_lines,
