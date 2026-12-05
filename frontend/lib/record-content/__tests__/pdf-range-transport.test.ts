@@ -313,6 +313,8 @@ describe('fetchRecordRange (through apiClient)', () => {
     expect(out).toMatchObject({ status: 206, total: TOTAL, etag: ETAG });
     const headers = api.sent[0].config.headers;
     expect([headers['Range'], headers['If-Range'], headers['X-Record-Content-Open']]).toEqual(['bytes=0-1023', ETAG, '1']);
+    // A kept OCR text layer is answered whole, which ends range mode for the whole-body load.
+    expect(api.sent[0].config.params).toEqual({ textLayer: 'true' });
   });
 
   it('a 416 is an answer, not a failure', async () => {

@@ -55,6 +55,8 @@ export const fetchRecordRange: RangeFetcher = async ({ recordId, first, last, if
   let wholeBody = false;
   const response = await apiClient.get<ArrayBuffer>(`${STREAM_PATH}/${encodeURIComponent(recordId)}`, {
     responseType: 'arraybuffer',
+    // A PDF with a kept OCR text layer is answered whole (200), which hands it to the whole-body load.
+    params: { textLayer: 'true' },
     headers: {
       Range: `bytes=${first}-${last}`,
       'X-Record-Content-Open': '1',

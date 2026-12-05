@@ -93,6 +93,7 @@ from app.modules.ocr import limits as ocr_limits
 from app.modules.ocr import pipeline as ocr_pipeline
 from app.modules.ocr import provider as ocr_provider
 from app.modules.ocr import selection as ocr_selection
+from app.modules.ocr import viewing as ocr_viewing
 from app.modules.ocr.pipeline import OcrOutcome
 from app.modules.parse_engine.inspection import (
     InspectedFacts,
@@ -983,6 +984,7 @@ class EventProcessor:
         inspected: InspectedPdf | None = None,
         leave_old_copy: Callable[[], Awaitable[None]] | None = None,
         spool: SpoolHandle | None = None,
+        stored_layer: str | None = None,
     ) -> AsyncGenerator[PipelineEvent, None]:
         """Route PDF bytes to OCR, pdfplumber+OpenCV, or Docling — whichever the
         existing PDF pipeline would pick for a native PDF.
@@ -995,6 +997,7 @@ class EventProcessor:
         ``after_inspection`` receives the inspected PDF and returns True when it refused the file (the page limit).
         ``inspected`` is an inspection the caller already took of these bytes: it is used as is, and ``after_inspection``
         is not run on it (the caller decided on it).
+        ``stored_layer`` is the layered copy the record names for viewing when the run began (``ocr_viewing``).
         """
         self.logger.debug("Checking if PDF needs OCR processing")
         already_decided = inspected is not None and isinstance(inspected.page_count, int)
@@ -1022,6 +1025,13 @@ class EventProcessor:
         # The layout parser reads the file itself when the bytes that passed inspection are the file's own.
         from_file = spool is not None and not inspected.repaired
         ocr = await self._text_layer_from_ocr(org_id, record_id, pdf_binary, needs_ocr=needs_ocr)
+        if (ocr is not None and ocr.layered) or stored_layer:
+            await ocr_viewing.keep_layer(
+                self.graph_provider,
+                getattr(getattr(self.processor, "sink_orchestrator", None), "blob_storage", None),
+                self.logger, org_id=org_id, record_id=record_id, virtual_record_id=virtual_record_id,
+                content_rev=content_rev, outcome=ocr, stored=stored_layer,
+            )
         if ocr is not None:
             # The generic OCR route decided per page and, where pages needed it, wrote a text layer into a copy:
             # that copy is parsed like any text PDF. The original bytes and the spool file stay as they were.
@@ -3723,6 +3733,7 @@ class EventProcessor:
                     after_inspection=late_page_limit,
                     inspected=page_gate.inspected,
                     leave_old_copy=leave_old_copy,
+                    stored_layer=doc.get(ocr_viewing.OCR_LAYER_DOCUMENT_ID),
                     **({} if spool is None else {"spool": spool}),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:

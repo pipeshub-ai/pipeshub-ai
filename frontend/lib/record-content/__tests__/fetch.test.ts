@@ -45,6 +45,12 @@ describe('fetchRecordContent', () => {
     expect(sent.responseType).toBe('blob');
   });
 
+  it('the original variant asks for an OCR text layer, which the server sends only when it keeps one', async () => {
+    const api = fakeApi({ [`GET ${STREAM}`]: { status: 200, data: new Blob(['x'], { type: 'application/pdf' }) } });
+    await fetchRecordContent(args());
+    expect(api.sent[0].config.params).toEqual({ textLayer: 'true' });
+  });
+
   it('a 304 is a success: no body, no toast, no error', async () => {
     fakeApi({ [`GET ${STREAM}`]: { status: 304 } });
     await expect(fetchRecordContent(args({ ifNoneMatch: '"v1"' }))).resolves.toEqual({ status: 304 });

@@ -248,6 +248,7 @@ from app.modules.authz.chat_content_access import (
 )
 from app.modules.demo_data.access import refuse_hidden_demo_record
 from app.modules.indexing import refresh_intent
+from app.modules.ocr import viewing as ocr_viewing
 from app.modules.pipeline.models import RETRYABLE_STAGES
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
@@ -825,6 +826,7 @@ async def _resolve_record_content_response(
     if_none_match: str | None = None,
     range_header: str | None = None,
     if_range: str | None = None,
+    text_layer: bool = False,
 ) -> Response | StreamingResponse:
     """Shared dispatch: UPLOAD/ARTIFACT/ATTACHMENTS → blob storage;
     CONNECTOR → lazy-init connector + stream_record.
@@ -865,6 +867,18 @@ async def _resolve_record_content_response(
         is_admin=is_admin,
         logger=logger,
     )
+
+    if text_layer and convert_to is None:
+        from app.modules.transformers.blob_storage import BlobStorage
+
+        layered = await ocr_viewing.stored_layer(
+            graph_provider, BlobStorage(logger, config_service), logger, org_id=org_id, record_id=record.id,
+        )
+        if layered is not None:
+            # The original is still read through its connector, so the source's own refusals answer exactly as they
+            # do for the original; only the bytes sent are the layered copy of the same revision.
+            await _discard(await _serve_record_bytes(connector_obj, record, user_id, None))
+            return Response(content=layered, media_type=MimeTypes.PDF.value, headers=_validator_headers(None))
 
     if not emit_validators:
         return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
@@ -915,6 +929,16 @@ async def _resolve_record_content_response(
     if isinstance(response, Response):
         response.headers.update(_validator_headers(etag))
     return response
+
+
+async def _discard(response: object) -> None:
+    """Close a response that will not be sent: its body iterator and any background task it carries."""
+    close = getattr(getattr(response, "body_iterator", None), "aclose", None)
+    if callable(close):
+        await close()
+    background = getattr(response, "background", None)
+    if background is not None:
+        await background()
 
 
 async def _serve_bound(
@@ -2049,6 +2073,8 @@ async def stream_record(
     record_id: str,
     convertTo: str = Query(None, description="Convert file to this format"),
     version: int | None = Query(None, ge=0, description="Registry version to pin the artifact's content to (ARTIFACT records only)"),
+    *,
+    textLayer: bool = Query(False, description="For viewing: a scanned PDF with the text layer OCR added, when one is kept for its current revision"),
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service])
 ) -> dict | StreamingResponse | None:
@@ -2125,6 +2151,8 @@ async def stream_record(
             if_none_match=request.headers.get("if-none-match"),
             range_header=request.headers.get("range"),
             if_range=request.headers.get("if-range"),
+            # Called without FastAPI the parameter is its `Query` default, which is truthy.
+            text_layer=textLayer is True,
         )
 
     except HTTPException as e:

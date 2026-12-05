@@ -144,3 +144,68 @@ async def test_the_indexing_container_gives_the_event_processor_a_resolver() -> 
     ep = await ContainerUtils().create_event_processor(MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock())
 
     assert isinstance(ep.ai_mode_resolver, AiModeResolver)
+
+
+# --- the layered copy kept for viewing (app/modules/ocr/viewing.py) ---------------------------------------------
+
+
+async def _dispatch_rev(ep: EventProcessor, content: bytes, stored_layer: str | None = None) -> None:
+    async for _ in ep._dispatch_pdf_binary(
+        record_name="a.pdf", record_id="rec-1", record_version=1, connector="KB",
+        org_id="org-1", pdf_binary=content, virtual_record_id="vr-1", content_rev="rev-1",
+        stored_layer=stored_layer,
+    ):
+        pass
+
+
+def _layer_writes(ep: EventProcessor) -> list[Any]:
+    """The record writes that name or remove a layer (the page-count write also uses this method)."""
+    return [
+        c for c in ep.graph_provider.update_node_fields_if_match.await_args_list
+        if "ocrLayerDocumentId" in c.args[2]
+    ]
+
+
+def _storage(ep: EventProcessor) -> MagicMock:
+    blob = ep.processor.sink_orchestrator.blob_storage
+    blob.save_binary_to_storage = AsyncMock(return_value=("layer-doc", len(LAYERED)))
+    blob.purge_document = AsyncMock(return_value=1)
+    ep.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+    return blob
+
+
+async def test_a_private_scan_keeps_its_layered_copy_for_the_viewer() -> None:
+    ep, _processor = _event_processor(models("cpu"))
+    blob = _storage(ep)
+    outcome = OcrOutcome("done", LAYERED, OcrIdentity.of("cpu_local", "tesseract", "5.5.0"), (1, 2, 3))
+    with patch("app.events.events.ocr_pipeline.add_text_layer", new_callable=AsyncMock, return_value=outcome):
+        await _dispatch_rev(ep, blank_pdf(pages=3))
+
+    args, kwargs = blob.save_binary_to_storage.await_args
+    assert args[5] == LAYERED and kwargs == {"document_path": "records/vr-1"}
+    (write,) = _layer_writes(ep)
+    assert write.args[2] == {"ocrLayerDocumentId": "layer-doc", "ocrLayerRev": "rev-1"}
+    assert write.args[3] == {"contentRev": "rev-1"}
+
+
+@pytest.mark.parametrize(("name", "document", "kind", "calls"), GOLDEN, ids=[g[0] for g in GOLDEN])
+async def test_cloud_and_no_mode_store_nothing_for_viewing(
+    name: str, document: dict[str, Any] | None, kind: str, calls: tuple[int, int, int]
+) -> None:
+    ep, processor = _event_processor(document)
+    blob = _storage(ep)
+    await _dispatch_rev(ep, blank_pdf(pages=3) if kind == "scan" else text_pdf(pages=2))
+
+    assert _calls(processor) == calls
+    blob.save_binary_to_storage.assert_not_awaited()
+    blob.purge_document.assert_not_awaited()
+    assert _layer_writes(ep) == []
+
+
+async def test_a_cloud_run_takes_off_a_layer_an_earlier_private_run_kept() -> None:
+    ep, _processor = _event_processor(models("cloud"))
+    blob = _storage(ep)
+    await _dispatch_rev(ep, blank_pdf(pages=3), stored_layer="old-doc")
+
+    blob.save_binary_to_storage.assert_not_awaited()
+    blob.purge_document.assert_awaited_once_with("org-1", "old-doc")
