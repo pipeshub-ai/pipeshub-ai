@@ -58,13 +58,12 @@ MAX_OVER_MEAN = 1.35
 
 SHARDS: dict[str, tuple[str, ...]] = {
     # The connector test files directly under sources/ and microsoft, whose full-sync behaviour suites grew it past
-    # the bound. box went back to connectors-b once the refreshed minutes put connectors-a within a few minutes
-    # of the bound and connectors-b well under it.
+    # the bound.
     "connectors-a": (
         "tests/unit/connectors/sources/test_*.py",
         "tests/unit/connectors/sources/microsoft",
     ),
-    # web, localKB, box and the smaller connector directories, services/messaging (the record consumer's replay and sweep
+    # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
     # suites, which held services and then connectors-a over the bound), and the graph modules' suites.
     "connectors-b": (
         "tests/unit/connectors/sources",
@@ -80,8 +79,10 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/google",
         "tests/unit/api",
     ),
-    # agents, modules/transformers and modules/pipeline, and the paid-result cache.
+    # agents, modules/transformers and modules/pipeline, the paid-result cache, and box, which left connectors-a once
+    # the refreshed minutes put it within a few minutes of the bound; connectors-b was heavier still on a slow runner.
     "agents": (
+        "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
         "tests/unit/modules/transformers",
