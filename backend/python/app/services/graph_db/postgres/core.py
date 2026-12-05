@@ -61,7 +61,8 @@ _HOT_PAGE = 1000
 # the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number, ``contains_text`` only a stored string. Every statement here spells the same CASE, literally (a
 # statement is never formatted); ``test_pg_condition_case_is_one_text`` keeps the copies equal.
 def _conds(conditions: Sequence[Cond]) -> str:
-    return _j([{"f": c.field, "op": c.op, "v": c.value} for c in conditions])
+    # A document's `_key` is stored as `id`.
+    return _j([{"f": "id" if c.field == "_key" else c.field, "op": c.op, "v": c.value} for c in conditions])
 
 
 # Edge specs are rows s(c, d, o, r) (``_specs``): the edge collections, the direction seen from the node, the other end's collection and the
@@ -135,7 +136,7 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
-                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(n.doc->>c.f), 'ς', 'σ'), replace(lower(c.v #>> '{}'), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -152,7 +153,7 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
-                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(n.doc->>c.f), 'ς', 'σ'), replace(lower(c.v #>> '{}'), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -451,7 +452,7 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
-                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(n.doc->>c.f), 'ς', 'σ'), replace(lower(c.v #>> '{}'), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -516,7 +517,7 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
-                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(n.doc->>c.f), 'ς', 'σ'), replace(lower(c.v #>> '{}'), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -560,7 +561,7 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
-                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(n.doc->>c.f), 'ς', 'σ'), replace(lower(c.v #>> '{}'), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb

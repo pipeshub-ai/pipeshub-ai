@@ -7880,7 +7880,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             elif cond.op == GE:
                 filters.append(f"FILTER IS_NUMBER({field}) && {field} >= @v{i}")
             elif cond.op == CONTAINS_TEXT:
-                filters.append(f"FILTER IS_STRING({field}) && CONTAINS(LOWER({field}), LOWER(@v{i}))")
+                filters.append(
+                    f"FILTER IS_STRING({field}) && CONTAINS(SUBSTITUTE(LOWER({field}), 'ς', 'σ'), SUBSTITUTE(LOWER(@v{i}), 'ς', 'σ'))"
+                )
             else:
                 # AQL orders a boolean below every number, so the type is checked: a non-number is never "not newer".
                 filters.append(f"FILTER {field} == null || (IS_NUMBER({field}) && {field} <= @v{i})")

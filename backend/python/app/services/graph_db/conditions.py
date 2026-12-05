@@ -28,7 +28,8 @@ IS_TRUE = "is_true"
 NOT_NULL = "not_null"
 #: Passes only when the field holds a number at least the value.
 GE = "ge"
-#: Passes only when the field holds a string that contains the value, ignoring case.
+#: Passes only when the field holds a string that contains the value, ignoring case: both are lowercased and a final
+#: sigma (ς) is read as σ, since stores lowercase a word-final Σ differently.
 CONTAINS_TEXT = "contains_text"
 
 #: Operators that take no value.
@@ -67,6 +68,11 @@ class Cond:
             raise ValueError("contains_text takes a non-empty string")
 
 
+def fold_case(text: str) -> str:
+    """How ``contains_text`` compares: lowercased, with a final sigma read as σ (every provider spells the same)."""
+    return text.lower().replace("ς", "σ")
+
+
 def check_conditions(conditions: Sequence[Cond]) -> None:
     """Raise ``ValueError`` for a write with no condition (use the unconditional update)."""
     if not conditions:
@@ -98,7 +104,7 @@ def holds(cond: Cond, document: Mapping[str, Any]) -> bool:
     if cond.op == ONE_OF:
         return current is not None and current in cond.value
     if cond.op == CONTAINS_TEXT:
-        return isinstance(current, str) and cond.value.lower() in current.lower()
+        return isinstance(current, str) and fold_case(cond.value) in fold_case(current)
     # NULL_OR_LE: a non-number never passes (a stray string is not "older").
     if current is None:
         return True

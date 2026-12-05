@@ -735,6 +735,34 @@ def _probe(ops: list[tuple[str, Any]]) -> Callable[[Ctx, World], Awaitable[None]
     return run
 
 
+def _text_nodes(w: World) -> None:
+    W.record(w, "A", "text-greek")
+    W.record(w, "A", "text-plain")
+
+
+async def conditions_text_and_key(ctx: Ctx, w: World) -> None:
+    """``contains_text`` reads a word-final Σ the same in every store, and a condition on ``_key`` reads the stored key,
+    in a page read and in a conditional write."""
+    a = w.orgs["A"]
+    g = ctx.graph(a)
+    greek, plain = w.k("A", "text-greek"), w.k("A", "text-plain")
+    assert await g.update_node_fields_if(greek, W.RECORDS, {"recordName": "ΟΣ"}, [Cond("_key", EQ, greek)])
+    assert not await g.update_node_fields_if(plain, W.RECORDS, {"recordName": "x"}, [Cond("_key", EQ, greek)])
+    assert await g.update_node_fields_if(plain, W.RECORDS, {"recordName": "Plain"}, [Cond("_key", ONE_OF, [plain])])
+    stored = {greek: {"_key": greek, "recordName": "ΟΣ"}, plain: {"_key": plain, "recordName": "Plain"}}
+    wrong = []
+    for cond in (Cond("recordName", CONTAINS_TEXT, "Σ"), Cond("recordName", CONTAINS_TEXT, "σ"),
+                 Cond("recordName", CONTAINS_TEXT, "pla"), Cond("_key", CONTAINS_TEXT, greek[-12:]),
+                 Cond("_key", EQ, plain)):
+        page = await g.get_documents_paginated(W.RECORDS, limit=1000, filters={"orgId": a}, sort_field="_key",
+                                               return_fields=["_key"], conditions=[cond], raise_on_error=True)
+        read = {d["_key"] for d in page} & set(stored)
+        expected = {k for k, doc in stored.items() if holds(cond, doc)}
+        if read != expected:
+            wrong.append(f"{cond.field} {cond.op} {cond.value!r}: {sorted(read)}, expected {sorted(expected)}")
+    assert not wrong, "\n".join(wrong)
+
+
 CONDITION_OPS: list[tuple[str, Any]] = [(EQ, "x"), (IS_NULL, None), (NULL_OR_EQ, "x"), (NULL_OR_LE, 5),
                                         (NULL_OR_LE, 4), (ONE_OF, ["x", "y"]), (NOT_TRUE, None)]
 #: The operators the cleanup rules added.
@@ -921,6 +949,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("team_permissions_alone", ("teams",), team_permissions_alone),
     Scenario("conditions", ("conditions",), _probe(CONDITION_OPS)),
     Scenario("conditions_new_ops", ("conditions",), _probe(NEW_CONDITION_OPS)),
+    Scenario("conditions_text_and_key", ("conditions",), conditions_text_and_key, extra=_text_nodes),
     Scenario("primitives", ("orphans",), primitives, extra=_hierarchy),
     Scenario("links_live_and_trashed", ("links",), links_live_and_trashed),
     Scenario("links_stay_in_org", ("links",), links_stay_in_org),
