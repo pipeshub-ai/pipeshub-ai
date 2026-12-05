@@ -65,7 +65,10 @@ async def test_a_large_groups_sample_stops_at_its_limit(pg_db, stats: str) -> No
     plan = plan_gate.root(await p._q(explain, None))
     read = {rel: sum((n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0)) * n.get("Actual Loops", 1) for n in plan_gate.scans(plan, rel))
             for rel in ("edges", "nodes")}
-    assert read["edges"] < 200 and read["nodes"] < 200, f"the read stops near the limit, not at the group's {GROUP_SIZE} edges: {read}"
+    # The planner may scan the org's edge partition rather than seek the group (other orgs' rows can share it), reading rows until it has
+    # the limit: a few hundred rows here, against the group's 20,000 that the old listing built before its limit.
+    bound = GROUP_SIZE // 10
+    assert read["edges"] < bound and read["nodes"] < bound, f"the read stops near the limit, not at the group's {GROUP_SIZE} edges: {read}"
 
 async def test_a_failed_sample_raises_instead_of_answering_nothing(pg_db, monkeypatch) -> None:
     """An empty answer would hide the repository from the list: the failure goes to the caller, which answers 503."""
