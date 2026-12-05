@@ -221,3 +221,55 @@ def test_the_ipv6_literal_pattern_does_not_span_an_opening_bracket() -> None:
 )
 def test_the_log_path_keeps_the_closer_of_prose_brackets_around_a_url(text: str, shown: str) -> None:
     assert redact_secrets_in_text(text) == shown
+
+
+# A URL in prose or markup is cut at the quote that opened it and at a markdown `](`, so the text glued to
+# it survives, and only then is it judged ambiguous.
+GLUED = [
+    ('{"url":"https://host/a:b@c","n":1}', '{"url":"<redacted-url>","n":1}'),
+    ("{'url':'https://host/a:b@c','n':1}", "{'url':'<redacted-url>','n':1}"),
+    ('<a href="https://host/a:b@c">x</a>', '<a href="<redacted-url>">x</a>'),
+    ("[https://host/a:b@c](https://host/a:b@c)", "[<redacted-url>](<redacted-url>)"),
+    ("[doc](https://host/p) and [ok](https://us/er:hunter2@host/x)", "[doc](https://host/p) and [ok](<redacted-url>)"),
+    ('"https://us/er:hunter2@host/x", next', '"<redacted-url>", next'),
+]
+
+
+@pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize(("text", "shown"), GLUED)
+def test_an_ambiguous_url_does_not_take_the_text_glued_to_it(entry, text: str, shown: str) -> None:
+    assert entry(text) == shown
+
+
+@pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "HTTPS://us/er:hunter2@host/x",
+        "Http://user:1234?email=a@host.example/v1",
+        'https://us"er:hunter2@host.example/v1',
+        "https://us'er:hunter2@host.example/v1",
+        "https://us)er:hunter2@host.example/v1",
+        'HTTP://us"er:hunter2@host.example/v1.',
+    ],
+)
+def test_a_mixed_case_scheme_or_a_quote_in_the_user_info_does_not_hide_the_password(entry, text: str) -> None:
+    assert "hunter2" not in entry(text)
+    assert "1234" not in entry(text)
+
+
+@pytest.mark.parametrize("tail", [".'", ")'", "]\"", ",'", ".,;:!?]}>'\""])
+@pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
+def test_trimming_a_run_of_quotes_and_punctuation_examines_each_character_once(
+    entry, tail: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counts the characters the trim loop examines (not seconds), at sizes up to 1 million characters."""
+    monkeypatch.setattr(url_redaction, "_SENTENCE_PUNCTUATION", _CountingSet(".,;:!?"))
+    work = {}
+    for n in (1_000, 4_000, 500_000 // len(tail)):
+        _CountingSet.tests = 0
+        entry("http://a" + tail * n)
+        work[n * len(tail)] = _CountingSet.tests
+    for size, examined in work.items():
+        assert examined <= size + 16, work  # each character once, plus the scheme and host
+    assert max(work.values()) >= max(work) - 16, work  # the loop is what examines the run

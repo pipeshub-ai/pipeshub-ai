@@ -14,7 +14,7 @@ from app.utils.sensitive_names import CREDENTIAL_WORDS, SENSITIVE_QUERY_PARAMS
 
 REDACTED = "[REDACTED]"
 REDACTED_URL = "<redacted-url>"  # what `redact_url` shows for a URL whose host the readings disagree on
-_URL_IN_TEXT = re.compile(r"https?://[^\s'\")]+")
+_HTTP_SCHEMES = frozenset({"http", "https"})
 
 # Azure SAS (sig), S3 SigV4 / GCS SigV2 (x-amz-signature / signature), GCS V4.
 # Kept in step with SIGNED_URL_QUERY_PARAMS in the Node enterprise_search signed-url util.
@@ -607,18 +607,21 @@ def _redact_wholly(url: str) -> str:
 
 
 _SENTENCE_PUNCTUATION = frozenset(".,;:!?")
+_QUOTES = frozenset("'\"")
 _CLOSERS = {"]": "[", ")": "(", "}": "{", ">": "<"}
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_MAX_SCHEME_LENGTH = 32
 
 
 def url_end(url: str) -> int:
-    """Where *url* ends once trailing sentence punctuation and closers with no opener in it are cut.
-    One pass from the end, with the bracket counts taken once, so it is linear."""
+    """Where *url* ends once trailing quotes, sentence punctuation and closers with no opener in it
+    are cut. One pass from the end, with the bracket counts taken once, so it is linear."""
     opened = {c: url.count(c) for c in _CLOSERS.values()}
     closed = {c: url.count(c) for c in _CLOSERS}
     end = len(url)
     while end:
         c = url[end - 1]
-        if c in _SENTENCE_PUNCTUATION:
+        if c in _SENTENCE_PUNCTUATION or c in _QUOTES:
             end -= 1
         elif c in _CLOSERS and closed[c] > opened[_CLOSERS[c]]:
             closed[c] -= 1
@@ -628,12 +631,55 @@ def url_end(url: str) -> int:
     return end
 
 
-def _redact_match(match: re.Match[str]) -> str:
-    url = match.group(0)
-    end = url_end(url)
-    return redact_url(url[:end]) + url[end:]
+def _span_end(word: str, start: int, sep: int) -> int:
+    """Where the URL at *start* (its ``://`` at *sep*) ends inside *word*. A quote that opens it ends
+    it at the matching quote, a markdown ``](`` ends it, and then trailing punctuation is cut."""
+    stop = len(word)
+    if start and word[start - 1] in _QUOTES:
+        close = word.find(word[start - 1], sep + 3)
+        if close != -1:
+            stop = close
+    link = word.find("](", sep + 3, stop)
+    if link != -1:
+        stop = link
+    return start + url_end(word[start:stop])
+
+
+def url_spans(text: str, schemes: frozenset[str] | None = None) -> list[tuple[int, int]]:
+    """``(start, end)`` of every URL in *text*, in order: the text of a whitespace-separated word from
+    its scheme on, so a quote or ``)`` inside the user info does not end it. With *schemes* (lower
+    case) only those schemes count, and one glued to other letters (``see:http://``) is still found.
+    Linear in the text."""
+    spans: list[tuple[int, int]] = []
+    for word_match in re.finditer(r"\S+", text):
+        word, base, pos = word_match.group(), word_match.start(), 0
+        while (sep := word.find("://", pos)) != -1:
+            start = sep
+            while start > max(pos, sep - _MAX_SCHEME_LENGTH) and word[start - 1] in _SCHEME_CHARS:
+                start -= 1
+            pos = sep + 3
+            if schemes is not None:
+                scheme = word[start:sep].lower()
+                start = next((sep - len(k) for k in sorted(schemes, key=len, reverse=True) if scheme.endswith(k)), -1)
+                if start < 0:
+                    continue
+            end = _span_end(word, start, sep)
+            if end > sep:
+                spans.append((base + start, base + end))
+                pos = max(pos, end)
+    return spans
+
+
+def _redact_spans(text: str, schemes: frozenset[str] | None = None) -> str:
+    out, last = [], 0
+    for start, end in url_spans(text, schemes):
+        out.append(text[last:start])
+        out.append(redact_url(text[start:end]))
+        last = end
+    out.append(text[last:])
+    return "".join(out)
 
 
 def redact_urls_in_text(text: str) -> str:
     """`text` with every http(s) URL in it reduced as `redact_url` does."""
-    return _URL_IN_TEXT.sub(_redact_match, text)
+    return _redact_spans(text, _HTTP_SCHEMES)
