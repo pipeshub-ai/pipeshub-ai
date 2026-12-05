@@ -98,7 +98,7 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
 
 def table_row_citation(
     table_citation: CitationMetadata | None,
-    grid_row: Any,
+    grid_row: list[dict[str, Any]] | None,
     page_width: float,
     page_height: float,
 ) -> CitationMetadata | None:
@@ -130,6 +130,14 @@ def table_row_citation(
         )
     except (KeyError, TypeError, ValueError):
         return table_citation
+    table_box = table_citation.bounding_boxes or []
+    if table_box:
+        # Cell boxes from table-structure models are not clamped to the table; a row reaching past it cites the table.
+        tx = [p.x for p in table_box]
+        ty = [p.y for p in table_box]
+        slack = 0.005
+        if any(c[0] < min(tx) - slack or c[0] > max(tx) + slack or c[1] < min(ty) - slack or c[1] > max(ty) + slack for c in corners):
+            return table_citation
     return table_citation.model_copy(update={"bounding_boxes": [Point(x=c[0], y=c[1]) for c in corners]})
 
 class DoclingDocToBlocksConverter():

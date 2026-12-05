@@ -368,8 +368,8 @@ class PDFPlumberOpenCVProcessor:
             return []
         x0, y0, x1, y1 = region.bbox
         out: list[Optional[CitationMetadata]] = []
-        for top, bottom in spans[header_rows:]:
-            top, bottom = max(top, y0), min(bottom, y1)
+        for row_top, row_bottom in spans[header_rows:]:
+            top, bottom = max(row_top, y0), min(row_bottom, y1)
             out.append(self._make_citation((x0, top, x1, bottom), page_data) if top < bottom else None)
         return out
 

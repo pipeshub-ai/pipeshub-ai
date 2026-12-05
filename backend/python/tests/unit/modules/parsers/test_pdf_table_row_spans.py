@@ -55,7 +55,7 @@ def _ruled_table_pdf(cells: list[tuple[str, str, str]]) -> bytes:
     return out.getvalue()
 
 
-def _page(pdf: bytes):
+def _page(pdf: bytes) -> "pdfplumber.page.Page":
     return pdfplumber.open(io.BytesIO(pdf)).pages[0]
 
 
@@ -152,7 +152,7 @@ class TestRowCitations:
     GRID = [["Register", "Reset"], ["CR0", "0"], ["CR2", "0"], ["CR3", "1"]]
     SPANS = [(100.0, 120.0), (120.0, 140.0), (140.0, 160.0), (160.0, 180.0)]
 
-    async def _rows(self, spans, *, enrichment=None, skip=False):
+    async def _rows(self, spans, *, enrichment=None, skip=False) -> tuple[list, object]:
         proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger(__name__), config=None)
         region = LayoutRegion(type=LayoutRegionType.TABLE, bbox=self.BBOX, table_grid=self.GRID, table_row_spans=spans)
         page = ParsedPageData(page_number=7, width=PAGE_W, height=PAGE_H, regions=[region])

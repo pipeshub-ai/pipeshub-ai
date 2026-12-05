@@ -62,7 +62,7 @@ class LayoutRegion:
     image_ext: str = "png"
     table_grid: Optional[List[List[str]]] = None
     # TABLE only: (top, bottom) in PDF points of each table_grid row, or None when the grid's row geometry is unknown.
-    table_row_spans: Optional[List[Tuple[float, float]]] = None
+    table_row_spans: Optional[list[tuple[float, float]]] = None
     list_items: List[str] = field(default_factory=list)
     # Box from the layout model; it already spans the figure, so it is not merged or grown.
     from_model: bool = False
@@ -2438,7 +2438,7 @@ def _detect_tables(
     pp_candidates: List[
         Tuple[Tuple[float, float, float, float], Optional[List[List[Optional[str]]]]]
     ] = []
-    known_spans: Dict[int, Tuple[List[Optional[str]], Tuple[float, float]]] = {}
+    known_spans: dict[int, tuple[list[Optional[str]], tuple[float, float]]] = {}
     for t in tables:
         try:
             bbox = tuple(float(v) for v in t.bbox)
@@ -3473,11 +3473,11 @@ def _reextract_grid_for_bbox(
 
 
 def _reextract_grid_and_spans(
-    page,
-    bbox: Tuple[float, float, float, float],
+    page: "Page",
+    bbox: tuple[float, float, float, float],
     page_w: float,
     page_h: float,
-) -> Tuple[Optional[List[List[Optional[str]]]], Optional[List[Tuple[float, float]]]]:
+) -> tuple[Optional[list[list[Optional[str]]]], Optional[list[tuple[float, float]]]]:
     """``_reextract_grid_for_bbox`` and the (top, bottom) of each of its rows."""
     try:
         sub = page.within_bbox(_clamp_bbox(_snap_to_border(page, bbox), page_w, page_h))
@@ -3504,7 +3504,7 @@ def _reextract_grid_and_spans(
     # text strategies can split a chart's value labels into more columns while
     # silently dropping some of them.
     best: Optional[List[List[Optional[str]]]] = None
-    best_spans: Optional[List[Tuple[float, float]]] = None
+    best_spans: Optional[list[tuple[float, float]]] = None
     best_key: tuple[bool, float] = (False, -1.0)
     for s in strategies:
         try:
@@ -3716,7 +3716,7 @@ def _detect_borderless_tables(
             continue
 
         best_clean: Optional[List[List[Optional[str]]]] = None
-        best_spans: Optional[List[Tuple[float, float]]] = None
+        best_spans: Optional[list[tuple[float, float]]] = None
         best_cols = 0
         try:
             sub = page.within_bbox(bbox)
