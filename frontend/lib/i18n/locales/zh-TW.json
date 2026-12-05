@@ -3889,11 +3889,18 @@
       "fileUploadLimit": "檔案上傳限制",
       "fileUploadLimitLabel": "檔案上傳限制",
       "fileUploadLimitDescription": "上傳檔案的大小上限",
+      "responseLanguage": {
+        "title": "回覆語言",
+        "description": "聊天和全域智慧代理會使用此語言回答。在 Agent Builder 中建立的智慧代理仍使用各自的指令。",
+        "default": "與提問語言一致（預設）"
+      },
       "fileUploadLimitPlaceholder": "最大 1000",
       "callout": "變更會立即套用於所有檔案上傳，包括 Knowledge Hub 及其他由後端強制執行的上傳",
       "toasts": {
         "saveSuccess": "已儲存檔案上傳限制",
         "saveSuccessDescription": "您日後仍可變更此限制",
+        "languageSaveSuccess": "回覆語言已儲存",
+        "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"

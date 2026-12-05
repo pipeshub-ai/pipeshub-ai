@@ -22730,6 +22730,11 @@ components:
           maximum: 1073741824
           description: Maximum file upload size in bytes. Default is 30MB (31457280 bytes). Maximum allowed is 1GB.
           example: 31457280
+        responseLanguage:
+          type: string
+          maxLength: 64
+          description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Empty leaves each agent to its own prompt and the language of the question.
+          example: Hindi
         featureFlags:
           type: object
           additionalProperties:
@@ -84489,6 +84494,11 @@ paths:
                   maximum: 1073741824
                   description: Maximum file upload size in bytes. A whole number; 1073741824 (1 GB) is accepted.
                   example: 31457280
+                responseLanguage:
+                  type: string
+                  maxLength: 64
+                  description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Left out keeps the stored language; an empty string clears it, so each agent follows its own prompt and the language of the question.
+                  example: Hindi
                 featureFlags:
                   type: object
                   additionalProperties:
