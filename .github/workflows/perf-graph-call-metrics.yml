@@ -108,11 +108,20 @@ jobs:
             try {
               await github.rest.issues.getLabel({ owner, repo, name: label });
             } catch (error) {
-              try {
-                await github.rest.issues.createLabel({ owner, repo, name: label, color: 'b60205' });
-              } catch (createError) {
+              if (error.status !== 404) {
+                // not "missing": a failed lookup says nothing about the label, so file without it rather than guess
                 labelled = false;
-                core.warning(`could not create the label ${label}: ${createError.message}`);
+                core.warning(`could not look up the label ${label}: ${error.message}`);
+              } else {
+                try {
+                  await github.rest.issues.createLabel({ owner, repo, name: label, color: 'b60205' });
+                } catch (createError) {
+                  // 422 already_exists: another run made it between the lookup and here, so it exists
+                  if (createError.status !== 422) {
+                    labelled = false;
+                    core.warning(`could not create the label ${label}: ${createError.message}`);
+                  }
+                }
               }
             }
 
