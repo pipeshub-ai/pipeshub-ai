@@ -349,6 +349,10 @@ class TestStoredFireworksEndpointsKeepWorking:  # values that were ignored until
             "https://api.fireworks.ai/inference/v1/",
             "https://api.fireworks.ai/inference/v1/embeddings",
             "https://API.Fireworks.ai/inference/v1/embeddings/",
+            "https://api.fireworks.ai/v1",
+            "https://api.fireworks.ai/v1/embeddings",
+            "https://api.fireworks.ai./inference/v1",
+            "https://api.fireworks.ai/some/other/path",
         ],
     )
     def test_values_on_the_fireworks_host_are_reduced_to_the_base(self, stored: str) -> None:

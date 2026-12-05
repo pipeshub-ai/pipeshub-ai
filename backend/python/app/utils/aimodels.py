@@ -779,12 +779,14 @@ def _ambient_cloud_credentials_allowed(model_config: Mapping[str, Any]) -> bool:
 # TOGETHER_API_KEY, OLLAMA_API_KEY) and sends it to the model's configured endpoint,
 # with the hosts that key belongs to. No hosts: the endpoint is whatever the admin
 # typed (an Azure resource), so it is never the key's own.
+# Fireworks' own host: the server-key allowlist below and the rule that reduces a stored embeddings endpoint on it to the stock base use this one name.
+FIREWORKS_HOST = "api.fireworks.ai"
 _SERVER_KEY_HOSTS: dict[str, tuple[str, ...]] = {
     "openAI": ("api.openai.com",),
     # Gateways read OPENAI_API_KEY too, so only OpenAI's own host may get it.
     "openAICompatible": ("api.openai.com",),
     "litellmProxy": ("api.openai.com",),
-    "fireworks": ("api.fireworks.ai",),
+    "fireworks": (FIREWORKS_HOST,),
     "together": ("api.together.xyz", "api.together.ai"),
     "ollama": ("ollama.com",),
     "azureOpenAI": (),
@@ -873,7 +875,7 @@ def openai_async_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, An
     return kwargs
 
 
-FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
+FIREWORKS_BASE_URL = f"https://{FIREWORKS_HOST}/inference/v1"
 
 
 def _parse_http_url(value: str) -> ParseResult | None:
@@ -896,7 +898,7 @@ def _fireworks_base_url(endpoint: object) -> str:
     Before the endpoint was honoured the stored value was ignored, so installs hold values nobody validated. None of
     them may stop working on upgrade: a blank, non-text or unusable value (no scheme or host, a bad port or bracket, a control character) falls back to the stock base URL (with a
     warning for the scheme-less one, which is a mistake the admin should fix), and a value on Fireworks' own host
-    (the bare host, a trailing ``/embeddings``, a trailing slash) is reduced to the ``/inference/v1`` base. A value on
+    (any path, a trailing dot, a trailing ``/embeddings``, a trailing slash) is reduced to the ``/inference/v1`` base. A value on
     another host is used as given, minus a trailing ``/embeddings``.
     """
     if not isinstance(endpoint, str) or not endpoint.strip():
@@ -912,8 +914,8 @@ def _fireworks_base_url(endpoint: object) -> str:
     if value.endswith("/embeddings"):
         value = value[: -len("/embeddings")].rstrip("/")
         parsed = _parse_http_url(value) or parsed
-    if (parsed.hostname or "").lower() == "api.fireworks.ai" and parsed.path in ("", "/inference", "/inference/v1"):
-        return FIREWORKS_BASE_URL
+    if (parsed.hostname or "").lower().rstrip(".") == FIREWORKS_HOST:
+        return FIREWORKS_BASE_URL      # whatever the path: the client appends /embeddings to the one base Fireworks serves
     return value
 
 
