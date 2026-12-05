@@ -471,8 +471,11 @@ async def test_no_cross_org_rows_over_3000_pooled_transactions(env, make) -> Non
     await admin.close()
 
 
-@pytest.mark.parametrize("max_prepared, pooler, works", [(200, "pgbouncer_txn", True), (0, "pgbouncer_txn", True), (0, "azure_pgbouncer", True), (0, "none", False)])
-async def test_prepared_statements_behind_the_pooler(env, max_prepared, pooler, works) -> None:
+@pytest.mark.parametrize("max_prepared, pooler, works, prepared", [(200, "pgbouncer_txn", True, False), (0, "pgbouncer_txn", True, False), (0, "azure_pgbouncer", True, False),
+                                                                     (0, "none", False, False), (200, "pgbouncer_txn", True, True), (0, "pgbouncer_txn", False, True)])
+async def test_prepared_statements_behind_the_pooler(env, monkeypatch, max_prepared, pooler, works, prepared) -> None:
+    # PG_POOLER_PREPARED keeps the statement cache on behind a pooler: safe only when the pooler tracks prepared statements
+    monkeypatch.setenv("PG_POOLER_PREPARED", "1" if prepared else "")
     port = env.start_bouncer(max_prepared=max_prepared, pool_size=2)
     errors = 0
     db = KernelDB(DbConfig(service="query", dsn=env.dsn("query", port), pooler=pooler, pool_max=20))
@@ -482,7 +485,7 @@ async def test_prepared_statements_behind_the_pooler(env, max_prepared, pooler, 
         errors += 1
         db = None
     if db is not None:
-        assert db.cfg.statement_cache_size == (100 if pooler == "none" else 0)  # the cache is on only for a direct connection
+        assert db.cfg.statement_cache_size == (100 if pooler == "none" or prepared else 0)  # on for a direct connection or when the pooler tracks them
 
         async def one(i) -> None:
             nonlocal errors

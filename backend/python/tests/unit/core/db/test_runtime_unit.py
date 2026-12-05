@@ -66,6 +66,12 @@ def test_config_validates_and_derives_from_the_pooler() -> None:
     for pooler in ("pgbouncer_txn", "azure_pgbouncer", "pgbouncer_session"):
         assert DbConfig(service="query", dsn="x", pooler=pooler).statement_cache_size == 0
     assert DbConfig(service="query", dsn="x", pooler="none").statement_cache_size == 100  # only a direct connection
+
+
+def test_a_pooler_that_tracks_prepared_statements_keeps_the_cache_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    for value, size in (("1", 100), ("true", 100), ("0", 0), ("", 0)):
+        monkeypatch.setenv("PG_POOLER_PREPARED", value)
+        assert DbConfig(service="query", dsn="x").statement_cache_size == size
     assert DbConfig(service="whatever", dsn="x").timeout_class == "api"
     assert "x@h" not in repr(DbConfig(service="query", dsn="postgresql://x:secret@h/db"))
     for bad in ({"service": "Bad Name; drop"}, {"dsn": ""}, {"pooler": "pgpool"}):
