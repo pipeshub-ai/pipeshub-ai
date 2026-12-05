@@ -485,14 +485,16 @@ def _server_said(error: BaseException, sent: tuple[str, ...] = ()) -> str:
     return redact_values(said.splitlines()[0], sent)[:300] if said else ""
 
 
-def _wire_failure(record: wire.WireRecord, *, what: str) -> Optional[MCPConnectionError]:
-    """What an operation's own requests say went wrong, or None when they say nothing."""
+def _wire_failure(record: wire.WireRecord, *, what: str, sent: tuple[str, ...] = ()) -> Optional[MCPConnectionError]:
+    """What an operation's own requests say went wrong, or None when they say nothing. A transport
+    error's text (a proxy's, say) can repeat a header, so the `sent` values are masked in it."""
     if record.unsent is not None:
         if isinstance(record.unsent, MCPUrlBlockedError):
             return record.unsent
-        return MCPRequestNotSentError(f"Couldn't reach the MCP server: {_describe_error(record.unsent)}")
+        return MCPRequestNotSentError(f"Couldn't reach the MCP server: {redact_values(_describe_error(record.unsent), sent)}")
     if record.lost is not None:
-        return MCPRequestLostError(f"The connection to the MCP server failed during {what}: {_describe_error(record.lost)}")
+        lost = redact_values(_describe_error(record.lost), sent)
+        return MCPRequestLostError(f"The connection to the MCP server failed during {what}: {lost}")
     status = record.error_status
     if status is None:
         return None
@@ -760,7 +762,7 @@ class MCPClientManager:
         elif isinstance(leaf, TimeoutError):
             # Before the record: a version probe the server refused leaves an error status there.
             error = MCPConnectTimeoutError(f"Timed out connecting to the MCP server after {self.connect_timeout_seconds:g}s")
-        elif (from_wire := _wire_failure(record, what="the handshake")) is not None:
+        elif (from_wire := _wire_failure(record, what="the handshake", sent=(*self.headers.values(), *self.env.values()))) is not None:
             error = from_wire
             if isinstance(from_wire, MCPHttpStatusError):
                 said = _server_said(leaf, (*self.headers.values(), *self.env.values()))
@@ -1021,7 +1023,7 @@ class MCPClientManager:
             if isinstance(record.lost, httpx2.TimeoutException):
                 return TimeoutError(f"The MCP server didn't answer {what} in time")
             return MCPRequestLostError(f"The connection to the MCP server failed after it took {what}.")
-        if (from_wire := _wire_failure(record, what=what)) is not None:
+        if (from_wire := _wire_failure(record, what=what, sent=(*self.headers.values(), *self.env.values()))) is not None:
             if isinstance(from_wire, MCPSessionExpiredError):
                 session.lost = True
             if isinstance(from_wire, MCPRequestLostError) and isinstance(record.lost, httpx2.TimeoutException):

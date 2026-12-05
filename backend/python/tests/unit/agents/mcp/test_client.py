@@ -443,6 +443,17 @@ class TestStderrHelpers:
         assert "q7Rz2m" not in str(error)
         assert str(error) == "token [REDACTED] expired"
 
+    def test_a_transport_error_masks_what_this_attempt_sent(self) -> None:
+        from app.agents.mcp import wire
+
+        manager = MCPClientManager(_config(), headers={"Authorization": "Bearer q7Rz2mXv9LpT4wKsN3bY"})
+        record = wire.WireRecord(unsent=OSError("proxy refused Authorization: Bearer q7Rz2mXv9LpT4wKsN3bY"))
+
+        error = manager._connect_error(RuntimeError("connect failed"), record, "")
+
+        assert "q7Rz2m" not in str(error)
+        assert str(error) == "Couldn't reach the MCP server: proxy refused Authorization: [REDACTED]"
+
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
 

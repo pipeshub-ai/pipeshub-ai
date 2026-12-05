@@ -270,6 +270,31 @@ async def test_the_listing_says_the_sign_in_couldnt_be_renewed(make_failure: Any
     assert entry["toolsError"] == _RENEWAL_UNAVAILABLE
 
 
+async def test_the_listing_masks_a_token_refreshed_for_its_retry() -> None:
+    from app.agents.mcp.models import OAuthTokens
+
+    new_token = "q7Rz2mXv9LpT4wKsN3bY"
+    store = _oauth_store()
+
+    async def refresh(*_args: Any, **_kwargs: Any) -> OAuthTokens:  # noqa: ANN401
+        path = "/services/mcp/credentials/inst-1/admin-1"
+        # A new record, as the store writes it: the one the listing read keeps the old token.
+        store.data[path] = {**store.data[path], "oauthTokens": {**store.data[path]["oauthTokens"], "accessToken": new_token}}
+        return OAuthTokens(access_token=new_token)
+
+    retry_fails = MCPConnectionError(f"Couldn't reach the MCP server: proxy refused Bearer-token {new_token}")
+    listing = AsyncMock(side_effect=[MCPHttpStatusError(401), retry_fails])
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=listing), \
+         patch("app.agents.mcp.discovery.refresh_credential_record", new=AsyncMock(side_effect=refresh)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+
+    assert listing.await_count == 2
+    tools_error = result["instances"][0]["toolsError"]
+    assert new_token[:6] not in tools_error
+    assert tools_error == "Couldn't reach the MCP server: proxy refused Bearer-token [REDACTED]"
+
+
 async def test_the_listing_still_asks_for_a_reconnect_when_the_refresh_is_refused() -> None:
     with _refresh_fails(await token_endpoint_error(400, {"error": "invalid_grant"})), \
          patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):

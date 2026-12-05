@@ -2246,6 +2246,17 @@ def _log_listing_failure(instance: dict[str, Any], e: BaseException, reason: MCP
     )
 
 
+async def _record_a_refresh_stored(instance: dict[str, Any], owner_id: str, config_service: ConfigurationService) -> dict[str, Any]:
+    """The OAuth record as stored now: discovery refreshes a rejected token and retries with the new
+    one, which the record the listing started with doesn't hold. {} when there is none to read."""
+    if instance.get("authMode") != MCPAuthMode.OAUTH.value:
+        return {}
+    try:
+        return await _resolve_effective_user_auth(instance, owner_id, config_service) or {}
+    except Exception:
+        return {}
+
+
 async def _discover_listing_tools(
     entry: dict[str, Any],
     instance: dict[str, Any],
@@ -2295,6 +2306,7 @@ async def _discover_listing_tools(
                 _SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e)
                 else mask_sent_credentials(
                     _connection_error_text(e, is_admin=is_admin), instance.get("authMode", ""), effective_auth,
+                    await _record_a_refresh_stored(instance, owner_id, config_service),
                 )
             )
             _log_listing_failure(instance, e, reason)
