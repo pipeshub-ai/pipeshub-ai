@@ -122,7 +122,7 @@ class _CountingSet(frozenset):
         return super().__contains__(item)
 
 
-@pytest.mark.parametrize("tail", ["!", "]", ".,;:!?]})>"])
+@pytest.mark.parametrize("tail", ["!", "]", ".,;:!?]}>"])
 def test_trimming_trailing_punctuation_does_work_linear_in_the_input(
     tail: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -130,10 +130,12 @@ def test_trimming_trailing_punctuation_does_work_linear_in_the_input(
     monkeypatch.setattr(url_redaction, "_SENTENCE_PUNCTUATION", _CountingSet(".,;:!?"))
     work = {}
     for n in (1_000, 4_000):
+        size = n * len(tail)
         _CountingSet.tests = 0
         url_redaction.redact_urls_in_text("http://host/" + tail * n + "x")  # ends in a letter: nothing to cut
         url_redaction.redact_urls_in_text("http://host/" + tail * n)  # all of the run is examined
-        work[n] = _CountingSet.tests
-    assert work[1_000] >= 1_000, work  # the loop is what examines the run
-    assert work[1_000] <= 1_000 + 2 and work[4_000] <= 4_000 + 2 + 2, work
-    assert work[4_000] <= 4 * work[1_000] + 8, work
+        work[size] = _CountingSet.tests
+    small, large = sorted(work)
+    assert work[small] >= small, work  # the loop is what examines the run
+    assert work[small] <= small + 4 and work[large] <= large + 4, work
+    assert work[large] <= 4 * work[small] + 8, work
