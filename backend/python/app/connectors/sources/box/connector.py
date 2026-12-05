@@ -3272,8 +3272,12 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         learned.update({k: v for k, v in self._chosen_folder_owners.items() if k in wanted})
         if not learned:
             return
+        def keep_newer(stored: dict[str, str]) -> dict[str, str]:
+            # Only over a hint as this run read it: one a picker saved since is newer than what the run learned.
+            return {**stored, **{k: v for k, v in learned.items() if stored.get(k) == read.get(k)}}
+
         async with self._owner_hints_lock:
-            await self._change_owner_hints(lambda stored: {**stored, **learned})
+            await self._change_owner_hints(keep_newer)
 
     async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
         """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen

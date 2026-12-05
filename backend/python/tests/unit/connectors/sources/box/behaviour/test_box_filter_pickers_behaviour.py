@@ -271,6 +271,27 @@ async def test_a_run_keeps_an_owner_hint_a_picker_saved_while_it_ran(
     assert await connector._read_chosen_owner_hints({"201"}) == {"201": "8"}
 
 
+async def test_a_run_does_not_write_its_owner_over_one_a_picker_saved_while_it_ran(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run reads Legal as Ann; meanwhile the picker saves Bo as its owner. The run's save keeps Bo's hint, which is
+    newer than what the run read when it began."""
+    connector = await _connector(db, checkpoints)
+    scope = BoxScope.from_filters(
+        FilterCollection.from_dict({"folder_ids": {"operator": "in", "type": "list", "value": ["201"]}})
+    )
+
+    async def found_as_ann_while_the_picker_saves_bo(folder_id: str, *_: object, **__: object) -> None:
+        connector._chosen_owner_hints[folder_id] = connector._chosen_folder_owners[folder_id] = "7"
+        await connector.remember_picked_owner(folder_id, "8")
+
+    monkeypatch.setattr(connector, "_chosen_folder_place", found_as_ann_while_the_picker_saves_bo)
+
+    await connector._locate_chosen_folders(scope)
+
+    assert await connector._read_chosen_owner_hints({"201"}) == {"201": "8"}
+
+
 async def test_a_folder_shared_with_the_owner_is_found_at_their_path_and_labelled_with_its_owner(
     world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
 ) -> None:
