@@ -920,11 +920,18 @@ class TestRedactValues:
     def test_a_repetitive_value_in_a_long_text_takes_linear_time(self) -> None:
         from app.utils.log_redaction import redact_values
 
-        started = time.monotonic()
-        masked = redact_values("Q" * 200_000 + " tail", ("Q" * 16_384,))
+        text = "Q" * 200_000 + " tail"
 
-        assert masked == "[REDACTED] tail"
-        assert time.monotonic() - started < 2  # the lookahead scan took about 14 seconds
+        def seconds(value_chars: int) -> float:
+            started = time.perf_counter()
+            assert redact_values(text, ("Q" * value_chars,)) == "[REDACTED] tail"
+            return time.perf_counter() - started
+
+        control = min(seconds(1_024) for _ in range(3))
+        long_value = min(seconds(16_384) for _ in range(3))
+        # Timed against a control on the same machine: a scan that compares the whole value at every
+        # position takes 16 times as long for a value 16 times as long; a linear one about the same.
+        assert long_value < 4 * control + 0.05
 
     @pytest.mark.parametrize(
         ("text", "value", "expected"),
