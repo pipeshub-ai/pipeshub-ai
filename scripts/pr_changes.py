@@ -307,11 +307,11 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "sharepoint", "google_drive_workspace_sim", "google_drive_individual_sim",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
-        "zammad_sim",
+        "zammad_sim", "gmail_sim",
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
@@ -404,7 +404,10 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "github_teams": ("github", "github_teams"),
     "gitlab": ("gitlab",),
     "gitlab_personal": ("gitlab",),
-    "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
+    "google": (
+        "google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual",
+        "google_drive_workspace_sim", "google_drive_individual_sim", "gmail_sim",
+    ),
     "linear": ("linear",),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
@@ -425,7 +428,11 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
     "github_personal": ("github",),
-    "gmail": ("gmail_workspace", "gmail_individual"),
+    "gmail": ("gmail_workspace", "gmail_individual", "gmail_sim"),
+    "gmail_individual": ("gmail_individual", "gmail_sim"),
+    "gmail_workspace": ("gmail_workspace", "gmail_sim"),
+    "google_drive_individual": ("google_drive_individual", "google_drive_individual_sim"),
+    "google_drive_workspace": ("google_drive_workspace", "google_drive_workspace_sim"),
     "local_fs": ("local_fs", "local_fs_sim"),
     "sharepoint": ("sharepoint", "sharepoint_sim"),
     # Marked cifs, which no shard selects; core still collects the files.
@@ -441,7 +448,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
-    "gmail": ("connectors-3",),
+    "gmail": ("connectors-1", "connectors-3"),
     "google_drive_workspace": ("connectors-2", "connectors-4"),
     "jira": ("connectors-1", "connectors-4"),
     "minio": ("core",),

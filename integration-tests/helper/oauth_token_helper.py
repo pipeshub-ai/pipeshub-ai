@@ -128,13 +128,12 @@ async def _write_credentials_to_redis(
         existing_config: dict = {}
         raw = await client.get(redis_key)
         if raw:
+            # As the backend's deserialize: it stores the ciphertext bare, older writes JSON-quoted it.
+            text = raw.decode("utf-8")
             try:
-                encrypted_str = json.loads(raw.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RuntimeError(
-                    f"Existing Redis KV config for connector {connector_id!r} is not valid JSON. "
-                    "Aborting to prevent data loss."
-                ) from exc
+                encrypted_str = json.loads(text)
+            except json.JSONDecodeError:
+                encrypted_str = text
             try:
                 existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
             except Exception as exc:

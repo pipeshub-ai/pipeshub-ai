@@ -34,6 +34,8 @@ class GmailSim:
             raise RuntimeError(f"Gmail simulator {method} {path}: {resp.status_code} {resp.text[:400]}")
         return resp.json()
 
+    call = _call  # connectors/gmail/gmail_sim_world.py tears down through it
+
     def require_reachable(self) -> None:
         """Skip without a simulator, unless the stack was pointed at one: then it is a broken run, so fail."""
         if self.reachable():
