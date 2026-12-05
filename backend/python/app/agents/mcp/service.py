@@ -37,6 +37,7 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import org_of
 from app.services.featureflag.platform_settings import is_mcp_enabled
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.log_redaction import REDACTED
 from harness_core.refusals import HarnessRefusal
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,7 @@ __all__ = [
     "instance_config_from_dict",
     "template_connection_fields",
     "credentials_to_discovery_dict",
+    "mask_sent_credentials",
     "is_effective_auth_authenticated",
     "get_authenticated_mcp_servers",
     "server_namespace",
@@ -494,6 +496,28 @@ def credentials_to_discovery_dict(auth_mode: str, credential_record: dict[str, A
         tokens = credential_record.get("oauthTokens") or {}
         return {"accessToken": tokens.get("accessToken") or tokens.get("access_token")}
     return credential_record.get("credentials") or {}
+
+
+# A sent credential shorter than this is masked only where it stands alone, so it can't cut into a word.
+_MIN_UNBOUNDED_SECRET_CHARS = 8
+
+
+def mask_sent_credentials(text: str, auth_mode: str, credential_record: dict[str, Any]) -> str:
+    """`text` with every credential value this record sends to its server masked, at any length. A
+    server can echo one in an error, and a raw key has no shape `redact_secrets_in_text` knows."""
+    sent = credentials_to_discovery_dict(auth_mode, credential_record or {})
+    env = sent.get("env")
+    values = [sent.get(k) for k in ("apiToken", "headerValue", "accessToken")]
+    values += list(env.values()) if isinstance(env, dict) else []
+    # A header value can be "Bearer <key>"; the server may echo only the key.
+    secrets = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
+    if not text or not secrets:
+        return text
+    pieces = [
+        re.escape(s) if len(s) >= _MIN_UNBOUNDED_SECRET_CHARS else rf"(?<![A-Za-z0-9]){re.escape(s)}(?![A-Za-z0-9])"
+        for s in sorted(secrets, key=len, reverse=True)
+    ]
+    return re.sub("|".join(pieces), REDACTED, text)
 
 
 # ---------------------------------------------------------------------------

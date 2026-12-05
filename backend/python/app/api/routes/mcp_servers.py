@@ -66,7 +66,7 @@ from app.agents.mcp.models import (
 from app.agents.mcp.naming import assign_namespaces
 from app.agents.mcp.registry import MCPRegistry
 from app.agents.mcp.runner_fields import DECLARED_EGRESS_HOSTS
-from app.agents.mcp.service import template_connection_fields
+from app.agents.mcp.service import mask_sent_credentials, template_connection_fields
 from app.agents.mcp.url_guard import (
     MCPUrlPolicy,
     check_mcp_url_at_save,
@@ -2275,7 +2275,9 @@ async def _discover_listing_tools(
             entry["toolsErrorCode"] = reason.value
             entry["toolsError"] = (
                 _SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e)
-                else _connection_error_text(e, is_admin=is_admin)
+                else mask_sent_credentials(
+                    _connection_error_text(e, is_admin=is_admin), instance.get("authMode", ""), effective_auth,
+                )
             )
             _log_listing_failure(instance, e, reason)
         except (mcp_token_refresh.MCPTokenRefreshError, oauth_client_module.MCPOAuthError) as e:

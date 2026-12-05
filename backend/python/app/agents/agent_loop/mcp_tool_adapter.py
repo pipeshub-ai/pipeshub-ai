@@ -12,8 +12,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import math
-import re
-import sys
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
@@ -65,10 +63,10 @@ from app.agents.mcp.failure import (
     misconfigured_level,
 )
 from app.agents.mcp.oauth_client import MCPOAuthError
-from app.agents.mcp.service import credentials_to_discovery_dict, uses_shared_credential
+from app.agents.mcp.service import mask_sent_credentials, uses_shared_credential
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
 from app.modules.agents.privacy.ledger import note_shared_sign_in
-from app.utils.log_redaction import REDACTED, redact_secrets_in_text
+from app.utils.log_redaction import redact_secrets_in_text
 from app.utils.url_redaction import redact_urls_in_text
 from harness_core.effects.failures import tool_error_code
 from harness_core.mcp_hub.annotations import declared_hints, hint_tags
@@ -107,8 +105,8 @@ _MAX_SERVER_ERROR_CHARS = 4_000
 # A server's progress on the activity row: at most this often, this long.
 _PROGRESS_INTERVAL_SECONDS = 0.5
 _MAX_PROGRESS_MESSAGE_CHARS = 200
-# A sent credential shorter than this is masked only where it stands alone, so it can't cut into a word.
-_MIN_UNBOUNDED_SECRET_CHARS = 8
+# Longer than any credential: text cut this far past a cap, then masked, holds no part of one inside the cap.
+_MASK_MARGIN_CHARS = 4_096
 
 
 def _plural(count: int, noun: str) -> str:
@@ -369,7 +367,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             if now - last_shown < _PROGRESS_INTERVAL_SECONDS:
                 return
             last_shown = now
-            text = " ".join(self._masked(message).split())[:_MAX_PROGRESS_MESSAGE_CHARS] if message else ""
+            text = " ".join(message.split()) if message else ""
+            text = self._masked(text[:_MAX_PROGRESS_MESSAGE_CHARS + _MASK_MARGIN_CHARS])[:_MAX_PROGRESS_MESSAGE_CHARS]
             for event in context.formatter.tool_progress(
                 context, tool=self.name, progress=progress, total=total, message=text or None,
             ):
@@ -380,18 +379,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
     def _masked(self, text: str) -> str:
         """`text` from the server, with the credential it was sent masked. A server can echo it in an
         error, and that text reaches the model, the tool card, the stream and the saved chat."""
-        sent = credentials_to_discovery_dict(self._server.instance.get("authMode", ""), self._server.auth or {})
-        env = sent.get("env")
-        values = [sent.get(k) for k in ("apiToken", "headerValue", "accessToken")]
-        values += list(env.values()) if isinstance(env, dict) else []
-        # A header value can be "Bearer <key>"; the server may echo only the key.
-        secrets = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:])}
-        pieces = [
-            re.escape(s) if len(s) >= _MIN_UNBOUNDED_SECRET_CHARS else rf"(?<![A-Za-z0-9]){re.escape(s)}(?![A-Za-z0-9])"
-            for s in sorted(filter(None, secrets), key=len, reverse=True)
-        ]
-        if text and pieces:
-            text = re.sub("|".join(pieces), REDACTED, text)
+        text = mask_sent_credentials(text, self._server.instance.get("authMode", ""), self._server.auth or {})
         return redact_secrets_in_text(text)
 
     def _error_message(self, exc: BaseException) -> str:
@@ -415,7 +403,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
         # Some SDK paths raise the transport task group's ExceptionGroup rather than its member.
         exc = first_leaf(exc)
         # Masked before the cap: a cut through a secret would leave a part that no longer matches it.
-        if said := self._masked(server_error_message(exc, sys.maxsize))[:_MAX_SERVER_ERROR_CHARS]:
+        if said := self._masked(server_error_message(exc, _MAX_SERVER_ERROR_CHARS + _MASK_MARGIN_CHARS))[:_MAX_SERVER_ERROR_CHARS]:
             # The server's own refusal, whole: which argument was wrong is what the model corrects.
             return f"The {server} MCP server returned an error: {said}"
         if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):

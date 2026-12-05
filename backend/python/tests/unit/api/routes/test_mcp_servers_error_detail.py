@@ -162,6 +162,21 @@ async def test_a_rejected_token_keeps_the_servers_own_error_in_the_listing() -> 
     assert result["instances"][0]["toolsErrorCode"] == "unauthorized"
 
 
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_the_listing_masks_the_token_a_server_echoes(is_admin: bool) -> None:
+    raw_key = "q7Rz2mXv9LpT4wKsN3bY"
+    store = _token_store()
+    store.data["/services/mcp/credentials/inst-1/admin-1"]["credentials"]["apiToken"] = raw_key
+    failure = MCPConnectionError(f"key {raw_key} has no access", stderr_tail=f"auth {raw_key} refused")
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=is_admin)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+
+    tools_error = result["instances"][0]["toolsError"]
+    assert raw_key not in tools_error
+    assert tools_error.startswith("key [REDACTED] has no access")
+
+
 @pytest.mark.parametrize("failure", _ASKS_FOR_SIGN_IN)
 async def test_instance_tools_says_a_no_auth_server_asks_for_a_sign_in(failure: Exception) -> None:
     """409, whose reason the gateway passes on; a 502 would reach the panel as "Server error"."""
