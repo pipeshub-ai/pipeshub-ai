@@ -20,6 +20,7 @@ import { resolveWebUrl } from '@/app/components/file-preview/resolve-web-url';
 import { withCurrentOrgId } from '@/lib/navigation';
 import type { PaginationControls } from '@/app/components/file-preview/types';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
+import { refusalMessage } from '@/lib/api/api-error';
 import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { openRecordRange, shouldOpenByRange, type RecordRangeTransport } from '@/lib/record-content/pdf-range-transport';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
@@ -443,7 +444,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
       await toast.promise(force ? KnowledgeBaseApi.reindexItem(recordId, 0, undefined, true) : KnowledgeBaseApi.reindexItem(recordId), {
         loading: t('recordView.reindexLoading'),
         success: t('recordView.reindexSuccess'),
-        error: t('recordView.reindexError'),
+        error: (err) => refusalMessage(err) ?? t('recordView.reindexError'),
       });
       const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
       setRecordDetails(updated);

@@ -15311,11 +15311,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         "topic": "record-events",
                         "payload": payload
                     }
-                    # Clear any terminal status so the consumer's COMPLETED gate does not
-                    # skip the event. The router promotes this to QUEUED once it publishes.
-                    await self.update_indexing_status_for_record_ids(
-                        [record_id], ProgressStatus.NOT_STARTED.value
-                    )
+                    # The router clears the status to NOT_STARTED (so the consumer's COMPLETED gate does not
+                    # skip the event) once its own checks admit the reindex: a refused one changes nothing.
                 else:
                     # For connector records, use sync-events with connector reindex event
                     connector_for_event = connector_name.replace(" ", "").lower() if connector_name else "unknown"
@@ -21728,6 +21725,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "recordGroupType": f"{node_var}.groupType",
             "indexingStatus": f"{node_var}.indexingStatus",
             "reason": f"{node_var}.reason",
+            # Who added a collection file: a failure reason written for them reads differently to anyone else.
+            "uploadedBy": f"{node_var}.uploadedBy",
             # Embedding progress the indexer keeps on a record while it embeds; null otherwise.
             "embedDone": f"{node_var}.embedDone",
             "embedTotal": f"{node_var}.embedTotal",
