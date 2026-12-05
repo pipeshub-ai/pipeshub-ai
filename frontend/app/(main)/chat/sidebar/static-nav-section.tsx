@@ -17,6 +17,7 @@ import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature
 import { usePathname, useRouter } from 'next/navigation';
 import { readRailMemory, writeRailMemory } from './rail-memory';
 import { JobsNavEntries } from './jobs-nav-entries';
+import { GRAPH_EXPLORER_ACTIVE } from '@/app/(main)/graph/active';
 
 // ========================================
 // Navigation item config
@@ -29,8 +30,6 @@ interface NavItem {
   beta?: boolean;
 }
 
-/** The code graph explorer, while it is switched on for this build (NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE=true). */
-const GRAPH_EXPLORER_ACTIVE = process.env.NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE === 'true';
 const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.title', route: '/graph/', beta: true };
 
 /** Primary navigation items — labels resolved via i18n */

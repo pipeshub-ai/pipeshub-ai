@@ -47,6 +47,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     raise_for_stream_fetch,
     to_stream_error,
 )
@@ -4274,6 +4275,8 @@ class ZammadConnector(BaseConnector):
             datasource = await self._get_fresh_datasource()
             me = await datasource.get_current_user()
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}", exc_info=True)
             return False
         if me.status_code in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value):

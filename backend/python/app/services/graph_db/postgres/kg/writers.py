@@ -217,3 +217,19 @@ class KgWriter:
 
     async def projection_set(self, app_sk: int, *, epoch: int, mode: str, digest: str | None, cursor: str | None, verified_at: datetime | None) -> bool:
         return await self.tx.fetchval("/* pipeshub:kg.w_projection_set */ SELECT kg.w_projection_set($1, $2, $3, $4, $5, $6)", app_sk, epoch, mode, digest, cursor, verified_at)
+
+    async def node_keys_delete(self, keys: list[tuple[int, str]]) -> int:
+        """Drop the surrogate keys (coll code, id) of nodes that are gone and that no kg row names (``gone``: the caller checks both under the org's exclusive lock)."""
+        return sum([await self.tx.fetchval("/* pipeshub:kg.w_node_keys_delete */ SELECT kg.w_node_keys_delete($1::smallint[], $2::text[])",
+                                           [k[0] for k in p], [k[1] for k in p]) for p in _chunks(sorted(keys))])
+
+    async def projection_delete(self, app_sk: int) -> int:
+        return await self.tx.fetchval("/* pipeshub:kg.w_projection_delete */ SELECT kg.w_projection_delete($1)", app_sk)
+
+    async def classes_delete(self, ids: list[int]) -> int:
+        return sum([await self.tx.fetchval("/* pipeshub:kg.w_classes_delete */ SELECT kg.w_classes_delete($1::bigint[])", p) for p in _chunks(sorted(ids))])
+
+    async def class_literals_delete(self, rows: list[tuple[int, int]]) -> int:
+        """(anchor_sk, class_id) rows."""
+        return sum([await self.tx.fetchval("/* pipeshub:kg.w_class_literals_delete */ SELECT kg.w_class_literals_delete($1::bigint[], $2::bigint[])",
+                                           [r[0] for r in p], [r[1] for r in p]) for p in _chunks(sorted(rows))])

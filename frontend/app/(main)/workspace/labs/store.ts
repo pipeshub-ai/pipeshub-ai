@@ -18,6 +18,8 @@ export interface LabsFormData {
   featureFlags: Record<string, boolean>;
   /** Flags the admin asked to follow their release default again ("Reset to default"). */
   resets: string[];
+  /** Language agents answer in; '' = not set */
+  responseLanguage: string;
 }
 
 export interface LabsErrors {
@@ -44,6 +46,7 @@ interface LabsActions {
   setFileSizeLimitMb: (value: number | '') => void;
   setFlagValue: (key: string, value: boolean) => void;
   resetFlag: (key: string) => void;
+  setResponseLanguage: (value: string) => void;
   setForm: (
     form: LabsFormData,
     availableFlags: AvailableFlag[],
@@ -86,6 +89,7 @@ export function labsChanges(
   }
   for (const key of form.resets) featureFlags[key] = defaultOf(flags, key);
   const sizeChanged = form.fileSizeLimitMb !== saved.fileSizeLimitMb && form.fileSizeLimitMb !== '';
+  const languageChanged = form.responseLanguage !== saved.responseLanguage;
   // UX2: each setting sent carries what this page showed, so a newer choice by someone else is refused, not overwritten.
   const expectedFlags = Object.fromEntries(
     Object.keys(featureFlags)
@@ -95,9 +99,11 @@ export function labsChanges(
   const expected = {
     ...(Object.keys(expectedFlags).length > 0 ? { featureFlags: expectedFlags } : {}),
     ...(sizeChanged && savedFileUploadBytes !== null ? { fileUploadMaxSizeBytes: savedFileUploadBytes } : {}),
+    ...(languageChanged ? { responseLanguage: saved.responseLanguage } : {}),
   };
   return {
     ...(sizeChanged ? { fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)) } : {}),
+    ...(languageChanged ? { responseLanguage: form.responseLanguage } : {}),
     ...(Object.keys(featureFlags).length > 0 ? { featureFlags } : {}),
     ...(Object.keys(expected).length > 0 ? { expected } : {}),
   };
@@ -136,6 +142,7 @@ const DEFAULT_FORM: LabsFormData = {
   fileSizeLimitMb: '',
   featureFlags: {},
   resets: [],
+  responseLanguage: '',
 };
 
 const copyForm = (form: LabsFormData): LabsFormData => ({
@@ -181,6 +188,11 @@ export const useLabsStore = create<LabsStore>()(
           if (!state.form.resets.includes(key)) state.form.resets.push(key);
         }),
 
+      setResponseLanguage: (value) =>
+        set((state) => {
+          state.form.responseLanguage = value;
+        }),
+
       setForm: (form, availableFlags, overrides = {}, savedFileUploadBytes = null) =>
         set((state) => {
           state.form = copyForm(form);
@@ -201,10 +213,13 @@ export const useLabsStore = create<LabsStore>()(
             .filter((key) => stored[key] !== state.savedForm.featureFlags[key]);
           const sizeEdited = state.form.fileSizeLimitMb !== state.savedForm.fileSizeLimitMb;
           const editedSize = state.form.fileSizeLimitMb;
+          const languageEdited = state.form.responseLanguage !== state.savedForm.responseLanguage;
+          const editedLanguage = state.form.responseLanguage;
           state.savedForm = {
             fileSizeLimitMb: bytesToMb(settings.fileUploadMaxSizeBytes),
             featureFlags: stored,
             resets: [],
+            responseLanguage: settings.responseLanguage ?? '',
           };
           state.savedFileUploadBytes = settings.fileUploadMaxSizeBytes;
           state.overrides = { ...(settings.featureFlagOverrides ?? {}) };
@@ -213,6 +228,7 @@ export const useLabsStore = create<LabsStore>()(
           state.form.resets = [...resets];
           for (const [key, value] of Object.entries(pending.featureFlags ?? {})) state.form.featureFlags[key] = value;
           if (sizeEdited) state.form.fileSizeLimitMb = editedSize;
+          if (languageEdited) state.form.responseLanguage = editedLanguage;
         }),
 
       markSaved: () =>
@@ -253,6 +269,7 @@ export const useLabsStore = create<LabsStore>()(
       isDirty: () => {
         const { form, savedForm } = get();
         if (form.fileSizeLimitMb !== savedForm.fileSizeLimitMb) return true;
+        if (form.responseLanguage !== savedForm.responseLanguage) return true;
         if (form.resets.length > 0) return true;
         const keys = Object.keys({ ...form.featureFlags, ...savedForm.featureFlags });
         return keys.some((k) => form.featureFlags[k] !== savedForm.featureFlags[k]);

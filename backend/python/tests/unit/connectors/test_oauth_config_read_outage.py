@@ -89,6 +89,14 @@ async def _refusal(call: Coroutine[Any, Any, Any]) -> Exception | None:
     return None
 
 
+def _refresh_service(config: ConfigurationService) -> TokenRefreshService:
+    service = TokenRefreshService.__new__(TokenRefreshService)
+    service.configuration_service, service.logger = config, LOG
+    service.graph_provider = AsyncMock()
+    service.graph_provider.get_document = AsyncMock(return_value={"id": "c1"})
+    return service
+
+
 def _provider(config: ConfigurationService, path: str) -> oauth_service.OAuthProvider:
     oauth = oauth_service.OAuthConfig(client_id="cid", client_secret="cs", redirect_uri="https://app.example/cb",
                                       authorize_url="https://idp.example/authorize", token_url="https://idp.example/token")
@@ -139,8 +147,7 @@ async def test_refresh_returns_the_token_and_writes_nothing_when_the_read_fails(
     assert kv.saved(CONNECTOR_PATH) == SAVED
 
     # The connector refresh service then saves the token into the whole record.
-    service = TokenRefreshService.__new__(TokenRefreshService)
-    service.configuration_service, service.logger = config, LOG
+    service = _refresh_service(config)
     await service._persist_refreshed_credentials("c1", CONNECTOR_PATH, token, SAVED["credentials"])
     saved = kv.saved(CONNECTOR_PATH)
     assert saved["credentials"]["access_token"] == "at-new"
@@ -151,8 +158,7 @@ async def test_refresh_service_reports_a_save_that_never_lands(kv: FlakyKV, conf
     await kv.create_key(CONNECTOR_PATH, SAVED)
     kv.fail_reads[CONNECTOR_PATH] = set(range(1, 10))
     token = await _provider(config, CONNECTOR_PATH).refresh_access_token("rt-old")
-    service = TokenRefreshService.__new__(TokenRefreshService)
-    service.configuration_service, service.logger = config, LOG
+    service = _refresh_service(config)
     kv.create_key = AsyncMock(side_effect=ConnectionError("kv down"))  # type: ignore[method-assign]
     with patch("app.connectors.core.base.token_service.token_refresh_service.asyncio.sleep", new=AsyncMock()), \
          pytest.raises(CredentialSaveError):
@@ -160,17 +166,19 @@ async def test_refresh_service_reports_a_save_that_never_lands(kv: FlakyKV, conf
     assert kv.saved(CONNECTOR_PATH) == SAVED
 
 
-@pytest.mark.parametrize("saved", [SAVED, None], ids=["saved", "nothing-saved"])
-async def test_refresh_saves_the_token_into_the_record(
-    kv: FlakyKV, config: ConfigurationService, saved: dict[str, Any] | None,
-) -> None:
-    if saved is not None:
-        await kv.create_key(CONNECTOR_PATH, saved)
+async def test_refresh_saves_the_token_into_the_record(kv: FlakyKV, config: ConfigurationService) -> None:
+    await kv.create_key(CONNECTOR_PATH, SAVED)
     await _provider(config, CONNECTOR_PATH).refresh_access_token("rt-old")
     stored = kv.saved(CONNECTOR_PATH)
     assert stored["credentials"]["access_token"] == "at-new"
     assert {k: v for k, v in stored.items() if k != "credentials"} == {
-        k: v for k, v in (saved or {}).items() if k != "credentials"}
+        k: v for k, v in SAVED.items() if k != "credentials"}
+
+
+async def test_refresh_does_not_create_missing_key(kv: FlakyKV, config: ConfigurationService) -> None:
+    token = await _provider(config, CONNECTOR_PATH).refresh_access_token("rt-old")
+    assert token.access_token == "at-new"
+    assert kv.saved(CONNECTOR_PATH) is None
 
 
 async def test_notion_refresh_stores_the_new_pair_itself(kv: FlakyKV, config: ConfigurationService) -> None:
@@ -179,6 +187,7 @@ async def test_notion_refresh_stores_the_new_pair_itself(kv: FlakyKV, config: Co
     path = connection_path("c1", "u1")
     connection = UserConnection(user_id="u1", email="u@example.com", token="at-old", source_user_id="n1",
                                 source_email="u@example.com", connected_at=5, refresh_token="rt-old", method="oauth")
+    await kv.create_key(CONNECTOR_PATH, SAVED)  # the connector exists: a save for a gone connector is undone
     await kv.create_key(path, connection.to_dict())
     oauth = oauth_service.OAuthConfig(client_id="cid", client_secret="cs", redirect_uri="https://app.example/cb",
                                       authorize_url="https://idp.example/authorize", token_url="https://idp.example/token")

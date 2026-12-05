@@ -23,6 +23,7 @@ from box_sdk_gen.managers.folders import (  # type: ignore
     UpdateFolderByIdSharedLink,
     UpdateFolderByIdSharedLinkAccessField,
 )
+from box_sdk_gen.managers.search import SearchForContentScope, SearchForContentType  # type: ignore
 from box_sdk_gen.managers.uploads import (  # type: ignore
     PreflightFileUploadCheckParent,
     UploadFileAttributes,
@@ -873,6 +874,7 @@ class BoxDataSource:
         Args:
             user_id (str, required): The ID of the user
             fields (str, optional): The fields to answer instead of Box's standard set, comma-separated
+            filter_term (str, optional): Only users whose name or login starts with this
 
         Returns:
             BoxResponse: SDK response
@@ -982,6 +984,7 @@ class BoxDataSource:
         marker: Optional[str] = None,
         user_type: Optional[str] = None,
         fields: Optional[str] = None,
+        filter_term: Optional[str] = None,
         **kwargs,
     ) -> BoxResponse:
         """Get all users in the enterprise
@@ -1017,6 +1020,7 @@ class BoxDataSource:
                     marker=marker,
                     user_type=GetUsersUserType(user_type) if user_type else None,
                     fields=fields.split(",") if fields else None,
+                    filter_term=filter_term or None,
                 )
             )
             return BoxResponse(success=True, data=response)
@@ -1420,6 +1424,28 @@ class BoxDataSource:
                 # Handle additional parameters from kwargs
                 pass
             response = await self._run(lambda: manager.get_pending_collaborations())
+            return BoxResponse(success=True, data=response)
+        except Exception as e:
+            return _failure(e)
+
+    async def shared_links_find_folder(self, shared_link: str, fields: Optional[str] = None) -> BoxResponse:
+        """The folder a shared link names (GET /shared_items, with the link in the BoxApi header)
+
+        Args:
+            shared_link (str, required): The shared link, e.g. ``https://app.box.com/s/<hash>``
+            fields (str, optional): The fields to answer, comma-separated
+
+        Returns:
+            BoxResponse: SDK response
+        """
+        try:
+            client = await self._get_client()
+            manager = getattr(client, 'shared_links_folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shared_links_folders' not found")
+            response = await self._run(lambda: manager.find_folder_for_shared_link(
+                f"shared_link={shared_link}", fields=fields.split(",") if fields else None,
+            ))
             return BoxResponse(success=True, data=response)
         except Exception as e:
             return _failure(e)
@@ -3804,7 +3830,7 @@ class BoxDataSource:
         except Exception as e:
             return _failure(e)
 
-    async def search_search_for_content(self, query: str, limit: Optional[int] = None, offset: Optional[int] = None, scope: Optional[str] = None, file_extensions: Optional[List[str]] = None, created_at_range: Optional[str] = None, updated_at_range: Optional[str] = None, size_range: Optional[str] = None, owner_user_ids: Optional[List[str]] = None, ancestor_folder_ids: Optional[List[str]] = None, content_types: Optional[List[str]] = None, type: Optional[str] = None, trash_content: Optional[str] = None, mdfilters: Optional[List[Dict]] = None, **kwargs) -> BoxResponse:
+    async def search_search_for_content(self, query: str, limit: Optional[int] = None, offset: Optional[int] = None, scope: Optional[str] = None, file_extensions: Optional[List[str]] = None, created_at_range: Optional[str] = None, updated_at_range: Optional[str] = None, size_range: Optional[str] = None, owner_user_ids: Optional[List[str]] = None, ancestor_folder_ids: Optional[List[str]] = None, content_types: Optional[List[str]] = None, type: Optional[str] = None, trash_content: Optional[str] = None, mdfilters: Optional[List[Dict]] = None, fields: Optional[str] = None, **kwargs) -> BoxResponse:
         """Search for content with advanced filters
 
         API Endpoint: search.search_for_content
@@ -3825,6 +3851,7 @@ class BoxDataSource:
             type (str, optional): Item type filter
             trash_content (str, optional): Include trash content
             mdfilters (List[Dict], optional): Metadata filters
+            fields (str, optional): Comma-separated list of fields to include
 
         Returns:
             BoxResponse: SDK response
@@ -3838,7 +3865,14 @@ class BoxDataSource:
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await self._run(lambda: manager.search_for_content(query, limit=limit, offset=offset, scope=scope, file_extensions=file_extensions, created_at_range=created_at_range, updated_at_range=updated_at_range, size_range=size_range, owner_user_ids=owner_user_ids, ancestor_folder_ids=ancestor_folder_ids, content_types=content_types, type=type, trash_content=trash_content, mdfilters=mdfilters))
+            # The SDK takes every argument by keyword, and its enums for scope and type.
+            response = await self._run(lambda: manager.search_for_content(
+                query=query, limit=limit, offset=offset, scope=SearchForContentScope(scope) if scope else None,
+                file_extensions=file_extensions, created_at_range=created_at_range, updated_at_range=updated_at_range,
+                size_range=size_range, owner_user_ids=owner_user_ids, ancestor_folder_ids=ancestor_folder_ids,
+                content_types=content_types, type=SearchForContentType(type) if type else None,
+                trash_content=trash_content, mdfilters=mdfilters, fields=fields.split(",") if fields else None,
+            ))
             return BoxResponse(success=True, data=response)
         except Exception as e:
             return _failure(e)

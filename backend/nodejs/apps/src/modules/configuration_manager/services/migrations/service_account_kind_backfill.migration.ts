@@ -3,10 +3,9 @@ import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.se
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { storedCiphertext } from '../../../../libs/vault/versioned-secret-documents';
 import { configPaths } from '../../paths/paths';
-import { Users } from '../../../user_management/schema/users.schema';
-
-/** How many accounts are read from Mongo before the next page. */
-const BATCH_SIZE = 100;
+import { forEnumeratedOrg } from '../../../../libs/context/orgContext';
+import { getIdentityPort } from '../../../../libs/repositories/identity';
+import { getUserRepository } from '../../../../libs/repositories/user';
 
 /**
  * Upper bound on one staged document. The store holds it as a single value,
@@ -113,16 +112,24 @@ export class ServiceAccountKindBackfillMigration {
     // window gets no usable event and nothing else would ever correct it.
     const userIds: string[] = [];
     const disabledUserIds: string[] = [];
-    const cursor = Users.find({ kind: 'service', isDeleted: false })
-      .select('_id isDisabled')
-      .batchSize(BATCH_SIZE)
-      .lean()
-      .cursor();
-
-    for await (const account of cursor) {
-      const userId = String(account._id);
-      userIds.push(userId);
-      if (account.isDisabled === true) disabledUserIds.push(userId);
+    // Through the repositories, one organisation at a time, so the accounts are read from the document store in use.
+    const identity = getIdentityPort();
+    const users = getUserRepository();
+    for (
+      let orgId = await identity.nextOrgId(null, false);
+      orgId !== null;
+      orgId = await identity.nextOrgId(orgId, false)
+    ) {
+      const org = orgId;
+      const accounts = await forEnumeratedOrg(
+        org,
+        'service-account-kind-backfill',
+        () => users.listServiceAccounts(org),
+      );
+      for (const account of accounts) {
+        userIds.push(account._id);
+        if (account.isDisabled === true) disabledUserIds.push(account._id);
+      }
       if (userIds.length > MAX_STAGED_ACCOUNTS) {
         this.logger.error(
           'More service accounts than one staged document can hold; nothing staged',

@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import {
   UserActivities,
   IUserActivity,
@@ -6,8 +7,22 @@ import {
   SESSION_INVALIDATING_ACTIVITIES,
   userActivitiesType,
 } from '../../utils/userActivities.utils';
+import { Org } from '../../../modules/user_management/schema/org.schema';
 import { toPlain } from '../plain';
-import type { ActivityDto, ActivityRepository, NewActivity } from './types';
+import type {
+  ActivityAgeRow,
+  ActivityDto,
+  ActivityKey,
+  ActivityRepository,
+  NewActivity,
+} from './types';
+
+// newest-row lookups of one page run this many at a time
+const KEEP_LOOKUPS_AT_ONCE = 50;
+
+/** The organisation as stored (null matches the rows that name none). */
+const orgOf = (orgId: string | null): Types.ObjectId | null =>
+  orgId === null ? null : new Types.ObjectId(orgId);
 
 export class MongoActivityRepository implements ActivityRepository {
   async record(entry: NewActivity): Promise<void> {
@@ -16,6 +31,14 @@ export class MongoActivityRepository implements ActivityRepository {
 
   async recordMany(entries: NewActivity[]): Promise<void> {
     await UserActivities.insertMany(entries);
+  }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    const result = await UserActivities.deleteMany({
+      orgId: { $eq: orgId },
+      userId: { $eq: userId },
+    }).exec();
+    return result.deletedCount;
   }
 
   async latestSessionEnding(
@@ -65,5 +88,94 @@ export class MongoActivityRepository implements ActivityRepository {
       .lean()
       .exec();
     return row ? toPlain<ActivityDto>(row) : null;
+  }
+
+  async pageOlderThan(
+    orgId: string | null,
+    q: { cutoff: Date; after?: string; limit: number },
+  ): Promise<ActivityAgeRow[]> {
+    if (q.after !== undefined && !Types.ObjectId.isValid(q.after)) return [];
+    const rows = await UserActivities.find({
+      orgId: orgOf(orgId),
+      createdAt: { $lt: q.cutoff },
+      ...(q.after !== undefined
+        ? { _id: { $gt: new Types.ObjectId(q.after) } }
+        : {}),
+    })
+      .select('_id userId activityType isDeleted')
+      .sort({ _id: 1 })
+      .limit(q.limit)
+      .lean<
+        Array<{
+          _id: Types.ObjectId;
+          userId?: Types.ObjectId;
+          activityType: string;
+          isDeleted?: boolean;
+        }>
+      >()
+      .exec();
+    return rows.map((r) => ({
+      id: String(r._id),
+      ...(r.userId ? { userId: String(r.userId) } : {}),
+      activityType: r.activityType,
+      isDeleted: r.isDeleted === true,
+    }));
+  }
+
+  async newestLiveIds(
+    orgId: string | null,
+    keys: readonly ActivityKey[],
+  ): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < keys.length; i += KEEP_LOOKUPS_AT_ONCE) {
+      const newest = await Promise.all(
+        keys.slice(i, i + KEEP_LOOKUPS_AT_ONCE).map((k) => {
+          const newest: Record<string, unknown> = {
+            userId: k.userId,
+            orgId: orgOf(orgId),
+            isDeleted: false,
+            activityType: k.activityType,
+          };
+          return UserActivities.findOne(newest)
+            .sort({ createdAt: -1, _id: -1 })
+            .select('_id')
+            .lean<{ _id: Types.ObjectId } | null>()
+            .exec();
+        }),
+      );
+      for (const n of newest) if (n) ids.push(String(n._id));
+    }
+    return ids;
+  }
+
+  async deleteByIds(
+    orgId: string | null,
+    ids: readonly string[],
+  ): Promise<number> {
+    const valid = ids.filter((id) => Types.ObjectId.isValid(id));
+    if (valid.length === 0) return 0;
+    const { deletedCount } = await UserActivities.deleteMany({
+      _id: { $in: valid.map((id) => new Types.ObjectId(id)) },
+      orgId: orgOf(orgId),
+    });
+    return deletedCount;
+  }
+
+  async nextVanishedOrgId(after: string | null): Promise<string | null> {
+    if (after !== null && !Types.ObjectId.isValid(after)) return null;
+    let from = after === null ? null : new Types.ObjectId(after);
+    // One indexed step per organisation the rows name (activity_org_retention_walk).
+    for (;;) {
+      const row = await UserActivities.findOne({
+        orgId: from === null ? { $ne: null } : { $gt: from },
+      })
+        .sort({ orgId: 1 })
+        .select('orgId')
+        .lean<{ orgId?: Types.ObjectId }>()
+        .exec();
+      if (!row?.orgId) return null;
+      if (!(await Org.exists({ _id: row.orgId }))) return String(row.orgId);
+      from = row.orgId;
+    }
   }
 }

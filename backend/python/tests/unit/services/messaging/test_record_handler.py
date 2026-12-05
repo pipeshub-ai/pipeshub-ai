@@ -1030,6 +1030,11 @@ def _blob_with_blocks():
 
 
 class TestDeleteVectorCollectionEvent:
+    @pytest.fixture(autouse=True)
+    def _persisted_strategy(self, monkeypatch) -> None:
+        self.resolve_strategy = AsyncMock(return_value="single")
+        monkeypatch.setattr(record_module, "resolve_persisted_strategy_name", self.resolve_strategy)
+
     @staticmethod
     def _handler_with_vector_store(embedding_size=1024):
         """Handler whose sink exposes a VectorStore-shaped double.
@@ -1073,8 +1078,28 @@ class TestDeleteVectorCollectionEvent:
         assert events[0].data.record_id == "delete_vector_collection"
         # The dimension comes from the live model, not the manifest: this event
         # fires precisely because the model (and so the width) changed.
-        registry.recreate_records_collections.assert_awaited_once_with(1024)
+        # The persisted strategy, read fresh: a rebuild is how the strategy is changed, so the collections of the old one are dropped.
+        registry.recreate_records_collections.assert_awaited_once_with(1024, current_strategy="single")
+        self.resolve_strategy.assert_awaited_once_with(handler.config_service, handler.logger)
         assert mark.await_args.args[1] == PHASE_READY
+
+    @pytest.mark.asyncio
+    async def test_unresolvable_strategy_marks_failed_and_drops_nothing(self) -> None:
+        handler, _sink, registry = self._handler_with_vector_store()
+        self.resolve_strategy.side_effect = RuntimeError("strategy env contradicts the persisted one")
+
+        with patch(
+            "app.services.messaging.kafka.handlers.record.mark_cleanup_phase",
+            new_callable=AsyncMock,
+        ) as mark, pytest.raises(RuntimeError, match="contradicts"):
+            await _collect_events(
+                handler,
+                EventTypes.DELETE_VECTOR_COLLECTION.value,
+                {"requestedByOrgId": "org-1"},
+            )
+
+        registry.recreate_records_collections.assert_not_awaited()
+        assert mark.await_args.args[1] == PHASE_FAILED
 
     @pytest.mark.asyncio
     async def test_missing_vector_store_marks_failed(self):
@@ -1644,6 +1669,36 @@ class TestDeleteRecordEvent:
         assert len(events) == 2
 
 
+class TestDeleteRecordForgetsItsReplaySet:
+    """The replay set is keyed by the record id: a delete drops it, and a late delete of an earlier life keeps the new one's."""
+
+    @staticmethod
+    async def _run(live: bool) -> "Any":  # noqa: ANN401
+        import fakeredis.aioredis
+
+        from app.modules.indexing import replay_set
+
+        redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        await replay_set.record_delivery(redis, "r1", event_id="e1", delivery_id=None, flags="", completed_at_ms=1)
+        handler = _make_handler()
+        handler._redis_client = AsyncMock(return_value=redis)
+        handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
+        row = {"_key": "r1", "orgId": "org-1", "isDeleted": False} if live else None
+        handler.event_processor.graph_provider.get_document = AsyncMock(return_value=row)
+        with patch("app.services.messaging.kafka.handlers.record.EMPTY_CONFIRM_DELAY_SECONDS", 0), \
+                patch("app.services.messaging.kafka.handlers.record.is_live_record", return_value=live):
+            await _collect_events(handler, EventTypes.DELETE_RECORD.value, {"recordId": "r1", "virtualRecordId": "vr1"})
+        return await redis.keys("messaging:indexed:*")
+
+    @pytest.mark.asyncio
+    async def test_a_delete_removes_both_keys(self) -> None:
+        assert await self._run(live=False) == []
+
+    @pytest.mark.asyncio
+    async def test_a_delete_of_an_earlier_life_keeps_them(self) -> None:
+        assert len(await self._run(live=True)) == 2
+
+
 class TestDeleteRecordSharedCopyHandover:
     """A deleted record may be the one its shared content is filed under; the
     copy is handed to a record that still holds it, and a failed handover is
@@ -1766,6 +1821,19 @@ class TestDeleteRecordTaxonomyCleanup:
 
         assert len(events) == 2
         store.delete_entity.assert_awaited_once()
+        store.delete_unreached_entities.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_record_point_delete_raises_so_the_event_is_redelivered(self) -> None:
+        store = AsyncMock()
+        store.delete_entity.side_effect = RuntimeError("vector db down")
+        handler = self._handler(store)
+        events: list = []
+
+        with pytest.raises(RuntimeError, match="vector db down"):
+            events.extend([event async for event in handler.process_event(EventTypes.DELETE_RECORD.value, self._payload())])
+
+        assert events == []
         store.delete_unreached_entities.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -7204,3 +7272,42 @@ class TestAParseSlotWaitIsHandedBack:
             with pytest.raises(Exception) as raised:
                 await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
         self._assert_handed_back(handler, raised)
+
+
+class TestTrashCleanupPublisher:
+    """The sink publishes the vector cleanup of a record trashed while it was indexed through the handler's producer."""
+
+    @pytest.mark.asyncio
+    async def test_the_handler_gives_the_sink_its_publisher(self) -> None:
+        from types import SimpleNamespace
+
+        sink = SimpleNamespace(trash_cleanup_publisher=None)
+        producer = MagicMock()
+        producer.send_messages = AsyncMock(return_value=[True, True])
+        handler = RecordEventHandler(
+            logging.getLogger("test"), MagicMock(), SimpleNamespace(sink_orchestrator=sink), producer=producer,
+        )
+        events = [{"eventType": "softDeleteRecords", "payload": {"virtualRecordIds": ["v1"]}}, {"eventType": "x"}]
+
+        assert sink.trash_cleanup_publisher == handler._publish_record_events
+        assert await sink.trash_cleanup_publisher(events) is True
+        producer.send_messages.assert_awaited_once_with("record-events", [(None, events[0]), (None, events[1])])
+
+    @pytest.mark.asyncio
+    async def test_a_refused_event_reads_as_not_published(self) -> None:
+        from types import SimpleNamespace
+
+        producer = MagicMock()
+        producer.send_messages = AsyncMock(return_value=[True, False])
+        sink = SimpleNamespace(trash_cleanup_publisher=None)
+        RecordEventHandler(logging.getLogger("test"), MagicMock(), SimpleNamespace(sink_orchestrator=sink), producer=producer)
+
+        assert await sink.trash_cleanup_publisher([{}, {}]) is False
+
+    def test_without_a_producer_the_sink_gets_no_publisher(self) -> None:
+        from types import SimpleNamespace
+
+        sink = SimpleNamespace(trash_cleanup_publisher=None)
+        RecordEventHandler(logging.getLogger("test"), MagicMock(), SimpleNamespace(sink_orchestrator=sink))
+
+        assert sink.trash_cleanup_publisher is None

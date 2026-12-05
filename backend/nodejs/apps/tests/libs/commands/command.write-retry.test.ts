@@ -6,7 +6,6 @@ import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.servi
 import { ConfigurationManagerServiceCommand } from '../../../src/libs/commands/configuration_manager/cm.service.command'
 import { ConnectorServiceCommand } from '../../../src/libs/commands/connector_service/connector.service.command'
 import { IAMServiceCommand } from '../../../src/libs/commands/iam/iam.service.command'
-import { StorageServiceCommand } from '../../../src/libs/commands/storage_service/storage.service.command'
 import { HttpMethod } from '../../../src/libs/enums/http-methods.enum'
 import { registerUpstreams } from '../../../src/libs/http/upstream-call'
 
@@ -54,8 +53,6 @@ describe('a service command whose connection drops after the service read the re
       new ConnectorServiceCommand({ uri: `${origin}/x`, method, headers: {}, body: body(method) }),
     IAMServiceCommand: (method: HttpMethod) =>
       new IAMServiceCommand({ uri: `${origin}/x`, method, headers: {}, body: body(method) }),
-    StorageServiceCommand: (method: HttpMethod) =>
-      new StorageServiceCommand({ uri: `${origin}/x`, method, headers: {}, body: body(method) }),
   }
 
   const settle = (p: Promise<unknown>): Promise<string> =>
@@ -81,11 +78,4 @@ describe('a service command whose connection drops after the service read the re
       expect(outcome).to.equal('answered')
     })
   }
-
-  it('ConnectorServiceCommand.executeStream: a POST is sent once', async () => {
-    const outcome = await settle(commands.ConnectorServiceCommand(HttpMethod.POST).executeStream())
-
-    expect(received).to.deep.equal(['POST /x'])
-    expect(outcome).to.equal('threw TypeError')
-  })
 })

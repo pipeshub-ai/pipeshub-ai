@@ -171,7 +171,6 @@ OPENAI_PROTOCOL: dict[str, Callable[[], Any]] = {
 }
 OTHER_PROVIDERS: dict[str, Callable[[], Any]] = {
     "ollama": lambda: get_embedding_model("ollama", _config("https://models.example")),
-    "together": lambda: get_embedding_model("together", _config("https://models.example/v1")),
 }
 
 

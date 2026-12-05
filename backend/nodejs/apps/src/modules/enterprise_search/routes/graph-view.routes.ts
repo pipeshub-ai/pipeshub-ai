@@ -30,6 +30,17 @@ const expandSchema = z.object({
     includeTests: z.boolean().optional(),
     limit: z.number().int().min(1).max(100).optional(),
     cursor: z.string().max(256).optional(),
+    count: z.boolean().optional(),
+  }),
+});
+
+const pathSchema = z.object({
+  body: z.object({
+    source,
+    fromId: nodeId,
+    toId: nodeId,
+    includeTests: z.boolean().optional(),
+    maxDepth: z.number().int().min(1).max(8).optional(),
   }),
 });
 
@@ -140,6 +151,7 @@ export function createGraphViewRouter(container: Container): Router {
 
   relay('/expand', expandSchema, 'Expanding the graph');
   relay('/resolve', resolveSchema, 'Finding the graph node');
+  relay('/path', pathSchema, 'Finding how two symbols connect');
   relay('/revalidate', revalidateSchema, 'Checking graph nodes');
 
   return router;

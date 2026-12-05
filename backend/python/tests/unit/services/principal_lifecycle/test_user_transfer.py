@@ -1,0 +1,124 @@
+"""A deleted user's knowledge bases, agents, templates and skills pass to the heir."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.agents.agent_loop.skills.graph_store import transfer_skill_author
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotFoundError,
+    transfer_user_ownership,
+)
+from tests.unit.services.principal_lifecycle.support import FakeGraph
+
+ORG = "org-1"
+
+
+def _world() -> FakeGraph:
+    g = FakeGraph()
+    g.put("users", "uk", userId="u1", email="u1@test.local", defaultKnowledgeBaseId="kb-private")
+    g.put("users", "hk", userId="admin1", email="a1@test.local")
+    g.put("users", "u2k", userId="u2")
+    g.put("apps", "kb-1", orgId=ORG, type="KB", createdBy="u1", name="U1-kb")
+    g.put("apps", "kb-private", orgId=ORG, type="KB", createdBy="u1", name="Private", hideConnector=True)
+    g.put("apps", "kb-other", orgId=ORG, type="KB", createdBy="u2", name="U2-kb")
+    for kb in ("kb-1", "kb-private"):
+        g.link("permission", "users", "uk", "apps", kb, role="OWNER")
+    g.link("permission", "users", "u2k", "apps", "kb-1", role="READER")
+    g.put("agentInstances", "ag-1", createdBy="uk", isActive=True)
+    g.put("agentInstances", "ag-svc", createdBy="uk", isActive=True, isServiceAccount=True)
+    g.put("agentInstances", "ag-bound", createdBy="uk", isActive=True, isServiceAccount=True, serviceAccountUserId="sa")
+    g.put("agentTemplates", "tp-1", createdBy="uk")
+    for coll, key in (("agentInstances", "ag-1"), ("agentInstances", "ag-svc"), ("agentInstances", "ag-bound"), ("agentTemplates", "tp-1")):
+        g.link("permission", "users", "uk", coll, key, role="OWNER")
+    return g
+
+
+async def _transfer(g: FakeGraph, **kw: object):  # noqa: ANN202
+    return await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin1", **kw)
+
+
+async def test_kb_owner_edge_moves_to_heir() -> None:
+    g = _world()
+    result = await _transfer(g)
+    assert result.kbs == 2 and result.heir_key == "hk"
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1"
+    assert g.edge("permission", "users", "hk", "apps", "kb-1")["role"] == "OWNER"
+    assert g.edge("permission", "users", "uk", "apps", "kb-1") is None
+    assert g.edge("userAppRelation", "users", "hk", "apps", "kb-1") is not None
+    assert g.docs["apps"]["kb-other"]["createdBy"] == "u2"
+
+
+async def test_existing_heir_edge_upgraded_to_owner() -> None:
+    g = _world()
+    g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+    await _transfer(g)
+    assert g.edge("permission", "users", "hk", "apps", "kb-1")["role"] == "OWNER"
+
+
+async def test_other_users_edges_kept() -> None:
+    g = _world()
+    await _transfer(g)
+    assert g.edge("permission", "users", "u2k", "apps", "kb-1")["role"] == "READER"
+
+
+async def test_default_kb_unhidden_and_renamed() -> None:
+    g = _world()
+    await _transfer(g)
+    kb = g.docs["apps"]["kb-private"]
+    assert kb["hideConnector"] is False
+    assert kb["name"] == "Private (u1@test.local)"
+    assert g.docs["apps"]["kb-1"]["name"] == "U1-kb"
+
+
+async def test_agents_and_templates_moved_by_graph_key() -> None:
+    g = _world()
+    result = await _transfer(g)
+    assert (result.agents, result.templates) == (3, 1)
+    assert all(g.docs["agentInstances"][k]["createdBy"] == "hk" for k in ("ag-1", "ag-svc", "ag-bound"))
+    assert g.docs["agentTemplates"]["tp-1"]["createdBy"] == "hk"
+    assert g.edge("permission", "users", "hk", "agentTemplates", "tp-1")["role"] == "OWNER"
+    assert g.edge("permission", "users", "uk", "agentInstances", "ag-1") is None
+
+
+async def test_agent_running_as_its_creator_switched_off() -> None:
+    g = _world()
+    result = await _transfer(g)
+    assert result.deactivated_agents == 1
+    assert g.docs["agentInstances"]["ag-svc"]["isActive"] is False
+    assert g.docs["agentInstances"]["ag-1"]["isActive"] is True
+    assert g.docs["agentInstances"]["ag-bound"]["isActive"] is True
+
+
+async def test_second_run_is_noop() -> None:
+    g = _world()
+    await _transfer(g)
+    again = await _transfer(g)
+    assert (again.kbs, again.agents, again.templates) == (0, 0, 0)
+
+
+async def test_dry_run_counts_only() -> None:
+    g = _world()
+    planned = await _transfer(g, dry_run=True)
+    assert (planned.kbs, planned.agents, planned.templates, planned.deactivated_agents) == (2, 3, 1, 1)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
+
+
+async def test_heir_without_graph_node_raises() -> None:
+    g = _world()
+    del g.docs["users"]["hk"]
+    with pytest.raises(HeirNotFoundError):
+        await _transfer(g)
+
+
+async def test_personal_skills_transferred() -> None:
+    g = _world()
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")
+    g.put("agentSkills", "org-1_team", orgId=ORG, name="team", createdBy="u1", scope="team", teamId="t1")
+    g.link("permission", "users", "uk", "agentSkills", "org-1_mine", role="OWNER")
+    moved, reassigned = await transfer_skill_author(g, ORG, ["uk", "u1"], "hk")
+    assert (moved, reassigned) == (1, 1)
+    assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "hk"
+    assert g.edge("permission", "users", "hk", "agentSkills", "org-1_mine")["role"] == "OWNER"
+    assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine") is None
+    assert g.docs["agentSkills"]["org-1_team"]["createdBy"] is None

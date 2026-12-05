@@ -45,7 +45,7 @@ case "$*" in
   *app.*_main*) [ -f "$HOME/die-$name" ] && { sleep 1; exit 7; }; [ -f "$HOME/fork-$name" ] && { sleep 600 & wait; exit 0; }
     [ -f "$HOME/worker-$name" ] && (trap 'sleep "$(cat "$HOME/worker-$name")"; echo "$name worker exit" >> "$HOME/stops"; exit 0' TERM; sleep 600 & wait) &
     sleep 600 & wait; exit 0;;
-  *db.maintain*) exec sleep 600;;
+  *db.maintain*) echo "$*" >> "$HOME/maintain"; exec sleep 600;;
   *db.bootstrap_roles*) [ -n "$PG_BACKUP_PASSWORD" ] || exit 2;;
 esac
 exit 0`);
@@ -201,7 +201,9 @@ describe("launcher", () => {
     assert.equal(ready.url, `http://127.0.0.1:${ready.ports.api}`);
     const order = readFileSync(join(d, "home", "order"), "utf8").trim().split("\n");
     assert.deepEqual(order.slice(0, 3), ["createdb", "db.bootstrap_roles", "db.migrate"]);
-    assert.deepEqual(order.slice(3).sort(), ["app.connectors_main", "app.docling_main", "app.embedding_main", "app.indexing_main", "app.query_main", "db.maintain", "db.maintain"].sort());
+    assert.deepEqual(order.slice(3).sort(), ["app.connectors_main", "app.docling_main", "app.embedding_main", "app.indexing_main", "app.query_main", "db.maintain", "db.maintain", "db.maintain"].sort());
+    const maintain = readFileSync(join(d, "home", "maintain"), "utf8").trim().split("\n").map((l) => l.replace(/^.*-m db\.maintain /, "")).sort();
+    assert.deepEqual(maintain, ["fold --watch", "placement --watch", "upkeep --watch"]);
     // each service runs as its own login on its own loopback port; the administrator password reaches only createdb and the role bootstrap
     const secrets = JSON.parse(readFileSync(join(d, "secrets.json"), "utf8"));
     assert.equal(statSync(join(d, "secrets.json")).mode & 0o777, 0o600);
@@ -222,7 +224,7 @@ describe("launcher", () => {
     assert.equal(st.code, 0);
     assert.equal(st.out.phase, "ready");
     const pids = Object.values(st.out.services as Record<string, { pid: number }>).map((s) => s.pid);
-    assert.equal(pids.length, 8);
+    assert.equal(pids.length, 9);
     const h = await cli(b, d, "health");
     assert.equal(h.code, 0);
     assert.equal(h.out.healthy, true);

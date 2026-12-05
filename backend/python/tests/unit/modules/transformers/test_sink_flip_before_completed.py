@@ -37,7 +37,7 @@ async def test_the_entity_points_are_written_before_the_record_is_marked_indexed
     orch = _sink("NOT_STARTED")
     order: list[str] = []
     orch._sync_record_identity_entities = AsyncMock(side_effect=lambda ctx, reads=None: order.append("entities"))
-    orch._update_indexing_status = AsyncMock(side_effect=lambda ctx: order.append("status") or True)
+    orch._update_indexing_status = AsyncMock(side_effect=lambda ctx, *_: order.append("status") or True)
     await orch.index(TransformContext(record=_record()))
     assert order == ["entities", "status"]
 

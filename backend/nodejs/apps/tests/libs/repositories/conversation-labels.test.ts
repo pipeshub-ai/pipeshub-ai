@@ -42,13 +42,19 @@ class FakeKernel {
   readonly rows = new Map<string, Row>()
   readonly statements: Array<{ text: string; params: unknown[] }> = []
   private nextSeq = 0
+  private rev = 0
 
   async query(text: string, params: unknown[] = []): Promise<{ rows: Row[]; rowCount: number }> {
     this.statements.push({ text, params })
     const tag = /pipeshub:conversation\.(\w+)/.exec(text)?.[1]
-    if (tag === 'allocate_seq') {
+    if (tag === 'allocate_rows') {
       this.nextSeq += params[2] as number
-      return { rows: [{ next_seq: this.nextSeq }], rowCount: 1 }
+      this.rev += params[2] as number
+      return { rows: [{ next_seq: this.nextSeq, rev: this.rev }], rowCount: 1 }
+    }
+    if (tag === 'reserve_change_revs') {
+      this.rev += params[2] as number
+      return { rows: [{ rev: this.rev }], rowCount: 1 }
     }
     if (tag === 'insert_message') {
       const cols = (/\(([^)]*)\)\s*VALUES/.exec(text)?.[1] ?? '').split(',').map((c) => c.trim())
@@ -56,6 +62,14 @@ class FakeKernel {
       cols.forEach((c, i) => (row[c] = this.decode(text, i + 1, params[i])))
       this.rows.set(row.id as string, row)
       return { rows: [this.returned(text, row)], rowCount: 1 }
+    }
+    // The chat a row belongs to, and its lock before the row's (every row write locks the chat first).
+    if (tag === 'message_chat') {
+      const row = this.rows.get(params[1] as string)
+      return { rows: row ? [{ session_id: row.session_id }] : [], rowCount: row ? 1 : 0 }
+    }
+    if (tag === 'lock_chat_rows') {
+      return { rows: [{ '?column?': 1 }], rowCount: 1 }
     }
     if (tag === 'message_position') {
       const row = this.rows.get(params[1] as string)
@@ -152,7 +166,7 @@ describe('conversation repository: answer labels', () => {
         {
           id: 'c'.repeat(24), session_id: SESSION, seq: 1, message_type: 'bot_response', content: 'x', content_format: 'MARKDOWN',
           status: null, confidence: null, citations: [], follow_up_questions: [], feedback: [], metadata: null, model_info: null,
-          applied_filters: null, attachments: [], reference_data: [], tools: [], reasoning: [], parts: [], label_ver: 'd'.repeat(24),
+          applied_filters: null, attachments: [], reference_data: [], tools: [], reasoning: [], parts: [], unavailable_tools: [], label_ver: 'd'.repeat(24),
           provenance: LABEL, label_history: [{ ver: 'legacy' }], created_at: new Date(), updated_at: new Date(),
         } as unknown as MessageSqlRow,
         ORG,

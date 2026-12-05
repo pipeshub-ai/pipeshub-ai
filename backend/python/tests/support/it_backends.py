@@ -18,6 +18,8 @@ import pytest
 BACKENDS: dict[str, str] = {
     "NEO4J_IT_URI": "Neo4j",
     "ARANGO_IT_URL": "ArangoDB",
+    "NEO4J_SMALL_IT_URI": "a Neo4j in the smallest container the memory wrapper accepts",
+    "NEO4J_BIG_IT_URI": "a Neo4j in the default 4 GiB container, through the memory wrapper",
     "NEO4J_TEST_URI": "Neo4j",
     "ARANGO_TEST_URL": "ArangoDB",
     "REDIS_IT_HOST": "Redis",

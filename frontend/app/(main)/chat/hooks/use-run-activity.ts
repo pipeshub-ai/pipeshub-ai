@@ -2,7 +2,7 @@
 
 import { useEffect, useReducer } from 'react';
 import { streamSSEGet } from '@/lib/api';
-import { STREAM_ERROR_MESSAGES, StreamError } from '@/lib/api/stream-errors';
+import { StreamError } from '@/lib/api/stream-errors';
 import { enqueueActivityEvent, reduceActivity, toActivityEvent } from '../activity';
 import {
   MAX_RECONNECTS_WITHOUT_PROGRESS,
@@ -71,7 +71,8 @@ export async function followRunActivity(run: DurableAgentRunHandle, callbacks: A
 
     const { error } = attempt;
     const status = error instanceof StreamError ? error.status : undefined;
-    if (status === 401 || isPermanentRefusal(status) || error?.message === STREAM_ERROR_MESSAGES.sessionExpired) {
+    const kind = error instanceof StreamError ? error.kind : undefined;
+    if (status === 401 || isPermanentRefusal(status) || kind === 'sessionExpired') {
       durableStreamLog.warn('activity.unavailable', { ...ids, status: status ?? null });
       onConnection('unavailable');
       return;

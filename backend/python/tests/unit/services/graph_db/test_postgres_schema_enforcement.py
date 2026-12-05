@@ -244,7 +244,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["create_node_if_absent", "ensure_nodes", "stage_state_create"], "create"),
     **dict.fromkeys(["batch_upsert_nodes", "batch_upsert_records"], "upsert"),
     **dict.fromkeys(["update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "update_knowledge_base", "compare_and_set_record_fields",
-                     "write_attempt_start"], "update"),
+                     "write_attempt_start", "update_nodes_if"], "update"),
     "update_node_if_match": "replace",
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
     **dict.fromkeys(["batch_update_connector_status", "compare_and_set_indexing_status", "update_indexing_status_for_record_ids",
@@ -257,10 +257,12 @@ CLASSIFICATION: dict[str, str] = {
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
+    **dict.fromkeys(["delete_nodes_if", "delete_org_data_page", "delete_edges_of_nodes", "delete_dangling_edges"], "none"),
     **dict.fromkeys(["copy_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key
     "create_taxonomy_node_if_absent": "create", "add_taxonomy_aliases": "targeted", "ensure_taxonomy_hierarchy_edge": "edge", "move_taxonomy_edges": "none",
+    "relink_classified_departments": "none",     # department edges from stored records, stage states and departments, and a timestamp
     "batch_upsert_app_users": "delegates",       # builds users and edges, then calls batch_upsert_nodes and batch_create_edges
     # the legacy migrations write what is already stored and constants (no caller payload); they validate what they build anyway
     **dict.fromkeys(["migrate_legacy_kb_to_app", "migrate_agent_hub_knowledge", "migrate_legacy_relation_edge"], "none"),
@@ -276,7 +278,7 @@ CLASSIFICATION: dict[str, str] = {
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",
         "remove_user_access_to_connector", "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes",
-        "unlink_nodes_missed_by_full_sync", "update_sync_point_if", "upsert_sync_point",
+        "update_sync_point_if", "upsert_sync_point",
     ], "none"),
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
@@ -332,6 +334,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("batch_update bad member", "batch_update_nodes", ([{"id": "r1", "indexingStatus": "COMPLETED"}, {"id": "r2", "indexingStatus": "NOT_A_STATUS"}], "records"), {}),
     ("fields_if_match bad", "update_node_fields_if_match", ("r1", "records", {"indexingStatus": "NOT_A_STATUS"}, {"indexingStatus": "NOT_STARTED"}), {}),
     ("fields_if bad", "update_node_fields_if", ("r1", "records", {"propsVer": "one"}, [Cond("propsVer", "is_null")]), {}),
+    ("nodes_if bad member", "update_nodes_if", ("records", {"r1": {"propsVer": 1}, "r2": {"propsVer": "one"}}, [Cond("propsVer", "is_null")]), {}),
     ("update_knowledge_base bad", "update_knowledge_base", ("kb1", {"scope": "NOT_A_SCOPE"}), {}),
     ("batch_update_team_member_roles bad", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "NOT_A_ROLE"}], 1), {}),
     ("update_edge bad role", "update_edge", ("users/u1", "records/r1", {"role": "NOT_A_ROLE"}, "permission"), {}),
@@ -392,6 +395,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("batch_update", "batch_update_nodes", ([{"id": "r1", "indexingStatus": "COMPLETED"}, {"id": "r2", "isDeleted": True}], "records"), {}),
     ("fields_if_match", "update_node_fields_if_match", ("r1", "records", {"indexingStatus": "COMPLETED"}, {"indexingStatus": "NOT_STARTED"}), {}),
     ("fields_if", "update_node_fields_if", ("r1", "records", {"recordProps": {"a": "1"}, "propsVer": 1}, [Cond("propsVer", "is_null")]), {}),
+    ("nodes_if", "update_nodes_if", ("records", {"r1": {"purgeAttempts": 0}, "r2": {"purgeAttempts": 0}}, [Cond("isDeleted", "is_true")]), {}),
     ("update_knowledge_base", "update_knowledge_base", ("kb1", {"name": "KB", "scope": "personal"}), {}),
     ("batch_update_team_member_roles", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "OWNER"}], 1), {}),
     ("update_edge", "update_edge", ("users/u1", "records/r1", {"role": "WRITER"}, "permission"), {}),

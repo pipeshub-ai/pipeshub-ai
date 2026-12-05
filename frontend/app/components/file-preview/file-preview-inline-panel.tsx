@@ -250,7 +250,7 @@ export function FilePreviewInlinePanel({
 
         <Flex align="center" gap="2">
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>
@@ -298,6 +298,8 @@ export function FilePreviewInlinePanel({
           paddingTop: 'var(--space-4)',
           paddingLeft: 'var(--space-4)',
           paddingRight: 'var(--space-4)',
+          display: 'flex',
+          justifyContent: 'center',
         }}
       >
         <FilePreviewTabs tabs={tabs} activeTab={activeTab} onTabChange={handleTabChange} />

@@ -40,14 +40,17 @@ async def test_a_box_owner_is_never_quoted_in_the_answer() -> None:
     assert "Ann" not in exc_info.value.detail
 
 
-async def test_include_by_box_folder_is_a_400_with_what_to_use_instead() -> None:
-    config = {"filters": {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": ["101"]}}}}}
+async def test_include_by_box_folder_is_accepted_and_its_entries_still_checked() -> None:
+    def include(*folders: str) -> dict:
+        return {"filters": {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": list(folders)}}}}}
+
+    await _validate_sync_filter_selections(_registry(), "Box", include("101", "app.box.com/folder/102"), "saving")
 
     with pytest.raises(HTTPException) as exc_info:
-        await _validate_sync_filter_selections(_registry(), "Box", config, "saving")
+        await _validate_sync_filter_selections(_registry(), "Box", include("101", "Finance"), "saving")
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "Include by folder is not available yet; use the owner filter for company content."
+    assert exc_info.value.detail == "Folders: entry 2 is not a Box folder ID or a folder link (app.box.com/folder/<ID>)."
 
 
 async def test_box_ids_links_and_logins_are_accepted() -> None:

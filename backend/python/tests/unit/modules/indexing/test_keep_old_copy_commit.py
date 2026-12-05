@@ -61,6 +61,34 @@ async def test_a_deleted_record_returns_false_and_releases_the_run_copy() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_trashed_record_refuses_the_move_and_releases_the_run_copy() -> None:
+    g = FakeGraph({"A": rec("X", pendingVirtualRecordId="Y", isDeleted=True)})
+    swap, _ = committer(g)
+    assert not await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"})
+    assert g.records["A"]["virtualRecordId"] == "X" and g.records["A"]["indexingStatus"] == "IN_PROGRESS"
+    swap._release_unheld.assert_awaited_once_with("o", "Y")
+
+
+class _TrashAfterMove(FakeGraph):
+    """The record is trashed right after the move lands, before the COMPLETED write."""
+
+    async def update_node_fields_if(self, key, collection, updates, conditions, transaction=None, *, unset=()) -> bool:
+        applied = await super().update_node_fields_if(key, collection, updates, conditions, transaction, unset=unset)
+        if applied and updates.get("virtualRecordId") == "Y":
+            self.records[key]["isDeleted"] = True
+        return applied
+
+
+@pytest.mark.asyncio
+async def test_a_trash_between_the_move_and_the_completed_write_leaves_the_record_unfinished() -> None:
+    g = _TrashAfterMove({"A": rec("X", pendingVirtualRecordId="Y")})
+    swap, _ = committer(g)
+    assert not await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"})
+    assert g.records["A"]["virtualRecordId"] == "Y"  # the sink publishes the cleanup of the copy it names
+    assert g.records["A"]["indexingStatus"] == "IN_PROGRESS"
+
+
+@pytest.mark.asyncio
 async def test_a_copy_whose_points_are_gone_is_not_committed() -> None:
     g = FakeGraph({"A": rec("X", pendingVirtualRecordId="Y")})
     swap, _ = committer(g, points=0)

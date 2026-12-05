@@ -1,9 +1,10 @@
-"""No connector offers Include (In) on its folder-ID filter yet.
+"""Every connector with the folder-ID scope declares the folder filter it reads, and says what it offers.
 
-Under In, a folder that moves but stays in scope, as it holds a chosen folder, can hold stored records the filter now
-leaves out. Neither removal looks under such a folder yet, so those records would keep the access of the folder they
-left. Until the found-outside removal walks those folders too, every connector that opts into ``FolderIdScoped``
-offers only Not in on that filter. Change this test together with that fix.
+Until the found-outside removal looked under a moved folder kept only because it holds a chosen folder (PASS_THROUGH),
+this file held every connector to Not in. That removal now walks those folders too
+(``folder_id_scope.remove_found_outside``; ``registry/test_folder_id_scope.py`` pins it), so In is allowed. What stays
+guarded: a ``FolderIdScoped`` connector that declares no filter under ``folder_scope_filter`` reads a filter the admin
+cannot set, and the connectors that offer In are named here, so adding one is a reviewed change.
 """
 from __future__ import annotations
 
@@ -40,32 +41,41 @@ def _scoped_connectors() -> list[type]:
     return sorted(scoped, key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
 
 
-def _why_not_exclude_only(cls: type) -> str | None:
-    """Why ``cls``'s folder filter offers more than Not in, or None when it offers Not in alone."""
+def _offered(cls: type) -> set[str] | None:
+    """The operators ``cls``'s folder filter offers, or None when it declares no folder filter."""
     filters: dict[str, Any] = (getattr(cls, "_connector_metadata", None) or {}).get("config", {}).get("filters", {})
     fields = [
         field for section in filters.values() if isinstance(section, dict)
         for field in section.get("schema", {}).get("fields", []) if field.get("name") == cls.folder_scope_filter
     ]
     if not fields:
-        return f"it declares no {cls.folder_scope_filter!r} filter"
-    offered = {operator for field in fields for operator in field.get("operators", [])}
-    if offered != {FilterOperator.NOT_IN}:
-        return f"its {cls.folder_scope_filter!r} filter offers {sorted(offered)}"
-    return None
+        return None
+    return {operator for field in fields for operator in field.get("operators", [])}
 
 
-def _offending() -> dict[str, str]:
-    return {f"{cls.__module__}.{cls.__qualname__}": why for cls in _scoped_connectors()
-            if (why := _why_not_exclude_only(cls))}
+def _offering() -> dict[str, set[str] | None]:
+    return {f"{cls.__module__}.{cls.__qualname__}": _offered(cls) for cls in _scoped_connectors()}
 
 
-def test_no_connector_offers_include_on_its_folder_filter() -> None:
-    offending = _offending()
-    assert not offending, (
-        f"{offending}: offer only {FilterOperator.NOT_IN!r} (FilterField.allowed_operators). Under In, records under a "
-        "folder that moved but stays in scope are not removed yet (folder_id_scope.FolderIdScoped)."
-    )
+# The connectors that offer In on their folder filter. Box locates a chosen folder by reading it as its owner, and
+# SharePoint by reading it at the source; a new one must locate its scope each run before it offers In.
+OFFER_INCLUDE = {
+    "app.connectors.sources.box.connector.BoxConnector",
+    "app.connectors.sources.microsoft.sharepoint_online.connector.SharePointConnector",
+}
+
+
+def test_every_scoped_connector_declares_its_folder_filter() -> None:
+    undeclared = sorted(name for name, offered in _offering().items() if offered is None)
+    assert not undeclared, f"{undeclared}: FolderIdScoped, but no filter named by folder_scope_filter"
+
+
+def test_the_connectors_that_offer_include_are_the_reviewed_ones() -> None:
+    offering = _offering()
+    include = {name for name, offered in offering.items() if offered and FilterOperator.IN in offered}
+    assert include == OFFER_INCLUDE
+    for name in OFFER_INCLUDE:
+        assert offering[name] == {FilterOperator.IN, FilterOperator.NOT_IN}
 
 
 def _probe(*fields: FilterField) -> type:
@@ -83,26 +93,27 @@ def _folders(**options: object) -> FilterField:
     return FilterField(name="folder_ids", display_name="Folders", filter_type=FilterType.LIST, **options)
 
 
-def test_the_guard_tells_include_from_exclude() -> None:
-    assert _why_not_exclude_only(_probe(_folders(allowed_operators=[FilterOperator.NOT_IN]))) is None
-    assert "offers ['in', 'not_in']" in _why_not_exclude_only(_probe(_folders()))
-    assert "offers ['in']" in _why_not_exclude_only(_probe(_folders(allowed_operators=[FilterOperator.IN])))
-    assert "declares no 'folder_ids' filter" in _why_not_exclude_only(_probe())
+def test_the_guard_reads_what_a_folder_filter_offers() -> None:
+    assert _offered(_probe(_folders(allowed_operators=[FilterOperator.NOT_IN]))) == {FilterOperator.NOT_IN}
+    assert _offered(_probe(_folders())) == {FilterOperator.IN, FilterOperator.NOT_IN}
+    assert _offered(_probe()) is None
     other = FilterField(name="file_types", display_name="Types", filter_type=FilterType.LIST)
-    assert "declares no 'folder_ids' filter" in _why_not_exclude_only(_probe(other))
+    assert _offered(_probe(other)) is None
 
 
-def test_a_connector_that_offers_include_is_caught_registered_or_not(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_connector_that_offers_include_or_no_folder_filter_is_caught_registered_or_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     registered = _probe(_folders())
     monkeypatch.setitem(ConnectorFactory._connector_registry, "folder-scope-guard-probe", registered)
-    in_the_app = _probe(_folders(allowed_operators=[FilterOperator.IN]))
+    in_the_app = _probe()
     # Put back after the test, so the guard over the real classes never meets it.
     monkeypatch.setattr(in_the_app, "__module__", "app.connectors.sources.folder_scope_guard_probe")
 
-    offending = _offending()
+    offering = _offering()
 
-    assert offending[f"{registered.__module__}.{registered.__qualname__}"].endswith("offers ['in', 'not_in']")
-    assert offending[f"{in_the_app.__module__}.{in_the_app.__qualname__}"].endswith("offers ['in']")
+    assert offering[f"{registered.__module__}.{registered.__qualname__}"] == {FilterOperator.IN, FilterOperator.NOT_IN}
+    assert offering[f"{in_the_app.__module__}.{in_the_app.__qualname__}"] is None
 
 
 def test_the_guard_walks_the_registry_the_product_reads() -> None:

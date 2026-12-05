@@ -451,14 +451,16 @@ const isUnboundCardAnswer = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' &&
   row.answersCard == null &&
   typeof row.content === 'string' &&
-  row.content.trimStart().startsWith('User selections:');
+  // eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
+  /^[\s\x1c-\x1f\x85]*User selections:/u.test(row.content);
+
+/** The app's whole answer to an approval card: `Tool approval: allow` or `deny`, after what Python strips as space. */
+// eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
+const APPROVAL_ANSWER = /^[\s\x1c-\x1f\x85]*Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$/u;
 
 /** An answer to an approval card, as the app stores it: its decision alone, bound to no card. */
 const isApprovalAnswer = (row: ReaderRow): boolean =>
-  row.messageType === 'user_query' &&
-  typeof row.content === 'string' &&
-  // eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
-  /^[\s\x1c-\x1f\x85]*Tool approval:/u.test(row.content);
+  row.messageType === 'user_query' && typeof row.content === 'string' && APPROVAL_ANSWER.test(row.content);
 
 /** A question bound to the card it answers, or in the words the app answers a card with. */
 const answersACard = (row: ReaderRow): boolean =>
@@ -466,7 +468,7 @@ const answersACard = (row: ReaderRow): boolean =>
   (row.answersCard != null ||
     (typeof row.content === 'string' &&
       // eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
-      /^[\s\x1c-\x1f\x85]*(?:User selections|Tool approval):/u.test(row.content)));
+      (/^[\s\x1c-\x1f\x85]*User selections:/u.test(row.content) || APPROVAL_ANSWER.test(row.content))));
 
 /** What anyone but its author gets of a question that answers a card: that it was answered, never with what. */
 export const CARD_ANSWER_WITHHELD = 'Answered a question from the assistant.';
@@ -507,7 +509,7 @@ const readByTheRoom = (row: ReaderRow, room: string | undefined): boolean => {
   if (row.messageType === 'note') return true;
   // eslint-disable-next-line no-control-regex -- Python's `str.lstrip()` strips these too
   const opening = row.content.replace(/^[\s\x1c-\x1f\x85]+/u, '');
-  return row.answersCard == null && !opening.startsWith('User selections:') && !opening.startsWith('Tool approval:');
+  return row.answersCard == null && !opening.startsWith('User selections:') && !APPROVAL_ANSWER.test(row.content);
 };
 
 const versionOf = (row: ReaderRow): string =>
@@ -3094,7 +3096,11 @@ export async function readerView<M extends object>(
     const verdict = id === undefined ? undefined : verdicts.get(id);
     if (!verdict) {
       if (!isLabelledType(row) && row.messageType !== 'tool_call') {
-        return shownView(viewed[i] ?? m, row);
+        const shown = shownView(viewed[i] ?? m, row);
+        // Someone else's answer to a card, read with no id: that it was answered, never with what.
+        return id === undefined && rowAuthorOf(row, ownerId) !== viewer.userId && answersACard(row)
+          ? withheldCardAnswer({ ...shown, content: row.content })
+          : shown;
       }
       // A row read with no id has no stored label: what was shown before labels, to those it was shown to then.
       if (

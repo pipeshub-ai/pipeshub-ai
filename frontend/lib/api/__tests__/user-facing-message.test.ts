@@ -382,9 +382,6 @@ describe('a provider credential in the text', () => {
   it.each([
     ['an OpenAI key', 'Provider refused key sk-abcdefghijklmnopqrstuvwx1234'],
     ['an OpenAI project key', 'Provider refused key sk-proj-abcdefghijklmnopqrstuv1234'],
-    ['a masked OpenAI key', 'The key sk-proj-****abcd was refused by the provider'],
-    ['a masked legacy OpenAI key', 'The key sk-****************WXYZ was refused'],
-    ['the provider sentence about a wrong key', 'Incorrect API key provided. Check the key and try again.'],
     ['a Slack token', 'Slack refused xoxb-123456789012-abcdefghijkl'],
     ['an AWS access key id', 'Access denied for AKIAIOSFODNN7EXAMPLE'],
     ['a Google API key', 'Key AIzaSyA1234567890abcdefghijklmnopqrstuv is not valid'],
@@ -399,7 +396,75 @@ describe('a provider credential in the text', () => {
     'This API key does not have access to the selected model.',
     'Use a task-based plan for this workspace.',
     'Ask your admin to connect Slack before you try again.',
+    'Incorrect API key provided. Check the key and try again.',
   ])('keeps %j', (message) => {
     expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(message);
+  });
+});
+
+describe('a masked key in a provider refusal (D4: mask, do not drop)', () => {
+  it.each([
+    [
+      "OpenAI's refusal of a project key",
+      'Incorrect API key provided: sk-proj-****abcd. You can find your API key at https://platform.openai.com/account/api-keys.',
+      'Incorrect API key provided. You can find your API key at https://platform.openai.com/account/api-keys.',
+    ],
+    [
+      'the refusal of a legacy key, quoted by the server',
+      'The API key was rejected. OpenAI said: "Incorrect API key provided: sk-****6789."',
+      'The API key was rejected. OpenAI said: "Incorrect API key provided."',
+    ],
+    [
+      'a key masked in the middle',
+      'Incorrect API key provided: sk-abc1********************xyz9. Check the key.',
+      'Incorrect API key provided. Check the key.',
+    ],
+    [
+      'a short key OpenAI echoes as typed',
+      'Incorrect API key provided: test123. You can find your API key at https://platform.openai.com/account/api-keys.',
+      'Incorrect API key provided. You can find your API key at https://platform.openai.com/account/api-keys.',
+    ],
+    [
+      'a typed value with a quote inside it',
+      "Incorrect API key provided: test'123. Check the key.",
+      'Incorrect API key provided. Check the key.',
+    ],
+    [
+      'a typed value with dots inside it',
+      'Incorrect API key provided: my.key.v2. You can find your API key at https://platform.openai.com/account/api-keys.',
+      'Incorrect API key provided. You can find your API key at https://platform.openai.com/account/api-keys.',
+    ],
+    ['a typed value that ends the text', "Incorrect API key provided: test'123", 'Incorrect API key provided'],
+    ['a quoted masked value', "Incorrect API key provided: 'sk-****6789'. Check the key.", 'Incorrect API key provided. Check the key.'],
+    ['a masked key inside a sentence', 'The key sk-proj-****abcd was refused by the provider', 'The key was refused by the provider'],
+    ['a masked legacy key inside a sentence', 'The key sk-****************WXYZ was refused', 'The key was refused'],
+    ['a masked key in quotes', "Key 'sk-****WXYZ' is not valid for this project.", 'Key is not valid for this project.'],
+  ])('%s keeps the sentence without the fragment', (_label, message, shown) => {
+    const text = getUserFacingErrorMessage(new Error(message), FALLBACK);
+    expect(text).toBe(shown);
+    expect(text).not.toMatch(/sk-|\*\*/);
+  });
+
+  it('reads the same through processError for a Node error envelope', () => {
+    const processed = processError(
+      httpError(400, {
+        error: {
+          code: 'HTTP_400',
+          message: 'Incorrect API key provided: sk-proj-********************abcd. You can find your API key at https://platform.openai.com/account/api-keys.',
+        },
+      }),
+    );
+    expect(getUserFacingErrorMessage(processed, FALLBACK)).toBe(
+      'Incorrect API key provided. You can find your API key at https://platform.openai.com/account/api-keys.',
+    );
+  });
+
+  it.each([
+    ['nothing but the fragment', 'sk-proj-****abcd'],
+    ['one word left', 'Invalid sk-****6789'],
+    ['a full key next to the refusal', 'Incorrect API key provided: sk-proj-abcdefghijklmnopqrstuv1234.'],
+    ["Python's repr of the provider's error", "Error code: 401 - {'error': {'message': 'Incorrect API key provided: sk-****6789.', 'type': 'invalid_request_error'}}"],
+  ])('falls back for %s', (_label, message) => {
+    expect(getUserFacingErrorMessage(new Error(message), FALLBACK)).toBe(FALLBACK);
   });
 });

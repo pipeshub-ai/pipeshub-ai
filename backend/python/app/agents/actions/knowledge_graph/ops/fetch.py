@@ -48,19 +48,15 @@ _MAX_ENTITIES_PER_RECORD = 20
 
 
 async def _named_entity_note(context: "AgentContext", records: list[dict[str, Any]]) -> str:
-    """Entities on the records this fetch reads. Omitted when the flag is off."""
+    """Entities on the records this fetch reads. Omitted unless the request's
+    policy has named entities."""
+    # Imported here: the durable worker imports this module for its tool name
+    # and must not load the retrieval stack the policy module pulls in.
+    from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+
     tool_state = getattr(context, "tool_state", None) or {}
     graph = tool_state.get("graph_provider")
-    if graph is None or not records:
-        return ""
-    try:
-        from app.services.featureflag.platform_settings import (
-            is_named_entity_extraction_enabled,
-        )
-
-        if not await is_named_entity_extraction_enabled(tool_state.get("config_service")):
-            return ""
-    except Exception:
+    if graph is None or not records or not knowledge_graph_policy_in(tool_state).named_entities:
         return ""
     record_ids = [str(record["id"]) for record in records if record.get("id")]
 

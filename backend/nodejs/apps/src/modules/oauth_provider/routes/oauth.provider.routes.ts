@@ -10,7 +10,8 @@ import { Logger } from '../../../libs/services/logger.service'
 import { AuthTokenService } from '../../../libs/services/authtoken.service'
 import { createOAuthRedirectMiddleware } from '../middlewares/oauth.redirect.middleware'
 import { OAuthAuthMiddleware } from '../middlewares/oauth.auth.middleware'
-import { oauthTokenValidationErrorHandler } from '../middlewares/oauth.token-validation-error.middleware';
+import { oauthValidationErrorHandler } from '../middlewares/oauth.token-validation-error.middleware';
+import { answerOAuthRateLimited } from '../utils/oauth-failure';
 import { refuseServiceAccountCaller } from '../../user_management/middlewares/refuseServiceAccountCaller'
 import { AppConfig } from '../../tokens_manager/config/config'
 import {
@@ -24,6 +25,14 @@ import {
   deviceUserCodeSchema,
   deviceConsentSchema,
 } from '../validators/oauth.validators'
+
+const OAUTH_RFC_ENDPOINTS = new Set([
+  '/token',
+  '/revoke',
+  '/introspect',
+  '/register',
+  '/device_authorization',
+]);
 
 export function createOAuthProviderRouter(container: Container): Router {
   const router = Router()
@@ -49,8 +58,19 @@ export function createOAuthProviderRouter(container: Container): Router {
     frontendUrl,
   )
 
-  // RFC 9700 / RFC 7662: Rate limit token, revocation, and introspection endpoints
-  const oauthTokenRateLimiter = createOAuthClientRateLimiter(logger, appConfig.maxOAuthClientRequestsPerMinute)
+  // RFC 9700 / RFC 7662: one limiter, so one count even when the shared cache is down. The RFC endpoints answer its 429
+  // in RFC shape; the device consent page's JSON routes keep the REST body.
+  const oauthTokenRateLimiter = createOAuthClientRateLimiter(
+    logger,
+    appConfig.maxOAuthClientRequestsPerMinute,
+    // The matched route, not the raw path: the router also matches `/TOKEN` and `/token/`.
+    (res, message) =>
+      OAUTH_RFC_ENDPOINTS.has(
+        (res.req.route as { path?: string } | undefined)?.path ?? '',
+      )
+        ? answerOAuthRateLimited(res, message)
+        : false,
+  );
 
   /**
    * GET /authorize
@@ -103,7 +123,7 @@ export function createOAuthProviderRouter(container: Container): Router {
     ValidationMiddleware.validate(tokenSchema),
     (req: Request, res: Response, next: NextFunction) =>
       controller.token(req, res, next),
-    oauthTokenValidationErrorHandler,
+    oauthValidationErrorHandler('token'),
   )
 
   /**
@@ -117,6 +137,7 @@ export function createOAuthProviderRouter(container: Container): Router {
     ValidationMiddleware.validate(revokeSchema),
     (req: Request, res: Response, next: NextFunction) =>
       controller.revoke(req, res, next),
+    oauthValidationErrorHandler('revoke'),
   )
 
   /**
@@ -130,6 +151,7 @@ export function createOAuthProviderRouter(container: Container): Router {
     ValidationMiddleware.validate(introspectSchema),
     (req: Request, res: Response, next: NextFunction) =>
       controller.introspect(req, res, next),
+    oauthValidationErrorHandler('introspect'),
   )
 
   /**
@@ -155,6 +177,7 @@ export function createOAuthProviderRouter(container: Container): Router {
     ValidationMiddleware.validate(dcrRequestSchema),
     (req: Request, res: Response, next: NextFunction) =>
       controller.register(req, res, next),
+    oauthValidationErrorHandler('register'),
   )
 
   /**
@@ -170,6 +193,7 @@ export function createOAuthProviderRouter(container: Container): Router {
         frontendUrl
       controller.deviceAuthorization(req, res, next)
     },
+    oauthValidationErrorHandler('device_authorization'),
   )
 
   /**

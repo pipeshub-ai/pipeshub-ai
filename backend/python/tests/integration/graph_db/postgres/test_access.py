@@ -72,6 +72,74 @@ def rec(key: str, **kw: object) -> dict:
     return {"_key": key, "connectorId": APP, "recordName": key, **kw}
 
 
+async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only(w: World) -> None:
+    """accessLimit ORG: a member of the connector's org passes the gate with no link; a member of another org only does not, nor does a user whose
+    link is all they have. Its records open to the member through APP_LEVEL."""
+    await w.nodes("users", {"_key": "m", "userId": "uid-m"}, {"_key": "x", "userId": "uid-x"})
+    await w.nodes("organizations", {"_key": w.org}, {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "m"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "x"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "lim", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-x"})
+    await w.edge("userAppRelation", ("users", "x"), ("apps", "lim"))
+    await w.nodes("records", rec("r", connectorId="lim", accessRule="RESTRICTED"))
+    await w.child(("apps", "lim"), ("records", "r"), inherits=False)
+    assert await w.allowed("m", "lim", "r") == {"lim", "r"}
+    assert await w.allowed("x", "lim", "r") == set()
+    assert await w.allowed("u", "lim", "r") == set()                     # u belongs to no org
+
+
+async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
+    """A limited connector the orgId backfill could not stamp is the org's only once the org links it (orgAppRelation); then its limit decides who
+    passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, ORG, which names no org, nobody. One whose
+    orgId names another org stays out, linked or not."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c", "m"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    limited = {"type": "DRIVE", "permissionModel": "APP_LEVEL", "createdBy": "uid-c", "scope": "team", "name": "lim", "createdAtTimestamp": 1}
+    await w.nodes("apps", {"_key": "mine", "accessLimit": "CREATOR", "orgId": None, **limited},
+                  {"_key": "empty", "accessLimit": "CREATOR", "orgId": "", **limited},
+                  {"_key": "orgWide", "accessLimit": "ORG", "orgId": None, **limited},
+                  {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited})
+    apps = ("mine", "empty", "orgWide", "foreign")
+    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
+    for app in apps:
+        await w.nodes("records", rec(f"r-{app}", connectorId=app, accessRule="RESTRICTED"))
+        await w.child(("apps", app), ("records", f"r-{app}"), inherits=False)
+
+    async def reached_by(user_id: str) -> tuple[set[str], set[str]]:
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return {a["id"] for a in context["apps"]} & set(apps), {r["_key"] for r in listed} & set(apps)
+    assert await w.allowed("c", *records) == set()                                # not linked by the org yet: nobody's
+    assert await reached_by("uid-c") == (set(), set())
+    for app in apps:
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    assert await w.allowed("c", *records) == {"r-mine", "r-empty"}
+    assert await w.allowed("m", *records) == set()
+    for user_id, reached in (("uid-c", {"mine", "empty"}), ("uid-m", set())):
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        assert {a["id"] for a in context["apps"]} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id)      # no scope: the same limited ones
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+
+
+async def test_entity_search_reaches_a_linked_app_only_when_it_is_the_orgs(w: World) -> None:
+    """A user-app link reaches an unlimited app in entity search only when the app is the org's: its orgId names the org, or it has none and the
+    org links it. One whose orgId names another org, or blank and linked by no one here, stays out whatever links it."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"})
+    apps = {"own": {"orgId": w.org}, "foreign": {"orgId": "elsewhere"}, "blankLinked": {"orgId": None}, "blankUnlinked": {"orgId": None}}
+    await w.nodes("apps", *({"_key": k, "type": "DRIVE", "permissionModel": "APP_LEVEL", "name": k, **v} for k, v in apps.items()))
+    for app in apps:
+        await w.edge("userAppRelation", ("users", "c"), ("apps", app))
+    for app in ("own", "blankLinked"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    context = await w.p.get_entity_access_context("uid-c", w.org)
+    assert {a["id"] for a in context["apps"]} & set(apps) == {"own", "blankLinked"}
+
+
 async def test_a_user_with_no_gate_or_no_grant_opens_nothing(w: World) -> None:
     await w.nodes("records", rec("r"))
     await w.child(("apps", APP), ("records", "r"))

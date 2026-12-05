@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from jwt import PyJWTError as JWTError
+from starlette.datastructures import MutableHeaders
 
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import (
@@ -93,6 +94,13 @@ class TestExtractBearerToken:
         with pytest.raises(HTTPException) as exc_info:
             extract_bearer_token("bearer xxx")
         assert exc_info.value.status_code == 401
+
+    @pytest.mark.parametrize("tail", ["\xa0", "\x85", "\u00e9"], ids=["nbsp", "nel", "accented"])
+    def test_a_header_outside_ascii_is_refused_as_a_bad_scheme(self, tail) -> None:
+        """A bearer token is ASCII; str.strip() would remove an NBSP or NEL and accept the rest."""
+        with pytest.raises(HTTPException) as exc_info:
+            extract_bearer_token(f"Bearer xxx{tail}")
+        assert (exc_info.value.status_code, exc_info.value.reason) == (401, "bad_scheme")
 
     def test_www_authenticate_header_present(self):
         """All 401 errors include WWW-Authenticate: Bearer header."""
@@ -379,7 +387,7 @@ def _session_payload(role="member", token="session.token"):
 
 def _make_fake_request(authorization=None):
     """Build a fake FastAPI Request with mocked container/logger."""
-    headers = {}
+    headers = MutableHeaders()
     if authorization is not None:
         headers["Authorization"] = authorization
 
@@ -756,14 +764,15 @@ class TestIsJwtTokenValid:
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.get_config_service")
-    async def test_unexpected_exception_raises_401(self, mock_get_config):
-        """Unexpected exception in isJwtTokenValid raises 401."""
+    async def test_unexpected_exception_raises_500(self, mock_get_config):
+        """Unexpected exception in isJwtTokenValid is our failure: 500, no challenge."""
         mock_get_config.side_effect = RuntimeError("something broke")
 
         request = _make_fake_request(authorization="Bearer some.token")
         with pytest.raises(HTTPException) as exc_info:
             await isJwtTokenValid(request)
-        assert exc_info.value.status_code == 401
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, "Internal server error")
+        assert exc_info.value.headers is None
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.get_config_service")
@@ -945,15 +954,15 @@ class TestAuthMiddleware:
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.isJwtTokenValid")
-    async def test_unexpected_exception_raises_401(self, mock_validate):
-        """Unexpected exception in validation is caught and raises 401."""
+    async def test_unexpected_exception_raises_500(self, mock_validate):
+        """Unexpected exception in validation is caught and answers our 500, no challenge."""
         mock_validate.side_effect = RuntimeError("unexpected")
 
         request = _make_fake_request(authorization="Bearer some.token")
         with pytest.raises(HTTPException) as exc_info:
             await authMiddleware(request)
-        assert exc_info.value.status_code == 401
-        assert "not authenticated" in exc_info.value.detail.lower()
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, "Internal server error")
+        assert exc_info.value.headers is None
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.isJwtTokenValid")

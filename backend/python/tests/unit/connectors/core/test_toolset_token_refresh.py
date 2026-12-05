@@ -1334,6 +1334,37 @@ class TestPerformTokenRefresh:
         cs.set_config.assert_awaited()
         mock_provider.close.assert_awaited_once()
 
+    async def test_refresh_does_not_write_back_a_sign_in_deleted_during_the_refresh(self) -> None:
+        from app.connectors.core.base.token_service.toolset_token_refresh_service import (
+            CredentialRemovedError,
+        )
+
+        cs = AsyncMock()
+        config = {"auth": {"type": "OAUTH"}, "credentials": {"refresh_token": "rt_old"}}
+        # Read at the start of the refresh, then gone by the time the new token is stored.
+        cs.get_config = AsyncMock(side_effect=[config, None])
+        cs.set_config = AsyncMock(return_value=True)
+        svc = _make_service(cs)
+        svc._build_complete_oauth_config = AsyncMock(return_value={
+            "clientId": "cid", "clientSecret": "csecret", "tokenUrl": "https://token.example.com",
+            "authorizeUrl": "", "redirectUri": "", "scopes": [],
+        })
+        mock_provider = AsyncMock()
+        mock_provider.refresh_access_token = AsyncMock(return_value=_make_token())
+        mock_provider.close = AsyncMock()
+
+        with patch(
+            "app.connectors.core.base.token_service.toolset_token_refresh_service.get_oauth_config"
+        ), patch(
+            "app.connectors.core.base.token_service.oauth_service.OAuthProvider",
+            return_value=mock_provider
+        ):
+            with pytest.raises(CredentialRemovedError):
+                await svc._perform_token_refresh("/services/toolsets/inst/agent", "googledrive", "rt_123")
+
+        cs.set_config.assert_not_awaited()
+        mock_provider.close.assert_awaited_once()
+
     async def test_refresh_retries_on_verification_failure(self):
         cs = AsyncMock()
         config = {
