@@ -1401,10 +1401,14 @@ class RecordEventHandler(BaseEventService):
                     external_record_group_id=record.get("externalGroupId"),
                     org_id=record.get("orgId"),
                 )
-        elif indexing_status in (ProgressStatus.ENABLE_MULTIMODAL_MODELS.value, ProgressStatus.FAILED.value):
-            # This copy was not indexed (FAILED here is a refusal settled without raising): the next copy gets its own turn.
+        elif indexing_status == ProgressStatus.ENABLE_MULTIMODAL_MODELS.value:
+            # Find and trigger indexing for the next queued duplicate
             self.logger.debug(f"Current record {record_id} has status {indexing_status}, triggering next queued duplicate")
             await self._trigger_next_queued_duplicate(record_id, virtual_record_id)
+        elif indexing_status == ProgressStatus.FAILED.value:
+            # A refusal settled without raising: the next copy gets its own turn and its own admission decision. A
+            # handoff that fails raises, so this delivery is retried, rather than failing copies that were never asked.
+            await self._trigger_next_queued_duplicate(record_id, virtual_record_id, fail_copies_on_error=False)
 
     async def _publish_code_edges_event(
         self, *, org_id: str, connector_id: str, record_group_id: str
@@ -1658,7 +1662,9 @@ class RecordEventHandler(BaseEventService):
             record_group_id,
         )
 
-    async def _trigger_next_queued_duplicate(self, record_id: str, virtual_record_id) -> None:
+    async def _trigger_next_queued_duplicate(
+        self, record_id: str, virtual_record_id, *, fail_copies_on_error: bool = True,
+    ) -> None:
         try:
             self.logger.debug(f"Looking for next queued duplicate for record {record_id}")
 
@@ -1695,6 +1701,8 @@ class RecordEventHandler(BaseEventService):
             self.logger.info(f"Successfully triggered indexing for queued duplicate: {next_record_id}")
 
         except Exception as e:
+            if not fail_copies_on_error:
+                raise
             self.logger.warning(f"Failed to trigger next queued duplicate: {str(e)}")
             try:
                 await self.event_processor.graph_provider.update_queued_duplicates_status(record_id, ProgressStatus.FAILED.value, virtual_record_id)
