@@ -335,6 +335,7 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         _log_phase("convert", record_id, started, len(content), outcome="not_installed")
         raise PresentationAttachmentError(400, legacy_unsupported(file_name)) from exc
     except LibreOfficeCouldNotReadFileError as exc:
+        clean = True
         _log_phase("convert", record_id, started, len(content), outcome="unreadable")
         raise PresentationAttachmentError(400, legacy_unreadable(file_name)) from exc
     except TimeoutError as exc:

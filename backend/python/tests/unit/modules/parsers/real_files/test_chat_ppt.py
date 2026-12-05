@@ -118,6 +118,19 @@ async def test_a_ppt_load_failure_runs_libreoffice_once(
     assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 1
 
 
+async def test_a_ppt_libreoffice_could_not_load_keeps_the_profile(
+    pool: None, fake_libreoffice: Callable[..., None],
+) -> None:
+    fake_libreoffice()
+
+    with pytest.raises(PresentationAttachmentError) as refused:
+        await read_presentation(decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id="r")
+
+    assert refused.value.status == 400
+    # LibreOffice exited by itself, so nothing can hold the profile's lock.
+    assert presentations._Profile.current() is not None
+
+
 async def test_a_libreoffice_killed_mid_conversion_is_a_server_failure_not_a_damaged_file(
     pool: None, fake_libreoffice: Callable[..., None],
 ) -> None:
@@ -128,6 +141,7 @@ async def test_a_libreoffice_killed_mid_conversion_is_a_server_failure_not_a_dam
 
     assert refused.value.status == 503
     assert refused.value.message == presentations.unavailable("old.ppt")
+    assert presentations._Profile.current() is None  # a killed run may leave its profile locked
 
 
 async def test_a_hung_conversion_is_killed_at_the_deadline_with_no_process_left(
