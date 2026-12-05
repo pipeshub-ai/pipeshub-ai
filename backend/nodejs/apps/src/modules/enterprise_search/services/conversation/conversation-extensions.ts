@@ -1,16 +1,12 @@
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
-import { ClientSession, Types, UpdateQuery } from 'mongoose';
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
 import { Logger } from '../../../../libs/services/logger.service';
 import { CallerIdentity } from '../../../../libs/types/caller-identity';
 import { IUserDirectory } from '../../../user_management/services/user-directory.service';
 import { AppConfig } from '../../../tokens_manager/config/config';
-import {
-  IChatSession,
-  IMessagePart,
-} from '../../types/conversation.interfaces';
+import { TurnSession, IMessagePart } from '../../types/conversation.interfaces';
 import { sanitizeAnswerMessage } from '../../utils/answer-sanitizer';
 import { AccessView } from './domain/types';
 import {
@@ -27,6 +23,8 @@ import { ProjectUpdateExtension } from '../../../projects/services/project.servi
 import { defaultTurnExtension } from './turn/default-turn-extension';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
+import type { EditionSessionUpdate } from '../../../../libs/repositories/conversation';
+import type { Tx } from '../../../../libs/repositories/uow';
 
 /** What the AI backend is told about one earlier tool call. */
 export interface PreviousToolResult {
@@ -96,8 +94,13 @@ export interface ConversationListExtension {
     ctx: ConversationRequestContext,
     row: T,
   ): T;
-  /** The state clause of an archive list. */
-  archivedStateFilter(ctx: ConversationRequestContext): Record<string, unknown>;
+  /**
+   * The state clause of an archive list when the policy archives per member (document-store terms); undefined: the
+   * conversation-wide archive.
+   */
+  archivedStateFilter(
+    ctx: ConversationRequestContext,
+  ): Record<string, unknown> | undefined;
   /** The clause archive lists that build their own owner filter add, if any. */
   ownArchivedClause(
     ctx: ConversationRequestContext,
@@ -107,7 +110,7 @@ export interface ConversationListExtension {
 export interface ArchiveDecision {
   archived: boolean;
   /** The update to apply instead of the conversation-wide archive flag, when there is one. */
-  update?: UpdateQuery<IChatSession>;
+  update?: EditionSessionUpdate;
 }
 
 /** Archive and unarchive of one conversation. */
@@ -121,7 +124,7 @@ export interface ConversationArchiveExtension {
   rowFields(ctx: ConversationRequestContext): readonly string[] | undefined;
   decide(
     ctx: ConversationRequestContext,
-    session: IChatSession,
+    session: TurnSession,
     userId: string,
     action: 'archive' | 'unarchive',
   ): ArchiveDecision;
@@ -141,7 +144,7 @@ export interface ConversationPinExtension {
   /** The conversations the caller pinned through `setOwn`; undefined when there are no such pins. */
   ownIds(
     ctx: ConversationRequestContext,
-  ): Promise<Types.ObjectId[] | undefined>;
+  ): Promise<Array<{ toString(): string }> | undefined>;
 }
 
 /** What a conversation detail adds to its messages. */
@@ -199,11 +202,11 @@ export interface ConversationEventsExtension {
     sessionId: string;
     senderUserId: string;
   }): Promise<void>;
-  /** Inside the delete's transaction when there is one: a failure aborts it. */
+  /** Inside the delete's unit of work: a failure aborts it. */
   conversationDeleted(
     req: AuthenticatedUserRequest,
     grant: ConversationAccessGrant,
-    session?: ClientSession,
+    tx?: Tx,
   ): Promise<void>;
   /** After the fork commits; the caller does not wait on it. Fire and forget; never throws. */
   conversationForked(
@@ -381,10 +384,7 @@ const defaults = (): ConversationExtensions => ({
     accessViews: () => Promise.resolve(new Map()),
     rowDecorator: () => Promise.resolve((row) => row),
     redactRecipients: (_ctx, row) => row,
-    archivedStateFilter: () => ({
-      isArchived: true,
-      archivedBy: { $exists: true },
-    }),
+    archivedStateFilter: () => undefined,
     ownArchivedClause: () => undefined,
   },
   archives: {

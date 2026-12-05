@@ -17,6 +17,7 @@ import {
   answerOAuthServerFailure,
   logOAuthServerFailure,
 } from '../utils/oauth-failure';
+import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { assertDelegationStillHolds } from '../services/delegation-guard';
 import {
@@ -177,6 +178,16 @@ export class OAuthAuthMiddleware {
       }
 
       await asToken(payload, () => assertDelegatedTokenStillHolds(payload));
+
+      // The organisation the token names must still exist (a removed organisation's tokens stop with it).
+      const orgLive = await asToken(payload, () =>
+        getOrgRepository().isActive(payload.orgId),
+      );
+      if (!orgLive) {
+        throw new InvalidTokenError(
+          'Organization not found or has been removed',
+        );
+      }
 
       // Attach OAuth info to request
       req.oauth = {

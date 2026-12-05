@@ -955,6 +955,7 @@
     "clearSearch": "Clear search",
     "rowActions": {
       "open": "Open",
+      "details": "Details",
       "preview": "Preview",
       "goToParent": "Go to parent",
       "goToNamed": "Go to {{name}}",
@@ -1219,6 +1220,14 @@
     "failedToLoad": "Failed to load",
     "generatingTitle": "Generating chat…",
     "newChat": "New chat",
+    "temporaryChat": "Temporary chat",
+    "temporaryChatToggleAria": "Start a temporary or incognito chat",
+    "temporaryChatTooltip": "Start a temporary chat. It isn't saved to your history or search.",
+    "temporaryChatClose": "Close temporary chat",
+    "temporaryChatDeleted": "Temporary chat deleted",
+    "temporaryChatNoticeSaved": "It won't appear in your chat history or search, and it can't be shared, pinned or forked.",
+    "temporaryChatNoticeDeleted": "It's deleted when you close it, and in any case after 24 hours. A refresh keeps it.",
+    "temporaryChatPlaceholder": "Ask anything. This chat won't be saved",
     "startChat": "Start a chat",
     "backToAgents": "All agents",
     "agentSidebarLabel": "Agent",
@@ -1248,6 +1257,7 @@
     "sidebarRunning": "Working in the background",
     "sidebarRunningOpen": "Working",
     "pinFailed": "Could not pin the chat",
+    "answerInProgressSidebar": "Wait for the answer to finish, or press Stop first.",
     "unpinFailed": "Could not unpin the chat",
     "export": {
       "menuItem": "Export",
@@ -1663,7 +1673,7 @@
         "failed": "Failed to delete project",
         "filesDeleted": "Files uploaded to the project are permanently deleted.",
         "membersLoseAccess": "Everyone it's shared with loses access.",
-        "chatsKept": "Chats are kept, but are no longer part of a project."
+        "chatsDeleted": "Everyone's chats in the project are deleted too."
       },
       "roles": {
         "owner": "Owner",
@@ -1736,6 +1746,9 @@
       "uploadFailedNamedRetry": "Couldn't attach {{name}}. Please try again.",
       "unsupportedType": "Unsupported file type: {{names}}. Supported types: {{types}}.",
       "fileTooLarge": "File too large: {{names}}. Maximum size is {{maxMb}} MB per file.",
+      "filesTooLarge": "Files too large: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximum {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Maximum {{max}} attachments per message.",
       "pasteTruncated": "\n\n[Content truncated: pasted text exceeded the maximum attachment size.]",
       "uploading": "Uploading…",
@@ -2178,6 +2191,12 @@
         "error": "Failed"
       }
     },
+    "webSearchOff": {
+      "title": "Web search is turned off",
+      "adminBody": "An admin turned web search off for your organization. Turn it on in Workspace → Web search to use it again.",
+      "memberBody": "Web search is turned off for your organization, so answers cannot use the web.",
+      "openSettings": "Open web search settings"
+    },
     "webSearchSetup": {
       "title": "Web search isn’t set up yet",
       "adminBody": "No search provider is configured for your organization. Choose one in Workspace → Web search to turn web search on for everyone.",
@@ -2360,6 +2379,8 @@
         "removeUserThisOrg": "this organization",
         "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
         "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
+        "removeUserDeleteData": "Also delete their data",
+        "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
         "cancelButton": "Cancel",
         "removeSuccess": "User removed successfully",
@@ -2625,6 +2646,15 @@
           "alerts": "Set alerts and export logs for compliance reviews"
         }
       },
+      "agentActivity": {
+        "heading": "Agent activity is available in Enterprise Edition",
+        "message": "See every call that agents and integrations make with your workspace's access tokens.",
+        "benefits": {
+          "everyCall": "Each call with its person, token, route or MCP tool, status and duration",
+          "filters": "Filter by token type and status, and spot calls refused for a missing scope",
+          "retention": "Successful reads grouped by minute, and entries kept for 30 days"
+        }
+      },
       "usage": {
         "heading": "Usage & billing is available in Enterprise Edition",
         "message": "See and control AI spend. Track it by user, agent, connector and model, set how much each user can spend, and manage credits and invoices.",
@@ -2758,6 +2788,10 @@
           "auditLogs": {
             "name": "Audit logs",
             "description": "Track every action by actor, time, IP address and outcome. Filter, alert and export."
+          },
+          "agentActivity": {
+            "name": "Agent activity",
+            "description": "See the calls agents make with personal access tokens, OAuth app tokens and service tokens."
           },
           "usage": {
             "name": "Usage & billing",
@@ -3896,11 +3930,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Response language",
+        "description": "Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.",
+        "default": "Match the question (default)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Response language saved",
+        "languageSaveSuccessDescription": "New answers use it from the next message",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -4032,8 +4073,11 @@
       "refreshAllInstances": "Refresh all",
       "refreshInstance": "Refresh instance details",
       "saveConfig": "Save configuration",
-      "continueToConfiguration": "Continue to configuration →",
+      "continueToConfiguration": "Continue to configuration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Finish signing in with your provider…",
+      "oauthNotConfirmed": "We could not confirm the sign-in. If you closed the window, select Sign in to try again. If you finished signing in, close this panel and reopen it to check if it says Connected.",
+      "oauthTimedOut": "Sign-in timed out after 5 minutes. Select Sign in to try again.",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",
       "backFromConfigure": "Back",
@@ -4156,7 +4200,11 @@
         "confirm": "Remove connector",
         "alreadyRemovingTitle": "Already being removed",
         "alreadyRemovingDescription": "This connector is already being removed.",
-        "successTitle": "Connector removed",
+        "startedTitle": "Removing {{name}}",
+        "startedDescription": "Its records are being deleted. A large connector can take several minutes.",
+        "removedTitle": "{{name}} removed",
+        "revertedTitle": "{{name}} could not be removed",
+        "revertedDescription": "It was put back as it was. Try removing it again.",
         "errorTitle": "Failed to remove connector",
         "errorDescription": "Please try again; if it keeps happening, contact your workspace admin."
       },
@@ -4364,6 +4412,10 @@
         "lastSynced": "Last synced",
         "syncEnabled": "Sync enabled",
         "removing": "This connector is being removed.",
+        "removalStarted": "Started {{time}}",
+        "removalProgress": "Records left: {{records}} · started {{time}}",
+        "removalRetrying": "Taking longer than usual. Retrying automatically at {{time}}.",
+        "removalRetryingSoon": "Taking longer than usual. Retrying automatically.",
         "configureFirst": "Finish configuration before you can enable sync.",
         "authenticateFirst": "Authenticate this connector before you can enable sync.",
         "selected": "{{field}} selected",
@@ -4395,7 +4447,9 @@
           "queuedTooltip": "Waiting for a free sync slot. It will start automatically when one frees up.",
           "removing": "Removing",
           "removingTooltip": "This instance is being deleted."
-        }
+        },
+        "limited": "Limited",
+        "limitedTooltip": "Access to this connector is limited. Only the people its limit admits can see it or open its content. As an admin, you see it here so you can manage it."
       },
       "localFsDesktop": {
         "offlineToast": "Open the PipesHub desktop app on the machine that owns this folder to sync.",
@@ -4448,10 +4502,12 @@
         "authenticateForOptions": "Complete authentication and save the connector to load options for this filter.",
         "manualIndexingInfo": "About manual indexing",
         "manualIndexingTooltip": "OFF (default): Records are automatically indexed based on the indexing filters below.\n\nON: No records are automatically indexed. You manually choose which records to index from the knowledge base.",
-        "title": "Indexing & sync filters",
-        "description": "Indexing filters always apply—toggle booleans or adjust values as needed. For sync filters, add only what you need; list and date filters use an operator and value, and you can clear a sync filter when you do not want that constraint.",
+        "title": "What to sync and index",
+        "description": "Choose what PipesHub imports from this app (sync) and which of it becomes searchable by AI (index). The defaults work for most setups, so you can leave these as they are.",
         "syncTitle": "Sync filters",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Indexing filters",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Add filter",
         "incomplete": "Finish operator and value for each filter below to see a summary here.",
         "empty": "No filters yet. Use \"Add filter\" to choose one of the supported filters.",
@@ -4490,6 +4546,7 @@
         "noResults": "No results found",
         "loadingMore": "Loading more…",
         "optionsLoadFailed": "We couldn't load the options for this filter. Close this list and open it again to retry.",
+        "savedValueNotFound": "{{value}} (not found)",
         "folderPaths": {
           "help": "Paths start at the top level. * matches any characters within one folder name, ** matches any number of folders, ? matches one character. Everything inside a matching folder is included. A pattern that matches nothing is flagged on the connector card.",
           "examples": {
@@ -4551,6 +4608,12 @@
         "typePrompt": "Type {{token}} to confirm."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Full test company",
+            "help": "Adds several hundred more records (engineering, sales, support and company work, and more people) to test the knowledge graph at volume. Syncing and indexing take several times longer."
+          }
+        },
         "web": {
           "url": {
             "label": "Start URL",
@@ -5659,6 +5722,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Couldn't load the saved prompts"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -5705,6 +5771,8 @@
       "verifyingConnection": "Verifying connection...",
       "sendImages": "Send images to LLM",
       "sendImagesDescription": "Control whether images are sent to the LLM during web search",
+      "enabledTitle": "Enable web search",
+      "enabledDescription": "Turn web search off without deleting the configured providers. Turn it on again to use them.",
       "imageSettingsTitle": "Images",
       "imageSettingsDescription": "What an assistant sees of the images on the web pages it reads",
       "maxImages": "Most images per page",
@@ -5720,6 +5788,8 @@
         "saveSuccessDescription": "Your changes have been applied successfully.",
         "saveError": "Failed to save web search settings",
         "imagesEnabled": "Images will be sent to LLM",
+        "enabled": "Web search enabled",
+        "disabled": "Web search disabled",
         "imagesDisabled": "Images will not be sent to LLM",
         "maxImagesUpdated": "Up to {{count}} images per page will be sent",
         "updateError": "Failed to update setting",
@@ -5758,6 +5828,10 @@
         "deleteConfiguration": "Delete configuration"
       },
       "duckduckgoWarning": "It can be blocked or rate-limited on shared servers. Not recommended for teams.",
+      "disabledNotice": {
+        "title": "Web search is off.",
+        "description": "Your providers are saved but not used. Turn on Enable web search to use them again."
+      },
       "notSetUp": {
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."
@@ -6467,29 +6541,6 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
-    },
-    "agentActivity": {
-      "title": "Agent activity",
-      "subtitle": "Calls made in this workspace with personal access tokens, OAuth app tokens and service tokens, newest first. Successful reads are grouped by minute. Calls from the signed-in dashboard are not recorded, and entries are kept for 30 days.",
-      "filterKind": "Token type",
-      "filterStatus": "Status",
-      "allKinds": "All token types",
-      "allStatuses": "All statuses",
-      "kindPat": "Personal access token",
-      "kindOauth": "OAuth app",
-      "kindDelegated": "Service token",
-      "columnUser": "User",
-      "columnToken": "Token",
-      "columnRequest": "Request",
-      "columnStatus": "Status",
-      "columnTime": "Time",
-      "scopeDenied": "Missing scope",
-      "rolledUp": "{{calls}} calls",
-      "loadMore": "Load more",
-      "retry": "Retry",
-      "loadError": "Agent activity could not be loaded.",
-      "emptyTitle": "No calls yet",
-      "emptyDescription": "Calls made with access tokens appear here."
     }
   },
   "filePreview": {
@@ -7059,6 +7110,7 @@
     "chatLabelNoName": "Agent version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Your browser did not allow full screen.",
     "sections": {
       "documentSummary": "Summary",
       "documentFields": "Document",
@@ -7298,6 +7350,9 @@
       "confirmPasswordPlaceholder": "Confirm your password",
       "passwordHint": "At least 8 characters: lowercase, uppercase, number, symbol.",
       "continueButton": "Continue",
+      "telemetryNotice": "PipesHub Community Edition is free. In return, when you create this workspace we receive your name and email, along with usage data, and our team may email you about PipesHub. You can opt out of these emails at any time, free of charge.",
+      "telemetryOptOut": "Don't email me",
+      "telemetryLearnMore": "Learn more",
       "savingToast": "Saving details...",
       "savingToastDescription": "This will take a few seconds",
       "successToast": "Account created successfully!",
@@ -7378,7 +7433,9 @@
       "showPassword": "Show password",
       "hidePassword": "Hide password",
       "accountDisabled": "Your account has been disabled.",
-      "tooManyIncorrectCredentials": "You have entered incorrect credentials too many times"
+      "tooManyIncorrectCredentials": "You have entered incorrect credentials too many times",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Sign-in sent to PipesHub",
@@ -7488,7 +7545,17 @@
     "preconditionFailed": "This changed since you opened it. Refresh and try again.",
     "unsupportedMediaType": "This type of file or content is not supported.",
     "notImplemented": "The server does not support this yet.",
-    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin."
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "stream": {
+      "sessionExpired": "Your session has expired. Sign in again to continue.",
+      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
+      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
+      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
+      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
+      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
+      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
+    }
   },
   "errorToast": {
     "reconnecting": "Reconnecting…",
@@ -7791,6 +7858,8 @@
     "loadingOptions": "Loading options…",
     "refreshingOptions": "Refreshing options…",
     "loadingMore": "Loading more…",
+    "loadMore": "Load more",
+    "nothingYet": "No matches so far. There is more to look through.",
     "clear": "Clear {{label}} filter"
   },
   "moveFolder": {
@@ -7927,21 +7996,21 @@
       },
       "people": {
         "title": "People",
-        "description": "Sample employees. Their names appear as the authors of the records; only two of them can sign in.",
+        "description": "Sample employees. Their names appear as the authors of the records; only some of them can sign in.",
         "canSignIn": "Can sign in"
       },
       "restricted": {
         "title": "Who can see what",
-        "description": "The person who added the Demo connector can read most of it, and Alice and Bob can read what their teams can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
+        "description": "The person who added the Demo connector can read most of it, and each sample account can read what its team can. Nobody else in your organization can read any of it; showing the demo in your answers doesn't give access. Each record below is readable only by members of its group, so the same question gets a different answer depending on who asks.",
         "readers": "Can open these: {{names}}",
-        "noReaders": "Neither sample account can open these."
+        "noReaders": "None of the sample accounts can open these."
       },
       "questions": {
         "title": "Try asking"
       },
       "accounts": {
         "title": "Sample sign-in accounts",
-        "description": "Sign in as Alice or Bob in another browser to see the same question answered with different permissions.",
+        "description": "Sign in as one of these sample accounts in another browser to see the same question answered with different permissions.",
         "state": {
           "checking": "Checking…",
           "active": "Can sign in",
@@ -7951,7 +8020,7 @@
         },
         "password": "They use the starting password chosen when PipesHub was installed (PIPESHUB_DEMO_PASSWORD). PipesHub keeps only a scrambled form of it, so it can't be shown here.",
         "lostPassword": "If nobody has it, Forgot password won't help, because .example addresses can't receive email. Whoever runs the server can print a link to choose a new password by running this in the PipesHub container:",
-        "missing": "Sample accounts are only created at install, when PIPESHUB_DEMO_PERSONAS=1 is set. The demo works without them; you just can't sign in as Alice or Bob.",
+        "missing": "Sample accounts are only created at install, when PIPESHUB_DEMO_PERSONAS=1 is set. The demo works without them; you just can't sign in as the sample accounts.",
         "retry": "Try again"
       },
       "close": "Close"
@@ -7981,27 +8050,26 @@
       "unexpected": "Something went wrong.",
       "ambiguous": "More than one repository has that name. Choose the repository in the search box.",
       "full": "This view is full. Open a node to start a new one.",
-      "revoked": "The item you were looking at is no longer available."
+      "revoked": "The item you were looking at is no longer available.",
+      "partial": "Some link groups couldn't load. Try again."
     },
     "title": "Code graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
       "fit": "Fit to view",
-      "showTable": "Show as table",
+      "showTable": "Show as list",
       "showGraph": "Show as graph",
       "direction": {
         "any": "Both",
-        "inbound": "Callers",
-        "outbound": "Callees"
+        "inbound": "Used by",
+        "outbound": "Uses"
       },
       "includeTests": "Include tests",
-      "showMore": "Show more",
-      "expand": "Expand",
-      "open": "Open",
+      "expand": "Show its links",
+      "open": "Center here",
       "nothingSelected": "Select a node to see its details.",
       "details": "Details",
-      "links": "Links: {{n}}",
       "table": {
         "caption": "Nodes in this view",
         "name": "Name",
@@ -8009,13 +8077,12 @@
         "file": "File",
         "actions": "Actions",
         "moreRows": "Show more rows",
-        "callersShown": "Callers shown",
-        "calleesShown": "Callees shown",
-        "focus": "Center"
+        "focus": "Center",
+        "relationship": "Relationship"
       },
       "emptyPrompt": "Search for a function, method or class above to see what calls it and what it calls.",
       "disclosure": "Shows only what you can access.",
-      "legendInferred": "Dashed lines are links inferred by name.",
+      "legendInferred": "Dashed: inferred link",
       "disabled": "The code graph isn't enabled.",
       "search": {
         "repo": "Repository",
@@ -8025,6 +8092,7 @@
         "results": "Search results",
         "noRepos": "No code repositories you can read.",
         "noMatches": "No matches.",
+        "noneShown": "No match you can open among the first ones searched. Type more of the name to narrow the search.",
         "chooseFirst": "Choose a repository first",
         "minChars": "Type at least 2 characters.",
         "more": "Showing the first matches. Type more to narrow the search."
@@ -8036,20 +8104,27 @@
       "loading": "Loading…",
       "legend": {
         "functions": "Functions and methods",
-        "classes": "Classes and interfaces",
-        "focus": "Center of this view"
+        "classes": "Classes and interfaces"
       },
-      "openHint": "Open: make this the centre of a new view.",
-      "expandHint": "Expand: show its neighbors here, keeping what is on screen.",
+      "openHint": "Center here: make this the middle of a new view.",
+      "expandHint": "Show its links here, keeping what is on screen.",
       "announce": {
         "opened": "Showing {{n}} items.",
         "added": "{{n}} items added."
       },
-      "canvasHint": "The graph picture is not available to screen readers. Use the Show as table button to read and use every node.",
+      "canvasHint": "The graph picture is not available to screen readers. Use the Show as list button to read and use every node.",
       "selectionGone": "The item you selected is no longer available.",
       "viewGraph": "View graph",
       "viewGraphOf": "View graph of {{repo}}",
-      "fillerNode": "{{kind}} in {{file}}"
+      "fillerNode": "{{kind}} in {{file}}",
+      "topLevelNode": "{{file}} · top level",
+      "line": "line {{n}}",
+      "relationships": "Relationships",
+      "relationshipsHint": "Click one to show only those links.",
+      "familiesLabel": "Links shown",
+      "moreRow": "Show more",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8057,7 +8132,107 @@
       "testsOff": "Test files are hidden. If the item is in test code, turn on Include tests."
     },
     "nothingNew": "Nothing more to show for this node.",
-    "tableOnly": "Showing the table only, to keep things responsive."
+    "tableOnly": "Showing the table only, to keep things responsive.",
+    "edge": {
+      "title": "Link",
+      "found": "Found",
+      "where": "Where",
+      "inferredNote": "Inferred links are matched by type or name, not by a resolved reference. They are usually right; check the code to be sure."
+    },
+    "confidence": {
+      "EXTRACTED": "Read from the code",
+      "INFERRED": "Inferred from types or names",
+      "none": "From the file's structure"
+    },
+    "family": {
+      "calls": "Calls",
+      "types": "Inheritance",
+      "imports": "Imports",
+      "members": "Members"
+    },
+    "group": {
+      "in": {
+        "calls": "Called by",
+        "types": "Subtypes and overrides",
+        "imports": "Imported by",
+        "members": "Belongs to"
+      },
+      "out": {
+        "calls": "Calls",
+        "types": "Extends, implements, overrides",
+        "imports": "Imports",
+        "members": "Members"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "calls",
+        "in": "called by"
+      },
+      "INDIRECT_CALL": {
+        "out": "calls indirectly",
+        "in": "called indirectly by"
+      },
+      "INHERITS": {
+        "out": "extends",
+        "in": "extended by"
+      },
+      "IMPLEMENTS": {
+        "out": "implements",
+        "in": "implemented by"
+      },
+      "OVERRIDES": {
+        "out": "overrides",
+        "in": "overridden by"
+      },
+      "IMPORTS": {
+        "out": "imports",
+        "in": "imported by"
+      },
+      "IMPORTS_FROM": {
+        "out": "imports from",
+        "in": "imported by"
+      },
+      "EXPORTS": {
+        "out": "exports",
+        "in": "exported by"
+      },
+      "RE_EXPORTS": {
+        "out": "re-exports",
+        "in": "re-exported by"
+      },
+      "METHOD": {
+        "out": "has method",
+        "in": "method of"
+      },
+      "DEFINES": {
+        "out": "defines",
+        "in": "defined in"
+      },
+      "CONTAINS": {
+        "out": "contains",
+        "in": "inside"
+      }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Loading the code…",
+      "failed": "The code couldn't be loaded.",
+      "open": "Open in the repository",
+      "atLine": "The code at line {{n}}"
+    },
+    "path": {
+      "start": "Find how it connects",
+      "startHint": "Find how this symbol reaches another one.",
+      "picking": "Finding how {{name}} connects. Search for the other symbol above, or select it in the graph.",
+      "cancel": "Cancel",
+      "toHere": "Find path to here",
+      "title": "How {{from}} reaches {{to}}",
+      "reversed": "{{to}} does not reach {{from}}, so this path runs the other way.",
+      "none": "No path of up to 6 steps joins these two in the code you can see.",
+      "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
+      "back": "Back to the graph"
+    }
   },
   "accessNotice": {
     "permissions_updating": "Some sources are updating permissions, so a few results may be missing for a few minutes.",
@@ -10736,5 +10911,168 @@
     "deniedTitle": "Nothing was linked",
     "deniedLine": "The link is cancelled. You can close this page.",
     "otherOrg": "This link is for another organization. Sign in to the PipesHub account of the organization whose Slack bot sent it."
+  },
+  "dataExplorer": {
+    "title": "Data explorer",
+    "readOnly": "Read-only",
+    "clear": "Clear the view",
+    "dismiss": "Dismiss",
+    "gate": {
+      "offTitle": "The data explorer is turned off",
+      "offBody": "Your server operator can turn it on with DATA_EXPLORER_ENABLED. It lets org admins look through the stored data of their own organization.",
+      "adminTitle": "Admins only",
+      "adminBody": "The data explorer shows every stored record of the organization, so only org admins can open it."
+    },
+    "session": {
+      "subtitle": "Look through your organization's stored graph: collections, nodes and the edges between them.",
+      "expired": "Your explorer session ended. Start a new one to keep exploring.",
+      "refused": "The server did not accept the explorer session. Start a new one.",
+      "ended": "You ended the explorer session.",
+      "reasonLabel": "Why are you looking?",
+      "lengthLabel": "Session length",
+      "minutes": "{{n}} min",
+      "start": "Start session",
+      "startFailed": "The session could not be started. Try again.",
+      "notice": "Every session and every read is written to the audit log with your name and the reason you chose. Secrets are masked, and nothing here can change data.",
+      "timerHint": "Time left in this explorer session",
+      "end": "End session"
+    },
+    "reasons": {
+      "debugging": "Debugging",
+      "debuggingHint": "Something looks wrong in the product",
+      "incident": "Incident",
+      "incidentHint": "An outage or data problem being handled now",
+      "support": "Support",
+      "supportHint": "Answering a question from someone in the org",
+      "development": "Development",
+      "developmentHint": "Building or testing a feature"
+    },
+    "sidebar": {
+      "title": "Collections",
+      "refresh": "Refresh counts",
+      "filter": "Filter collections",
+      "nodes": "Node collections",
+      "edges": "Edge collections",
+      "none": "None",
+      "openHint": "Load a sample of {{name}}"
+    },
+    "query": {
+      "collection": "Collection",
+      "field": "Field",
+      "op": "Comparison",
+      "ops": {
+        "eq": "equals",
+        "prefix": "starts with",
+        "contains": "contains"
+      },
+      "value": "Value (empty loads a sample)",
+      "search": "Search",
+      "sample": "Load sample",
+      "history": "Recent searches",
+      "loadMore": "Load more",
+      "filterToggle": "Field filter",
+      "fieldsDeclared": "Fields",
+      "fieldsSeen": "Seen on loaded nodes",
+      "fieldOther": "Other field…",
+      "pickField": "Pick from the list"
+    },
+    "views": {
+      "graph": "Graph",
+      "table": "Table",
+      "raw": "Raw"
+    },
+    "errors": {
+      "session": "Your explorer session ended.",
+      "refused": "You no longer have access to the data explorer.",
+      "off": "The data explorer was turned off on this server.",
+      "notFound": "No node with that id in this collection.",
+      "tooSlow": "That read took too long. Narrow it with a filter.",
+      "rateLimited": "Too many reads in a minute. Wait a moment and try again.",
+      "unavailable": "The store did not answer. Nothing was changed; try again.",
+      "invalid": "The request was not valid. Clear the view and search again.",
+      "full": "The view holds the most nodes it can draw (50,000). Hide some nodes or clear the view to load more."
+    },
+    "inspector": {
+      "empty": "Click a node to see its properties. Double-click it to expand its neighbours.",
+      "group": "Group",
+      "missing": "Missing",
+      "close": "Close",
+      "groupBody": "{{loaded}} of {{total}} {{edge}} neighbours are drawn. Load them a page at a time.",
+      "loadMore": "Load next page",
+      "expandAll": "Expand all",
+      "focus": "Focus",
+      "hide": "Hide",
+      "edges": "Edges",
+      "noEdges": "This node has no edges.",
+      "out": "Outgoing",
+      "in": "Incoming",
+      "expand": "Expand",
+      "properties": "Properties",
+      "noProps": "No stored properties.",
+      "copied": "Copied",
+      "copyId": "Copy id",
+      "redacted": "hidden",
+      "pending": "Not drawn yet",
+      "pendingCount": "{{loaded}} of {{total}} loaded",
+      "edgeBadge": "Relationship",
+      "from": "From",
+      "to": "To"
+    },
+    "table": {
+      "collection": "Collection",
+      "label": "Label",
+      "key": "Key",
+      "edge": "Edge",
+      "from": "From",
+      "to": "To",
+      "nodes": "Nodes",
+      "edges": "Edges",
+      "rows": "{{n}} rows",
+      "empty": "Nothing in the view yet."
+    },
+    "raw": {
+      "empty": "No answer yet.",
+      "cut": "{{n}} more characters not shown",
+      "copy": "Copy JSON"
+    },
+    "canvas": {
+      "label": "Graph of {{nodes}} nodes and {{edges}} edges",
+      "emptyTitle": "Start from a collection",
+      "emptyBody": "Pick a collection on the left, or search for a node by a field. Double-click a node to expand it.",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to screen",
+      "relayout": "Lay out again",
+      "counts": "Nodes {{nodes}} · edges {{edges}}",
+      "large": "Large view",
+      "largeHint": "Edges and labels are hidden while you move a large graph, so it stays smooth.",
+      "keys": {
+        "title": "Shortcuts",
+        "expand": "expand",
+        "hide": "hide",
+        "fit": "fit to screen",
+        "clear": "clear selection",
+        "find": "find in view",
+        "panels": "hide or show the side panels"
+      },
+      "noWebglTitle": "This browser cannot draw the graph",
+      "noWebglBody": "Drawing a large graph smoothly needs WebGL 2, which this browser or machine does not offer (no graphics acceleration). Everything else works: the table shows the same nodes and edges.",
+      "openTable": "Open the table",
+      "inView": "edges in view: {{n}}"
+    },
+    "find": {
+      "placeholder": "Find in view",
+      "count": "{{at}} of {{total}}",
+      "none": "No match",
+      "previous": "Previous match",
+      "next": "Next match",
+      "clear": "Clear"
+    },
+    "panels": {
+      "hideCollections": "Hide collections",
+      "showCollections": "Show collections",
+      "hideDetails": "Hide details",
+      "showDetails": "Show details"
+    }
   }
 }

@@ -42,7 +42,7 @@ import { MobileQueryOptionsSheet } from '@/chat/components/chat-panel/expansion-
 import {
   WebSearchSetupDialog,
 } from '@/chat/components/chat-panel/web-search-setup-dialog';
-import { useWebSearchConfigured } from '@/chat/hooks/use-web-search-configured';
+import { useWebSearchConfigured, useWebSearchOrgOff, useWebSearchSwitchedOff } from '@/chat/hooks/use-web-search-configured';
 import {
   getQueryModeConfig,
   PROVIDER_FRIENDLY_NAMES,
@@ -56,8 +56,10 @@ import {
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
+import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
@@ -139,7 +141,6 @@ import type {
   AttachmentRef,
 } from '@/chat/types';
 import {
-  CHAT_ATTACHMENT_MAX_BYTES,
   CHAT_ATTACHMENT_MAX_FILES,
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
@@ -171,6 +172,7 @@ import {
   SUPPORTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
   ACCEPTED_EXTENSIONS,
+  attachmentMaxBytes,
   isFileTypeSupported,
   pasteFallbackExtension,
 } from '../utils/attachment-file-types';
@@ -406,11 +408,16 @@ export function ChatInput({
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  // Stays mounted a moment after it closes, so the library closes with its animation.
+  const promptLibraryShown = useLingeringValue(isPromptLibraryOpen || null);
   const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
   const webSearchNotSetUp = useWebSearchConfigured() === false && !isAgentChat;
+  // The org switch also takes web search from an agent chat: its own provider is not used while it is off.
+  const agentChatWebSearchOff = useWebSearchOrgOff() && isAgentChat;
+  const webSearchSwitchedOff = (useWebSearchSwitchedOff() && !isAgentChat) || agentChatWebSearchOff;
   const [isCompactToolbar, setIsCompactToolbar] = useState(false);
   const [isCompactMenuOpen, setIsCompactMenuOpen] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -513,6 +520,10 @@ export function ChatInput({
     if (!slot || slotWaitingCount(slot) === 0) return null;
     return slot.isStreaming ? 'interaction.composerWaiting' : 'interaction.composerQuestion';
   });
+  // A temporary chat's box wears a dashed orange edge, so the mode shows where the person types.
+  const temporaryChat = useChatStore((s) =>
+    variant !== 'widget' && s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
   // The workspace's name, from the org request the sidebar already made (memoised: no second request).
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const wantsWorkspaceName = useWorkspacePlaceholder && placeholder === undefined && !isAgentChat;
@@ -653,14 +664,14 @@ export function ChatInput({
       : settings.agentCapabilities;
     return {
       internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
-      webSearch: isAgentChat ? scopedWebSearch : ownCaps.webSearch && !webSearchNotSetUp,
+      webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
       onToggleInternalSearch: (enabled: boolean) => {
         if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { internalSearch: enabled });
         else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { internalSearch: enabled });
         else if (!isAgentChat) setAgentCapabilities({ internalSearch: enabled });
       },
       onToggleWebSearch: (enabled: boolean) => {
-        if (enabled && webSearchNotSetUp) {
+        if (enabled && (webSearchNotSetUp || agentChatWebSearchOff)) {
           setIsPlusMenuOpen(false);
           setIsMobilePlusMenuOpen(false);
           setIsWebSearchSetupOpen(true);
@@ -676,7 +687,7 @@ export function ChatInput({
       agentHasWebSearch: isAgentChat
         ? (agentHasWebSearch && canPersistScoped ? undefined : false)
         : undefined,
-      webSearchNotSetUp,
+      webSearchNotSetUp: webSearchNotSetUp || agentChatWebSearchOff,
       // A project chat always runs on the classic loop (its knowledge is the loop's), so it shows no switch. With
       // the org's harness on but new runs refused, the switch stays and says why, instead of vanishing.
       ...(!isProjectChat && (harnessOffered || harnessOn)
@@ -712,11 +723,12 @@ export function ChatInput({
     agentHasInternalSearch,
     agentHasWebSearch,
     webSearchNotSetUp,
+    agentChatWebSearchOff,
   ]);
 
   const showPlusMenuFilterBadge = hasNonDefaultSearchCapabilities(
     plusMenuCapabilities.internalSearch,
-    plusMenuCapabilities.webSearch || webSearchNotSetUp,
+    plusMenuCapabilities.webSearch || webSearchNotSetUp || agentChatWebSearchOff,
   );
 
   // Context key for the active (agent-scoped or assistant) chat. All
@@ -865,6 +877,12 @@ export function ChatInput({
   // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
   // still reaches every source.
   const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
+  const mentionSourceScope = isAgentChat
+    ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
+    : isProjectChat
+      ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+      : null;
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -874,8 +892,8 @@ export function ChatInput({
           return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
         })
       : null;
-    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget' };
-  }, [mentionScopeDefaults, collectionMetaCache, collectionNamesCache, variant]);
+    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
+  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -1328,6 +1346,7 @@ export function ChatInput({
   const selectedToolGroups = useSelectedToolGroups(
     !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
   );
+  const hasExtraFilterChips = useHasExtraFilterChips();
   const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
 
   /**
@@ -2086,19 +2105,29 @@ export function ChatInput({
     }
 
     const sizeValid: File[] = [];
-    const sizeRejected: File[] = [];
+    // By the cap of each file's type: a presentation may be larger than the rest.
+    const sizeRejected = new Map<number, File[]>();
     for (const f of typeValid) {
-      if (f.size > CHAT_ATTACHMENT_MAX_BYTES) {
-        sizeRejected.push(f);
+      const maxBytes = attachmentMaxBytes(f);
+      if (f.size > maxBytes) {
+        sizeRejected.set(maxBytes, [...(sizeRejected.get(maxBytes) ?? []), f]);
       } else {
         sizeValid.push(f);
       }
     }
-    if (sizeRejected.length > 0) {
+    // One toast for every limit: a second toast would replace the first, and its files would vanish unexplained.
+    const sizeGroups = Array.from(sizeRejected, ([maxBytes, rejected]) => ({
+      names: rejected.map((f) => f.name).join(', '),
+      maxMb: Math.round(maxBytes / (1024 * 1024)),
+    }));
+    if (sizeGroups.length === 1) {
+      toast.error(t('chat.attachments.fileTooLarge', sizeGroups[0]));
+    } else if (sizeGroups.length > 1) {
       toast.error(
-        t('chat.attachments.fileTooLarge', {
-          names: sizeRejected.map((f) => f.name).join(', '),
-          maxMb: Math.round(CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
+        t('chat.attachments.filesTooLarge', {
+          groups: sizeGroups
+            .map((group) => t('chat.attachments.filesTooLargeGroup', group))
+            .join(t('chat.attachments.filesTooLargeSeparator')),
         })
       );
     }
@@ -2813,7 +2842,11 @@ export function ChatInput({
             : 'none',
         transition:
           'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease)',
-        border: composerActive ? '1px solid var(--accent-11)' : '1px solid var(--border-subtle)',
+        border: composerActive
+          ? '1px solid var(--accent-11)'
+          : temporaryChat
+            ? '1px dashed var(--orange-8)'
+            : '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
       }}
     >
@@ -3146,7 +3179,7 @@ export function ChatInput({
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}
-      {(inlineFilterPanelOpen ? showSelectedCollectionsRow : !inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0)) && (
+      {pillStripVisible({ inlineFilterPanelOpen, inlinePanelOpen, showSelectedCollectionsRow, hasExtraFilterChips, pastedTextCount: pastedTextFiles.length }) && (
         <SelectedFiltersRow
           collections={showSelectedCollectionsRow ? selectedCollections : []}
           removable={!isRegenerateMode}
@@ -3451,9 +3484,9 @@ export function ChatInput({
               </IconButton>
             </Tooltip>
           )}
-          {isPromptLibraryEnabled && isPromptLibraryOpen && (
+          {isPromptLibraryEnabled && promptLibraryShown.value && (
             <PromptLibraryDialog
-              open
+              open={promptLibraryShown.open}
               onOpenChange={setIsPromptLibraryOpen}
               draft={message}
               onInsert={handleInsertPrompt}
@@ -3982,7 +4015,11 @@ export function ChatInput({
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
     />
 
-    <WebSearchSetupDialog open={isWebSearchSetupOpen} onOpenChange={setIsWebSearchSetupOpen} />
+    <WebSearchSetupDialog
+      open={isWebSearchSetupOpen}
+      onOpenChange={setIsWebSearchSetupOpen}
+      switchedOff={webSearchSwitchedOff}
+    />
 
     {/* Mobile "+" menu sheet — attach files & Internal Search / Web Search toggles */}
     <PlusMenuSheet

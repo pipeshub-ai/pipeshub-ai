@@ -253,6 +253,21 @@ describe('Configuration manager stored settings', () => {
         body: { name: 'Clone', botToken: 'x', signingSecret: 'y', agentId: 'agent-1' },
       });
 
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error.message).to.match(/already linked/);
+      expect(kv.writes).to.deep.equal([]);
+    });
+
+    it('refuses to move a bot onto an agent another bot is linked to', async () => {
+      const other = { ...existingBot, id: 'bot-2', agentId: 'agent-2', botToken: 'xoxb-2', signingSecret: 'sig-2' };
+      kv.values.set(configPaths.slackBot, seal({ configs: [existingBot, other] }));
+
+      const { error } = await run(updateSlackBotConfig(store()), {
+        params: { configId: 'bot-2' },
+        body: { name: 'Sales bot', botToken: 'xoxb-2', signingSecret: 'sig-2', agentId: 'agent-1' },
+      });
+
+      expect(error).to.be.instanceOf(ConflictError);
       expect(error.message).to.match(/already linked/);
       expect(kv.writes).to.deep.equal([]);
     });
@@ -667,6 +682,27 @@ describe('Configuration manager stored settings', () => {
         providers: [serper],
         settings: { includeImages: true, maxImages: 5 },
       });
+    });
+
+    it('switches web search off and on without touching the providers', async () => {
+      const providers = [{ ...serper, isDefault: true }];
+      kv.values.set(configPaths.webSearch, seal({ providers, settings: { includeImages: true, maxImages: 7 } }));
+
+      // The switch sends only the flag, so the image settings stay as stored.
+      await run(updateWebSearchSettings(store()), { body: { enabled: false } });
+      expect(stored().providers).to.deep.equal(providers);
+      expect((stored() as { settings?: unknown }).settings).to.deep.equal({ includeImages: true, maxImages: 7 });
+      expect((stored() as { enabled?: boolean }).enabled).to.equal(false);
+      const off = (await run(getWebSearchProviders(store()))).res.body as { enabled?: boolean; configured?: boolean };
+      expect([off.enabled, off.configured]).to.deep.equal([false, false]);
+
+      // A save that leaves `enabled` out (the images row) keeps it off.
+      await run(updateWebSearchSettings(store()), { body: { includeImages: true, maxImages: 5 } });
+      expect((stored() as { enabled?: boolean }).enabled).to.equal(false);
+
+      await run(updateWebSearchSettings(store()), { body: { includeImages: true, maxImages: 5, enabled: true } });
+      const on = (await run(getWebSearchProviders(store()))).res.body as { enabled?: boolean; configured?: boolean };
+      expect([on.enabled, on.configured]).to.deep.equal([true, true]);
     });
 
     it('masks stored API keys in the list any signed-in member can read, when secrets are hidden', async () => {

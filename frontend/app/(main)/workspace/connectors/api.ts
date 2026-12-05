@@ -15,6 +15,7 @@ import type {
   ConnectorStatsResponse,
   ConnectionCheckResponse,
   PermissionStatus,
+  ConnectorDeletionStatus,
   PermissionFilter,
   PermissionFilterMode,
   ReindexStage,
@@ -356,6 +357,8 @@ export const ConnectorsApi = {
       contextGroupPath?: string[];
       /** Exclude repository options under these parent containers */
       excludeContextGroupPath?: string[];
+      /** Saved values to look up instead of listing options (their labels, and `missing`) */
+      ids?: string[];
     }
   ): Promise<FilterOptionsResponse> {
     // Filter-option lookups can hit very large upstreams (e.g. GitLab orgs
@@ -545,6 +548,14 @@ export const ConnectorsApi = {
       `${BASE_URL}/${encodeURIComponent(connectorId)}/permissions/explain`,
       { params: { userId, recordId }, suppressErrorToast: true }
     );
+    return data;
+  },
+
+  /** How far a removal has got; a 404 means the connector is gone, or the caller may not remove it. */
+  async getDeletionStatus(connectorId: string): Promise<ConnectorDeletionStatus> {
+    const { data } = await apiClient.get<ConnectorDeletionStatus>(`${BASE_URL}/${connectorId}/deletion`, {
+      suppressErrorToast: true,
+    });
     return data;
   },
 

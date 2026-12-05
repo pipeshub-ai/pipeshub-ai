@@ -753,7 +753,7 @@ class KnowledgeHubService:
         self, user_key: str, org_id: str
     ) -> list[str]:
         """Return app IDs accessible to this user. EE overrides for org-scoped lookup."""
-        owned_app_ids = await self.graph_provider.get_user_app_ids(user_key)
+        owned_app_ids = await self.graph_provider.get_user_app_ids(user_key, org_id=org_id)
         shared_app_ids = await self.graph_provider.get_user_permission_app_ids(user_key, org_id)
         return list(dict.fromkeys([*owned_app_ids, *shared_app_ids]))
 
@@ -969,7 +969,7 @@ class KnowledgeHubService:
             has_prev = page_result.prev_cursor is not None
             page_result = self._only_signed_cursors(page_result, await self._get_cursor_secret())
 
-            await self._stamp_collection_roles(page_result.rows, user_key)
+            await self._stamp_collection_roles(page_result.rows, user_key, org_id)
             items = [self._doc_to_node_item(row) for row in page_result.rows]
             user_email = user.get('email')
             for item in items:
@@ -1311,7 +1311,7 @@ class KnowledgeHubService:
                 kb_id = doc.get("connectorId")
             if not kb_id:
                 return None
-            role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+            role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id)
             return role if isinstance(role, str) else None
         except Exception as e:
             self.logger.warning("Could not read the collection role for %s: %s", parent_id, e)
@@ -1337,6 +1337,8 @@ class KnowledgeHubService:
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
                 "indexingStatus": doc.get("indexingStatus"),
+                "reason": doc.get("reason"),
+                "uploadedBy": doc.get("uploadedBy"),
                 "embedDone": doc.get("embedDone"),
                 "embedTotal": doc.get("embedTotal"),
                 "createdAt": node.created_at or 0,
@@ -1350,7 +1352,7 @@ class KnowledgeHubService:
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
             })
         if user and user.get("_key"):
-            await self._stamp_collection_roles(rows, user["_key"])
+            await self._stamp_collection_roles(rows, user["_key"], org_id)
         items = [self._doc_to_node_item(row) for row in rows]
         for item in items:
             if item.webUrl:
@@ -1418,6 +1420,7 @@ class KnowledgeHubService:
             recordGroupType=doc.get('recordGroupType'),
             indexingStatus=doc.get('indexingStatus'),
             reason=doc.get('reason'),
+            uploadedBy=doc.get('uploadedBy'),
             **_embed_progress(doc),
             createdAt=doc.get('createdAt', 0),
             updatedAt=doc.get('updatedAt', 0),
@@ -1434,7 +1437,7 @@ class KnowledgeHubService:
         )
 
 
-    async def _stamp_collection_roles(self, rows: list[dict], user_key: str) -> None:
+    async def _stamp_collection_roles(self, rows: list[dict], user_key: str, org_id: str | None = None) -> None:
         """The listing leaves userRole off everything below an App. Collection
         content inherits flat from its collection, so its role is the caller's
         role on that collection, and the collections page gates edit and delete
@@ -1445,7 +1448,7 @@ class KnowledgeHubService:
             and not row.get('userRole') and row.get('connectorId')
         })
         roles = dict(zip(kb_ids, await asyncio.gather(*(
-            self.graph_provider.get_user_kb_permission(kb_id, user_key) for kb_id in kb_ids
+            self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id) for kb_id in kb_ids
         ))))
         for row in rows:
             if row.get('connectorId') in roles and row.get('nodeType') != 'app' and not row.get('userRole'):

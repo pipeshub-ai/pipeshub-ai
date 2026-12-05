@@ -4,6 +4,7 @@ Handles agent instances, templates, chat, and permissions using graph-based arch
 """
 
 import asyncio
+import copy
 import json
 import logging
 import uuid
@@ -16,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
     GATED_AGENT_NEEDS_HARNESS,
@@ -26,7 +28,10 @@ from app.agents.agent_gates import (
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
-from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
+from app.agents.agent_loop.protocol.stream_collector import (
+    collect_stream_outcome,
+    error_status,
+)
 from app.agents.agent_loop.skills.graph_store import SkillVisibility
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream
 from app.agents.agent_loop.turn_log import log_turn_end
@@ -63,6 +68,7 @@ from app.agents.versions import (
 )
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
+    confirmed_role,
     connection_limit,
     is_request_admin,
     require_scopes,
@@ -98,6 +104,9 @@ from app.config.constants.ai_models import (
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.control_plane.directory.owner_team import OwnerTeamRefused
 from app.core.org_context import bound_org_id, current_org_id
@@ -119,9 +128,13 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_limited_names,
+    hide_names_the_viewer_cannot_open,
+    keep_hidden_titles,
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
+    with_current_limits,
 )
 from app.modules.agents.qna.router import (
     RouteDecision,  # noqa: F401 - re-exported for backward-compat imports (see below)
@@ -148,7 +161,10 @@ from app.modules.transformers.blob_storage import (
 )
 from app.schedules.firing import scheduled_turn
 from app.schema.node_validator import SchemaValidationError
-from app.services.featureflag.platform_settings import is_agent_harness_on
+from app.services.featureflag.platform_settings import (
+    is_agent_harness_on,
+    response_language,
+)
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
@@ -161,6 +177,9 @@ from app.services.graph_db.common.utils import (
     encode_agent_json_fields,
 )
 from app.services.graph_db.interface.graph_db_provider import (
+    AGENT_BOUND_FILTER_KEYS,
+    CONNECTION_BOUND_FILTER_KEYS,
+    PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     IGraphDBProvider,
 )
@@ -176,7 +195,7 @@ from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
-from app.utils.llm import LLM_MISSING_FOR_CHAT
+from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
@@ -190,7 +209,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
-from app.web.config import resolve_web_search
+from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
     pass
@@ -368,6 +387,9 @@ class ChatQuery(BaseModel):
     # as agents calling chat over MCP. Ignored under HIGH_ACCURACY_MODE.
     # Absent or "full": waits for all of it, as before.
     keywordSearchBudget: Literal["short", "full"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` (`chatbot.py` — one endpoint for
     # both assistant and agent runs) can target it.
@@ -409,15 +431,6 @@ class AgentTemplateNotFoundError(AgentError):
         )
 
 
-class LLMInitializationError(AgentError):
-    """LLM initialization failed"""
-    def __init__(self) -> None:
-        super().__init__(
-            detail=LLM_MISSING_FOR_CHAT,
-            status_code=500
-        )
-
-
 # The documents a request's own values are written into: a schema rejection there is the caller's mistake. Anywhere
 # else (permission edges, toolset and tool nodes) it is a document we built, so our own drift.
 _CALLER_DOCUMENTS = frozenset({CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_TEMPLATES.value})
@@ -451,7 +464,7 @@ async def get_services(request: Request) -> dict[str, Any]:
     Deliberately resolves no LLM: listing, reading and templating agents never
     use one, and requiring it here made every agent route a 500 until a model
     was configured. Routes that need a model resolve it themselves
-    (get_llm_for_chat) and raise LLMInitializationError there.
+    (get_llm_for_chat) and raise LLMNotConfiguredError there.
     """
     container = request.app.container
 
@@ -595,20 +608,11 @@ async def _only_an_administrator_may_bind(
     what those screens grant.
 
     The role is the live one Node reports for the caller's own credentials,
-    never a flag read off the request. An unconfirmed role is a 503 rather than
-    a refusal: "you are not an administrator" is the wrong thing to tell an
-    administrator whose edit failed because a lookup timed out.
+    never a flag read off the request. No answer from Node is the sign-in 503
+    rather than a refusal: "you are not an administrator" is the wrong thing to
+    tell an administrator whose edit failed because a lookup timed out.
     """
-    role = await fetch_caller_role(request, config_service)
-    if role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail=(
-                "We couldn't confirm your role just now, so nothing was saved. "
-                "Please try again."
-            ),
-        )
-    if not role.is_admin:
+    if not confirmed_role(await fetch_caller_role(request, config_service)).is_admin:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=detail)
 
 
@@ -654,11 +658,18 @@ async def _service_agent_knowledge_user_id(
     binding_user_id = agent.get("serviceAccountUserId")
     bound = bool(binding_user_id)
     identity_key = binding_user_id or agent.get("createdBy")
-    if not identity_key:
+
+    # Switched off when it passed to an heir with its deleted creator's work: it would otherwise run with the
+    # heir's reach without the heir having chosen that.
+    if not bound and agent.get("isActive") is False:
         raise HTTPException(
-            status_code=500,
-            detail="Service account agent is missing createdBy; cannot resolve knowledge permissions.",
+            status_code=409,
+            detail="This agent is switched off. Its owner can turn it back on.",
         )
+
+    if not identity_key:
+        logger.error("Agent %s has no createdBy, so its knowledge permissions cannot be resolved", agent.get("_key"))
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     # A binding stores the account's `userId`; `createdBy` stores the user node's own key.
     identity_doc = (
         # Scoped to the caller's org: a `userId` can have a row in more than one org.
@@ -690,10 +701,8 @@ async def _service_agent_knowledge_user_id(
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE[key])
     identity_user_id = identity_doc.get("userId")
     if not identity_user_id:
-        raise HTTPException(
-            status_code=500,
-            detail="This agent's identity is missing its user id; cannot resolve knowledge permissions.",
-        )
+        logger.error("Agent %s: its identity %s has no userId", agent.get("_key"), identity_key)
+        raise HTTPException(status_code=500, detail=action_failed("run this agent"))
     return str(identity_user_id)
 
 
@@ -889,9 +898,14 @@ async def _resolve_turn_filters(
             be searched as asked.
     """
     is_universal_agent = agent_id == "agentIdPlaceholder"
+    # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
+    # are resolved from the filters the user really chose.
+    resolved_request = await get_chat_extension().prepare_requested_filters(
+        requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
     scope = resolve_agent_filters(
         agent_knowledge,
-        requested_filters,
+        dict(resolved_request) if resolved_request is not None else requested_filters,
         is_universal_agent=is_universal_agent,
     )
     filters = scope.filters
@@ -937,7 +951,44 @@ async def _resolve_turn_filters(
         )
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
-    return filters
+    # A copy taken before the hook: one that changes `filters` in place must not move the bounds it is checked against.
+    held = copy.deepcopy({k: filters[k] for k in _HELD_BOUNDS if k in filters})
+    prepared = await get_chat_extension().prepare_filters(
+        filters, requested_filters=requested_filters, agent_id=agent_id, org_id=org_id,
+        caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
+    return _keep_bounds(held, prepared)
+
+
+#: The bounds this turn was given: the hook may narrow them, never widen, drop or replace one.
+_HELD_BOUNDS = (*AGENT_BOUND_FILTER_KEYS, *PROJECT_BOUND_FILTER_KEYS, *CONNECTION_BOUND_FILTER_KEYS)
+
+
+def _keep_bounds(bounded: dict[str, Any], prepared: dict[str, Any]) -> dict[str, Any]:
+    """``prepared`` with each bound of ``bounded`` kept: a bound may lose ids, but an id it did not hold, or a missing or
+    reshaped bound, is replaced by the bound as it was."""
+    out = dict(prepared)
+    for key in _HELD_BOUNDS:
+        if key not in bounded:
+            continue
+        held, given = bounded[key], out.get(key)
+        if isinstance(held, list) and isinstance(given, list):
+            kept = set(held)
+            out[key] = [v for v in given if v in kept]
+        else:
+            out[key] = held
+    return out
+
+
+async def _licensed_for_a_run(config_service: ConfigurationService, logger: Logger) -> bool:
+    """`permission_sync_licensed` for a run. A licence that cannot be read counts as none: the turn
+    goes on with the sources everyone can see, instead of failing or of reading as its creator."""
+    try:
+        return await permission_sync_licensed(config_service)
+    except Exception:
+        logger.warning("The licence could not be read; an unbound service-account agent searches open sources only",
+                       exc_info=True)
+        return False
 
 
 async def _knowledge_within_connection(
@@ -1571,7 +1622,16 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    return AgentWriteHooks(check_mcp_tools=check_mcp_tools, document_fields=document_fields)
+    async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
+        await keep_hidden_titles(
+            services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],
+            current_org_id(), is_admin=is_request_admin(request),
+        )
+
+    return AgentWriteHooks(
+        check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
+    )
 
 
 async def _agent_document_fields(
@@ -1747,6 +1807,10 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             versioning = None
 
         agent.update(perm)
+        await hide_names_the_viewer_cannot_open(
+            services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
+            is_admin=is_request_admin(request),
+        )
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
         )
@@ -1872,6 +1936,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
                 [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
                 user_doc["_key"], graph,
             )
+        await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
@@ -2007,6 +2072,15 @@ def _first_problem(error: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'not valid')}"
 
 
+async def _hide_frozen_names(request: Request, graph: IGraphDBProvider, definition: dict[str, Any], user_id: str) -> None:
+    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader."""
+    knowledge = definition.get("knowledge") or []
+    await with_current_limits(graph, knowledge)
+    await hide_names_the_viewer_cannot_open(
+        graph, [knowledge], user_id, current_org_id(), is_admin=is_request_admin(request),
+    )
+
+
 async def _exported_definition(
     store: AgentVersionStore, org_key: str, agent_id: str, draft: dict[str, Any], version: str | None,
 ) -> tuple[dict[str, Any], int | None, str | None]:
@@ -2038,6 +2112,9 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         definition, number, digest = await _exported_definition(
             AgentVersionStore(graph), org_key, agent_id, draft, version,
         )
+        # A source hidden from the reader is named by its id, which the portable form leaves out as a gone source.
+        definition = copy.deepcopy(definition)
+        await _hide_frozen_names(request, graph, definition, user_context["userId"])
         llm_entries = await configured_llm_entries(services["config_service"], fresh=True)
         try:
             agent = portable_agent(definition, llm_entries)
@@ -2058,7 +2135,9 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         raise HTTPException(status_code=500, detail=action_failed("export this agent")) from e
 
 
-async def _import_catalog(services: dict[str, Any], org_key: str, user_id: str) -> ImportCatalog:
+async def _import_catalog(
+    services: dict[str, Any], org_key: str, user_id: str, *, is_admin: bool = False,
+) -> ImportCatalog:
     """What the importer can bind to: the configured models, and the actions, MCP servers and sources they see.
     A store that cannot be read fails the import rather than reading as 'nothing here'."""
     from app.agents.mcp.service import load_visible_instances
@@ -2074,6 +2153,8 @@ async def _import_catalog(services: dict[str, Any], org_key: str, user_id: str) 
         services["graph_provider"].get_user_connector_instances(
             collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_key,
             team_scope=ConnectorScope.TEAM.value, personal_scope=ConnectorScope.PERSONAL.value,
+            # A member binds, and is told of, only the connectors their limit admits; an admin sees every one.
+            apply_access_limit=not is_admin,
         ),
     )
     return ImportCatalog(
@@ -2160,7 +2241,9 @@ async def import_agent(request: Request) -> JSONResponse:
             raise InvalidRequestError("the body is {'agent': <portable agent>, 'bind'?: 'named' | 'sole_instance'}")
         services = await get_services(request)
         user_context = _get_user_context(request)
-        catalog = await _import_catalog(services, current_org_id(), user_context["userId"])
+        catalog = await _import_catalog(
+            services, current_org_id(), user_context["userId"], is_admin=is_request_admin(request),
+        )
         try:
             plan = plan_import(body["agent"], catalog, sole_instance=body.get("bind") == "sole_instance")
         except ValueError as e:
@@ -2525,6 +2608,14 @@ async def get_agents(
             agents = result.get("agents", [])
             total_items = int(result.get("totalItems", len(agents)))
 
+        await hide_names_the_viewer_cannot_open(
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            user_context["userId"],
+            org_key,
+            is_admin=is_request_admin(request),
+        )
+
         creator_keys = {
             str(agent["createdBy"])
             for agent in agents
@@ -2771,44 +2862,12 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
         await _sync_agent(services, org_key, agent_id)
         await directory_events(request).agent_changed(org_key, agent_id, None)
 
-        # A service-account agent's own MCP credentials go with it (agents can't be restored),
-        # so nothing keeps refreshing their tokens.
+        # A service-account agent's own sign-ins go at once; the graph is purged after the grace window.
+        revoked = {"toolsetCredentials": 0, "mcpCredentials": 0, "apiToolsetCredentials": 0}
         if agent.get("isServiceAccount"):
-            try:
-                from app.agents.mcp import lifecycle as mcp_lifecycle
-
-                await mcp_lifecycle.remove_owner_credentials(services["config_service"], org_key, agent_id)
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="remove_mcp_credentials", include_error_text=False,
-                )
-
-        # For service account agents, stop in-process toolset token refresh tasks only.
-        # Credential paths under /services/toolsets/{instanceId}/{agentKey} stay in ETCD.
-        if agent.get("isServiceAccount"):
-            try:
-                refresh_service = None
-                try:
-                    from app.connectors.core.base.token_service.startup_service import (
-                        startup_service,
-                    )
-                    refresh_service = startup_service.get_toolset_token_refresh_service()
-                except Exception:
-                    pass
-                if refresh_service:
-                    config_service = services["config_service"]
-                    all_keys = await config_service.list_keys_in_directory("/services/toolsets/")
-                    for key in all_keys:
-                        # Path format: /services/toolsets/{instanceId}/{ownerId}
-                        parts = key.strip("/").split("/")
-                        if len(parts) >= 4 and parts[3] == agent_id:
-                            refresh_service.cancel_refresh_task(key)
-                            log_event(services["logger"], "agent.refresh_cancelled", level=logging.DEBUG,
-                                      toolset_id=parts[2])
-            except Exception as e:
-                error_class.log_failure(
-                    services["logger"], "agent.route.failed", e, op="cancel_refresh", include_error_text=False,
-                )
+            revoked = await revoke_agent_credentials(
+                services["config_service"], org_key, agent_id, services["logger"], event="agent.route.failed",
+            )
 
         return JSONResponse(
             status_code=200,
@@ -2821,6 +2880,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                     "tools": 0,
                     "knowledge": 0,
                     "edges": 0,
+                    **{k: v for k, v in revoked.items() if v is not None},
                 },
             },
         )
@@ -3406,7 +3466,9 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("llm_init")
 
                 if not llm_result:
-                    raise LLMInitializationError()
+                    # Its own error code (`llm_not_configured`), as `/chat/stream` says it: no chat model is a
+                    # setup the admin must make, not a failed request.
+                    raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
 
                 llm = llm_result[0]
                 llm_config = llm_result[1]
@@ -3533,14 +3595,26 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("mcp_cfg")
 
                 agent_knowledge = agent.get("knowledge", [])
+                # The names reach the prompt and the answer: a limited connector a member cannot open is named by its id.
+                # Weighed by its limit as it is now: with the org harness on, agent_for_chat served a published version.
+                hidden_connector_ids = await hide_limited_names(
+                    graph_provider, agent_knowledge, user_context.get("userId", ""), org_key, logger,
+                    is_admin=is_request_admin(request),
+                )
                 # Anyone the agent is shared with may use a service agent, so it keeps only the sources
                 # shared with the org, and a collection (the caller's project collection included) only
                 # when it is bound. Both flags are the agent record's own, never the request's.
                 collections_allowed = not service_agent or bool(agent.get("serviceAccountUserId"))
                 if service_agent:
+                    # Without a licence an unbound service agent, which searches as its creator, is held to
+                    # the sources everyone can see (its strict scope, set below, keeps an empty one empty).
+                    open_sources_only = not collections_allowed and not await _licensed_for_a_run(
+                        services["config_service"], logger,
+                    )
                     agent_knowledge = await service_account_knowledge(
                         graph_provider, agent_knowledge, knowledge_user_id, org_key, logger,
                         bound=collections_allowed,
+                        licensed=not open_sources_only,
                     )
                 caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
@@ -3623,9 +3697,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         ),
                     ]
 
+                # A connector hidden above gets no config: its sync filters' labels (projects, folders, channels)
+                # would name it in the prompt. The configs only describe a source; they never set what is searched.
                 _stream_conn_ids = [
                     k["connectorId"] for k in agent_knowledge
-                    if isinstance(k, dict) and k.get("connectorId")
+                    if isinstance(k, dict) and k.get("connectorId") and k["connectorId"] not in hidden_connector_ids
                 ]
                 web_search_provider = _parse_web_search(agent.get("webSearch"))
                 if web_search_provider:
@@ -3647,7 +3723,12 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("connector_cfg")
                 # Capabilities can only narrow, never expand beyond what the agent is configured with.
                 if web_search_tool_config is None:
-                    web_search_off = "not_configured"
+                    # Off by an admin is not "never set up": the prompt must not tell the user to set it up.
+                    web_search_off = (
+                        "switched_off"
+                        if web_search_coro is not None and await web_search_switched_off(config_service)
+                        else "not_configured"
+                    )
                 elif not _is_web_search_enabled(
                     chat_query.tools, is_universal_agent=agent_id == UNIVERSAL_AGENT_ID,
                 ):
@@ -3722,6 +3803,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "systemPrompt": agent.get("systemPrompt"),
                     "instructions": agent.get("instructions"),
                     "custom_instructions": custom_instructions,
+                    # Labs' answer language is for the global agent only; Agent Builder agents keep their own prompt.
+                    "response_language": await response_language(config_service) if is_placeholder else None,
                     "projectInstructions": chat_query.projectInstructions,
                     "projectId": chat_query.projectId,
                     "projectToolsSelected": chat_query.strictScope and chat_query.tools is not None,
@@ -3769,6 +3852,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
                     "includeRetrievalContext": chat_query.includeRetrievalContext,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
+                    "codeVectorScope": chat_query.codeVectorScope,
                     "runId": chat_query.runId,
                     "resolvedFlowRules": resolved.flow if resolved is not None else None,
                     # Per-tool approvals (`tool_approvals`) and agent sign-ins: the agent, and whether
@@ -3848,8 +3932,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         raise
     except Exception as e:
         _log.error(f"Error in chat_stream: {e}", exc_info=True)
-        _, user_message = classify_exception(e)
-        raise HTTPException(status_code=400, detail=user_message) from e
+        # The status the non-streaming route gives the same code: an unexpected failure is ours (500), not the
+        # caller's request (400). Every refusal of the request above is an HTTPException and passes through.
+        error_code, user_message = classify_exception(e)
+        raise HTTPException(status_code=error_status(error_code), detail=user_message) from e
     finally:
         # The stream binds its own task; this one may be reused after the handler returns.
         release_resolved_stages(resolved)

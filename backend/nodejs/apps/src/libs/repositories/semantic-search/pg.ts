@@ -94,7 +94,7 @@ function visible(
   orgId: string,
   userId: string,
   q: SearchQuery,
-  opts: { id?: string; archived?: boolean } = {},
+  opts: { id?: string; archived?: boolean | 'any' } = {},
 ): string {
   const owned = q.owned ?? true;
   const shared = q.shared ?? true;
@@ -110,11 +110,10 @@ function visible(
         ]
       : []),
   ];
-  const where = [
-    's.org_id = $1',
-    `s.is_archived = ${p.add(opts.archived ?? false)}`,
-    `(${access.join(' OR ')})`,
-  ];
+  const where = ['s.org_id = $1'];
+  if (opts.archived !== 'any')
+    where.push(`s.is_archived = ${p.add(opts.archived ?? false)}`);
+  where.push(`(${access.join(' OR ')})`);
   if (opts.id) where.push(`s.id = ${p.add(opts.id)}::text`);
   if (q.startDate) where.push(`s.created_at >= ${p.add(q.startDate)}`);
   if (q.endDate) where.push(`s.created_at <= ${p.add(q.endDate)}`);
@@ -188,7 +187,7 @@ export class PgSemanticSearchRepository
     viewerId: string,
     id: string,
     opts: {
-      archived?: boolean;
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       query?: SearchQuery;
     } = {},
@@ -412,7 +411,10 @@ export class PgSemanticSearchRepository
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const p = new Params();
-      const where = visible(p, orgId, viewerId, query ?? {}, { id: oid });
+      const where = visible(p, orgId, viewerId, query ?? {}, {
+        id: oid,
+        archived: 'any',
+      });
       const prev = await this.before(k, where, p.values);
       if (!prev) return null;
       await this.remove(k, [oid]);
@@ -429,7 +431,7 @@ export class PgSemanticSearchRepository
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const p = new Params();
-      const where = visible(p, orgId, viewerId, q);
+      const where = visible(p, orgId, viewerId, q, { archived: 'any' });
       const { rows } = await k.query<{ id: string }>(
         sql(
           '/* pipeshub:search.ids_visible */ SELECT s.id FROM conversation.semantic_searches s WHERE @{WHERE} FOR UPDATE OF s',
