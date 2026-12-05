@@ -4,6 +4,7 @@ Handles agent instances, templates, chat, and permissions using graph-based arch
 """
 
 import asyncio
+import copy
 import json
 import logging
 import uuid
@@ -168,6 +169,9 @@ from app.services.graph_db.common.utils import (
     encode_agent_json_fields,
 )
 from app.services.graph_db.interface.graph_db_provider import (
+    AGENT_BOUND_FILTER_KEYS,
+    CONNECTION_BOUND_FILTER_KEYS,
+    PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     IGraphDBProvider,
 )
@@ -895,9 +899,14 @@ async def _resolve_turn_filters(
             be searched as asked.
     """
     is_universal_agent = agent_id == "agentIdPlaceholder"
+    # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
+    # are resolved from the filters the user really chose.
+    resolved_request = await get_chat_extension().prepare_requested_filters(
+        requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
     scope = resolve_agent_filters(
         agent_knowledge,
-        requested_filters,
+        dict(resolved_request) if resolved_request is not None else requested_filters,
         is_universal_agent=is_universal_agent,
     )
     filters = scope.filters
@@ -943,7 +952,33 @@ async def _resolve_turn_filters(
         )
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
-    return filters
+    # A copy taken before the hook: one that changes `filters` in place must not move the bounds it is checked against.
+    held = copy.deepcopy({k: filters[k] for k in _HELD_BOUNDS if k in filters})
+    prepared = await get_chat_extension().prepare_filters(
+        filters, requested_filters=requested_filters, agent_id=agent_id, org_id=org_id,
+        caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
+    return _keep_bounds(held, prepared)
+
+
+#: The bounds this turn was given: the hook may narrow them, never widen, drop or replace one.
+_HELD_BOUNDS = (*AGENT_BOUND_FILTER_KEYS, *PROJECT_BOUND_FILTER_KEYS, *CONNECTION_BOUND_FILTER_KEYS)
+
+
+def _keep_bounds(bounded: dict[str, Any], prepared: dict[str, Any]) -> dict[str, Any]:
+    """``prepared`` with each bound of ``bounded`` kept: a bound may lose ids, but an id it did not hold, or a missing or
+    reshaped bound, is replaced by the bound as it was."""
+    out = dict(prepared)
+    for key in _HELD_BOUNDS:
+        if key not in bounded:
+            continue
+        held, given = bounded[key], out.get(key)
+        if isinstance(held, list) and isinstance(given, list):
+            kept = set(held)
+            out[key] = [v for v in given if v in kept]
+        else:
+            out[key] = held
+    return out
 
 
 async def _licensed_for_a_run(config_service: ConfigurationService, logger: Logger) -> bool:

@@ -473,6 +473,8 @@ class TestMergeAdjudication:
         from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
             app_ids_trusted=frozenset(trusted_apps),
             record_group_ids_trusted=frozenset(trusted_groups),
@@ -698,6 +700,8 @@ class TestMergeMatchesFetchRules:
     @staticmethod
     def _graph(records):
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             return_value={"v-ok": "r-ok", "v-demo": "r-demo", "v-new": "r-new"},
@@ -766,6 +770,8 @@ class TestOneGrepForAllConnectors:
             (base / cid / "doc").mkdir(parents=True)
             (base / cid / "doc" / f"record_{vrid}.json").write_text(_record_json(cid, "pipeshub valuation"))
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             side_effect=lambda vrids, *_a, **_k: {v: f"rec-{v}" for v in vrids}
