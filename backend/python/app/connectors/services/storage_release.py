@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -28,6 +27,7 @@ from app.connectors.core.base.user_access import (
     delete_all_connections,
     list_connections,
 )
+from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     exists_in_any_org,
@@ -489,8 +489,9 @@ async def run_storage_release_loop(
 ) -> None:
     logger = app_container.logger()
     await sleep(STARTUP_GRACE_SECONDS)
-    owner = f"storage-release:{uuid4().hex}"
+    owner = f"storage-release:{leader_owner_identity()}"
     lock: VectorMembershipBackfillLeaderLock | None = None
+    waiting = False  # logged once per wait, not every tick
     backoff = 1
     try:
         while True:
@@ -518,6 +519,12 @@ async def run_storage_release_loop(
                     notices=DeleteNotices(app_container.kafka_service(), logger),
                 )
                 outcome = await reconciler.tick()
+                if outcome == "not_leader" and not waiting:
+                    logger.info(
+                        "Storage release waits for its leader lease (another holder, or the store is down) | ttl_s=%d",
+                        LEASE_TTL_SECONDS,
+                    )
+                waiting = outcome == "not_leader"
                 backoff = 1
                 if outcome in ("released", "dropped", "deleted"):
                     # More may be due; look again without waiting a full tick.
