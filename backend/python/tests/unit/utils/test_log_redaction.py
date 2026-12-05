@@ -932,6 +932,7 @@ class TestRedactValues:
         ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%2541Xv9L%3FpT4wKsN3bY"),
         ("q7Rz%41mXv%42LpT4wKsN3bY", "q7Rz%2541mXv%42LpT4wKsN3bY"),  # one of its own escapes encoded, one not
         ("a%41b%42c%43d%44e%45f", "a%41b%42c%2543d%44e%45f"),  # past four of them, still each its own way
+        ("q7Rz%2541mXv%42Lp%43T4%44wK%45sN3bY", "q7Rz%2541mXv%2542Lp%43T4%44wK%45sN3bY"),  # `%2541` in the value
     ])
     def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
         from app.utils.log_redaction import redact_values

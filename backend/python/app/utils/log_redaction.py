@@ -338,8 +338,7 @@ def redact_secrets_in_text(text: str) -> str:
 # all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
-_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
-# In a text, `%2541` is an escape too: the `%` of a value's own `%41`, encoded.
+# `%2541` is an escape too: the `%` of a value's own `%41`, encoded.
 _TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))?[0-9A-Fa-f]{2}")
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
@@ -432,12 +431,10 @@ def _is_short(value: str) -> bool:
 
 
 def _decoded_form(value: str) -> str:
-    """``value`` as a decoded view of a text holds it: its UTF-8 bytes, with each escape it holds
-    itself (`%41`) as the byte it stands for. A text holds that byte as an escape whether it left
-    the `%` raw (`%41`) or encoded it (`%2541`), or as the byte itself where a server decoded the
-    value before it echoed it."""
-    raw = _as_bytes(value)
-    return _PERCENT_ESCAPE.sub(lambda escape: chr(int(escape.group()[1:], 16)), raw)
+    """``value`` as a decoded view of a text holds it: decoded by the same `_url_decoded`, so each
+    escape it holds itself (`%41`, `%2541`) is the byte the text's copy decodes to, whether the text
+    left that `%` raw or encoded it, or a server decoded the value before it echoed it."""
+    return _url_decoded(value, plus_is_space=False)[0]
 
 
 def _spans_in_view(form: str, view: str, starts: list[int], ends: list[int], *, short: bool) -> list[tuple[int, int]]:
