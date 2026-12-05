@@ -49,13 +49,13 @@ servers:
     variables:
       instance_url:
         default: app.pipeshub.com
-        description: Host name, with an optional port, of a PipesHub instance served over HTTPS. For a plain-HTTP instance, such as a local one, set the full server URL instead.
+        description: "Host name, with an optional port, of a PipesHub instance served over HTTPS, without a scheme. For a plain-HTTP instance, such as a local one, replace the whole server URL (for example http://localhost:3000/api/v1) instead of setting this variable."
   - url: "https://{instance_url}"
     description: Root URL (used for MCP endpoints mounted at /mcp)
     variables:
       instance_url:
         default: app.pipeshub.com
-        description: Host name, with an optional port, of a PipesHub instance served over HTTPS. For a plain-HTTP instance, such as a local one, set the full server URL instead.
+        description: "Host name, with an optional port, of a PipesHub instance served over HTTPS, without a scheme. For a plain-HTTP instance, such as a local one, replace the whole server URL (for example http://localhost:3000) instead of setting this variable."
 tags:
   - name: User Account
     description: User authentication including multi-step MFA, password reset, OTP login, and token management
