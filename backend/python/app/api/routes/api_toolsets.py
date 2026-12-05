@@ -28,7 +28,11 @@ from app.agents.openapi.models import (
 from app.agents.openapi.request_builder import RequestBuildError
 from app.agents.openapi.spec_compiler import MAX_SPEC_BYTES, SpecError, compile_spec
 from app.agents.openapi.store import ApiToolsetStore
-from app.api.middlewares.auth import require_interactive_session, require_scopes
+from app.api.middlewares.auth import (
+    confirmed_role,
+    require_interactive_session,
+    require_scopes,
+)
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import path_log_fields
 from app.config.constants.http_status_code import HttpStatusCode
@@ -46,6 +50,10 @@ if TYPE_CHECKING:
 DEFAULT_ENDPOINTS_PATH = "/services/endpoints"
 # What a test call shows of the API's answer.
 _TEST_BODY_CHARS = 4000
+_APP_FOR_OTHER_SETTINGS = \
+    "The stored OAuth app was saved for other settings of this API action. Enter its client ID and secret again."
+_SECRET_FOR_OTHER_TOKEN_URL = \
+    "The stored client secret was saved for another token URL. Enter the OAuth app's client secret again."
 
 
 def _get_config_service(request: Request) -> ConfigurationService:
@@ -65,7 +73,7 @@ def _get_user_context(request: Request) -> tuple[str, str]:
 
 async def _require_admin(request: Request, action: str) -> None:
     # The live role Node reports for the caller's own token, never a client-supplied flag.
-    if not (await fetch_caller_role(request, _get_config_service(request))).is_admin:
+    if not confirmed_role(await fetch_caller_role(request, _get_config_service(request))).is_admin:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=f"Only administrators can {action}.")
 
 
@@ -248,14 +256,24 @@ async def _save(request: Request, body: InstanceRequest, instance_id: str, exist
         current = await store.get_oauth_client(instance_id)
         if oauth_app is None and current is None:
             raise _bad_request(service.ApiToolsetError("Enter the client ID of the OAuth app registered with the API."))
-        if oauth_app is not None and oauth_app.client_secret is None and current is not None and current.client_id == oauth_app.client_id:
-            # A blank secret on an edit keeps the one already stored.
+        if oauth_app is None:
+            # Left out of the edit: kept only if it was saved for these settings, so its secret can't follow the action
+            # to another token URL. Checked before any write, so a refused save changes nothing.
+            if not service.app_applies(current, instance):
+                raise _bad_request(service.ApiToolsetError(_APP_FOR_OTHER_SETTINGS))
+            oauth_app = current
+        elif (oauth_app.client_secret is None and current is not None and current.client_secret
+              and current.client_id == oauth_app.client_id):
+            # A blank secret on an edit keeps the one already stored only if it was saved for the token URL these
+            # settings send it to: an edit of that URL, or a half-finished save for another one, needs it entered again.
+            if not service.app_secret_applies(current, instance):
+                raise _bad_request(service.ApiToolsetError(_SECRET_FOR_OTHER_TOKEN_URL))
             oauth_app = oauth_app.model_copy(update={"client_secret": current.client_secret})
     if existing is not None and not service.credentials_still_apply(existing, instance):
         # Before anything new is saved, so a failed delete changes nothing else.
         await _delete_or_503(store.delete_instance_credentials(instance_id))
     if uses_oauth_app and oauth_app is not None:
-        await store.save_oauth_client(instance_id, oauth_app)
+        await store.save_oauth_client(instance_id, service.bound_to(oauth_app, instance))
     await store.save_instance(instance)
     return await _admin_view(store, instance, user_id)
 
@@ -338,7 +356,7 @@ async def _shared_credential_toolset(request: Request, instance_id: str) -> tupl
 
 async def _save_credentials(store: ApiToolsetStore, instance: ApiToolsetInstance, user_id: str, body: ApiToolsetCredentials) -> dict[str, Any]:
     try:
-        credentials = service.checked_credentials(instance.auth_scheme, body)
+        credentials = service.checked_credentials(instance, body)
     except service.ApiToolsetError as e:
         raise _bad_request(e) from e
     await store.save_credentials(instance.id, service.credential_owner(instance, user_id), credentials)
