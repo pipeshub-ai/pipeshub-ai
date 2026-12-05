@@ -267,6 +267,7 @@ on:
       - 'deployment/docker-compose/integration/docker-compose.integration.graph-db.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.kv.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/backend-matrix.yml'
   schedule:

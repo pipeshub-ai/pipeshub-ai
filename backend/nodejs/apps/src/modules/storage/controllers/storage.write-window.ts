@@ -66,13 +66,25 @@ async function boundedEnd(
         timer.unref();
       }),
     ]);
-  } catch (error) {
-    // The token stays until it expires: the document is simply untrusted for that long. Never thrown over the write's own outcome.
-    logger.error('Could not end a write window', {
-      documentId: id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    attempts.catch(() => undefined);
+  } catch {
+    // Past the budget the response stops waiting, but the end goes on: its outcome is logged when it settles, so a slow database
+    // (an end that finishes late) is not reported as a failure. Only an end that fails leaves the token to expire, the document
+    // untrusted for that long. Never thrown over the write's own outcome.
+    const started = Date.now();
+    attempts.then(
+      () => {
+        logger.warn('A write window ended after the response', {
+          documentId: id,
+          lateMs: Date.now() - started,
+        });
+      },
+      (error: unknown) => {
+        logger.error('Could not end a write window', {
+          documentId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
   } finally {
     if (timer) clearTimeout(timer);
   }
