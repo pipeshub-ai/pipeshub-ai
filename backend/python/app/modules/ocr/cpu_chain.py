@@ -130,7 +130,7 @@ class CpuOcrProvider:
 
         return await parse_pool.submit(
             fn, pdf, list(pages), self._limits, timeout_s, *extra, label=f"ocr-{fn.__name__}", size=len(pdf),
-            timeout=timeout_s + self._limits.page_timeout_s + 30.0, kind=ParseKind.RENDER,
+            timeout=timeout_s + self._limits.page_timeout_s + 30.0, kind=ParseKind.OCR,
         )
 
     async def recognize(

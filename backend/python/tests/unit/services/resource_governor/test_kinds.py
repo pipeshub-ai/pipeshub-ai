@@ -36,6 +36,8 @@ def oracle(kind: str, size: int, covered: bool = False) -> int:
     if kind == "pdf_layout":
         return int(1.25 * GIB + size)
     if kind == "render":
+        return int(0.65 * GIB)
+    if kind == "ocr":
         return int(1.1 * GIB)
     if kind in SLOPE:
         return int(min(max(0.064 * GIB + SLOPE[kind] * size, 0.10 * GIB), 1.75 * GIB))
@@ -66,6 +68,7 @@ def _no_explicit_lane_setting(monkeypatch: pytest.MonkeyPatch) -> None:
         (ParseKind.PDF_LAYOUT, 3 * MIB),
         (ParseKind.PDF_LAYOUT, 113 * MIB),
         (ParseKind.RENDER, 60 * MIB),
+        (ParseKind.OCR, 60 * MIB),
         (ParseKind.TEXT, 300 * 1024),
         (ParseKind.TEXT, 20 * MIB),
         (ParseKind.CSV, 5 * MIB),
@@ -330,9 +333,8 @@ def test_scale_is_bounded() -> None:
 
 # -- the calibration fixture (T87) ----------------------------------------------------
 
-# Kinds whose charge is a deliberate cap, not a fit: no upper bound is checked for them. ``render`` is charged for
-# an OCR engine job (about 1.06 GB measured), which these raster cells do not cover.
-CAPPED = {"inspect", "unknown", "excel_load", "render"}
+# Kinds whose charge is a deliberate cap, not a fit: no upper bound is checked for them.
+CAPPED = {"inspect", "unknown", "excel_load"}
 # Kinds whose peak follows the content, not the size: bounded against the kind's largest measured peak.
 CONTENT_DEPENDENT = {"pdf_layout", "render"}
 
@@ -451,3 +453,11 @@ def test_the_docs_say_what_a_waiting_growth_holds_and_that_the_flat_figure_cover
     assert window_charge_bytes(ParseKind.EXCEL_LOAD, 0, True, flat_bytes=flat) == flat
     assert lane_charge_bytes(ParseKind.EXCEL_LOAD, 0, True, flat_bytes=flat) == flat
     assert "with an explicit `GOVERNOR_LANE_WORKING_SET_GB` it is charged that flat figure for both" in section
+
+
+def test_an_ocr_engine_job_is_charged_for_its_model_and_a_raster_batch_as_before() -> None:
+    """OnnxTR or RapidOCR with its page images peaks at about 1.06 GB; a raster batch for the vision model (cloud
+    VLM OCR, chat attachments) at about 0.55 GiB keeps its 0.65 GiB charge."""
+    assert lane_charge_bytes(ParseKind.OCR, MIB) == int(1.1 * GIB)
+    assert lane_charge_bytes(ParseKind.RENDER, MIB) == int(0.65 * GIB)
+    assert parent_working_set_gb(ParseKind.OCR) == parent_working_set_gb(ParseKind.RENDER)

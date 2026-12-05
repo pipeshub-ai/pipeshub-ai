@@ -218,3 +218,19 @@ def test_the_chain_identity_names_all_three_engines() -> None:
 
     assert identity.backend == "cpu_local"
     assert {k for k, _ in identity.params} == {"latin", "other", "fallback"}
+
+
+async def test_engine_jobs_run_in_a_parse_worker_charged_as_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.parsers import parse_pool
+    from app.services.resource_governor.kinds import ParseKind
+
+    kinds: list[object] = []
+
+    async def submit(fn: Any, *args: Any, kind: object = None, **_: Any) -> OcrResult:  # noqa: ANN401
+        kinds.append(kind)
+        return OcrResult(LATIN_ID, (_page(1, 0.99),))
+
+    monkeypatch.setattr(parse_pool, "submit", submit)
+    await CpuOcrProvider(OcrLimits()).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert kinds == [ParseKind.OCR]
