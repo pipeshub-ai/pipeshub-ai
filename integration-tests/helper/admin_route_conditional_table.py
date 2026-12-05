@@ -433,6 +433,17 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_personal", ADMIN, True, 202, _DELETING),
         ),
     ),
+    # Following a deletion has the delete's gate: the admin also on someone else's personal connector.
+    ConditionalRoute(
+        f"{_ROUTER}::get_connector_deletion_status", "GET", f"{_CONNECTORS}/{{target}}/deletion",
+        cases=(
+            Case("team", MEMBER, False, 404, NOT_YOURS),
+            Case("team", ADMIN, True, 200, "recordsLeft"),
+            Case("personal", CREATOR, True, 200, "recordsLeft"),
+            Case("personal", MEMBER, False, 404, NOT_YOURS),
+            Case("personal", ADMIN, True, 200, "recordsLeft"),
+        ),
+    ),
     _on_a_connector("get_connector_instance", "GET", "/{target}", 200),
     _on_a_connector("get_connector_instance_config", "GET", "/{target}/config", 200),
     # The plain connector has no saved settings, which this route lists filters from.

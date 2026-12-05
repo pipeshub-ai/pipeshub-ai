@@ -6360,6 +6360,39 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ConnectorPermissionFilterBlocker'
+    ConnectorDeletionStatus:
+      type: object
+      required: [connectorId, status, startedAt, recordsLeft, retry]
+      properties:
+        connectorId:
+          type: string
+        status:
+          type: string
+          nullable: true
+          description: The connector's status. `DELETING` while it is being removed; any other value means the removal failed and the connector was put back.
+        startedAt:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the removal started, in epoch milliseconds. `null` unless `status` is `DELETING`.
+        recordsLeft:
+          type: integer
+          nullable: true
+          description: How many of the connector's records are still there. `null` unless `status` is `DELETING`.
+        retry:
+          type: object
+          nullable: true
+          description: Set when a step of the removal failed and is being retried automatically; `null` otherwise.
+          required: [attempts, nextAttemptAt]
+          properties:
+            attempts:
+              type: integer
+              description: How many attempts have failed.
+            nextAttemptAt:
+              type: integer
+              format: int64
+              nullable: true
+              description: When the next attempt is due, in epoch milliseconds.
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -66261,7 +66294,8 @@ paths:
         '202':
           description: |
             Deletion accepted. The connector is marked `DELETING` and removed in
-            the background, so a `GET` shortly afterwards answers `404`.
+            the background, so a `GET` shortly afterwards answers `404`. Follow its
+            progress with `GET /connectors/{connectorId}/deletion`.
           content:
             application/json:
               schema:
@@ -66334,6 +66368,74 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+  /connectors/{connectorId}/deletion:
+    get:
+      tags:
+        - Connector Instances
+      summary: Get how far a connector's removal has got
+      description: |
+        While a connector is being removed (status `DELETING`), how many of its records
+        are left, when the removal started and whether a step is being retried. Once the
+        connector is gone this answers `404`; if its status left `DELETING` and it is still
+        here, the removal failed and the connector was put back.
+
+        <b>Who can read it:</b> whoever may delete the connector: an org admin, or the
+        user who created it. Anyone else, and an ID no instance of the caller's
+        organization has, get <code>404</code>.
+      operationId: getConnectorDeletionStatus
+      x-pipeshub-sdk: true
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          description: Connector instance ID (`_key` of the instance)
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+      responses:
+        '200':
+          description: The connector's removal progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorDeletionStatus'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The OAuth client's token lacks the `connector:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The connector is gone (its removal finished), or the caller is neither its
+            creator nor an admin. The two answers are the same.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: '`connectorId` is not 1-64 characters of letters, digits, `_` or `-` (`VALIDATION_ERROR`).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error.
           content:
             application/json:
               schema:
@@ -69206,10 +69308,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A Local FS desktop refusal, or the connector is locked. Also, with nothing turned on, the
-            connection to the source has expired or been revoked (reconnect it from Connector Settings), or the
-            server may not reach the source's address (a self-hosted URL that does not resolve or is not allowed);
-            the message says which.
+          description: A Local FS desktop refusal, the connector is locked, or it is being deleted. Also, with
+            nothing turned on, the connection to the source has expired or been revoked (reconnect it from
+            Connector Settings), or the server may not reach the source's address (a self-hosted URL that does
+            not resolve or is not allowed); the message says which.
           content:
             application/json:
               schema:
