@@ -1552,8 +1552,10 @@ class SharePointConnector(FolderIdScoped, BaseConnector):
             record is not None
             and record_update.stored_indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
             # Parked when the connector was turned off (CONNECTOR_OFF) too: the requeue on enable leaves those to the
-            # full sync when the indexing filters changed meanwhile. Otherwise whichever runs first takes the record:
-            # the requeue reads only records still parked, and the save keeps one the requeue already queued.
+            # full sync when the indexing filters changed meanwhile. Otherwise the save keeps a record the requeue
+            # already queued, and the requeue reads only records still parked. A record both read while still parked
+            # (the requeue's page between its read and its write) can get a second event: indexing then runs twice
+            # on the same content, which costs work but changes no result.
             and record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
         )
 
