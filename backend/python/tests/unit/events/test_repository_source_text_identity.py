@@ -378,3 +378,33 @@ async def test_a_refused_repository_file_is_refused_before_a_finished_twin_can_b
     await world.run(_event(world, "LOCAL REPOSITORY", mime="text/plain", ext="txt", name="a.txt", buffer=content, event_type=event_type))
     assert skipped == ["a.txt"], "the file was attached to a twin instead of being refused"
     world.ep._check_duplicate_by_md5.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_pre_dedup_refusal_judges_the_bytes_the_lines_route_will_judge_after_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A code repository's file is redacted of its credentials before the lines route judges it, so a file over the size limit only
+    by its credentials is not refused, and reaches the dedup like any other."""
+    from app.events.dedup import DedupDecision
+    from app.modules.parsers.code_parser import engine
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 200)
+    key = b"-----BEGIN RSA PRIVATE KEY-----\\n" + b"A" * 300 + b"\\n-----END RSA PRIVATE KEY-----"
+    content = b'{"k": "' + key + b'"}\n'
+    assert len(content) > 200
+    world = _repo_world("GITHUB", "CODE_FILE")
+    world.state.update({"contentRev": "older", "indexingStatus": "NOT_STARTED"})
+    world.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision(virtual_record_id=TWIN_VRID, skip_indexing=True))
+    skipped: list[str] = []
+
+    async def skip(*args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+        skipped.append(args[0])
+        for _ in ():
+            yield _
+
+    world.processor._skip_code_file = skip
+    await world.run(_event(world, "GITHUB", buffer=content, event_type="newRecord"))
+    assert skipped == [], "judged before its credentials were redacted, so refused for a size it does not have"
+    world.ep._check_duplicate_by_md5.assert_awaited()

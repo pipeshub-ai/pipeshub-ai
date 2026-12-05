@@ -425,24 +425,23 @@ class EventProcessor:
         )
 
     @classmethod
-    def _lines_route_skip(
+    async def _lines_route_skip(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
-        event_data: Mapping[str, Any], content: object, record_type: str | None = None,
-    ) -> CodeFilePlan | None:
-        """The skip the lines route gives a repository file on these bytes (an LFS pointer, generated or binary content, over
-        the size limit), else None. Only bytes already in memory are read: a spooled file is not judged here."""
-        if isinstance(content, str):
-            content = content.encode("utf-8")
-        if not isinstance(content, (bytes, bytearray)):
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None, *, scans_for_secrets: bool = False,
+    ) -> tuple[CodeFilePlan, int] | None:
+        """``(skip, size)`` the lines route gives a repository file, else None: an LFS pointer, generated or binary content, or
+        over the size limit. It judges the bytes the route will judge: a code repository's file is redacted of its credentials
+        first (as ``_redact_code_secrets`` does, without its writes), and only bytes already in memory are read, so a spooled
+        file is not judged here."""
+        if not isinstance(content, (str, bytes, bytearray)):
             return None
         if not cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, content, record_type):
             return None
-        return repository_skip(record_name, event_data.get("filePath"), bytes(content))
-
-    @classmethod
-    def _lines_route_refuses(cls, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
-        """Whether the lines route refuses these bytes: a copy of such a file is never an unchanged one."""
-        return cls._lines_route_skip(*args, **kwargs) is not None
+        raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        if scans_for_secrets:
+            raw = (await asyncio.to_thread(redact_secrets_bytes, raw))[0]
+        skip = repository_skip(record_name, event_data.get("filePath"), raw)
+        return None if skip is None else (skip, len(raw))
 
     @staticmethod
     def _repository_code_file_as_lines(
@@ -2765,15 +2764,18 @@ class EventProcessor:
             # The same bytes again (an update re-delivered, or queued behind one that already indexed
             # them): nothing to parse or embed. Decided before anything is written, so `reason` and the
             # statuses stay as they are.
+            # What the lines route would refuse of these bytes (judged as it will judge them), decided once for the two
+            # places that must not keep a copy of such a file: the same-bytes skip and the dedup's twin.
+            lines_skip = await self._lines_route_skip(
+                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
+                code_ext, extension, event_data, file_content, doc.get("recordType"), scans_for_secrets=scans_for_secrets,
+            )
             if self._is_same_bytes_update(
                 event_type, event_data, record, content_rev, store_only=store_only,
                 is_code=is_code or reads_as_code_file or record_type == RecordTypes.CODE_FILE.value,
                 is_sql=mime_type in (MimeTypes.SQL_TABLE.value, MimeTypes.SQL_VIEW.value)
                 or (dispatch is not None and dispatch.route in (Route.SQL_TABLE, Route.SQL_VIEW)),
-            ) and not self._lines_route_refuses(
-                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
-                code_ext, extension, event_data, file_content, doc.get("recordType"),
-            ) and (parser_ok := await self._parser_gate(
+            ) and lines_skip is None and (parser_ok := await self._parser_gate(
                 record, record_id,
                 event_labels=(mime_type, extension, record_name, record_type, event_data.get("filePath")),
             ))[0] and await self._skip_same_bytes(
@@ -2858,11 +2860,8 @@ class EventProcessor:
 
             # A repository file the lines route refuses is refused before a twin can be attached: a copy of the same bytes
             # indexed earlier (or its label) must never make a refused file share an indexed copy.
-            if (early_skip := self._lines_route_skip(
-                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
-                code_ext, extension, event_data, file_content, doc.get("recordType"),
-            )) is not None:
-                skipped_size = len(file_content.encode("utf-8")) if isinstance(file_content, str) else len(file_content)
+            if lines_skip is not None:
+                early_skip, skipped_size = lines_skip
                 async for event in self.processor._skip_code_file(
                     record_name, record_id, skipped_size, early_skip.skip_cause.value, early_skip.skip_reason,
                     org_id=org_id, virtual_record_id=virtual_record_id,
