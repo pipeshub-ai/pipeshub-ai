@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     LICENCE_MAX_AGE_SECONDS,
     gated,
     permission_sync_licensed,
+    take_limited,
 )
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_runner import drain_queued_syncs
@@ -162,7 +163,10 @@ async def watch_licence(
     when the install has become licensed: on the first check after a start, which covers a key entered while this
     process was down, and on every change from unlicensed to licensed. Checks go on while a limited connector is
     still running or queued, or a pass or the licence read failed, so one whose full sync ends with the limit still set
-    is queued again. On a change from licensed to unlicensed, with ``data_store``, it limits the gated connectors
+    is queued again. A connector this process limited since the last check (``permission_sync_gate.note_limited``)
+    starts the checks again with its tries back: limited while the install stayed licensed (a run that ended after a
+    licensed one took over), it is queued too.
+    On a change from licensed to unlicensed, with ``data_store``, it limits the gated connectors
     (``limit_gated_connectors``), again on later checks until that pass succeeds. The first check counts as such a
     change: the registry's startup sweep, which ran before this starts, may have read the licence still in force."""
     done = False
@@ -170,6 +174,11 @@ async def watch_licence(
     was_licensed = True   # so an unlicensed first check runs one limiting pass
     lapse_owed = False
     while True:
+        limited = take_limited()
+        if limited:
+            done = False
+            for connector_id in limited:
+                tries.pop(connector_id, None)
         try:
             if not await permission_sync_licensed(config_service):
                 lapse_owed = lapse_owed or was_licensed
