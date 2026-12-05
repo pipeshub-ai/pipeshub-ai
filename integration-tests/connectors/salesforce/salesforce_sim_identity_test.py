@@ -1,0 +1,143 @@
+# pyright: ignore-file
+
+"""Salesforce: which PipesHub user a Salesforce user's access lands on (simulator only, Neo4j graph).
+
+PipesHub's graph does not stop two User nodes from having the same e-mail in one org: a connector that lists a
+person with no PipesHub user yet writes an inactive placeholder (batch_upsert_app_users: look up by e-mail, create
+when missing), and two connectors listing the same person at the same time can each create one. The person's
+login stays on one node; the others are inactive placeholders.
+
+  TC-SF-ID-01  with an inactive placeholder beside a person's login (same e-mail, same org), the person's
+               per-record access still lands on their login (KNOWN BUG: it lands on the newest node)
+  TC-SF-ID-02  two connectors syncing the same new people at the same time leave one User node per e-mail
+               (KNOWN BUG: the look-up-then-create races)
+"""
+
+import asyncio
+import logging
+import time
+import uuid
+
+import pytest
+import pytest_asyncio
+
+from connectors.salesforce.access import _access_diff, _simulated_only  # type: ignore[import-not-found]
+from connectors.salesforce.conftest import (  # type: ignore[import-not-found]
+    add_salesforce_connector,
+    remove_salesforce_connector,
+)
+from connectors.salesforce.constants import SYNC_TIMEOUT_SEC  # type: ignore[import-not-found]
+from connectors.salesforce.scenario import DOMAIN, email, scenario  # type: ignore[import-not-found]
+from helper.graph_provider_utils import wait_for_sync_completion
+from pipeshub_client import PipeshubClient
+
+logger = logging.getLogger("salesforce-sim-identity")
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.salesforce,
+    pytest.mark.salesforce_sim,
+    pytest.mark.asyncio(loop_scope="session"),
+]
+
+RACE_PEOPLE = 40
+
+
+def _neo4j_only(graph_provider) -> None:
+    if not hasattr(graph_provider, "client") or "neo4j" not in type(graph_provider).__name__.lower():
+        pytest.skip("writes and counts User nodes with Cypher: Neo4j only")
+
+
+async def _cypher(graph_provider, query: str, **params) -> list:
+    return await graph_provider.client.execute_query(query, params)
+
+
+@pytest.fixture(scope="module")
+def org_id(pipeshub_client: PipeshubClient) -> str:
+    return pipeshub_client.org_id
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="session")
+async def placeholder(salesforce_source, salesforce_base_org, salesforce_users, graph_provider, org_id):
+    """An inactive placeholder User for maya beside her login, as a connector writes one, listed after the login
+    by the look-up the connector makes (``get_nodes_by_field_in``: the e-mail index returns equal e-mails in node
+    order, and Neo4j may hand a new node a freed, lower id, so it is written again until it comes last)."""
+    _simulated_only(salesforce_source)
+    _neo4j_only(graph_provider)
+    mail = email("maya")
+    key = ""
+    for _ in range(10):
+        key = f"sf-it-placeholder-{uuid.uuid4().hex[:12]}"
+        now = int(time.time() * 1000)
+        await graph_provider.batch_upsert_nodes(
+            [{"id": key, "email": mail, "orgId": org_id, "isActive": False, "fullName": "maya Rao",
+              "userId": f"sf-placeholder-{key}", "connectorStub": True, "createdAtTimestamp": now,
+              "updatedAtTimestamp": now}],
+            collection="users")
+        listed = await _cypher(graph_provider, "MATCH (n:User) WHERE n.email IN $values RETURN n.id AS id",
+                               values=[mail])
+        if listed and listed[-1]["id"] == key and len(listed) == 2:
+            break
+        await _cypher(graph_provider, "MATCH (u:User {id: $id}) DETACH DELETE u", id=key)
+        key = ""
+    assert key, "could not write a placeholder listed after maya's login"
+    yield key
+    await _cypher(graph_provider, "MATCH (u:User {id: $id}) DETACH DELETE u", id=key)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="session")
+async def salesforce_connector(placeholder, salesforce_connector):
+    """The conftest's connector, first synced after the placeholder (above) is written."""
+    return salesforce_connector
+
+
+class TestSalesforceIdentity:
+
+    @pytest.mark.order(1)
+    @pytest.mark.xfail(strict=True, reason=(
+        "KNOWN BUG: salesforce/connector.py _sync_permissions builds email_to_user_id from every User node with "
+        "the e-mail (dict comprehension, the last node wins), so the per-record PERMISSION edges go to an inactive "
+        "placeholder instead of the person's login, who then reads only products."))
+    async def test_tc_sf_id_01_access_lands_on_the_login(self, placeholder, salesforce_source, salesforce_connector,
+                                                         salesforce_users, graph_provider, org_id):
+        edges = await _cypher(graph_provider, "MATCH (u:User {id: $id})-[:PERMISSION]->(r:Record {connectorId: $c}) "
+                                              "RETURN count(r) AS n", id=placeholder, c=salesforce_connector)
+        logger.info("per-record edges on the placeholder: %s", edges[0]["n"])
+        maya = {email("maya"): salesforce_users[email("maya")]}
+        problems = await _access_diff(salesforce_source, graph_provider, salesforce_connector, maya, org_id)
+        assert not problems and edges[0]["n"] == 0, (edges[0]["n"], problems[:10])
+
+    @pytest.mark.order(2)
+    @pytest.mark.xfail(strict=False, reason=(
+        "KNOWN BUG (a race, so not strict): Neo4jProvider.batch_upsert_app_users looks a person up by e-mail and "
+        "creates a placeholder when none is found, with no uniqueness on (orgId, email) for User nodes; two "
+        "connectors syncing the same new person at once both create one."))
+    async def test_tc_sf_id_02_concurrent_first_syncs_make_one_user_per_person(
+            self, salesforce_source, pipeshub_client, graph_provider, tmp_path_factory):
+        _simulated_only(salesforce_source)
+        _neo4j_only(graph_provider)
+        tag = uuid.uuid4().hex[:6]
+        org = scenario(salesforce_source.admin_email)
+        people = [f"race{tag}.{i:02d}@{DOMAIN}" for i in range(RACE_PEOPLE)]
+        org["users"] += [{"key": f"race{i}", "first": f"race{i}", "last": "Person", "role": "rep", "email": mail}
+                         for i, mail in enumerate(people)]
+        salesforce_source.load(org)
+        connectors: list[str] = []
+        try:
+            for _ in range(2):
+                connectors.append(await add_salesforce_connector(salesforce_source, pipeshub_client,
+                                                                 tmp_path_factory.mktemp("salesforce-race")))
+            for connector_id in connectors:  # back to back: both first syncs list the same new people
+                pipeshub_client.toggle_sync(connector_id, enable=True)
+            await asyncio.gather(*(wait_for_sync_completion(pipeshub_client, graph_provider, c,
+                                                            timeout=SYNC_TIMEOUT_SEC) for c in connectors))
+            rows = await _cypher(graph_provider, "MATCH (u:User) WHERE u.email IN $emails "
+                                                 "RETURN u.email AS email, count(u) AS n", emails=people)
+            counts = {r["email"]: r["n"] for r in rows}
+            twice = {m: n for m, n in counts.items() if n > 1}
+            logger.info("User nodes per new person: %d people, %d with more than one", len(counts), len(twice))
+            assert len(counts) == RACE_PEOPLE and not twice, twice
+        finally:
+            for connector_id in connectors:
+                await remove_salesforce_connector(salesforce_source, pipeshub_client, graph_provider, connector_id)
+            await _cypher(graph_provider, "MATCH (u:User) WHERE u.email IN $emails DETACH DELETE u", emails=people)

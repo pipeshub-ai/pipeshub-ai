@@ -414,14 +414,16 @@ jobs:
       CONNSIM_BOOKSTACK_REF: d7369757c0272ca4bfc706ecfe039c404b5584f8
       BOOKSTACK_SIM_IMAGE: pipeshub/connectors-simulator:bookstack-it
       NEEDS_BOOKSTACK_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'bookstack_sim')) && 'true' || 'false' }}
-      # The salesforce suite runs against the Salesforce simulator on shard 3: no secret, no dataset (the suite
-      # loads its own org). The connector reaches it by the alias salesforce-sim.internal, the instance URL the
-      # simulator hands out (integration/docker-compose.integration.salesforce-sim.yml). CONNSIM_SALESFORCE_REF is a
-      # connectors-simulator commit with connsim/sources/salesforce and the behaviours a live org showed
-      # (wall clock, Chatter edits, SOQL faults; connectors-simulator #22).
-      CONNSIM_SALESFORCE_REF: c40c2911a800b46d87a47283c7197fe8c18e7ac2
+      # The salesforce suites run against the Salesforce simulator on shard 4: no secret, no dataset (each suite
+      # loads its own org). The connector calls only an https Salesforce host, so a TLS front answers
+      # pipeshub-it.my.salesforce.com, the instance URL the simulator hands out, and pipeshub-ai trusts the run's CA
+      # through SSL_CERT_FILE (integration/docker-compose.integration.salesforce-sim.yml). That replaces the
+      # container's trust store, so the suite stays off shard 3, where sharepoint_sim sets its own. CONNSIM_SALESFORCE_REF
+      # is connectors-simulator's main with connsim/sources/salesforce, the behaviours a live org showed and
+      # generated orgs (the access suite's `perm` org).
+      CONNSIM_SALESFORCE_REF: 9c6fbf015b9cfd18981062d6523b7a77f0829add
       SALESFORCE_SIM_IMAGE: pipeshub/connectors-simulator:salesforce-it
-      NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
+      NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
       # The servicenow_sim suite runs against the ServiceNow simulator on shard 4. It needs no secrets: the
       # simulator generates its instance, and the connector reaches it by service name over http, which the
       # override allows. So it never shares the live servicenow suite's shard 2, whose TC-SEC-01 must see an
@@ -555,15 +557,16 @@ jobs:
       # live sharepoint and outlook suites must stay off shard 3. Jira and
       # Confluence need the Atlassian simulators, which start on shards 2
       # and 3 only. Shard 4 starts the ServiceNow simulator, which must stay
-      # off shard 2 (see NEEDS_SERVICENOW_SIM). Shard 5 starts nothing extra:
+      # off shard 2 (see NEEDS_SERVICENOW_SIM), and the Salesforce simulator,
+      # whose TLS front must stay off shard 3 (see NEEDS_SALESFORCE_SIM). Shard 5 starts nothing extra:
       # google_drive_workspace alone is ~184 min, so it shares shard 5 with s3
       # only.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
       CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
-      CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
-      CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
+      CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres"
+      CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim or salesforce"
       CONN_SHARD_5: "google_drive_workspace or s3"
       # Routed through env (never interpolated into the shell) so untrusted
       # dispatch input cannot inject; the test steps pick markers from these.
@@ -787,11 +790,14 @@ jobs:
           path: connectors-simulator-salesforce
           persist-credentials: false
 
-      # No dataset: the suite loads its own org.
+      # No dataset: each suite loads its own org. make-certs.sh makes a CA for this run only (its key is
+      # deleted once the front's certificate is signed).
       - name: Use the Salesforce simulator
         if: env.NEEDS_SALESFORCE_SIM == 'true'
         run: |
           docker build -q -t "$SALESFORCE_SIM_IMAGE" connectors-simulator-salesforce
+          deployment/docker-compose/"$IT_COMPOSE"/salesforce-sim/make-certs.sh "$RUNNER_TEMP/salesforce-sim-tls"
+          echo "SALESFORCE_SIM_TLS_DIR=$RUNNER_TEMP/salesforce-sim-tls" >> "$GITHUB_ENV"
           echo "SALESFORCE_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.salesforce-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/salesforce_sim.env >> "$GITHUB_ENV"
 

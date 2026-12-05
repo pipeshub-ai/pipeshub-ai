@@ -75,25 +75,31 @@ in-process scenarios cover it.
 Locally against a running PipesHub (`integration-tests/.env` with `PIPESHUB_TEST_ENV=local`, and
 `.env.local` with `PIPESHUB_BASE_URL`, an admin's `PIPESHUB_TEST_USER_EMAIL`/`_PASSWORD`,
 `TEST_NEO4J_*`, the instance's Redis (`REDIS_*`, `KV_STORE_TYPE=redis`) and `SECRET_KEY`, which
-the suite needs to write the connector's tokens as the OAuth callback does). The simulator must be
-on the PipesHub network as `salesforce-sim.internal` and published for the test process:
+the suite needs to write the connector's tokens as the OAuth callback does). The connector calls only
+an https Salesforce host, so the simulator sits behind a TLS front that answers
+`pipeshub-it.my.salesforce.com` on the PipesHub network, with a CA PipesHub trusts (`SSL_CERT_FILE`);
+the simulator is published for the test process:
 
 
 ```bash
 # PipesHub integration stack with the simulator service (image built from connectors-simulator)
 docker build -t pipeshub/connectors-simulator:salesforce-it <connectors-simulator checkout>
+deployment/docker-compose/integration/salesforce-sim/make-certs.sh /tmp/salesforce-sim-tls
+export SALESFORCE_SIM_TLS_DIR=/tmp/salesforce-sim-tls
 # SECRET_KEY comes from deployment/docker-compose/integration/.env (copy integration/env.template there
 # and set the value integration-tests/.env.local has)
 cd deployment/docker-compose
 SALESFORCE_SIM_IMAGE=pipeshub/connectors-simulator:salesforce-it docker compose \
   -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.salesforce-sim.yml up -d
 cd ../../integration-tests && set -a && . connectors/salesforce_sim.env && set +a && pytest -m salesforce -v
-# or the simulator alone, beside a PipesHub of your own (it must reach it as salesforce-sim.internal)
-connsim serve salesforce --host 127.0.0.1 --port 8118 --public-url http://salesforce-sim.internal
+# or the simulator alone, beside a PipesHub of your own (behind an https *.my.salesforce.com name it trusts)
+connsim serve salesforce --host 127.0.0.1 --port 8118 --public-url https://pipeshub-it.my.salesforce.com
 ```
 
-CI: shard `connectors-3` (and a manual run with `connectors: salesforce`). The workflow checks
-out connectors-simulator at `CONNSIM_SALESFORCE_REF`, builds `SALESFORCE_SIM_IMAGE`, adds
-`docker-compose.integration.salesforce-sim.yml` to every compose call and loads
-`connectors/salesforce_sim.env`, as it does for the BookStack simulator. No secret: the
-simulator issues the OAuth app and refresh token the suite uses.
+CI: shard `connectors-4` (and a manual run with `connectors: salesforce`). The workflow checks
+out connectors-simulator at `CONNSIM_SALESFORCE_REF`, builds `SALESFORCE_SIM_IMAGE`, makes the
+run's CA (`salesforce-sim/make-certs.sh`), adds `docker-compose.integration.salesforce-sim.yml` to
+every compose call and loads `connectors/salesforce_sim.env`. No secret: the simulator issues the
+OAuth app and refresh token the suite uses. Its `SSL_CERT_FILE` replaces PipesHub's trust store,
+so the suite stays off a shard where another simulator's TLS front sets its own (sharepoint_sim on
+shard 3). `SALESFORCE_SIM_ITS.md` lists the simulator cases.

@@ -1,12 +1,19 @@
-# Salesforce simulator for the salesforce suite (integration-tests/connectors/salesforce).
-# An override, used after the stack's own file:
+# Salesforce simulator for the salesforce suites (integration-tests/connectors/salesforce). An override, used after
+# the stack's own file:
 #
+#   deployment/docker-compose/integration/salesforce-sim/make-certs.sh "$SALESFORCE_SIM_TLS_DIR"
 #   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.salesforce-sim.yml up -d
 #
 # The image is pipeshub-ai/connectors-simulator (connsim/sources/salesforce). It holds no data until the suite
-# loads its org (PUT /_sim/salesforce/scenario), so it needs no content pack and no secret. The connector reaches
-# it inside the compose network by its alias, the instance URL the simulator hands out in OAuth replies; the
-# test process drives its control API on the published port (integration-tests/connectors/salesforce_sim.env).
+# loads its org (PUT /_sim/salesforce/scenario), so it needs no content pack and no secret. The connector sends
+# its API calls only to an https Salesforce host (the Instance URL is checked), so salesforce-tls takes the name
+# pipeshub-it.my.salesforce.com as a network alias and answers it with a certificate from a CA made for the run;
+# pipeshub-ai trusts that CA through SSL_CERT_FILE (httpx and OpenSSL). The simulator hands that address out as the
+# instance URL; the test process drives its control API on the published port
+# (integration-tests/connectors/salesforce_sim.env).
+#
+# SSL_CERT_FILE replaces pipeshub-ai's trust store, so this file must not be combined with another simulator
+# override that sets its own SSL_CERT_FILE (each run makes its own CA).
 services:
   salesforce-sim:
     image: ${SALESFORCE_SIM_IMAGE:-pipeshub/connectors-simulator:it}
@@ -14,14 +21,36 @@ services:
     command: ["salesforce"]
     environment:
       CONNSIM_SOURCES: salesforce
-      CONNSIM_SALESFORCE_PUBLIC_URL: http://salesforce-sim.internal
+      CONNSIM_SALESFORCE_PUBLIC_URL: https://pipeshub-it.my.salesforce.com
       # The org lives in one process's memory.
       CONNSIM_WORKERS: "1"
     # 8118, the simulator's own port: 8101-8103 and 8106-8110 are the other simulators'.
     ports:
       - "127.0.0.1:8118:80"
+    # The access suite's generated org (about 1,000 records, 60 users) needs more than the scenario's few rows.
+    mem_limit: 1g
+
+  salesforce-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      salesforce-sim:
+        condition: service_healthy
+    volumes:
+      - ./salesforce-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${SALESFORCE_SIM_TLS_DIR:?run salesforce-sim/make-certs.sh and set SALESFORCE_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${SALESFORCE_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
     networks:
       default:
         aliases:
-          - salesforce-sim.internal
-    mem_limit: 512m
+          - pipeshub-it.my.salesforce.com
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/ca-bundle.pem
+    volumes:
+      - ${SALESFORCE_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/ca-bundle.pem:ro
+    depends_on:
+      salesforce-tls:
+        condition: service_started

@@ -309,8 +309,10 @@ CONNECTOR_SHARDS = {
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
         "zammad_sim",
     ),
-    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
+    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
+    "connectors-4": (
+        "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "salesforce",
+    ),
     "connectors-5": ("google_drive_workspace", "s3"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
@@ -437,7 +439,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
-    "gmail": ("connectors-3",),
+    "gmail": ("connectors-4",),
     "google_drive_workspace": ("connectors-2", "connectors-4"),
     "jira": ("connectors-1", "connectors-4"),
     "minio": ("core",),
