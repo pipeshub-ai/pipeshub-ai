@@ -230,7 +230,7 @@
   "app/services/artifact_registry/versioning.py": 1,
   "app/services/base_client.py": 1,
   "app/services/cache/accessible_records_cache.py": 3,
-  "app/services/graph_db/arango/arango_http_provider.py": 16,
+  "app/services/graph_db/arango/arango_http_provider.py": 17,
   "app/services/graph_db/common/full_sync_unlink.py": 2,
   "app/services/graph_db/common/org_delete.py": 2,
   "app/services/graph_db/common/orphan_nodes.py": 1,
