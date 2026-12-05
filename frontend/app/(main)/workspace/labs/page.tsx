@@ -1,5 +1,6 @@
 'use client';
 
+import { LabsSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -28,7 +29,6 @@ import { labsChanges, useLabsStore } from './store';
 import { LabsApi, bytesToMb, isLabsChanged, mbToBytes, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
@@ -511,9 +511,7 @@ export default function LabsPage() {
   // ── Loading state ──────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <LabsSkeleton />
     );
   }
 

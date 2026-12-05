@@ -17,9 +17,9 @@ import asyncio
 from collections import Counter
 from functools import partial
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     held_by_another_org,
@@ -349,7 +349,7 @@ async def run_late_write_sweep_loop(
 ) -> None:
     logger = app_container.logger()
     await sleep(STARTUP_GRACE_SECONDS)
-    owner = f"late-write-sweep:{uuid4().hex}"
+    owner = f"late-write-sweep:{leader_owner_identity()}"
     lock: VectorMembershipBackfillLeaderLock | None = None
     processors: dict[str, Any] = {}
 

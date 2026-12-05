@@ -74,11 +74,17 @@ class _Graph:
         self.orgs = orgs
         self.nodes: dict[str, dict[str, dict[str, Any]]] = {RECORDS: {}, FILES: {}, MAPPING: {}}
         self.calls: list[tuple[str, str, tuple[str, ...]]] = []
+        self.reads_fail = False
 
     async def get_all_orgs(self, *, active: bool = True, raise_on_error: bool = False) -> list[dict[str, Any]]:
         return [{"_key": o} for o in self.orgs]
 
-    async def get_document(self, key: str, collection: str) -> dict[str, Any] | None:
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        # As the ArangoDB and PostgreSQL providers do: a failed read answers None unless the caller asks it to raise.
+        if self.reads_fail:
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return None
         return self.nodes[collection].get(key)
 
     async def get_records_by_virtual_record_id(self, vrid: str, *, raise_on_error: bool = False) -> list[str]:
@@ -133,10 +139,10 @@ class _Carried:
 
 
 def _ctx(graph: _Graph, kv: _Kv, *, now: int = NOW, dry_run: bool = False, cursor: dict | None = None,
-         attempts: AttemptLedger | None = None) -> JanitorContext:
+         attempts: AttemptLedger | None = None, retention: dict | None = None) -> JanitorContext:
     return JanitorContext(
         app_container=None, graph_provider=graph, config_service=kv, raw_config_service=kv,
-        settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
+        settings=RetentionSettings.from_config(retention or {}, env={}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
         attempts=attempts if attempts is not None else AttemptLedger(TaskState(), now_ms=now), now_ms=now,
         logger=MagicMock(),
     )
@@ -303,6 +309,22 @@ async def test_nothing_is_erased_while_node_cannot_say_what_a_message_carries() 
     assert sum(r.failed for r in results) == 1 and graph.calls == [] and len(kv.values) == 1
 
 
+async def test_a_failed_graph_read_erases_nothing_and_keeps_the_marker() -> None:
+    """A read that failed is not a record that is gone: the stored file of a message that still carries it stays."""
+    kv, graph = _Kv(), _Graph()
+    blobs = _Blobs(graph.calls)
+    await _upload(kv, graph, blobs, 1)
+    graph.attachment(1)
+    graph.reads_fail = True
+    carried = _Carried({"r1"})
+
+    results = await _pass(_task(blobs, carried), graph, kv, now=SETTLED + 24 * HOUR_MS)
+
+    assert sum(r.failed for r in results) == 1 and len(kv.values) == 1
+    assert graph.calls == [] and blobs.documents == {"doc1", "v1"}
+    assert "r1" in graph.nodes[RECORDS] and "v1" in graph.nodes[MAPPING]
+
+
 async def test_a_record_of_another_org_or_source_under_a_marked_id_is_left() -> None:
     kv, graph = _Kv(), _Graph()
     blobs = _Blobs(graph.calls)
@@ -369,15 +391,64 @@ async def test_one_batch_sweeps_at_most_a_page_and_goes_on_past_it_in_the_same_o
     assert await _settle(task, graph, kv, start=NOW + 1) == 2
 
 
-async def test_a_marker_past_its_expiry_is_dropped_and_logged_without_its_ids(
+async def test_a_marker_past_its_expiry_is_swept_once_more_then_dropped_and_logged_without_its_ids(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.WARNING, logger="app.services.chat_attachments.cancelled")
     kv, graph = _Kv(), _Graph()
-    blobs = _Blobs(graph.calls, fail=True)
+    blobs = _Blobs(graph.calls)
     await _upload(kv, graph, blobs, 1, at=NOW - MARKER_EXPIRY_MS)
     results = await _pass(_task(blobs), graph, kv)
     assert kv.values == {} and sum(r.deleted for r in results) == 1
+    assert blobs.documents == set() and graph.nodes[MAPPING] == {}
     [line] = [r for r in caplog.records if "upload_marker_expired" in r.getMessage()]
     assert line.levelno == logging.WARNING
     assert "r1" not in line.getMessage() and "doc1" not in line.getMessage() and "v1" not in line.getMessage()
+
+
+async def test_a_marker_past_its_expiry_keeps_a_record_a_client_may_still_send(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A tracked record is not one the abandoned-upload sweep discovers: dropped now, the marker strands it."""
+    caplog.set_level(logging.WARNING, logger="app.services.chat_attachments.cancelled")
+    kv, graph = _Kv(), _Graph()
+    blobs = _Blobs(graph.calls)
+    await _upload(kv, graph, blobs, 1, at=NOW - MARKER_EXPIRY_MS)
+    graph.attachment(1)
+    month = {"abandonedUploadHours": 30 * 24}
+
+    for n in range(3):
+        results = await _pass(_task(blobs), graph, kv, now=NOW + n * SETTLE_MS, retention=month)
+        assert sum(r.deleted for r in results) == 0
+    assert len(kv.values) == 1 and "r1" in graph.nodes[RECORDS] and blobs.documents == {"doc1", "v1"}
+    assert not [r for r in caplog.records if "upload_marker_expired" in r.getMessage()]
+
+
+async def test_a_kept_expired_marker_goes_once_its_record_can_no_longer_be_sent() -> None:
+    kv, graph = _Kv(), _Graph()
+    blobs = _Blobs(graph.calls)
+    created = NOW - MARKER_EXPIRY_MS
+    await _upload(kv, graph, blobs, 1, at=created)
+    graph.attachment(1)
+    month = {"abandonedUploadHours": 30 * 24}
+    await _pass(_task(blobs), graph, kv, retention=month)
+    assert len(kv.values) == 1
+
+    results = await _pass(_task(blobs), graph, kv, now=created + 30 * 24 * HOUR_MS, retention=month)
+    assert kv.values == {} and sum(r.deleted for r in results) == 1
+    assert graph.nodes == {RECORDS: {}, FILES: {}, MAPPING: {}} and blobs.documents == set()
+
+
+async def test_a_marker_past_its_expiry_whose_erase_fails_is_kept_for_a_later_pass() -> None:
+    """Dropped unswept, the marker takes with it the only ids that name what is still stored."""
+    kv, graph = _Kv(), _Graph()
+    failing = _Blobs(graph.calls, fail=True)
+    await _upload(kv, graph, failing, 1, at=NOW - MARKER_EXPIRY_MS)
+    results = await _pass(_task(failing), graph, kv)
+    assert sum(r.failed for r in results) == 1 and sum(r.deleted for r in results) == 0
+    assert len(kv.values) == 1 and "v1" in graph.nodes[MAPPING]
+
+    healthy = _Blobs(graph.calls)
+    healthy.documents = set(failing.documents)
+    await _pass(_task(healthy), graph, kv, now=NOW + SETTLE_MS)
+    assert kv.values == {} and healthy.documents == set() and graph.nodes[MAPPING] == {}

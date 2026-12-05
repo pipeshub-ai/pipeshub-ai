@@ -76,12 +76,13 @@ from app.agents.mcp.url_guard import (
 )
 from app.agents.mcp.www_authenticate import challenge_scopes
 from app.api.middlewares.auth import (
+    confirmed_role,
     refuse_delegated_caller,
     require_interactive_session,
     require_interactive_session_except,
     require_scopes,
 )
-from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
+from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -221,23 +222,12 @@ async def _check_user_is_admin(
     user_id: str,
     request: Request,
     config_service: ConfigurationService,
-    *,
-    require_known: bool = False,
 ) -> bool:
     """Admin gate for MCP routes: the live role Node reports for the caller's own token,
     never a client- or proxy-supplied flag. ``user_id`` is kept for existing callers.
-
-    An unconfirmed role counts as "not an administrator", which is the safe answer for a gate.
-    With ``require_known`` it is an error instead, for callers where "not an administrator"
-    would quietly do something else."""
+    No answer from Node is the sign-in 503."""
     del user_id
-    role = await fetch_caller_role(request, config_service)
-    if require_known and role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
-        )
-    return role.is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 def _get_config_service(request: Request) -> ConfigurationService:
@@ -823,7 +813,7 @@ async def create_instance(
     if payload.scope == mcp_service.SCOPE_PERSONAL:
         scope = mcp_service.SCOPE_PERSONAL
     else:
-        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service, require_known=True)
+        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service)
         scope = mcp_service.SCOPE_ORG if is_admin else mcp_service.SCOPE_PERSONAL
 
     registry = _get_mcp_registry(request)

@@ -2651,8 +2651,7 @@ class TestCreateToolsetInstance:
         request.app.state.toolset_registry = _make_registry("jira")
         config_service = AsyncMock()
 
-        with patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False), \
-             patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
+        with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new_callable=AsyncMock,
                    return_value=CallerRole(CallerRoleStatus.UNKNOWN)):
 
             with pytest.raises(HTTPException) as exc:
@@ -5573,15 +5572,12 @@ class TestCreateToolsetInstanceRoute:
     @pytest.mark.asyncio
     async def test_create_instance_not_admin(self) -> None:
         """A member's new instance is their own, under their key, never in the org list."""
-        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
         cs = bridge_cas(AsyncMock())
         cs.list_keys_in_directory = AsyncMock(return_value=[])
         req = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
         req.app.state.toolset_registry = _make_registry("jira")
-        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False), \
-             patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=CallerRole(CallerRoleStatus.VALID)):
+        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False):
             result = await create_toolset_instance(req, cs)
         assert result["instance"]["scope"] == "personal"
         (path, _record), _ = cs.set_config.call_args

@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     LICENCE_MAX_AGE_SECONDS,
     gated,
     permission_sync_licensed,
+    take_limited,
 )
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_runner import drain_queued_syncs
@@ -31,6 +32,11 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
+
+#: Read by the Node licence notices (``ee/modules/license/license-notice.ts``): every company-wide connector that copies
+#: access from its source, with its limit and sync status, as ``{"connectors": [...]}``. Storage and database connectors
+#: (``gated`` false) are never in it, so they never show as limited.
+LICENCE_CONNECTORS_KEY = "/services/licence/connectors"
 
 #: Full syncs one check after another queues for a connector that is still limited, before leaving it to its schedule or a person.
 MAX_QUEUED_FULL_SYNCS = 3
@@ -120,6 +126,51 @@ async def queue_limited_full_syncs(
     return not failed and not failed_orgs and not watched
 
 
+def connector_states(apps_by_org: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """What the Node notices read: each gated connector's id, org, name, type, creator, limit and sync status."""
+    return {"connectors": [
+        {"id": app.get("_key") or app.get("id"), "orgId": org_id, "name": app.get("name") or "",
+         "type": app.get("type") or "", "createdBy": app.get("createdBy"), "accessLimit": app.get("accessLimit"),
+         "status": app.get("status")}
+        for org_id, apps in apps_by_org.items() for app in apps
+        if gated(app) and (app.get("_key") or app.get("id")) and app.get("status") != "DELETING"
+    ]}
+
+
+async def publish_connector_states(
+    config_service: ConfigurationService, graph_provider: IGraphDBProvider, logger: logging.Logger,
+    last: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Writes ``connector_states`` when it changed since ``last``, and returns what is published. Only after every org
+    was read: a partial list would tell members their results are complete. A failed read keeps ``last``; a failed write
+    returns None, so the next pass writes again."""
+    apps_by_org: dict[str, list[dict[str, Any]]] = {}
+
+    async def read(org_id: str) -> None:
+        apps_by_org[org_id] = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True) or []
+
+    try:
+        if await for_each_org(graph_provider, "licence_connector_states", read, logger, raise_on_error=True):
+            return last
+        states = connector_states(apps_by_org)
+        if states == last:
+            return states
+        try:
+            stored = await config_service.update_config(LICENCE_CONNECTORS_KEY, lambda _current: states)
+        except Exception as e:
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="licence_connector_states")
+            stored = False
+        # A failed write may have landed anyway: forget what was published, so the next pass writes whatever the graph
+        # holds then, even if that equals `last`.
+        if not stored:
+            logger.warning("The connector states for the licence notices could not be stored; retrying next pass")
+            return None
+        return states
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="licence_connector_states")
+        return last
+
+
 async def limit_gated_connectors(
     graph_provider: IGraphDBProvider, data_store: DataStoreProvider, config_service: ConfigurationService,
     logger: logging.Logger,
@@ -162,14 +213,23 @@ async def watch_licence(
     when the install has become licensed: on the first check after a start, which covers a key entered while this
     process was down, and on every change from unlicensed to licensed. Checks go on while a limited connector is
     still running or queued, or a pass or the licence read failed, so one whose full sync ends with the limit still set
-    is queued again. On a change from licensed to unlicensed, with ``data_store``, it limits the gated connectors
+    is queued again. A connector this process limited since the last check (``permission_sync_gate.note_limited``)
+    starts the checks again with its tries back: limited while the install stayed licensed (a run that ended after a
+    licensed one took over), it is queued too.
+    On a change from licensed to unlicensed, with ``data_store``, it limits the gated connectors
     (``limit_gated_connectors``), again on later checks until that pass succeeds. The first check counts as such a
     change: the registry's startup sweep, which ran before this starts, may have read the licence still in force."""
     done = False
     tries: dict[str, int] = {}
+    published: dict[str, Any] | None = None
     was_licensed = True   # so an unlicensed first check runs one limiting pass
     lapse_owed = False
     while True:
+        limited = take_limited()
+        if limited:
+            done = False
+            for connector_id in limited:
+                tries.pop(connector_id, None)
         try:
             if not await permission_sync_licensed(config_service):
                 lapse_owed = lapse_owed or was_licensed
@@ -186,4 +246,6 @@ async def watch_licence(
         except Exception as e:
             done = False
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="licence_lift")
+        # After the pass, so a connector it queued is published as such.
+        published = await publish_connector_states(config_service, graph_provider, logger, published)
         await asyncio.sleep(interval_s)

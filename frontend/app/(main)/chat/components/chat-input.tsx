@@ -56,8 +56,10 @@ import {
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
+import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
@@ -406,6 +408,8 @@ export function ChatInput({
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  // Stays mounted a moment after it closes, so the library closes with its animation.
+  const promptLibraryShown = useLingeringValue(isPromptLibraryOpen || null);
   const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
@@ -1332,6 +1336,7 @@ export function ChatInput({
   const selectedToolGroups = useSelectedToolGroups(
     !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
   );
+  const hasExtraFilterChips = useHasExtraFilterChips();
   const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
 
   /**
@@ -3154,7 +3159,7 @@ export function ChatInput({
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}
-      {(inlineFilterPanelOpen ? showSelectedCollectionsRow : !inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0)) && (
+      {pillStripVisible({ inlineFilterPanelOpen, inlinePanelOpen, showSelectedCollectionsRow, hasExtraFilterChips, pastedTextCount: pastedTextFiles.length }) && (
         <SelectedFiltersRow
           collections={showSelectedCollectionsRow ? selectedCollections : []}
           removable={!isRegenerateMode}
@@ -3459,9 +3464,9 @@ export function ChatInput({
               </IconButton>
             </Tooltip>
           )}
-          {isPromptLibraryEnabled && isPromptLibraryOpen && (
+          {isPromptLibraryEnabled && promptLibraryShown.value && (
             <PromptLibraryDialog
-              open
+              open={promptLibraryShown.open}
               onOpenChange={setIsPromptLibraryOpen}
               draft={message}
               onInsert={handleInsertPrompt}

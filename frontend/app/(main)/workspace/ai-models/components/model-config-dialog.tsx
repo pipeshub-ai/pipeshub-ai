@@ -1292,6 +1292,9 @@ function ModelConfigFormBody({
 
   const section1Title = t('workspace.aiModels.configSectionCapabilityConfig', { capability: capLabel });
 
+  // The dialog keeps rendering through its close animation, after the provider is cleared.
+  if (!provider) return null;
+
   if (fields.length === 0) {
     return (
       <Flex direction="column" gap="3">

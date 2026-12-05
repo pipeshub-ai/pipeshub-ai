@@ -24,7 +24,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, TypeVar, override
 
 from fastapi import Request
 
@@ -207,6 +207,11 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
+from app.services.graph_db.common.chunk_budget import (
+    ARANGO_BYTES_PER_KEY,
+    arango_budget_bytes,
+    chunk_keys,
+)
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import aql_name_key, name_query_params
 from app.services.graph_db.common.org_scope import (
@@ -247,6 +252,7 @@ from app.services.graph_db.common.team_grant_role import (
     aql_team_grant_role,
 )
 from app.services.graph_db.common.trash_rules import live_held_records
+from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
@@ -630,6 +636,8 @@ def _aql_granted_hop(child: str, parent: str, tag: str, *, navigation: bool) -> 
 _AQL_APP_OPENS = 'kh_app.permissionModel == "APP_LEVEL" OR kh_app.type == "KB"'
 
 
+
+
 def _aql_limit_admits(app: str, user: str) -> str:
     """Whether a limited App (``accessLimit`` not null) lets ``user`` (a user document) through, whatever edges exist:
     CREATOR only the user whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a
@@ -644,14 +652,6 @@ def _aql_limit_admits(app: str, user: str) -> str:
             f' OR ({app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member}))')
 
 
-def _aql_app_of_org(app: str, org: str) -> str:
-    """Whether ``app`` (an App document) is org ``org``'s (an AQL expression): its orgId names that org, or it has no
-    orgId (one the orgId backfill could not stamp) and that org holds an orgAppRelation edge to it, as the connector
-    listing reads it. An App whose orgId names another org is never this org's."""
-    edge = (f'LENGTH(FOR kh_oa IN {CollectionNames.ORG_APP_RELATION.value}'
-            f' FILTER kh_oa._from == CONCAT("{CollectionNames.ORGS.value}/", {org}) AND kh_oa._to == {app}._id'
-            f' LIMIT 1 RETURN 1) > 0')
-    return f'({app}.orgId == {org} OR ({app}.orgId IN [null, ""] AND {edge}))'
 
 
 def _aql_below_seed_vertex(v: str) -> str:
@@ -3208,13 +3208,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         query = f"""
         LET user_doc = FIRST(
             FOR u IN {CollectionNames.USERS.value}
-                // One user node per org: the request org's, or none (its membership is the one the limit reads).
-                FILTER u.userId == @user_id AND u.orgId == @org_id
-                LIMIT 1
+                // The user's own node in the request org (aql_user_in_org), or none.
+                FILTER u.userId == @user_id
+                FILTER {aql_user_in_org("u", "@org_id")} LIMIT 1
                 RETURN u
         )
         FILTER user_doc != null
         LET user_from = CONCAT("{CollectionNames.USERS.value}/", user_doc._key)
+        // Every arm keeps the request org's apps.
         LET direct_keys = (
             FOR app IN OUTBOUND user_from {CollectionNames.USER_APP_RELATION.value}
                 FILTER app.scope == @team_scope AND app.accessLimit == null
@@ -3236,7 +3237,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         // A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_keys = (
             FOR app IN {CollectionNames.APPS.value}
-                FILTER app.scope == @team_scope AND app.accessLimit != null AND {_aql_app_of_org("app", "@org_id")}
+                FILTER app.scope == @team_scope AND app.accessLimit != null AND {aql_app_in_org("app", "@org_id")}
                 FILTER {aql_app_in_org("app", "@org_id")}
                 FILTER {_aql_limit_admits("app", "user_doc")}
                 RETURN app._key
@@ -5991,6 +5992,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="get_edge_rollup_by_file_prefix")
             return []
 
+    _uncounted_chunk: ClassVar[int | None] = None  # a test sets it to cut the list small
+
+    async def _uncounted_chunk_size(self) -> int:
+        """Keys of the unreadable-caller list one statement carries: a share of the server's memory over the measured cost of a key."""
+        if self._uncounted_chunk is not None:
+            return self._uncounted_chunk
+        # The server's memory does not change while it runs: read once per provider, one request, not one per slice of 5,000 files. An answer
+        # is remembered, "the server will not say" (a user without access to the statistics) included, as 0: the fixed fallback chunk
+        # applies. A failed request (a dropped connection) is not remembered: the next call asks again.
+        memory = self.__dict__.get("_physical_memory_bytes")
+        if memory is None:
+            try:
+                memory = await self.http_client.physical_memory_bytes()
+            except Exception as e:  # the request failed: the fallback chunk is exact too, only less tuned
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                        op="_uncounted_chunk_size", step="physical_memory")
+                memory = None
+            else:
+                self._physical_memory_bytes = memory or 0
+        return chunk_keys(arango_budget_bytes(memory or None), ARANGO_BYTES_PER_KEY)
+
     async def find_uncalled_blocks(
         self,
         org_id: str,
@@ -6007,34 +6029,57 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> tuple[list[dict[str, Any]], str | None]:
         if not record_ids:
             return [], None
-        # The inner loop reads the edge collection's _to index, one probe per block, and stops at the first edge
-        # that counts. A caller's record is looked up only when some records are not counted.
-        query = f"""
-        FOR b IN {CollectionNames.BLOCKS.value}
-            FILTER b.orgId == @orgId AND b.connectorId == @connectorId AND b.kind IN @kinds
+        links = CollectionNames.RECORD_LINKS.value
+        base = {"orgId": org_id, "connectorId": connector_id, "kinds": kinds, "records": record_ids, "relations": relations}
+        filters = """FILTER b.orgId == @orgId AND b.connectorId == @connectorId AND b.kind IN @kinds
             FILTER b.recordId IN @records
-            FILTER @after == null OR b._key > @after
-            LET called = LENGTH(
-                FOR e IN {CollectionNames.RECORD_LINKS.value}
-                    FILTER e._to == b._id AND e.relationshipType IN @relations
-                    FILTER LENGTH(@uncounted) == 0
-                        OR NOT_NULL(DOCUMENT(e._from).recordId, PARSE_IDENTIFIER(e._from).key) NOT IN @uncounted
-                    LIMIT 1
-                    RETURN 1
-            )
-            FILTER called == 0
-            SORT b._key
-            LIMIT @limit
-            RETURN b
-        """
+            FILTER @after == null OR b._key > @after"""
         try:
-            page = await self.http_client.execute_aql(
-                query,
-                bind_vars={"orgId": org_id, "connectorId": connector_id, "kinds": kinds, "records": record_ids,
-                           "after": after_key, "relations": relations,
-                           "uncounted": uncounted_caller_records or [], "limit": limit},
-                txn_id=transaction,
-            ) or []
+            if not uncounted_caller_records:
+                # The inner loop reads the edge collection's _to index, one probe per block, and stops at the first edge.
+                page = await self.http_client.execute_aql(
+                    f"""
+                    FOR b IN {CollectionNames.BLOCKS.value}
+                        {filters}
+                        LET called = LENGTH(FOR e IN {links} FILTER e._to == b._id AND e.relationshipType IN @relations LIMIT 1 RETURN 1)
+                        FILTER called == 0
+                        SORT b._key
+                        LIMIT @limit
+                        RETURN b
+                    """,
+                    bind_vars={**base, "after": after_key, "limit": limit}, txn_id=transaction,
+                ) or []
+                return page, (page[-1].get("_key") if len(page) == limit else None)
+
+            # The list of callers that do not count is as large as the connector: counted chunk by chunk (common/uncalled_scan.py).
+            async def read_candidates(cursor: str | None, n: int) -> list[Candidate]:
+                rows = await self.http_client.execute_aql(
+                    f"""
+                    FOR b IN {CollectionNames.BLOCKS.value}
+                        {filters}
+                        SORT b._key
+                        LIMIT @limit
+                        RETURN {{doc: b, callers: LENGTH(FOR e IN {links} FILTER e._to == b._id AND e.relationshipType IN @relations RETURN 1)}}
+                    """,
+                    bind_vars={**base, "after": cursor, "limit": n}, txn_id=transaction,
+                ) or []
+                return [Candidate(r["doc"]["_key"], r["doc"], int(r["callers"])) for r in rows]
+
+            async def count_callers(keys: Sequence[str], chunk: Sequence[str]) -> dict[str, int]:
+                rows = await self.http_client.execute_aql(
+                    f"""
+                    FOR b IN {CollectionNames.BLOCKS.value}
+                        FILTER b._key IN @keys
+                        RETURN {{key: b._key, n: LENGTH(FOR e IN {links} FILTER e._to == b._id AND e.relationshipType IN @relations
+                            FILTER NOT_NULL(DOCUMENT(e._from).recordId, PARSE_IDENTIFIER(e._from).key) IN @chunk RETURN 1)}}
+                    """,
+                    bind_vars={"keys": list(keys), "chunk": list(chunk), "relations": relations}, txn_id=transaction,
+                ) or []
+                return {r["key"]: int(r["n"]) for r in rows}
+
+            page = await find_uncalled(
+                read_candidates, count_callers, uncounted_caller_records, limit=limit, after=after_key, chunk=await self._uncounted_chunk_size(),
+            )
             return page, (page[-1].get("_key") if len(page) == limit else None)
         except Exception as e:
             if raise_on_error:
@@ -9446,19 +9491,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         org_id: str | None = None,
     ) -> dict | None:
         """
-        Get user by user ID; with ``org_id``, only a user of that organisation.
+        Get user by user ID; with ``org_id``, only the user's own node in that organisation (``aql_user_in_org``):
+        a node of another organisation is never found, whatever membership edge it holds.
         Note: user_id is the userId field value, not the _key.
         """
         if org_id == "":
             return None  # an empty organisation matches no user
         try:
             scoped = org_id is not None
-            org_filter = "FILTER user.orgId == @org_id" if scoped else ""
+            # With an org: the user's own node in that org (aql_user_in_org), as main's org isolation reads it.
+            org_filter = f"FILTER {aql_user_in_org('user', '@org_id')} LIMIT 1" if scoped else "LIMIT 1"
             query = f"""
                 FOR user IN {CollectionNames.USERS.value}
                     FILTER user.userId == @user_id
                     {org_filter}
-                    LIMIT 1
                     RETURN user
             """
             result = await self.http_client.execute_aql(
@@ -9478,7 +9524,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         org_id: str,
         email: str,
     ) -> dict | None:
-        # The person's record in this org: a person in two orgs has one in each, and this write sets its orgId.
+        # The person's own record in this org: a person in two orgs has one in each, and this write sets its orgId.
         keep = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         if not keep:
             return None
@@ -21512,7 +21558,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
-                FILTER kh_lim.accessLimit != null AND {_aql_app_of_org("kh_lim", org)} AND {aql_app_in_org("kh_lim", org)}
+                FILTER kh_lim.accessLimit != null AND {aql_app_in_org("kh_lim", org)}
                     AND {aql_app_not_deleting("kh_lim")}
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
@@ -22638,7 +22684,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     OPTIONS {{bfs: true, uniqueVertices: "path", vertexCollections: ["{collection}"]}}
                     FILTER kh_ap.edges[*].relationshipType ALL IN {hierarchy}
                     FILTER kh_ap.vertices[*].isDeleted NONE == true
-                    FILTER kh_a._key IN {roots} AND {_aql_app_of_org("kh_a", "@org_id")}
+                    FILTER kh_a._key IN {roots} AND {aql_app_in_org("kh_a", "@org_id")}
                     LIMIT 1 RETURN 1) == 0"""
         groups: list[dict[str, Any]] = []
         records: list[dict[str, Any]] = []
@@ -22923,7 +22969,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         queries = {
             "app": f"""
             FOR a IN {apps}
-                FILTER a._key == @app_id AND {_aql_app_of_org("a", "@org_id")}
+                FILTER a._key == @app_id AND {aql_app_in_org("a", "@org_id")}
                 RETURN {{handle: a._id, opens: a.permissionModel == "APP_LEVEL" OR a.type == "KB"}}
             """,
             # The walk from the App; in the flatten it stops at this connector's
@@ -28263,10 +28309,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return total
 
     def _user_anchor_filter(self, var: str, bind_vars: dict[str, Any], org_id: str) -> str:
-        """The filter a virtual-record-id query finds the asking user by (``@userId``), in ``org_id``: a person in
-        two orgs has one user node in each. Extension point: a subclass may narrow it further, binding what it adds."""
+        """The filter a virtual-record-id query finds the asking user by (``@userId``), as a person of ``org_id``
+        (its own node there, ``aql_user_in_org``). Extension point: a subclass may narrow it further, binding what it adds."""
         bind_vars["anchorOrgId"] = org_id
-        return f"FILTER {var}.userId == @userId AND {var}.orgId == @anchorOrgId"
+        return f"FILTER {var}.userId == @userId FILTER {aql_user_in_org(var, '@anchorOrgId')} LIMIT 1"
 
     async def _get_virtual_ids_for_connector(
         self,
@@ -28528,10 +28574,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # is honoured as-is.
             # Only collections of the request org, whichever edge reaches them.
             kb_filter_clause = (
-                "FILTER kb.orgId == @kbOrgId FILTER kb._key IN @kb_ids"
+                "FILTER kb._key IN @kb_ids"
                 if kb_ids
-                else "FILTER kb.orgId == @kbOrgId FILTER kb.isHidden != true"
-            )
+                else "FILTER kb.isHidden != true"
+            ) + f" FILTER {aql_app_in_org('kb', '@kbOrgId')}"
             metadata_filter_lines = []
             if metadata_filters:
                 if metadata_filters.get("departments"):
@@ -28636,7 +28682,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR kb IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("apps", kb)
                     FILTER kb.type == @kb_type
-                    FILTER kb.orgId == @kbOrgId
                     {kb_filter_clause}
                 FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
                     FILTER IS_SAME_COLLECTION("records", record)
@@ -28656,7 +28701,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER kb.type == @kb_type
                     FILTER teamKbEdge.type == "TEAM"
                     // Only a team and a collection of the request's organization count
-                    FILTER team.orgId == @kbOrgId AND kb.orgId == @kbOrgId
+                    FILTER {aql_team_of_org("team", "@kbOrgId")}
                     {kb_filter_clause}
                 FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
                     FILTER IS_SAME_COLLECTION("records", record)
@@ -28832,7 +28877,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             apps = await self.http_client.execute_aql(
                 f"""
                 FOR a IN {CollectionNames.APPS.value}
-                    FILTER a._key IN @app_ids AND {_aql_app_of_org("a", "@org_id")}
+                    FILTER a._key IN @app_ids AND {aql_app_in_org("a", "@org_id")}
                     FILTER @scope_ids == null OR a._key IN @scope_ids
                     FILTER a.isHidden != true OR @scope_ids != null
                     RETURN {{
@@ -29097,9 +29142,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         query = f"""
         LET userDoc = FIRST(
             FOR u IN {users}
-                // The user node of the request org: its edges and membership are the ones this org reads.
-                FILTER u.userId == @user_id AND u.orgId == @org_id
-                LIMIT 1
+                // The user's own node in the request org (aql_user_in_org): its edges are the ones this org reads.
+                FILTER u.userId == @user_id
+                FILTER {aql_user_in_org("u", "@org_id")} LIMIT 1
                 RETURN u
         )
         FILTER userDoc != null
@@ -29168,14 +29213,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         // A limited connector is reached by whom its limit admits, whatever edges exist (the gate, _kh_gate_aql).
         LET limited_apps = (
             FOR app IN {apps}
-                FILTER app.accessLimit != null AND {_aql_app_of_org("app", "@org_id")}
+                FILTER app.accessLimit != null AND {aql_app_in_org("app", "@org_id")}
                 RETURN app
         )
 
         LET accessible_apps = (
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
-                // The request org's apps only (_aql_app_of_org), then a limited one for whom its limit admits.
-                FILTER app != null AND {_aql_app_of_org("app", "@org_id")} AND {aql_app_in_org("app", "@org_id")}
+                // The request org's apps only (aql_app_in_org), then a limited one for whom its limit admits.
+                FILTER app != null AND {aql_app_in_org("app", "@org_id")}
                 FILTER app.accessLimit == null OR ({aql_user_in_org("userDoc", "@org_id")} AND {_aql_limit_admits("app", "userDoc")})
                 // A hidden KB (a project's linked collection) is reachable
                 // only when the caller names it, as in the Knowledge Hub paths.

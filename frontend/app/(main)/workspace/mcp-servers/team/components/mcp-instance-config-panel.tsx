@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Callout, Flex, Grid, IconButton, RadioGroup, Text, TextField, Tooltip } from '@radix-ui/themes';
@@ -716,21 +717,7 @@ export function McpInstanceConfigPanel({
               placeholder={credentialsPlaceholder ?? t('workspace.mcpServers.oauthConfig.clientSecretPlaceholder')}
             >
               <TextField.Slot side="right">
-                <IconButton
-                  aria-label={showOauthClientSecret ? t('common.hideValue') : t('common.showValue')}
-                  type="button"
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={() => setShowOauthClientSecret((v) => !v)}
-                  style={{ cursor: 'pointer', ...(isMobile ? { minWidth: 44, minHeight: 44 } : null) }}
-                >
-                  <MaterialIcon
-                    name={showOauthClientSecret ? 'visibility_off' : 'visibility'}
-                    size={16}
-                    color="var(--gray-11)"
-                  />
-                </IconButton>
+                <PasswordRevealButton shown={showOauthClientSecret} onToggle={() => setShowOauthClientSecret((v) => !v)} />
               </TextField.Slot>
             </SecretTextField>
             <McpClientSecretPrefixHint prefix={resolvedTemplate?.clientSecretPrefix} secret={oauthClientSecret} />

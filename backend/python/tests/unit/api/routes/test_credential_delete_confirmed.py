@@ -36,6 +36,7 @@ from app.agents.constants.api_toolset_constants import (
 from app.agents.mcp import service as mcp_service
 from app.agents.openapi import service as api_service
 from app.agents.openapi.models import AuthType
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes import api_toolsets as api_routes
 from app.api.routes import mcp_servers as mcp_routes
 from app.api.routes import toolsets as ts_routes
@@ -137,8 +138,8 @@ def _api_app(shared: bool) -> Callable[[object, pytest.MonkeyPatch, pytest.Fixtu
             model_dump=lambda **_: {"id": INST, "old": True},  # the record X8 stores, so its PUT is not a 409
         )
 
-        async def admin(*_: object) -> SimpleNamespace:
-            return SimpleNamespace(is_admin=True)
+        async def admin(*_: object) -> CallerRole:
+            return CallerRole(CallerRoleStatus.VALID, "admin")
 
         async def enabled(*_: object, **__: object) -> bool:
             return True

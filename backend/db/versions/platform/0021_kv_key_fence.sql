@@ -9,8 +9,8 @@
 -- plaintext (app/config/legacy_plaintext.py, run by connectors_main.py), a compare-and-set that enforce refused without this grant.
 -- The recovery records (/recovery/: the recover command's audit and quarantine records) and every change of the fence after it is
 -- created are node's only (pipeshub_node may write every key), so the recover command runs with the Node API's login.
--- Built on platform_0018's definition (platform_0013's keys, the vector storage autotuner's rebuild claim, the janitor's task
--- states and points repair's state), which stays.
+-- Built on platform_0020's definition (platform_0013's keys, the vector storage autotuner's rebuild claim, the janitor's task
+-- states, points repair's state and the licence reports), which stays.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -33,6 +33,7 @@ SELECT CASE current_user
       OR p_key IN ('/services/agentHarness/repositoryCache', '/services/harness/revokedReleaseKeys')
       OR pg_catalog.starts_with(p_key, '/services/janitor/')
       OR pg_catalog.starts_with(p_key, '/services/indexing/pointsRepair/')
+      OR p_key IN ('/services/licence/affected', '/services/licence/connectors')
       OR p_key = '/services/keyFence' OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/connectors-'
       OR p_key = '/services/metricsCollection'
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')

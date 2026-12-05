@@ -74,3 +74,6 @@ backend/python/app/connectors/sources/microsoft/sharepoint_online/connector.py::
 backend/python/app/connectors/sources/microsoft/sharepoint_online/created_by_scope.py::save_applied_key: the Created by filter's applied mark, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/connectors/sources/microsoft/sharepoint_online/created_by_scope.py::save_resolved_key: the Created by filter's resolved mark, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/services/chat_attachments/cancelled.py::_save: an upload's own write-ahead marker, written whole by the one upload that owns it; the janitor only reads and deletes it
+backend/python/app/edition.py::save_config_record: a tool rule record is replaced whole by the one save that holds the whole new record; the read only refuses an unreadable stored record
+backend/python/app/connectors/core/registry/connector_registry.py::ConnectorRegistry._report_install_affected: a start-up report recomputed whole from the graph; the stored one is never an input
+backend/python/app/connectors/core/sync/licence_lift.py::publish_connector_states: the connector licence states recomputed whole from the graph on every pass; the stored list is never an input

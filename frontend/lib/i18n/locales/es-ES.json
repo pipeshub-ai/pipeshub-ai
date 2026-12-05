@@ -879,6 +879,7 @@
     "clearSearch": "Borrar búsqueda",
     "rowActions": {
       "open": "Abrir",
+      "details": "Details",
       "preview": "Vista previa",
       "goToParent": "Ir a la carpeta superior",
       "goToNamed": "Ir a {{name}}",
@@ -1400,6 +1401,7 @@
     "sidebarRunning": "Procesando en segundo plano",
     "sidebarRunningOpen": "Procesando",
     "pinFailed": "No se pudo fijar el chat",
+    "answerInProgressSidebar": "Espera a que termine la respuesta o pulsa Detener primero.",
     "unpinFailed": "No se pudo desfijar el chat",
     "export": {
       "menuItem": "Exportar",
@@ -3920,8 +3922,11 @@
       "refreshAllInstances": "Actualizar todo",
       "refreshInstance": "Actualizar detalles de la instancia",
       "saveConfig": "Guardar configuración",
-      "continueToConfiguration": "Continuar a la configuración →",
+      "continueToConfiguration": "Continuar a la configuración",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Termine de iniciar sesión con su proveedor…",
+      "oauthNotConfirmed": "No pudimos confirmar el inicio de sesión. Si cerró la ventana, seleccione Iniciar sesión para volver a intentarlo. Si terminó de iniciar sesión, cierre este panel y vuelva a abrirlo para comprobar si indica Conectado.",
+      "oauthTimedOut": "El inicio de sesión caducó después de 5 minutos. Seleccione Iniciar sesión para volver a intentarlo.",
       "authRequiredBeforeConfig": "Complete la autorización OAuth antes de configurar la sincronización y los filtros",
       "backToCredentials": "Volver a credenciales",
       "backFromConfigure": "Atrás",
@@ -4044,7 +4049,11 @@
         "confirm": "Eliminar conector",
         "alreadyRemovingTitle": "Ya se está eliminando",
         "alreadyRemovingDescription": "Este conector ya está siendo eliminado.",
-        "successTitle": "Conector eliminado",
+        "startedTitle": "Quitando {{name}}",
+        "startedDescription": "Se están eliminando sus registros. Un conector grande puede tardar varios minutos.",
+        "removedTitle": "{{name}} eliminado",
+        "revertedTitle": "No se pudo quitar {{name}}",
+        "revertedDescription": "Se ha restaurado tal como estaba. Intenta quitarlo de nuevo.",
         "errorTitle": "Error al eliminar el conector",
         "errorDescription": "Inténtelo de nuevo. Si sigue ocurriendo, póngase en contacto con el administrador de su espacio de trabajo."
       },
@@ -4253,6 +4262,10 @@
         "lastSynced": "Última sincronización",
         "syncEnabled": "Sincronización activada",
         "removing": "Este conector se está quitando.",
+        "removalStarted": "Iniciado {{time}}",
+        "removalProgress": "Registros restantes: {{records}} · iniciado {{time}}",
+        "removalRetrying": "Está tardando más de lo habitual. Se reintentará automáticamente a las {{time}}.",
+        "removalRetryingSoon": "Está tardando más de lo habitual. Se reintentará automáticamente.",
         "configureFirst": "Termine la configuración para poder activar la sincronización.",
         "authenticateFirst": "Autentique este conector para poder activar la sincronización.",
         "selected": "{{field}} seleccionados",
@@ -4340,7 +4353,9 @@
         "title": "Filtros de indexación y sincronización",
         "description": "Los filtros de indexación se aplican siempre: active o desactive los booleanos o ajuste los valores según necesite. En los filtros de sincronización, añada solo los que necesite; los filtros de lista y de fecha usan un operador y un valor, y puede borrar un filtro de sincronización cuando no quiera esa restricción.",
         "syncTitle": "Filtros de sincronización",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtros de indexación",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Añadir filtro",
         "incomplete": "Complete el operador y el valor de cada filtro de abajo para ver aquí un resumen.",
         "empty": "Aún no hay filtros. Use \"Añadir filtro\" para elegir uno de los filtros admitidos.",
@@ -5358,6 +5373,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "No se pudieron cargar los prompts guardados"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -7061,6 +7079,7 @@
     "chatLabelNoName": "Versión del agente {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Su navegador no permitió la pantalla completa.",
     "sections": {
       "documentSummary": "Resumen",
       "documentFields": "Documento",
@@ -7334,7 +7353,9 @@
       "showPassword": "Mostrar contraseña",
       "hidePassword": "Ocultar contraseña",
       "accountDisabled": "Su cuenta se ha deshabilitado.",
-      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces"
+      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Inicio de sesión enviado a PipesHub",
@@ -7851,6 +7872,8 @@
     "loadingOptions": "Cargando opciones…",
     "refreshingOptions": "Actualizando opciones…",
     "loadingMore": "Cargando más…",
+    "loadMore": "Cargar más",
+    "nothingYet": "Aún no hay coincidencias. Queda más por revisar.",
     "clear": "Borrar filtro {{label}}"
   },
   "moveFolder": {

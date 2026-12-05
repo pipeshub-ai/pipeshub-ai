@@ -30,6 +30,7 @@ from app.agents.openapi import executor as executor_module
 from app.agents.openapi import service as service_module
 from app.agents.openapi.models import ApiToolsetCredentials
 from app.agents.openapi.store import ApiToolsetStore
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.middlewares.request_log import install_request_logging
 from app.api.routes import api_toolsets as routes
 from app.utils.desktop_state import DESKTOP_STATE_PREFIX
@@ -85,8 +86,9 @@ class Harness:
             request.state.user = {"userId": request.headers.get("x-test-user", MEMBER), "orgId": request.headers.get("x-test-org", ORG)}
             return await call_next(request)
 
-        async def caller_role(request: Request, _config: Any) -> SimpleNamespace:  # noqa: ANN401
-            return SimpleNamespace(is_admin=request.state.user["userId"] in self.admins)
+        async def caller_role(request: Request, _config: Any) -> CallerRole:  # noqa: ANN401
+            role = "admin" if request.state.user["userId"] in self.admins else "member"
+            return CallerRole(CallerRoleStatus.VALID, role)
 
         async def enabled(_config: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
             return self.enabled
@@ -287,6 +289,21 @@ class TestInstances:
             "name": "Acme", "baseUrl": base_url, "operations": ["get_ticket"]})
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is still_connected
 
+    def test_credentials_stored_for_the_old_host_after_a_move_are_not_sent_to_the_new_one(self, api: Harness) -> None:
+        """The store has no compare-and-set, so a member's save can land just after the move deleted the old ones."""
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        saved_before_the_move = api.config.values[key]
+        api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Acme", "baseUrl": "https://other.acme.test", "operations": ["get_ticket"]})
+        api.config.values[key] = saved_before_the_move
+
+        resp = api.call("POST", f"/instances/{created['id']}/test", json={"toolName": "get_ticket", "arguments": {"ticketId": "1"}})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Acme changed since its credentials were saved. Enter them again."
+
     def test_a_toolset_an_agent_uses_is_not_deleted(self, api: Harness) -> None:
         created = api.create()
         api.used_by = ["Support bot", "Triage", "Escalations", "Night shift"]
@@ -333,7 +350,8 @@ class TestCredentials:
         resp = api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": " s3cret ", "token": "ignored"})
         assert resp.status_code == 200
         stored = api.config.values[f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"]
-        assert {k: v for k, v in stored.items() if k not in ("targetFingerprint", "connectedAt")} == {"apiKey": "s3cret"}
+        assert {k: v for k, v in stored.items() if k not in ("targetFingerprint", "connectedAt")} == {
+            "apiKey": "s3cret", "target": ["apiKeyAuth", "https", "helpdesk.acme.test", 443, "https", "helpdesk.acme.test", 443]}
         assert stored["targetFingerprint"] and stored["connectedAt"]
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is True
         assert api.call("GET", "/instances", user="member-2").json()["instances"][0]["isConnected"] is False

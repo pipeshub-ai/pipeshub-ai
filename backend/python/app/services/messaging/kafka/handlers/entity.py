@@ -1128,6 +1128,10 @@ class EntityEventService(BaseEventService):
                 app_doc = await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value
                 )
+                if app_doc and app_doc.get("status") == APP_STATUS_DELETING:
+                    # A toggle that read the connector just before its delete was marked: nothing to start.
+                    self.logger.info(f"Skipping app enabled event for connector {connector_id}: it is being deleted")
+                    return True
                 if app_doc and _enable_superseded_by_a_newer_toggle(payload, app_doc):
                     self.logger.info(
                         f"Skipping app enabled event for connector {connector_id}: a newer toggle "

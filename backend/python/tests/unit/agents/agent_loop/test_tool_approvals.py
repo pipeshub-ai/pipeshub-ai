@@ -83,6 +83,10 @@ class _Store:
         self.ttls[key] = ttl_seconds
         return True
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the rule write fail too.
+        return await self.set_config(key, mutate(copy.deepcopy(self.values.get(key))), **kwargs)
+
     async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
         if key in self.values:
             return False

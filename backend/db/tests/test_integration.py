@@ -1071,7 +1071,7 @@ def test_pg_kv_access_sets_the_mode_and_unset_keeps_it(db):
 KV_MATRIX = [
     *[("node", k, True, True) for k in ("/services/secretKeys", "/services/smtp", "/services/auth/google", "crawl:reconcile:c1",
                                          "/services/mcp/accessPolicy/o1", "/services/connectors/c1/config", "state:lock:x:leader")],
-    # the key fence and its leases (platform_0019): every service that writes a secret reads the fence; only connectors creates it
+    # the key fence and its leases (platform_0021): every service that writes a secret reads the fence; only connectors creates it
     # (and node, which writes every key); each service writes only its own lease. The recover command's audit and quarantine records
     # are node's only, so recover runs with the Node API's login.
     *[("node", k, True, True) for k in ("/services/keyFence", "/services/keyFence/live/5f5342e2/query-h-1",
@@ -1139,6 +1139,12 @@ KV_MATRIX = [
     ("connectors", "/services/indexing/pointsRepair/o1", True, True), ("kv", "/services/indexing/pointsRepair/o1", False, False),
     ("indexing", "/services/janitor/orgPurge/requested/o1", True, False), ("indexing", "/services/janitor/orgPurge/results/o1", False, False),
     ("indexing", "/services/indexing/pointsRepairx", False, False),
+    ("connectors", "/services/licence/affected", True, True),                            # the licensed-feature report (platform_0019)
+    ("connectors", "/services/licence/permissionSync", True, False), ("connectors", "/services/licence/affectedx", True, False),
+    ("query", "/services/licence/affected", True, False), ("indexing", "/services/licence/affected", False, False),
+    ("connectors", "/services/licence/connectors", True, True),                          # the connector licence states (platform_0020)
+    ("connectors", "/services/licence/connectorsx", True, False),
+    ("query", "/services/licence/connectors", True, False), ("indexing", "/services/licence/connectors", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],
@@ -1457,19 +1463,19 @@ def test_platform_0014_turns_enforce_on_for_an_upgraded_install_unless_the_opera
     assert r.returncode == 0 and mode() is False and "WARNING key-value access by prefix is in shadow mode" in r.stdout, r.stdout
 
 
-def test_platform_0019_downgrades_to_the_matrix_of_platform_0018_and_upgrades_again(kv_db):
+def test_platform_0021_downgrades_to_the_matrix_of_platform_0020_and_upgrades_again(kv_db):
     cluster, name = kv_db
     url = cluster.url(name, MIGRATE)
     fence = "/services/keyFence"
     vault = "/services/agentHarness/credentials/o1/acct"
     metrics = "/services/metricsCollection"
     claim = "/services/vectorStorage/autotune/rebuildClaim"
-    assert run_migrate(url, "downgrade", "platform_0018", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    assert run_migrate(url, "downgrade", "platform_0020", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     _set_mode(cluster, name, True)
     with _as(cluster, name, "query") as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             c.execute(UPSERT, (fence,))
-    with _as(cluster, name, "query") as c:                                      # platform_0018's matrix (the harness vault) is kept
+    with _as(cluster, name, "query") as c:                                      # platform_0020's matrix (the harness vault) is kept
         c.execute(UPSERT, (vault,))
         c.rollback()
     with _as(cluster, name, "indexing") as c:                                   # and the autotuner's rebuild claim

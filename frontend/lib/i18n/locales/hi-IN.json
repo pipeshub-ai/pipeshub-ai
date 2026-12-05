@@ -865,6 +865,7 @@
     "clearSearch": "खोज साफ़ करें",
     "rowActions": {
       "open": "खोलें",
+      "details": "Details",
       "preview": "पूर्वावलोकन",
       "goToParent": "पैरेंट पर जाएँ",
       "goToNamed": "{{name}} पर जाएँ",
@@ -1382,6 +1383,7 @@
     "sidebarRunning": "पृष्ठभूमि में काम हो रहा है",
     "sidebarRunningOpen": "काम हो रहा है",
     "pinFailed": "चैट पिन नहीं की जा सकी",
+    "answerInProgressSidebar": "उत्तर पूरा होने तक प्रतीक्षा करें, या पहले रोकें दबाएँ।",
     "unpinFailed": "चैट अनपिन नहीं की जा सकी",
     "export": {
       "menuItem": "एक्सपोर्ट करें",
@@ -3863,8 +3865,11 @@
       "refreshAllInstances": "सभी रीफ़्रेश करें",
       "refreshInstance": "इंस्टेंस विवरण रीफ़्रेश करें",
       "saveConfig": "कॉन्फ़िगरेशन सहेजें",
-      "continueToConfiguration": "Continue to configuration →",
+      "continueToConfiguration": "Continue to configuration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Finish signing in with your provider…",
+      "oauthNotConfirmed": "हम साइन-इन की पुष्टि नहीं कर सके। अगर आपने विंडो बंद की थी, तो दोबारा कोशिश करने के लिए साइन इन चुनें। अगर आपने साइन-इन पूरा कर लिया था, तो यह पैनल बंद करके फिर से खोलें और देखें कि स्थिति कनेक्टेड दिख रही है या नहीं।",
+      "oauthTimedOut": "5 मिनट बाद साइन-इन का समय समाप्त हो गया। दोबारा कोशिश करने के लिए साइन इन चुनें।",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",
       "backFromConfigure": "Back",
@@ -3987,7 +3992,11 @@
         "confirm": "कनेक्टर हटाएं",
         "alreadyRemovingTitle": "पहले से हटाया जा रहा है",
         "alreadyRemovingDescription": "यह कनेक्टर पहले से हटाया जा रहा है।",
-        "successTitle": "कनेक्टर हटाया गया",
+        "startedTitle": "{{name}} हटाया जा रहा है",
+        "startedDescription": "इसके रिकॉर्ड हटाए जा रहे हैं। बड़े कनेक्टर में कुछ मिनट लग सकते हैं।",
+        "removedTitle": "{{name}} हटाया गया",
+        "revertedTitle": "{{name}} हटाया नहीं जा सका",
+        "revertedDescription": "इसे पहले जैसा वापस रख दिया गया। फिर से हटाने का प्रयास करें।",
         "errorTitle": "कनेक्टर हटाने में विफल",
         "errorDescription": "कृपया पुनः प्रयास करें; यदि यह बार-बार हो, तो अपने वर्कस्पेस व्यवस्थापक से संपर्क करें।"
       },
@@ -4195,6 +4204,10 @@
         "lastSynced": "अंतिम सिंक",
         "syncEnabled": "सिंक सक्षम",
         "removing": "यह कनेक्टर हटाया जा रहा है।",
+        "removalStarted": "{{time}} शुरू हुआ",
+        "removalProgress": "शेष रिकॉर्ड: {{records}} · {{time}} शुरू हुआ",
+        "removalRetrying": "सामान्य से अधिक समय लग रहा है। {{time}} पर अपने आप फिर से प्रयास होगा।",
+        "removalRetryingSoon": "सामान्य से अधिक समय लग रहा है। अपने आप फिर से प्रयास होगा।",
         "configureFirst": "सिंक सक्षम करने से पहले कॉन्फ़िगरेशन पूरा करें।",
         "authenticateFirst": "सिंक सक्षम करने से पहले इस कनेक्टर को प्रमाणित करें।",
         "selected": "{{field}} चयनित",
@@ -4282,7 +4295,9 @@
         "title": "इंडेक्सिंग और सिंक फ़िल्टर",
         "description": "इंडेक्सिंग फ़िल्टर हमेशा लागू होते हैं — आवश्यकतानुसार बूलियन बदलें या मान समायोजित करें। सिंक फ़िल्टर में केवल वही जोड़ें जिनकी आपको ज़रूरत है; सूची और दिनांक फ़िल्टर एक ऑपरेटर और मान का उपयोग करते हैं, और जब आप वह प्रतिबंध नहीं चाहते तो सिंक फ़िल्टर हटा सकते हैं।",
         "syncTitle": "सिंक फ़िल्टर",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "इंडेक्सिंग फ़िल्टर",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "फ़िल्टर जोड़ें",
         "incomplete": "यहाँ सारांश देखने के लिए नीचे हर फ़िल्टर का ऑपरेटर और मान पूरा करें।",
         "empty": "अभी कोई फ़िल्टर नहीं है। समर्थित फ़िल्टरों में से एक चुनने के लिए \"फ़िल्टर जोड़ें\" का उपयोग करें।",
@@ -5287,6 +5302,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "सेव किए गए प्रॉम्प्ट लोड नहीं हो सके"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -6977,6 +6995,7 @@
     "chatLabelNoName": "एजेंट संस्करण {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "आपके ब्राउज़र ने फ़ुलस्क्रीन की अनुमति नहीं दी।",
     "sections": {
       "documentSummary": "सारांश",
       "documentFields": "दस्तावेज़",
@@ -7250,7 +7269,9 @@
       "showPassword": "पासवर्ड दिखाएं",
       "hidePassword": "पासवर्ड छुपाएं",
       "accountDisabled": "आपका खाता अक्षम कर दिया गया है।",
-      "tooManyIncorrectCredentials": "आपने बहुत बार ग़लत क्रेडेंशियल दर्ज किए हैं"
+      "tooManyIncorrectCredentials": "आपने बहुत बार ग़लत क्रेडेंशियल दर्ज किए हैं",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "साइन-इन PipesHub को भेज दिया गया",
@@ -7749,6 +7770,8 @@
     "loadingOptions": "विकल्प लोड हो रहे हैं…",
     "refreshingOptions": "विकल्प ताज़ा हो रहे हैं…",
     "loadingMore": "और लोड हो रहा है…",
+    "loadMore": "और लोड करें",
+    "nothingYet": "अभी तक कोई मिलान नहीं मिला। देखने के लिए और भी है।",
     "clear": "{{label}} फ़िल्टर हटाएँ"
   },
   "moveFolder": {

@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
+from app import edition as _edition
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -232,15 +233,38 @@ CONNECTION_BOUND_FILTER_KEYS = {
     "connectionRecordGroups": "recordGroups",
     "connectionRecords": "records",
 }
+#: One more family a build may add (``app.edition``), in the same shape; empty here.
+EXTRA_BOUND_FILTER_KEYS: dict[str, str] = dict(_edition.EXTRA_BOUND_FILTER_KEYS)
 ALLOWED_FILTER_KEYS = {
     **AGENT_BOUND_FILTER_KEYS, **PROJECT_BOUND_FILTER_KEYS, **CONNECTION_BOUND_FILTER_KEYS,
+    **EXTRA_BOUND_FILTER_KEYS,
 }
+#: Every server-set key that limits a turn's rows and must survive each hop from the turn to ``check_access``: the bounds above and the keys a
+#: build adds (``app.edition.EXTRA_REQUEST_FILTER_KEYS``). A hop that copies only ``ALLOWED_FILTER_KEYS`` loses an added filter silently.
+SCOPE_CARRIED_FILTER_KEYS = (*ALLOWED_FILTER_KEYS, *_edition.EXTRA_REQUEST_FILTER_KEYS)
 
 
 class RowScope(Protocol):
-    """Decides whether a ``check_access`` row lies inside a selection."""
+    """Decides whether a ``check_access`` row lies inside a selection.
+
+    A scope may also set ``needs_ancestors = True``. Its rows then carry ``ancestorIds``, the ids above the row
+    (``edition_services.row_ancestors``, asked once for the batch); none when this build looks them up for nobody.
+    A scope that does not set it sees the row as the store returned it."""
 
     def admits(self, row: Mapping[str, Any]) -> bool: ...
+
+
+async def with_ancestors(
+    graph_provider: "IGraphDBProvider", org_id: str, rows: list[dict[str, Any]], scopes: Iterable[RowScope],
+) -> list[dict[str, Any]]:
+    """``rows`` with ``ancestorIds`` added, in one lookup for the batch, when any of ``scopes`` needs them; ``rows``
+    as they are otherwise (and then nothing is looked up)."""
+    if not rows or not any(getattr(scope, "needs_ancestors", False) for scope in scopes):
+        return rows
+    from app import edition_services
+
+    found = await edition_services.row_ancestors(graph_provider, org_id, rows)
+    return [{**row, "ancestorIds": list(found.get(row.get("id"), ()))} for row in rows]
 
 #: Set on a record by ``update_queued_duplicates_status`` in the same write
 #: that promotes its queued duplicates, and cleared by the indexing handler once
@@ -8587,6 +8611,7 @@ class IGraphDBProvider(ABC):
                 backend without it must fail loudly rather than deny or admit
                 everything.
         """
+        scopes = tuple(scopes)
         asked_nodes = set(node_ids)
         # An empty scope cites nothing, so its virtual record ids need no query.
         asked_vrids = set(virtual_record_ids) if connector_ids != frozenset() else set()
@@ -8599,6 +8624,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set, so a backend written before the limit still answers the rest.
                 **({"timeout": timeout} if timeout is not None else {}),
             )
+            # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
+            rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
         except Exception as exc:

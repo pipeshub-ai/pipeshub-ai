@@ -12,8 +12,8 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Optional
-from urllib.parse import urljoin
+from typing import TYPE_CHECKING, Any, Optional
+from urllib.parse import urljoin, urlsplit
 
 from app.agents.mcp.oauth_client import (
     MCPOAuthError,
@@ -42,6 +42,8 @@ EXPIRY_MARGIN_SECONDS = 30
 
 TokensSaver = Callable[[ApiToolsetCredentials], Awaitable[None]]
 TokensLoader = Callable[[], Awaitable[Optional[ApiToolsetCredentials]]]
+
+_CHANGED_SINCE_SIGN_IN = "This API action changed since you signed in. Sign in again."
 
 # One lock per stored credential, shared by every request in this process, so two chats on one
 # credential don't both spend its refresh token (many providers rotate it, and revoke both on reuse).
@@ -120,8 +122,10 @@ class OAuthTokenSource:
         load: Optional[TokensLoader] = None,
         lock_key: Optional[str] = None,
         shared_lock: Optional[SharedLock] = None,
+        target: Optional[list[Any]] = None,
     ) -> None:
         self._scheme = scheme
+        self._target = target
         self._credentials = credentials
         self._token_url = token_url
         self._allow_private = allow_private
@@ -164,6 +168,7 @@ class OAuthTokenSource:
             if not rejected and not _expires_soon(newer):
                 return newer.access_token
             tokens = newer
+        self._refuse_other_token_url(tokens)
         try:
             fresh = await self._obtain(tokens)
         except MCPOAuthError as e:
@@ -184,6 +189,8 @@ class OAuthTokenSource:
             stored = await self._load()
             if stored is None:
                 raise ApiToolsetAuthError("The sign-in for this API action was removed. Sign in again.")
+            # Before the tokens are compared: a sign-in for other settings can hold the same token strings.
+            self._refuse_changed_sign_in(stored)
             held = stored.oauth
             # Changed since it was read for this renewal: a new sign-in (with or without a refresh token) wins.
             if held is not None and tokens is not None and (held.access_token, held.refresh_token) != (tokens.access_token, spent):
@@ -209,12 +216,29 @@ class OAuthTokenSource:
         if self._load is None:
             return None
         stored = await self._load()
-        tokens = stored.oauth if stored is not None else None
+        if stored is None:
+            return None
+        # Before the tokens are compared: a sign-in for other settings can hold the same token strings.
+        self._refuse_changed_sign_in(stored)
+        tokens = stored.oauth
         # The refresh token too: a server may rotate it and hand back the same access token.
         if tokens is None or (held is not None and (tokens.access_token, tokens.refresh_token)
                               == (held.access_token, held.refresh_token)):
             return None
         return tokens
+
+    def _refuse_changed_sign_in(self, stored: ApiToolsetCredentials) -> None:
+        """Raises for a sign-in stored after this call began for other settings than this call's: the action moved,
+        so neither its access token (for the new API) nor this app's secret (for the old host) may be used here."""
+        if not sign_in_applies(stored, self._target, self._token_url):
+            raise ApiToolsetAuthError(_CHANGED_SINCE_SIGN_IN)
+
+    def _refuse_other_token_url(self, tokens: Optional[OAuthTokens]) -> None:
+        """A renewal sends this app's secret and the refresh token to the URL that issued the sign-in, so that must be
+        the token URL configured now. The settings' target holds only its origin, so a path edit keeps the sign-in."""
+        if (self._scheme.type is AuthType.OAUTH2_AUTHORIZATION_CODE and tokens is not None and tokens.token_url
+                and url_endpoint(tokens.token_url) != url_endpoint(self._token_url)):
+            raise ApiToolsetAuthError(_CHANGED_SINCE_SIGN_IN)
 
     async def _obtain(self, tokens: Optional[OAuthTokens]) -> OAuthTokens:
         creds = self._credentials
@@ -258,6 +282,7 @@ def build_auth(
     load_tokens: Optional[TokensLoader] = None,
     lock_key: Optional[str] = None,
     shared_lock: Optional[SharedLock] = None,
+    target: Optional[list[Any]] = None,
 ) -> AuthApplier:
     """The applier for `scheme`, holding `credentials`. Raises if a needed credential is missing."""
     if scheme.type is AuthType.NONE:
@@ -271,8 +296,30 @@ def build_auth(
     token_url = urljoin(base_url.rstrip("/") + "/", scheme.token_url or "")
     return OAuth2Auth(OAuthTokenSource(
         scheme, credentials, token_url=token_url, allow_private=allow_private, scopes=scopes, save=save_tokens,
-        load=load_tokens, lock_key=lock_key, shared_lock=shared_lock,
+        load=load_tokens, lock_key=lock_key, shared_lock=shared_lock, target=target,
     ))
+
+
+def sign_in_applies(stored: ApiToolsetCredentials, target: Optional[list[Any]], token_url: str) -> bool:
+    """Whether a stored sign-in or credential was stored for `target` and, if it holds tokens, issued by `token_url`'s
+    origin. One stored before they recorded their target has none, and is held to the token origin only."""
+    tokens = stored.oauth
+    if stored.target is not None and stored.target != target:
+        return False
+    return not (tokens and tokens.token_url) or url_origin(tokens.token_url) == url_origin(token_url)
+
+
+def url_origin(url: str) -> tuple[str, str, Optional[int]]:
+    """Scheme, lower-case host and port (the default one filled in), so two spellings of one origin compare equal."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
+
+
+def url_endpoint(url: str) -> tuple[Any, ...]:
+    """`url_origin` plus the path and query: one exact endpoint, however its origin is spelled."""
+    parts = urlsplit(url)
+    return *url_origin(url), parts.path or "/", parts.query
 
 
 def _need(value: Optional[str], what: str) -> str:

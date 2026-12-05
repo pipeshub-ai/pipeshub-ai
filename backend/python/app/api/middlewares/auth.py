@@ -504,6 +504,14 @@ def unconfirmed_caller() -> AuthRejected:
     )
 
 
+def confirmed_role(caller: CallerRole) -> CallerRole:
+    """Node's answer about the caller, for a role check made after sign-in: when Node gave none, the sign-in 503, never
+    "not an administrator"."""
+    if caller.status is CallerRoleStatus.UNKNOWN:
+        raise unconfirmed_caller()
+    return caller
+
+
 async def _read_session_end(config_service: ConfigurationService, key: str) -> object:
     try:
         return await asyncio.wait_for(
