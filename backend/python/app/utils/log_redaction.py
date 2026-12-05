@@ -425,28 +425,37 @@ def _as_bytes(value: str) -> str:
 _STANDS_ALONE = r"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({})(?![A-Za-z0-9]))"
 
 
-def _spans_in(values: Iterable[str], text: str) -> list[tuple[int, int]]:
-    """Where ``text`` holds one of ``values``: a value of 4 or more characters anywhere, in linear
-    time, and a shorter one only where it stands alone."""
+def _is_short(value: str) -> bool:
+    return len(value) < _MIN_UNBOUNDED_VALUE_CHARS
+
+
+def _byte_forms(value: str, *, plus_is_space: bool) -> set[str]:
+    """``value`` as a decoded text holds it: its bytes, and, since a value can hold an escape itself
+    (`%41`) that the decoding also turns into its character, its bytes decoded the same way."""
+    return {_as_bytes(value), _url_decoded(value, plus_is_space=plus_is_space)[0]} - {""}
+
+
+def _spans_in(forms: Iterable[tuple[str, bool]], text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds one of ``forms``, each a form of a value and whether that value is short:
+    a long value's form anywhere, in linear time, and a short value's only where it stands alone."""
     return [
-        *(span for v in values if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS for span in _covered_by(v, text)),
+        *(span for form, short in forms if not short for span in _covered_by(form, text)),
         *(
             m.span(1)
-            for v in values if len(v) < _MIN_UNBOUNDED_VALUE_CHARS
-            for m in re.finditer(_STANDS_ALONE.format(re.escape(v)), text)
+            for form, short in forms if short
+            for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), text)
         ),
     ]
 
 
 def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
-    """Where ``text`` holds one of ``values``, as written and as a URL or a form decodes it, by the
-    same rules in each. A value can hold an escape itself (`%41`), which the decoding also turns
-    into its character, so the value is looked for in the decoded text decoded the same way too."""
-    spans = _spans_in(values, text)
+    """Where ``text`` holds one of ``values``, as written and as a URL or a form decodes it. A value
+    is long or short as it was sent, whatever length a form of it has (`%6B9z` decodes to `k9z`)."""
+    spans = _spans_in({(v, _is_short(v)) for v in values}, text)
     for plus_is_space in _decodings(text):
         decoded, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
-        in_bytes = {_as_bytes(v) for v in values} | {_url_decoded(v, plus_is_space=plus_is_space)[0] for v in values}
-        spans += [(starts[start], ends[end - 1]) for start, end in _spans_in(in_bytes - {""}, decoded)]
+        forms = {(form, _is_short(v)) for v in values for form in _byte_forms(v, plus_is_space=plus_is_space)}
+        spans += [(starts[start], ends[end - 1]) for start, end in _spans_in(forms, decoded)]
     return spans
 
 
@@ -483,9 +492,14 @@ def redact_values(text: str, values: Iterable[object]) -> str:
         copied_to = end
     masked = "".join(pieces) + text[copied_to:]
     unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
-    short_secrets = {_as_bytes(v) for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS and _could_be_a_secret(v)}
-    views = [unmasked, *(_url_decoded(unmasked, plus_is_space=plus_is_space)[0] for plus_is_space in _decodings(unmasked))]
-    if any(v in view for view in views for v in short_secrets):
+    # The text as written holds a value as written; a decoded view holds its byte forms.
+    short_secrets = [v for v in found if _is_short(v) and _could_be_a_secret(v)]
+    if any(v in unmasked for v in short_secrets) or any(
+        form in _url_decoded(unmasked, plus_is_space=plus_is_space)[0]
+        for plus_is_space in _decodings(unmasked)
+        for v in short_secrets
+        for form in _byte_forms(v, plus_is_space=plus_is_space)
+    ):
         return WITHHELD
     return masked
 

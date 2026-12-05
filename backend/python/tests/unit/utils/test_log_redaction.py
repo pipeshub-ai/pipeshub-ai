@@ -945,6 +945,10 @@ class TestRedactValues:
         ("rejected k9%2F", "k9/", "rejected [REDACTED]"),
         ("rejected ok%39zz", "k9z", WITHHELD),
         ("HTTP 401 from /a%20b", "1", "HTTP 401 from /a%20b"),
+        ("rejected x%6B%39zy", "%6B9z", "rejected x[REDACTED]y"),  # long as sent, though it decodes to 3
+        ("rejected xä9xy", "ä9x", WITHHELD),
+        ("rejected ä9x", "ä9x", "rejected [REDACTED]"),
+        ("rejected x%C3%A49xy", "ä9x", WITHHELD),
     ])
     def test_a_short_value_follows_the_same_rules_when_encoded(self, text: str, value: str, expected: str) -> None:
         from app.utils.log_redaction import redact_values
