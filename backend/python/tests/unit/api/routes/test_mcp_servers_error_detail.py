@@ -276,6 +276,16 @@ async def test_a_member_keeps_the_blocked_url_text() -> None:
     assert entry["toolsErrorCode"] == "blocked"
 
 
+async def test_a_member_is_not_told_the_host_a_proxy_refused() -> None:
+    from app.agents.mcp.url_guard import ProxyNameRefusedError
+
+    failure = ProxyNameRefusedError(f"The server name {_KEYED_HOST!r} can't be looked up on this server.")
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert _KEYED_HOST not in entry["toolsError"]
+    assert entry["toolsError"] == _UNREACHABLE_FOR_MEMBERS
+
+
 async def test_a_member_keeps_the_insufficient_scope_text() -> None:
     # An api_token server: on a No-authentication one, the listing asks for a sign-in instead.
     failure = MCPInsufficientScopeError("needs repo:read. Reconnect it to grant it.", scopes=["repo:read"])

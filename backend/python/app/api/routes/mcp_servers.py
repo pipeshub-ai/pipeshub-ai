@@ -2163,7 +2163,8 @@ def _asks_for_sign_in_without_auth(instance: dict[str, Any], error: Exception) -
     return instance.get("authMode") == MCPAuthMode.NONE.value and _failure_reason(instance, error) in SIGN_IN_FAILURES
 
 
-# Errors whose text never names the server's address.
+# Errors whose text never names the server's address. Exact types: a subclass can name it
+# (`ProxyNameRefusedError` names the host).
 _ADDRESS_FREE_ERRORS = (MCPInsufficientScopeError, MCPUrlBlockedError)
 
 
@@ -2176,7 +2177,7 @@ def _connection_error_text(error: Exception, *, is_admin: bool, shows_address: b
     without `shows_address` the text says only what went wrong."""
     if isinstance(error, MCPConnectionError) and is_admin:
         return error.detail
-    if shows_address or isinstance(error, _ADDRESS_FREE_ERRORS):
+    if shows_address or type(error) in _ADDRESS_FREE_ERRORS:
         return str(error)
     if isinstance(error, MCPHttpStatusError):
         return f"The MCP server answered HTTP {error.status_code}. An administrator can see the details."
