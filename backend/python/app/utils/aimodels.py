@@ -1037,6 +1037,17 @@ def _get_embedding_model_impl(
         )
         _set_embedding_dimensions_kwarg(compat_kwargs, dimensions)
         _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url)
+        raw_asymmetric = configuration.get("asymmetricInputType")
+        if raw_asymmetric is True or (
+            isinstance(raw_asymmetric, str) and raw_asymmetric.strip().lower() == "true"
+        ):
+            from app.utils.custom_embeddings import AsymmetricOpenAIEmbeddings
+
+            return _guard_clients(
+                AsymmetricOpenAIEmbeddings(**compat_kwargs),
+                _OPENAI_RESOURCE_CLIENTS,
+                configuration.get("endpoint"),
+            )
         return _guard_clients(OpenAIEmbeddings(**compat_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.OPENROUTER.value:
