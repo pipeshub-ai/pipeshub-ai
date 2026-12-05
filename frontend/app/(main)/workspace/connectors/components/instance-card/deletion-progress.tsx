@@ -7,6 +7,7 @@ import { Flex, Text } from '@radix-ui/themes';
 import { formatDateTime, formatRelativeTime } from '@/lib/utils/formatters';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useAuthStore } from '@/lib/store/auth-store';
+import { getUserIdFromToken } from '@/lib/utils/jwt';
 import type { ProcessedError } from '@/lib/api/api-error';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
@@ -20,11 +21,28 @@ export const DELETION_POLL_MS = 10_000;
  * before. Keyed by the signed-in account, so another account in the same window (the desktop app) is not affected.
  */
 const removalsStartedHere = new Set<string>();
-const removalKey = (connectorId: string) => `${useAuthStore.getState().user?.id ?? ''}:${connectorId}`;
+// The token, not `user`: a reload restores only the tokens. No account, no marker.
+const currentAccount = (): string | null => getUserIdFromToken() ?? useAuthStore.getState().user?.id ?? null;
+const removalKey = (connectorId: string): string | null => {
+  const account = currentAccount();
+  return account ? `${account}:${connectorId}` : null;
+};
+useAuthStore.subscribe((state) => {
+  if (!state.accessToken) removalsStartedHere.clear();
+});
 export const removalStarted = {
-  mark: (connectorId: string) => void removalsStartedHere.add(removalKey(connectorId)),
-  has: (connectorId: string) => removalsStartedHere.has(removalKey(connectorId)),
-  forget: (connectorId: string) => void removalsStartedHere.delete(removalKey(connectorId)),
+  mark: (connectorId: string) => {
+    const key = removalKey(connectorId);
+    if (key) removalsStartedHere.add(key);
+  },
+  has: (connectorId: string) => {
+    const key = removalKey(connectorId);
+    return key !== null && removalsStartedHere.has(key);
+  },
+  forget: (connectorId: string) => {
+    const key = removalKey(connectorId);
+    if (key) removalsStartedHere.delete(key);
+  },
   clear: () => removalsStartedHere.clear(),
 };
 
@@ -43,7 +61,8 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   const id = instance._key;
   const name = instance.name?.trim() || instance.type;
   const [stopped, setStopped] = useState(false);
-  const followed = useRef(false);
+  // The account that saw this removal under way: another account signed in meanwhile has not.
+  const followedBy = useRef<string | null>(null);
 
   // Per mount: a removal asked for again must not start from the last one's cached answer (a put-back status).
   const [mountedAt] = useState(() => Date.now());
@@ -62,7 +81,7 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
     }
   );
   useEffect(() => {
-    if (data?.status === CONNECTOR_INSTANCE_STATUS.DELETING) followed.current = true;
+    if (data?.status === CONNECTOR_INSTANCE_STATUS.DELETING) followedBy.current = currentAccount();
   }, [data]);
   const notFound = (error as ProcessedError | undefined)?.statusCode === 404;
   const revertedTo = data && data.status !== CONNECTOR_INSTANCE_STATUS.DELETING ? data.status : undefined;
@@ -70,7 +89,8 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   useEffect(() => {
     if (!id || !notFound) return;
     setStopped(true);
-    if (!followed.current && !removalStarted.has(id)) return;
+    const followed = followedBy.current !== null && followedBy.current === currentAccount();
+    if (!followed && !removalStarted.has(id)) return;
     removalStarted.forget(id);
     removeConnectorInstance(id);
     addToast({ variant: 'success', title: t('workspace.connectors.removeInstanceDialog.removedTitle', { name }) });

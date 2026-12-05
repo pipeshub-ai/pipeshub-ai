@@ -8,7 +8,12 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import '@/lib/__tests__/test-i18n';
 
 const deleteConnectorInstance = vi.fn();
-vi.mock('@/config', () => ({ PermissionLockIcon: () => null, useUserPermission: () => true }));
+vi.mock('@/config', async () => ({
+  PermissionLockIcon: () => null,
+  useUserPermission: () => true,
+  // lib/utils/jwt reads the signed-in account through @/config.
+  useAuthStore: (await import('@/lib/store/auth-store')).useAuthStore,
+}));
 vi.mock('next/navigation', () => ({ usePathname: () => '/workspace/connectors/team' }));
 vi.mock('../../../api', () => ({
   ConnectorsApi: { deleteConnectorInstance: (...a: unknown[]) => deleteConnectorInstance(...a) },
@@ -25,11 +30,13 @@ vi.mock('../settings-tab', () => ({
 import { InstanceManagementPanel } from '..';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
+import { useAuthStore } from '@/lib/store/auth-store';
 import { removalStarted } from '../../instance-card/deletion-progress';
 import { installDomShims, makeInstance, renderInTheme } from '../../../__tests__/fixtures';
 
 beforeEach(() => {
   installDomShims();
+  useAuthStore.setState({ accessToken: `h.${btoa(JSON.stringify({ userId: 'u1' })).replace(/=+$/, '')}.s`, user: null });
   useToastStore.setState({ toasts: [] });
 });
 afterEach(() => {
@@ -56,9 +63,9 @@ describe('InstanceManagementPanel: remove', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove connector' }));
 
     await waitFor(() => expect(deleteConnectorInstance).toHaveBeenCalledWith('c1'));
-    await waitFor(() => expect(useConnectorsStore.getState().instances).toHaveLength(1));
+    await waitFor(() => expect(useConnectorsStore.getState().instances[0]?.status).toBe('DELETING'));
     const state = useConnectorsStore.getState();
-    expect(state.instances[0].status).toBe('DELETING');
+    expect(state.instances).toHaveLength(1);
     expect(state.deletedInstanceIds).toEqual([]);
     expect(useToastStore.getState().toasts.map((t) => t.title)).toContain('Removing Team Drive');
     expect(removalStarted.has('c1')).toBe(true);

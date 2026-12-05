@@ -34,13 +34,19 @@ function renderProgress() {
     </SWRConfig>
   );
 }
+/** Signs in as the server does: an access token carrying the user id, and no `user` object until it is fetched. */
+const signIn = (userId: string) =>
+  useAuthStore.setState({
+    accessToken: `h.${btoa(JSON.stringify({ userId })).replace(/=+$/, '')}.s`,
+    user: null,
+  });
 const toasts = () => useToastStore.getState().toasts.map((t) => [t.variant, t.title]);
 
 beforeEach(() => {
   installDomShims();
   getDeletionStatus.mockReset();
   removalStarted.clear();
-  useAuthStore.setState({ user: { id: 'u1' } });
+  signIn('u1');
   useToastStore.setState({ toasts: [] });
   useConnectorsStore.setState({ activeConnectors: [instance], instances: [instance], deletedInstanceIds: [] });
 });
@@ -130,12 +136,35 @@ describe('DeletionProgress', () => {
 
   it('a removal another account started in this window is not this account\'s', async () => {
     removalStarted.mark('c1');
-    useAuthStore.setState({ user: { id: 'u2' } });
+    signIn('u2');
     getDeletionStatus.mockRejectedValue(notFound);
     renderProgress();
     await waitFor(() => expect(getDeletionStatus).toHaveBeenCalled());
     expect(useConnectorsStore.getState().instances).toHaveLength(1);
     expect(toasts()).toEqual([]);
+  });
+
+  it('a removal followed under another account does not end for this one', async () => {
+    getDeletionStatus.mockResolvedValueOnce(deleting()).mockRejectedValue(notFound);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderProgress();
+      await screen.findByText(/Records left/);
+      signIn('u2');
+      await vi.advanceTimersByTimeAsync(DELETION_POLL_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(getDeletionStatus).toHaveBeenCalledTimes(2));
+    expect(useConnectorsStore.getState().instances).toHaveLength(1);
+    expect(toasts()).toEqual([]);
+  });
+
+  it('signing out forgets the removals this tab started', async () => {
+    removalStarted.mark('c1');
+    useAuthStore.setState({ accessToken: null });
+    signIn('u1');
+    expect(removalStarted.has('c1')).toBe(false);
   });
 
   it('a 404 before any answer, for a removal another session started, changes nothing', async () => {
