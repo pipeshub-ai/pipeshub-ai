@@ -523,7 +523,8 @@ def _defines(source: Path, names: list[str]) -> bool:
         last = depth == len(names) - 1
         kinds = (ast.FunctionDef, ast.AsyncFunctionDef) if last else (ast.ClassDef,)
         found = next((n for n in nodes if isinstance(n, kinds) and n.name == name), None)
-        if found is None or not name.startswith("test" if last else "Test"):
+        # The backend's pytest.ini collects python_functions = test_* and python_classes = Test*.
+        if found is None or not name.startswith("test_" if last else "Test"):
             return False
         nodes = found.body
     return bool(names)
@@ -591,6 +592,12 @@ def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> 
             def test_method(self):
                 pass
 
+            def testHiddenMethod(self):
+                pass
+
+        def testHidden():
+            pass
+
         def helper():
             def test_nested():
                 pass
@@ -604,6 +611,7 @@ def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> 
         f"{sample}::test_missing", f"{sample}::test_imported", f"{sample}::test_nested",
         f"{sample}::test_assigned", f"{sample}::helper", f"{sample}::TestGroup::test_missing",
         f"{sample}::TestGroup", f"{sample}::test_top[param]", f"{sample}::",
+        f"{sample}::testHidden", f"{sample}::TestGroup::testHiddenMethod",  # pytest does not collect these
         _UNIT_TESTS + "test_gone.py::test_top", "integration-tests/unit/test_x.py::test_top",
     ):
         assert _unit_test_problem(node_id, tmp_path) is not None, node_id
