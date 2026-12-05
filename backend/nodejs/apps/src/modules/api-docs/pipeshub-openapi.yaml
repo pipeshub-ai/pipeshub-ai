@@ -6158,11 +6158,11 @@ components:
                 "couldn't be reached" text.
 
                 Some failures have a text of their own for everyone. A URL the address guard refused
-                keeps the guard's text, except a host name the proxy refused, which gets the general
-                text. A sign-in without enough scope lists the scopes the server asked for, and a
-                scope can itself be a URL. A server set to No authentication that asks for a sign-in
-                (HTTP 401 or 403) says so without the status. Timeouts and sign-ins that need
-                renewing have fixed texts.
+                keeps the guard's text; for members, a host name the proxy refused gets the general
+                text instead. An OAuth sign-in without enough scope lists the scopes the server asked
+                for, and a scope can itself be a URL. A server set to No authentication that asks for
+                a sign-in (HTTP 401, or 403 `insufficient_scope`) says so without the status.
+                Timeouts and sign-ins that need renewing have fixed texts.
             toolsTimedOut:
               type: boolean
               description: |
