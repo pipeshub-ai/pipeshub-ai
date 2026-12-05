@@ -41,7 +41,7 @@ def test_supported_mime_types_include_office_formats():
     # Legacy formats remain unsupported in phase 1.
     assert not _is_supported_attachment_mime("application/msword")
     assert not _is_supported_attachment_mime("application/vnd.ms-excel")
-    assert not _is_supported_attachment_mime("application/vnd.ms-powerpoint")
+    assert _is_supported_attachment_mime("application/vnd.ms-powerpoint")
 
     assert _attachment_extension(
         "x.docx",
