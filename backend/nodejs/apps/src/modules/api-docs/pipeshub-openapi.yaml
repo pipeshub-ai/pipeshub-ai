@@ -53349,6 +53349,9 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A Word document that is password-protected or not a `.docx` is refused before it is stored, and
+            one that turns out to be damaged when read is not attached. The `detail` says which.
           content:
             application/json:
               schema:
@@ -53357,9 +53360,22 @@ paths:
           $ref: '#/components/responses/UploadTooLarge'
         '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
+            A PDF or Word document that could not be read within the upload's 50-second budget, or
             whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
+        '503':
+          description: |
+            Word documents are being read for other uploads and this one could not start in time, or
+            this server cannot read them right now (`<name> wasn't attached because ...`). Nothing is kept.
           content:
             application/json:
               schema:
@@ -62133,6 +62149,9 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A Word document that is password-protected or not a `.docx` is refused before it is stored, and
+            one that turns out to be damaged when read is not attached. The `detail` says which.
           content:
             application/json:
               schema:
@@ -62141,9 +62160,22 @@ paths:
           $ref: '#/components/responses/UploadTooLarge'
         '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
+            A PDF or Word document that could not be read within the upload's 50-second budget, or
             whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
+        '503':
+          description: |
+            Word documents are being read for other uploads and this one could not start in time, or
+            this server cannot read them right now (`<name> wasn't attached because ...`). Nothing is kept.
           content:
             application/json:
               schema:
