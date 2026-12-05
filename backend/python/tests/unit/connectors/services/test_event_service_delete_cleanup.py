@@ -197,3 +197,48 @@ class TestReplaySetGoesWithTheConnector:
         # A redelivery of the delete lists the same records again: nothing left to remove, nothing fails.
         assert await _delete(svc, None, redis) is True
         assert await redis.exists(replay_set.hash_key("other")) == 1
+
+
+class TestDeleteNotices:
+    @staticmethod
+    async def _delete_as(svc: EventService, user: str) -> bool:
+        startup = MagicMock(get_token_refresh_service=MagicMock(return_value=None))
+        with patch(f"{MODULE}.get_coordinator", return_value=MagicMock(cancel_and_wait=AsyncMock())), \
+                patch(f"{MODULE}.reindex_task_manager") as rtm, \
+                patch(f"{MODULE}.build_connector_cleanup_events", return_value=[]), \
+                patch(f"{MODULE}.free_lane_of_deleted_connector", AsyncMock()), \
+                patch("app.connectors.core.base.token_service.startup_service.startup_service", startup), \
+                patch("app.connectors.services.paid_results_cleanup.redis_from_config_service",
+                      AsyncMock(return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))):
+            rtm.cancel_by_prefix = AsyncMock()
+            return await svc._handle_delete("web", {"orgId": "o1", "connectorId": "c1", "initiatedBy": user})
+
+    @pytest.mark.asyncio
+    async def test_the_intent_carries_what_the_notices_need(self) -> None:
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "name": "Docs", "type": "WEB", "scope": "team"})
+        record = AsyncMock()
+        with patch(f"{MODULE}.record_pending_storage_release", record):
+            assert await self._delete_as(svc, "u1") is True
+
+        assert {
+            "initiatedBy": "u1", "connectorName": "Docs", "connectorType": "WEB", "scope": "team",
+        }.items() <= record.await_args.kwargs.items()
+
+    @pytest.mark.asyncio
+    async def test_a_reverted_delete_tells_whoever_asked(self) -> None:
+        svc = _service({"success": False, "partial": False, "error": "read failed"})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "name": "Docs", "type": "WEB", "scope": "team"})
+        sent: list[dict] = []
+
+        async def publish(message: dict) -> bool:
+            signed = message.get("payload")
+            sent.append(signed["notification"] if isinstance(signed, dict) and "notification" in signed else message)
+            return True
+
+        svc.app_container.kafka_service = MagicMock(return_value=MagicMock(publish_notification=publish))
+
+        assert await self._delete_as(svc, "u1") is False
+
+        [notice] = sent
+        assert (notice["orgId"], notice["severity"], notice["recipientUserIds"]) == ("o1", "error", ["u1"])
