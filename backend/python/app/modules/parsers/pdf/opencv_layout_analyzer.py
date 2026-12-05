@@ -21,6 +21,7 @@ detection actually finds two columns.
 import io
 import logging
 import re
+import weakref
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -3003,6 +3004,10 @@ def _table_grid_by_words(
     return [*band, *grid]
 
 
+# The row extents ``_table_grid_and_band`` measured for each table, read by ``_table_row_spans``.
+_ROW_EXTENTS: "weakref.WeakKeyDictionary[Table, list[tuple[float, float]]]" = weakref.WeakKeyDictionary()
+
+
 def _table_grid_and_band(
     table: "Table", region: Optional["Page"] = None,
 ) -> tuple[list[list[str | None]], list[list[str | None]]]:
@@ -3053,6 +3058,9 @@ def _table_grid_and_band(
     if not cells:
         return [], table.extract()
     placed: list[tuple[dict[str, Any], int, int]] = []
+    # Each row's (top, bottom) grown to cover the words placed in it: a word outside every
+    # cell joins the nearest row's text, so its citation box must reach it too.
+    extents = [(float(r.bbox[1]), float(r.bbox[3])) for r in rows]
     for w in words:
         cx = (float(w["x0"]) + float(w["x1"])) / 2.0
         cy = (float(w["top"]) + float(w["bottom"])) / 2.0
@@ -3068,6 +3076,10 @@ def _table_grid_and_band(
             )
         buckets[home[0]][home[1]].extend(w["chars"])
         placed.append((w, home[0], home[1]))
+        if str(w.get("text", "")).strip():
+            top, bottom = extents[home[0]]
+            extents[home[0]] = (min(top, float(w["top"])), max(bottom, float(w["bottom"])))
+    _ROW_EXTENTS[table] = extents
 
     grid: list[list[Optional[str]]] = []
     for row, row_buckets in zip(rows, buckets):
@@ -3341,7 +3353,7 @@ def _table_row_spans(table: "Table", n_band: int) -> list[tuple[float, float]]:
     shortcut: the header band rows and row 0 all get row 0's span, as the band was cut out of
     it; split the span at the band's last line if a header row's or first row's box matters.
     """
-    spans = [(float(r.bbox[1]), float(r.bbox[3])) for r in table.rows]
+    spans = _ROW_EXTENTS.get(table) or [(float(r.bbox[1]), float(r.bbox[3])) for r in table.rows]
     return spans[:1] * n_band + spans
 
 

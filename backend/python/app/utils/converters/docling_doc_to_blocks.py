@@ -461,7 +461,11 @@ class DoclingDocToBlocksConverter():
             )
             _enrich_metadata(block_group, item, doc_dict, default_page_number=page_number)
 
-            page_size = (doc_dict.get("pages", {}).get(str((block_group.citation_metadata or CitationMetadata()).page_number), {}) or {}).get("size", {})
+            # The table's own provenance page: the citation's page number may be a caller's override.
+            prov = item.get("prov") if isinstance(item.get("prov"), list) else []
+            prov_page = prov[0].get("page_no") if prov and isinstance(prov[0], dict) else None
+            size_page = prov_page or (block_group.citation_metadata or CitationMetadata()).page_number
+            page_size = (doc_dict.get("pages", {}).get(str(size_page), {}) or {}).get("size", {})
             header_row_count = enrichment.header_row_count or 0
             table_row_block_indices = []
             for i, row_text in enumerate(table_rows_text):

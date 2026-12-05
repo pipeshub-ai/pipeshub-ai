@@ -37,8 +37,8 @@ COLS = (72.0, 200.0, 330.0, 460.0)
 ROW_TOPS = (100.0, 120.0, 140.0, 160.0, 180.0)  # four rows, ruled top and bottom
 
 
-def _ruled_table_pdf(cells: list[tuple[str, str, str]]) -> bytes:
-    """A fully ruled 4-row, 3-column table; ``cells[i]`` is row i's text."""
+def _ruled_table_pdf(cells: list[tuple[str, str, str]], below: str = "") -> bytes:
+    """A fully ruled 4-row, 3-column table; ``cells[i]`` is row i's text; ``below`` sits under the last rule."""
     out = io.BytesIO()
     c = canvas.Canvas(out, pagesize=(PAGE_W, PAGE_H))
     c.setFont("Helvetica", 9)
@@ -51,6 +51,8 @@ def _ruled_table_pdf(cells: list[tuple[str, str, str]]) -> bytes:
         for x, text in zip(COLS, row):
             if text:
                 c.drawString(x + 4, PAGE_H - top - 14, text)
+    if below:
+        c.drawString(COLS[0] + 4, PAGE_H - ROW_TOPS[-1] - 9, below)
     c.save()
     return out.getvalue()
 
@@ -88,6 +90,15 @@ class TestGridBuildersKeepRowSpans:
         grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1]), PAGE_W, PAGE_H)
         assert grid[3] == ["7", "8", "9"]
         _assert_spans_hold_their_rows(spans, ROW_TOPS[:4])
+
+    def test_a_word_outside_every_cell_stretches_the_row_it_joins(self) -> None:
+        # The region reaches below the last rule; the word there joins the last row's text,
+        # so the last row's box must reach it too.
+        page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], below="continued"))
+        grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0), PAGE_W, PAGE_H)
+        last = next(i for i, row in enumerate(grid) if any("continued" in (c or "") for c in row))
+        assert spans[last][1] > ROW_TOPS[-1] + 5.0
+        assert spans[0] == pytest.approx((ROW_TOPS[0], ROW_TOPS[1]), abs=1.0)
 
     def test_projection_rows_span_their_words(self) -> None:
         def word(text: str, x0: float, top: float) -> dict[str, object]:

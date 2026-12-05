@@ -109,3 +109,33 @@ async def test_converted_rows_each_get_their_own_box() -> None:
     assert _ys(rows[1].citation_metadata) == [round(160 / PAGE_H, 4), round(180 / PAGE_H, 4)]
     table_ys = _ys(result.block_groups[0].citation_metadata)
     assert table_ys == [round(90 / PAGE_H, 4), round(190 / PAGE_H, 4)]
+
+
+@pytest.mark.asyncio
+async def test_a_page_number_override_keeps_row_boxes() -> None:
+    # A one-page document converted as page 7 of a larger file: its size is under pages["1"].
+    row1 = [_cell("0xFB0", 60, 130, 150, 150), _cell("mtopi", 160, 130, 400, 150)]
+    row2 = [_cell("0x300", 60, 160, 150, 180), _cell("mstatus", 160, 160, 400, 180)]
+    doc_dict = {
+        "body": {"children": [{DOCLING_REF_NODE: "#/tables/0"}]},
+        "tables": [{
+            "self_ref": "#/tables/0", "name": "CSRs",
+            "data": {"table_cells": row1 + row2, "grid": [row1, row2], "num_rows": 2, "num_cols": 2},
+            "prov": [{"page_no": 1, "bbox": {"l": 50, "t": 120, "r": 410, "b": 190, "coord_origin": "TOPLEFT"}}],
+            "captions": [], "footnotes": [],
+        }],
+        "texts": [],
+        "pages": {"1": {"size": {"width": PAGE_W, "height": PAGE_H}}},
+    }
+    doc = MagicMock()
+    doc.export_to_dict.return_value = doc_dict
+    enrichment = TableEnrichmentResult(summary="CSRs", headers=[], header_row_count=0,
+                                       descriptions=["0xFB0 is mtopi", "0x300 is mstatus"])
+    converter = DoclingDocToBlocksConverter(MagicMock(), MagicMock())
+    with patch("app.utils.converters.docling_doc_to_blocks.indexing_llm_or_none", AsyncMock(return_value=MagicMock())), \
+         patch("app.utils.converters.docling_doc_to_blocks.enrich_tables", AsyncMock(return_value=[enrichment])):
+        result = await converter._process_content_in_order(doc, page_number=7)
+
+    rows = [b for b in result.blocks if b.type == BlockType.TABLE_ROW]
+    assert [r.citation_metadata.page_number for r in rows] == [7, 7]
+    assert _ys(rows[0].citation_metadata) == [round(130 / PAGE_H, 4), round(150 / PAGE_H, 4)]
