@@ -102,6 +102,9 @@ from app.config.constants.ai_models import (
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.control_plane.directory.owner_team import OwnerTeamRefused
 from app.core.org_context import bound_org_id, current_org_id
@@ -941,6 +944,17 @@ async def _resolve_turn_filters(
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
     return filters
+
+
+async def _licensed_for_a_run(config_service: ConfigurationService, logger: Logger) -> bool:
+    """`permission_sync_licensed` for a run. A licence that cannot be read counts as none: the turn
+    goes on with the sources everyone can see, instead of failing or of reading as its creator."""
+    try:
+        return await permission_sync_licensed(config_service)
+    except Exception:
+        logger.warning("The licence could not be read; an unbound service-account agent searches open sources only",
+                       exc_info=True)
+        return False
 
 
 async def _knowledge_within_connection(
@@ -3512,9 +3526,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # when it is bound. Both flags are the agent record's own, never the request's.
                 collections_allowed = not service_agent or bool(agent.get("serviceAccountUserId"))
                 if service_agent:
+                    # Without a licence an unbound service agent, which searches as its creator, is held to
+                    # the sources everyone can see (its strict scope, set below, keeps an empty one empty).
+                    open_sources_only = not collections_allowed and not await _licensed_for_a_run(
+                        services["config_service"], logger,
+                    )
                     agent_knowledge = await service_account_knowledge(
                         graph_provider, agent_knowledge, knowledge_user_id, org_key, logger,
                         bound=collections_allowed,
+                        licensed=not open_sources_only,
                     )
                 caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
