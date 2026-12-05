@@ -2732,6 +2732,10 @@ async def keep_record_text_inside_connection(
         text = rec.get("context_metadata")
         if isinstance(text, str):
             rec["context_metadata"] = _text_inside(text, inside, keep_parent=keep_parent)
+    if admit_ids is not None:
+        # The limit leaves a whole-app record as it is; the people scope still applies to it.
+        judged = {id(rec) for rec in named}
+        await _keep_named_records_admitted([rec for rec in recs if id(rec) not in judged], admit_ids)
 
 
 _SUMMARY_JOIN = ", "

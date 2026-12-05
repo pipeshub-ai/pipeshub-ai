@@ -449,6 +449,32 @@ class TestRecordTextUnderThePeople:
 
         assert rec["context_metadata"] == "* Linked Record ID: in-chip"
 
+    @pytest.mark.asyncio
+    async def test_a_record_the_limit_covers_whole_still_names_only_what_the_people_admit(self) -> None:
+        admit = AsyncMock(side_effect=lambda ids: set(ids) & {"in-chip"})
+        rec = {"id": "hit", "connector_id": "app-1", "context_metadata": "\n".join([
+            "* Linked Record ID: in-chip", "* Linked Record ID: out-chip", "* [1] from records/prod-out; product: Gadget",
+        ])}
+
+        with patch(OUTSIDE, _outside()):
+            await keep_record_text_inside_connection(
+                [rec], AsyncMock(), "u", "o", {"apps": ["app-1"], "recordGroups": [], "records": []}, admit_ids=admit,
+            )
+
+        assert rec["context_metadata"] == "* Linked Record ID: in-chip"
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_limit_covers_whole_is_untouched_without_people(self) -> None:
+        text = "* Linked Record ID: out-chip\n* [1] from records/prod-out; product: Gadget"
+        rec = {"id": "hit", "connector_id": "app-1", "context_metadata": text}
+
+        with patch(OUTSIDE, _outside()):
+            await keep_record_text_inside_connection(
+                [rec], AsyncMock(), "u", "o", {"apps": ["app-1"], "recordGroups": [], "records": []},
+            )
+
+        assert rec["context_metadata"] == text
+
 
 class TestNavigationTextUnderThePeople:
     """The navigation wrappers hold to the turn's people with or without a connection limit."""
