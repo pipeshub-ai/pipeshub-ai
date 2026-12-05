@@ -182,6 +182,9 @@ const createToolsetInstanceSchema = z.object({
     oauthInstanceName: z.string().optional(),
     // 'personal' for the caller's own instance; otherwise an administrator's is the org's.
     scope: z.enum(['org', 'personal']).optional(),
+    // Explicit recovery from stored settings that cannot be read: forwarded as sent; the connector service accepts it
+    // only from an admin session with every secret field supplied fresh.
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 

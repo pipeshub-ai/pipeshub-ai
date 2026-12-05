@@ -325,7 +325,8 @@ class WalkState:
 
     async def save_checkpoint(self, checkpoint: WalkCheckpoint) -> bool:
         try:
-            saved = await self.config.set_config(self.path, checkpoint.as_value(), keep_in_cache=False)
+            value = checkpoint.as_value()
+            saved = await self.config.update_config(self.path, lambda _current: value, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.walk.checkpoint_write_failed", e, include_error_text=False)
             saved = False
@@ -372,7 +373,7 @@ class WalkState:
         """Whether the store now holds ``marks``."""
         try:
             if marks:
-                saved = await self.config.set_config(self.marks_path, marks, keep_in_cache=False)
+                saved = await self.config.update_config(self.marks_path, lambda _current: marks, keep_in_cache=False)
             elif had_any:
                 saved = await self.config.delete_config(self.marks_path)
             else:
@@ -412,7 +413,8 @@ class WalkState:
 
     async def save_owner_scope(self, state: OwnerScopeState) -> bool:
         try:
-            return bool(await self.config.set_config(self.found_owners_path, state.as_value(), keep_in_cache=False))
+            value = state.as_value()
+            return bool(await self.config.update_config(self.found_owners_path, lambda _current: value, keep_in_cache=False))
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.found_owners_write_failed", e, include_error_text=False)
             return False

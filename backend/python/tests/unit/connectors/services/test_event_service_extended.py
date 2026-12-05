@@ -21,6 +21,7 @@ from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.connectors.services.event_service import EventService
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.entities import FileRecord, RecordType
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.coordinator_stub import installed_stub, spawned
 
 
@@ -66,7 +67,8 @@ def mock_graph_provider():
 @pytest.fixture
 def mock_container():
     container = MagicMock()
-    container.config_service.return_value = AsyncMock()
+    # update_config goes through the double's own set_config, so a test that makes set_config fail sees it.
+    container.config_service.return_value = bridge_cas(AsyncMock())
     container.messaging_producer = AsyncMock()
     container.messaging_producer.send_message = AsyncMock()
     container.connector_notification_service.return_value = MagicMock()
@@ -648,6 +650,7 @@ class TestHandleDelete:
         calls = []
         config = mock_container.config_service.return_value
         config.set_config = AsyncMock(side_effect=lambda key, _v: calls.append(key) or True)
+        bridge_cas(config)
         config.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"] if "/pending/" in prefix else [])
         config.get_config = AsyncMock(side_effect=lambda key, *_a, **_k: {"orgId": "org1", "connectorId": "c1", "requestedAt": 1} if "/pending/org1/" in key else None)
         config.delete_config = AsyncMock(side_effect=lambda key: calls.append(f"clear:{key}") or True)
@@ -696,6 +699,7 @@ class TestHandleDelete:
     async def test_no_graph_delete_without_a_recorded_storage_intent(self, service, mock_container):
         config = mock_container.config_service.return_value
         config.set_config = AsyncMock(side_effect=lambda key, _v: "storageRelease" not in key)
+        bridge_cas(config)
         helper = self._helper([])
 
         assert await self._delete_with_helper(service, helper) is False

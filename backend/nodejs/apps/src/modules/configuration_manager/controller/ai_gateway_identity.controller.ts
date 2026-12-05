@@ -1,3 +1,9 @@
+import { ConfigConflict } from '../../../libs/errors/encryption.errors';
+import {
+  compareAndSetConfig,
+  decodeStored,
+  readConfig,
+} from '../../../libs/secrets/updateConfig';
 import { NextFunction, Request, Response } from 'express';
 
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -60,11 +66,16 @@ function readPolicy(ciphertext: string | null | undefined): {
   damaged: boolean;
 } {
   if (!ciphertext) return { policy: DEFAULT_POLICY, damaged: false };
+  // A value that cannot be decrypted raises SecretUnavailable (503); only a readable value that no longer matches
+  // the schema is "damaged".
+  const stored = decodeStored<unknown>(
+    configPaths.aiGatewayIdentityPolicy,
+    ciphertext,
+    cipher(),
+  );
   try {
     return {
-      policy: identityPolicyBodySchema.parse(
-        JSON.parse(cipher().decrypt(ciphertext)),
-      ),
+      policy: identityPolicyBodySchema.parse(stored),
       damaged: false,
     };
   } catch {
@@ -99,18 +110,24 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
       const policy = req.body as ReturnType<
         typeof identityPolicyBodySchema.parse
       >;
-      const encrypted = cipher().encrypt(JSON.stringify(policy));
       // One compare-and-set against what this save started from. Retrying
       // against the winner's value would overwrite a concurrent admin's edit.
-      const current = await keyValueStoreService.get<string>(
+      // A stored policy that cannot be decrypted raises (503) instead of being saved over.
+      const { raw } = await readConfig<unknown>(
+        keyValueStoreService,
+        cipher(),
         configPaths.aiGatewayIdentityPolicy,
       );
-      const wrote = await keyValueStoreService.compareAndSet<string>(
-        configPaths.aiGatewayIdentityPolicy,
-        current ?? null,
-        encrypted,
-      );
-      if (!wrote) {
+      try {
+        await compareAndSetConfig(
+          keyValueStoreService,
+          cipher(),
+          configPaths.aiGatewayIdentityPolicy,
+          raw,
+          policy,
+        );
+      } catch (error) {
+        if (!(error instanceof ConfigConflict)) throw error;
         res.status(409).json({
           status: 'error',
           message: 'The policy changed while saving. Reload and try again.',

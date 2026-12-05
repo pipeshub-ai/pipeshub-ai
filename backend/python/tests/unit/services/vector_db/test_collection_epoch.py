@@ -56,15 +56,15 @@ async def test_a_reset_whose_bump_cannot_be_written_raises_and_changes_nothing()
     store = InMemoryKeyValueStore(log)
     epochs, config = _epochs(store=store)
     before = await epochs.capture("c")
-    real = store.create_key
+    real = store.compare_and_set
 
-    async def failing(key, value, overwrite=True, ttl=None):  # noqa: ANN202
-        if key.endswith("/current") and overwrite:
+    async def failing(key, expected, value, *a, **k):  # noqa: ANN202
+        if key.endswith("/current"):
             raise ConnectionError("kv down")
-        return await real(key, value, overwrite, ttl)
+        return await real(key, expected, value, *a, **k)
 
-    store.create_key = failing
-    with pytest.raises(RuntimeError, match="could not be moved"):
+    store.compare_and_set = failing
+    with pytest.raises(ConnectionError):  # the store's outage (503), not a silent no-op
         await epochs.begin_reset("c")
     assert not await epochs.moved(before)
 
@@ -193,15 +193,15 @@ async def test_a_pin_release_makes_the_scope_not_quiet_until_nothing_is_recorded
 async def test_a_pin_release_that_cannot_be_recorded_raises_so_the_release_does_not_happen() -> None:
     store = InMemoryKeyValueStore(log)
     epochs, _ = _epochs(store=store)
-    real = store.create_key
+    real = store.compare_and_set
 
-    async def failing(key, value, overwrite=True, ttl=None):  # noqa: ANN202
+    async def failing(key, expected, value, *a, **k):  # noqa: ANN202
         if "/pin/" in key:
             raise ConnectionError("kv down")
-        return await real(key, value, overwrite, ttl)
+        return await real(key, expected, value, *a, **k)
 
-    store.create_key = failing
-    with pytest.raises(RuntimeError, match="could not be written"):
+    store.compare_and_set = failing
+    with pytest.raises(ConnectionError):
         await epochs.pin_released("c", "o1")
 
 
@@ -256,20 +256,20 @@ async def test_control_retiring_every_token_that_is_not_current_retires_the_one_
     """The N3-1 schedule with the broken rule: confirm retires everything but the pointer's token."""
     epochs, config = _epochs()
     await epochs.capture("c")
-    real = config.store.create_key
+    real = config.store.compare_and_set
     holder: list = []
 
-    async def second_reset_confirms_with_the_broken_rule(key, value, overwrite=True, ttl=None):  # noqa: ANN202
-        if key.endswith("/current") and overwrite and not holder:
+    async def second_reset_confirms_with_the_broken_rule(key, expected, value, *a, **k):  # noqa: ANN202
+        if key.endswith("/current") and not holder:
             holder.append(1)
-            config.store.create_key = real
+            config.store.compare_and_set = real
             current = await epochs.current("c")
             for token in (await epochs.states("c")):
                 if token != current:  # the broken rule: `issuing` tokens included
                     await epochs._create(epochs._state_key("c", token, RETIRED), {"retired_at": 0})
-        return await real(key, value, overwrite, ttl)
+        return await real(key, expected, value, *a, **k)
 
-    config.store.create_key = second_reset_confirms_with_the_broken_rule
+    config.store.compare_and_set = second_reset_confirms_with_the_broken_rule
     await epochs.begin_reset("c")
     current = await epochs.current("c")
     assert (await epochs.states("c"))[current][0] == RETIRED  # the violation: the token that became current is dead

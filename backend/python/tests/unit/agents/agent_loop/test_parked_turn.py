@@ -23,6 +23,7 @@ from app.utils.citations import (
     EARLIER_TURN_REF,
     normalize_citations_and_chunks_for_agent,
 )
+from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 
 _QUESTION = "Create a page in Testspace, then ask me whether to add a footer comment"
@@ -47,6 +48,8 @@ class _Store:
         self.values[key] = copy.deepcopy(value)
         self.ttls[key] = ttl_seconds
         return True
+
+bridge_cas_class(_Store)
 
 
 def _context(store: _Store, **overrides: Any) -> Any:  # noqa: ANN401

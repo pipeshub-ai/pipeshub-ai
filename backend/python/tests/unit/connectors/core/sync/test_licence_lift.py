@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -239,6 +239,17 @@ async def test_a_failed_licence_read_is_retried_not_taken_for_licensed() -> None
 
 # --- What the Node licence notices read (``publish_connector_states``) ---
 
+def _config() -> AsyncMock:
+    config = AsyncMock()
+
+    async def update_config(key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test sees the states written, refused or failing.
+        return await config.set_config(key, mutate(None), **kwargs)
+
+    config.update_config = update_config
+    return config
+
+
 def _named(key: str, **kw: object) -> dict:
     return {**_app(key, **kw), "name": f"Conn {key}", "createdBy": "u-1", "orgId": "org-1"}
 
@@ -252,7 +263,7 @@ async def test_published_states_list_gated_connectors_only_with_limit_and_status
         {**_named("p"), "scope": "personal"},          # personal: never listed
         _named("gone", status="DELETING"),
     ]
-    gp, config = _graph(apps), AsyncMock()
+    gp, config = _graph(apps), _config()
     published = await licence_lift.publish_connector_states(config, gp, _LOG, None)
     assert published == {"connectors": [
         {"id": "a", "orgId": "org-1", "name": "Conn a", "type": "JIRA", "createdBy": "u-1", "accessLimit": "CREATOR",
@@ -265,7 +276,7 @@ async def test_published_states_list_gated_connectors_only_with_limit_and_status
 
 @pytest.mark.asyncio
 async def test_unchanged_states_are_not_written_again() -> None:
-    gp, config = _graph([_named("a")]), AsyncMock()
+    gp, config = _graph([_named("a")]), _config()
     first = await licence_lift.publish_connector_states(config, gp, _LOG, None)
     assert await licence_lift.publish_connector_states(config, gp, _LOG, first) == first
     config.set_config.assert_awaited_once()
@@ -273,7 +284,7 @@ async def test_unchanged_states_are_not_written_again() -> None:
 
 @pytest.mark.asyncio
 async def test_a_failed_store_write_forgets_the_last_states_so_the_next_pass_writes_again() -> None:
-    gp, config = _graph([_named("a")]), AsyncMock()
+    gp, config = _graph([_named("a")]), _config()
     config.set_config = AsyncMock(side_effect=[False, True])
     assert await licence_lift.publish_connector_states(config, gp, _LOG, {"connectors": []}) is None
     published = await licence_lift.publish_connector_states(config, gp, _LOG, None)
@@ -282,9 +293,16 @@ async def test_a_failed_store_write_forgets_the_last_states_so_the_next_pass_wri
 
 
 @pytest.mark.asyncio
+async def test_a_store_write_that_raised_forgets_the_last_states() -> None:
+    gp, config = _graph([_named("a")]), _config()
+    config.set_config = AsyncMock(side_effect=ConnectionError("store down"))
+    assert await licence_lift.publish_connector_states(config, gp, _LOG, {"connectors": []}) is None
+
+
+@pytest.mark.asyncio
 async def test_after_a_failed_write_the_graph_going_back_to_the_last_states_is_written_again() -> None:
     # The failed write may have landed: the store can hold the new states while the graph is back to the old ones.
-    gp, config = _graph([_named("a")]), AsyncMock()
+    gp, config = _graph([_named("a")]), _config()
     config.set_config = AsyncMock(return_value=True)
     last = await licence_lift.publish_connector_states(config, gp, _LOG, None)
     config.set_config = AsyncMock(side_effect=[False, True])
@@ -297,7 +315,7 @@ async def test_after_a_failed_write_the_graph_going_back_to_the_last_states_is_w
 
 @pytest.mark.asyncio
 async def test_a_failed_read_publishes_nothing_and_keeps_the_last_states() -> None:
-    gp, config = _graph([_named("a")]), AsyncMock()
+    gp, config = _graph([_named("a")]), _config()
     gp.get_org_apps = AsyncMock(side_effect=ConnectionError("graph down"))
     last = {"connectors": []}
     assert await licence_lift.publish_connector_states(config, gp, _LOG, last) is last

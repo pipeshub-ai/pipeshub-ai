@@ -29,6 +29,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
 )
 from app.core.org_context import for_org, system
 from app.modules.artifacts.reader import record_artifact_reader
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.storage_move import post_move_tree
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -79,14 +80,20 @@ class FlatStorageMigration:
         try:
             with system("flat_storage_migration"):
                 orgs = await self.graph_provider.get_all_orgs() or []
+            skipped = False
             for org in orgs:
                 org_id = org.get("id") or org.get("_key")
                 if not org_id:
                     continue
                 with for_org(str(org_id), job="flat_storage_migration"):
-                    if not await self.run_org(str(org_id)):
-                        return False
-            return True
+                    try:
+                        if not await self.run_org(str(org_id)):
+                            return False
+                    except SecretUnavailable as e:
+                        # This org's progress cannot be read (nor written over): the other orgs still move.
+                        self.logger.warning("Flat storage migration for org %s skipped: its progress cannot be read (%s)", org_id, e.reason)
+                        skipped = True
+            return not skipped
         finally:
             await self.storage.close()
 
@@ -114,7 +121,9 @@ class FlatStorageMigration:
                     progress[name] = int(progress.get(name) or 0) + value
                 progress["after"] = page[-1]["_id"]
                 progress["updatedAt"] = get_epoch_timestamp_in_ms()
-                await self.config_service.set_config(_key(org_id), progress)
+                if not await self.lock.refresh():  # the lease first: a holder that lost it must not overwrite the new holder's progress
+                    return False
+                await self.config_service.update_config(_key(org_id), lambda _current: progress)
                 if not await self.lock.refresh():
                     return False
             if len(page) < _PAGE:
@@ -132,13 +141,17 @@ class FlatStorageMigration:
                 org_id, failed, passes + 1, MAX_PASSES,
             )
             # Copies that moved left the flat listing, so the next pass sees only the rest.
-            await self.config_service.set_config(_key(org_id), {
-                "passes": passes, "movedBefore": moved_in_all, "partlyMoved": partly_moved,
-            })
+            if not await self.lock.refresh():
+                return False
+            carried = {"passes": passes, "movedBefore": moved_in_all, "partlyMoved": partly_moved}
+            await self.config_service.update_config(_key(org_id), lambda _current: carried)
             return await self.run_org(org_id)
         if failed and not moved_in_all and not partly_moved:
             # One shared cause, not a few bad copies: once it is fixed they can all move.
-            await self.config_service.set_config(_key(org_id), {"movedNothingAt": get_epoch_timestamp_in_ms()})
+            if not await self.lock.refresh():
+                return False
+            moved_nothing = {"movedNothingAt": get_epoch_timestamp_in_ms()}
+            await self.config_service.update_config(_key(org_id), lambda _current: moved_nothing)
             self.logger.error(
                 "Flat storage migration for org %s moved nothing: %d with no record to own them, "
                 "%d failed: %s; it runs again at the next start",
@@ -146,7 +159,9 @@ class FlatStorageMigration:
             )
             return True
         done = {**progress, "after": None, "passes": passes, "done": True}
-        await self.config_service.set_config(_key(org_id), done)
+        if not await self.lock.refresh():
+            return False
+        await self.config_service.update_config(_key(org_id), lambda _current: done)
         log = self.logger.error if failed else self.logger.info
         log(
             "Flat storage migration for org %s finished: %d moved, %d with no record to own them, "

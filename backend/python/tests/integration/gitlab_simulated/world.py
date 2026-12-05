@@ -57,6 +57,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -149,6 +150,8 @@ class ConfigService:
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(ConfigService)
 
 
 class LogCapture(logging.Handler):

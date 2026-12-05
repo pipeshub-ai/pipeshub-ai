@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.user_messages import action_failed
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 
 @pytest.fixture(autouse=True)
@@ -358,11 +359,11 @@ class TestGetOAuthConfigsForType:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_exception_is_raised(self):
+    async def test_an_exception_is_not_read_as_no_apps(self):
         from app.api.routes.toolsets import _get_oauth_configs_for_type
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=Exception("fail"))
-        with pytest.raises(Exception, match="fail"):
+        with pytest.raises(Exception, match="fail"):  # a store error is not "no apps stored"
             await _get_oauth_configs_for_type("jira", cs)
 
 
@@ -456,6 +457,7 @@ class TestCreateOrUpdateToolsetOAuthConfig:
             {"_id": "cfg-1", "orgId": "org1", "config": {"clientId": "old"}}
         ])
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         with patch("app.api.routes.toolsets._prepare_toolset_auth_config", new_callable=AsyncMock, return_value={"clientId": "new", "clientSecret": "cs"}):
             result = await _create_or_update_toolset_oauth_config(
@@ -470,6 +472,7 @@ class TestCreateOrUpdateToolsetOAuthConfig:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         with patch("app.api.routes.toolsets._prepare_toolset_auth_config", new_callable=AsyncMock, return_value={"clientId": "new"}):
             result = await _create_or_update_toolset_oauth_config(
@@ -675,6 +678,7 @@ class TestCreateToolsetInstanceEdgeCases:
             return []
         cs.get_config = AsyncMock(side_effect=mock_get)
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         req = _make_request(body_dict={
             "instanceName": "My OAuth",
@@ -705,6 +709,7 @@ class TestCreateToolsetInstanceEdgeCases:
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=side_effect)
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         req = _make_request(body_dict={
             "instanceName": "My OAuth",
@@ -727,6 +732,7 @@ class TestCreateToolsetInstanceEdgeCases:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=[])
         cs.set_config = AsyncMock(side_effect=RuntimeError("storage error"))
+        bridge_cas(cs)
 
         req = _make_request(body_dict={
             "instanceName": "My Jira",
@@ -826,9 +832,12 @@ class TestUpdateToolsetInstanceEdgeCases:
         async def mock_get(path, **kw):
             if "endpoints" in str(path):
                 return {"frontend": "not-a-dict"}
+            if str(path).endswith("/services/toolset-instances"):
+                return instances  # what the save reads back
             return None
         cs.get_config = AsyncMock(side_effect=mock_get)
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"instanceName": "New J"})
         req.app.state.toolset_registry = _make_registry("jira", supported_auth=["OAUTH"])
@@ -846,8 +855,9 @@ class TestUpdateToolsetInstanceEdgeCases:
         cs = AsyncMock()
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH",
                        "oauthConfigId": "cfg-1", "instanceName": "J"}]
-        cs.get_config = AsyncMock(return_value=None)
+        cs.get_config = AsyncMock(side_effect=lambda path, **kw: instances if path.endswith("/services/toolset-instances") else None)
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
         cs.list_keys_in_directory = AsyncMock(return_value=[])
 
         req = _make_request(body_dict={"authConfig": {"clientId": "new-c", "clientSecret": "new-s"}})
@@ -870,9 +880,9 @@ class TestUpdateToolsetInstanceEdgeCases:
         cs = AsyncMock()
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "BASIC_AUTH",
                        "instanceName": "J"}]
+        cs.get_config = AsyncMock(side_effect=lambda path, **kw: instances if path.endswith("/services/toolset-instances") else None)
         cs.set_config = AsyncMock()
-        # The write replays its change onto a fresh read of the whole list (TSC-21).
-        cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"authConfig": {"username": "u", "password": "p"}})
         req.app.state.toolset_registry = _make_registry("jira", supported_auth=["BASIC_AUTH"])
@@ -906,6 +916,7 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
 
         req = _make_request()
         gp = self._mock_graph_provider()
@@ -934,6 +945,7 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
 
         req = _make_request()
         gp = self._mock_graph_provider()
@@ -962,6 +974,7 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
 
         req = _make_request()
         gp = self._mock_graph_provider()
@@ -989,6 +1002,7 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
+        bridge_cas(cs)
 
         req = _make_request()
         gp = self._mock_graph_provider()
@@ -1078,6 +1092,7 @@ class TestAuthenticateToolsetBasicAuth:
         from app.api.routes.toolsets import authenticate_toolset_instance
         cs = AsyncMock()
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "BASIC_AUTH"}]
 
         req = _make_request(body_dict={"auth": {"username": "admin", "password": "secret"}})
@@ -1318,6 +1333,7 @@ class TestHandleToolsetOAuthCallbackFlows:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={})
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         encoded_state = self._encode_state("orig-state", "i1", "u1")
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
@@ -1403,6 +1419,7 @@ class TestHandleToolsetOAuthCallbackFlows:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={})
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         encoded_state = self._encode_state("orig-state", "i1", "agent-1", is_agent=True)
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
@@ -1573,6 +1590,7 @@ class TestHandleToolsetOAuthCallbackFlows:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={})
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
         encoded_state = self._encode_state("orig-state", "i1", "u1")
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
         oauth_cfg = {"_id": "cfg-1", "config": {"clientId": "cid", "clientSecret": "cs"}}
@@ -1615,6 +1633,7 @@ class TestHandleToolsetOAuthCallbackFlows:
         cs = AsyncMock()
         cs.get_config = AsyncMock(side_effect=RuntimeError("etcd fail"))
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         encoded_state = self._encode_state("orig-state", "i1", "u1")
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
@@ -1647,6 +1666,7 @@ class TestHandleToolsetOAuthCallbackFlows:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={})
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         encoded_state = self._encode_state("orig-state", "i1", "u1")
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
@@ -1740,6 +1760,7 @@ class TestUpdateToolsetOAuthConfigBranches:
             return None
         cs.get_config = AsyncMock(side_effect=mock_get)
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"authConfig": {"clientId": "c", "clientSecret": "s"}})
         req.app.state.toolset_registry = _make_oauth_registry("jira")
@@ -1762,6 +1783,7 @@ class TestUpdateToolsetOAuthConfigBranches:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value=None)
         cs.set_config = AsyncMock()
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"authConfig": {"clientId": "c", "clientSecret": "s"}, "baseUrl": "http://localhost"})
         req.app.state.toolset_registry = _make_oauth_registry("jira")
@@ -2018,6 +2040,7 @@ class TestAgentCredentialEndpointErrors:
         from app.api.routes.toolsets import authenticate_agent_toolset
         cs = AsyncMock()
         cs.set_config = AsyncMock(side_effect=RuntimeError("storage fail"))
+        bridge_cas(cs)
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN"}]
 
         req = _make_request(body_dict={"auth": {"apiToken": "tok"}})
@@ -2036,6 +2059,7 @@ class TestAgentCredentialEndpointErrors:
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={"isAuthenticated": True, "auth": {}})
         cs.set_config = AsyncMock(side_effect=RuntimeError("storage fail"))
+        bridge_cas(cs)
 
         req = _make_request(body_dict={"auth": {"apiToken": "new-tok"}})
 

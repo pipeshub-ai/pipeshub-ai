@@ -124,9 +124,8 @@ class RevocationRefresher:
         if document is None or signature is None:
             return
         if self._apply(document, signature, "fetch"):
-            _ = await self._config.set_config(
-                REVOCATIONS_CONFIG_KEY, {"document": document.decode(), "signature": signature.decode()}
-            )
+            copy = {"document": document.decode(), "signature": signature.decode()}
+            _ = await self._config.update_config(REVOCATIONS_CONFIG_KEY, lambda _old: copy)
 
     async def read_stored(self) -> None:
         """Puts the stored copy in force; never raises."""

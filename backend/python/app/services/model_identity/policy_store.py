@@ -12,6 +12,7 @@ from typing import Any
 
 from app.config.constants.service import config_node_constants
 from app.services.model_identity.settings import IdentityGovernancePolicy
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,8 @@ class IdentityPolicyStore:
             secrets = await self._config.get_config(
                 config_node_constants.SECRET_KEYS.value, default=None, use_cache=True
             )
+        except SecretUnavailable:
+            raise
         except Exception:
             logger.warning("pseudonym key unavailable", exc_info=True)
             return None

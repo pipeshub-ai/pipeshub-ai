@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -22,6 +23,7 @@ const makeKvStore = (existingFlag: string | null = null) => ({
     return Promise.resolve(null);
   }),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 const missingOrgIdFilter = {
@@ -110,10 +112,11 @@ describe('DocumentOrgIdBackfillMigration', () => {
     expect(kv.set.called).to.equal(false);
   });
 
-  it('continues when reading the migration flag fails', async () => {
+  it('skips and alerts, without running or setting the flag, when the flag cannot be read', async () => {
     const kv = {
       get: sinon.stub().rejects(new Error('kv unavailable')),
       set: sinon.stub().resolves(),
+      compareAndSet: casViaSet(),
     };
     sinon.stub(DocumentModel, 'countDocuments').resolves(2);
     sinon.stub(Org, 'findOne').returns({
@@ -128,8 +131,8 @@ describe('DocumentOrgIdBackfillMigration', () => {
       kv as any,
     ).run();
 
-    expect(result).to.deep.equal({ updated: 2, errored: 0 });
-    expect(kv.set.calledWith(configPaths.documentOrgIdMigration, 'true')).to.equal(true);
+    expect(result).to.deep.equal({ updated: 0, errored: 0 });
+    expect(kv.set.called).to.equal(false);
   });
 
   it('does not write flag when updateMany fails', async () => {
@@ -157,6 +160,7 @@ describe('DocumentOrgIdBackfillMigration', () => {
     const kv = {
       get: sinon.stub().resolves(null),
       set: sinon.stub().rejects(new Error('set failed')),
+      compareAndSet: casViaSet(),
     };
     sinon.stub(DocumentModel, 'countDocuments').resolves(1);
     sinon.stub(Org, 'findOne').returns({

@@ -296,6 +296,7 @@ class TestCredentialResetOnEdit:
         store.set_config, store.delete_config = _set, _delete
         await update_instance(route_request(store), "inst-1", _update_payload(url="https://moved.example.com/mcp"))
 
+        # the purge comes first so a failed purge saves nothing; a refused edit (409) is refused before either
         assert order.index("delete /services/mcp/credentials/inst-1/admin-a") < order.index(f"set {INSTANCE_PATH}")
 
 
@@ -417,9 +418,10 @@ class TestSharedCredentialSlot:
         first = await mcp_service.resolve_effective_user_auth(_instance(), "user-1", store)
 
         assert first == legacy
-        assert store.data[SHARED_PATH] == legacy
+        assert {k: v for k, v in store.data[SHARED_PATH].items() if k != "targetFingerprint"} == legacy  # stamped for the target
         assert CREATOR_PATH not in store.data
-        assert await mcp_service.resolve_effective_user_auth(_instance(), "user-2", store) == legacy
+        again = await mcp_service.resolve_effective_user_auth(_instance(), "user-2", store)
+        assert {k: v for k, v in again.items() if k != "targetFingerprint"} == legacy
 
     async def test_editing_a_legacy_shared_instance_keeps_its_shared_credential(self) -> None:
         legacy = {"isAuthenticated": True, "credentials": {"apiToken": "shared"}}

@@ -3,6 +3,7 @@ from typing import Any, Dict
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import for_org, system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -49,6 +50,8 @@ class AllTeamMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(
                 f"Unable to read migration flag (assuming not done): {e}"
@@ -63,15 +66,12 @@ class AllTeamMigrationService:
             result: Migration result dictionary with statistics
         """
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {
                     "done": True,
                     "orgs_processed": result.get("orgs_processed", 0),
                     "teams_created": result.get("teams_created", 0),
                     "timestamp": get_epoch_timestamp_in_ms()
-                }
-            )
+                })
             self.logger.info("✅ All team migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(

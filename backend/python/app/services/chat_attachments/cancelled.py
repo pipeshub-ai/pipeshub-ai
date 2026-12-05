@@ -55,7 +55,7 @@ class UploadMarkerError(Exception):
 
 
 class _Config(Protocol):
-    async def set_config(self, key: str, value: Any, **kwargs: Any) -> bool: ...  # noqa: ANN401
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool: ...  # noqa: ANN401
     async def get_config(self, key: str, default: Any = None, **kwargs: Any) -> Any: ...  # noqa: ANN401
     async def list_keys_in_directory(self, directory: str) -> list[str]: ...
     async def delete_config(self, key: str) -> bool: ...
@@ -67,7 +67,7 @@ def org_prefix(org_id: str) -> str:
 
 async def _save(config: ConfigurationService | _Config, key: str, value: dict[str, Any]) -> None:
     try:
-        saved = await config.set_config(key, value, keep_in_cache=False, raise_on_error=True)
+        saved = await config.update_config(key, lambda _current: value, keep_in_cache=False)
     except Exception as exc:
         logger.warning("chat_attachment.upload_marker_not_saved error=%s", type(exc).__name__)
         raise UploadMarkerError from exc

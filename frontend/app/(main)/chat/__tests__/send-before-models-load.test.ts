@@ -26,6 +26,7 @@ vi.mock('../utils/fetch-models-for-context', () => ({
 const toastWarning = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
   toast: { warning: (...args: unknown[]) => toastWarning(...args), error: vi.fn(), success: vi.fn() },
+  useToastStore: { getState: () => ({ toasts: [] }) },
 }));
 
 const { useChatStore, ASSISTANT_CTX } = await import('../store');

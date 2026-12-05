@@ -112,6 +112,17 @@ def _force_lazy_top_level_disclosure(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _skills_on_in_labs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org-level ``ENABLE_SKILLS`` flag is on (its default). ``make_context()``'s config service cannot be read,
+    which the flag answers with its safe value, off; these tests are about pinning, not that rule."""
+
+    async def _on(_config_service: object) -> bool:
+        return True
+
+    monkeypatch.setattr("app.agents.agent_loop.factory.is_skills_enabled", _on)
+
+
+@pytest.fixture(autouse=True)
 def _no_code_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keeps the fake registry's tool count/shape fully deterministic —
     `code_execution_enabled()` re-derives from env/Labs flags this suite

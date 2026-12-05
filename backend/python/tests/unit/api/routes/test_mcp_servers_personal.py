@@ -79,7 +79,7 @@ class _RecordingStore(FakeConfigService):
         self.listed: list[str] = []
         self.read: list[str] = []
 
-    async def get_config(self, key: str, default: object = None, use_cache: bool = False) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **_: object) -> object:
         self.read.append(key)
         return await super().get_config(key, default, use_cache)
 

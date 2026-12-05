@@ -944,7 +944,7 @@ class ConnectorRegistry:
                 return
             facts = install_affected(apps_by_org)
             facts["checkedAt"] = datetime.now(timezone.utc).isoformat()
-            if await self.container.config_service().set_config(INSTALL_AFFECTED_KEY, facts):
+            if await self.container.config_service().update_config(INSTALL_AFFECTED_KEY, lambda _current: facts):
                 return
             self.logger.warning("Could not report whether this install uses licensed features: the store refused it")
         except Exception as e:

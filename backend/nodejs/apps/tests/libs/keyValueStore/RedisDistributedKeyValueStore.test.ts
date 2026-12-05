@@ -411,11 +411,17 @@ describe('RedisDistributedKeyValueStore', () => {
       expect(callback.firstCall.args[0]).to.equal('new-val');
     });
 
-    it('should return false on error', async () => {
+    it('should throw on error, not report a conflict', async () => {
       mockClient.evalsha.rejects(new Error('redis down'));
 
-      const result = await store.compareAndSet('key', 'old', 'new');
-      expect(result).to.be.false;
+      let thrown: unknown;
+      try {
+        await store.compareAndSet('key', 'old', 'new');
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).to.be.instanceOf(Error);
+      expect((thrown as Error).message).to.equal('redis down');
     });
   });
 

@@ -135,7 +135,8 @@ describe('the team MCP servers page', () => {
 
   it("says why the list didn't load, under the page's title", async () => {
     useToastStore.getState().clearAll();
-    mcpApi.listInstances.mockRejectedValue(refusal(503, 'The MCP gateway is restarting; try again in a minute'));
+    // A 500: a 503 is the settings store being down, which the page shows in place (mcp-delete-unreadable.test.tsx).
+    mcpApi.listInstances.mockRejectedValue(refusal(500, 'The MCP gateway is restarting; try again in a minute'));
     renderInTheme(<TeamMcpServersPage />);
 
     await waitFor(() =>

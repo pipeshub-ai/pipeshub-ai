@@ -26,7 +26,7 @@ from app.harness.journal_node.credentials import (
     ConfiguredWorkerCredential,
     WorkerCredentialUnavailable,
 )
-from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 from tests.unit.config.test_encrypted_store_behaviour import (
     REDIS_PROVIDER,
     FakeRedisProvider,
@@ -84,7 +84,10 @@ async def test_the_worker_presents_and_accepts_node_s_credential(config_service)
 async def test_a_different_secret_does_not_yield_a_credential(monkeypatch, config_service) -> None:
     config_service.store.encryption_service = EncryptionService("aes-256-gcm", "22" * 32, LOGGER)
 
-    assert await config_service.get_config(VECTOR["path"]) is None
+    with pytest.raises(SecretUnavailable):
+        await config_service.get_config(VECTOR["path"])
+    credential = ConfiguredWorkerCredential(config_service)
+    assert await credential.accepts(VECTOR["document"]["current"]) is False
 
 
 class _Clock:

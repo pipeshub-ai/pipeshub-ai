@@ -153,9 +153,16 @@ async def publish_connector_states(
         if await for_each_org(graph_provider, "licence_connector_states", read, logger, raise_on_error=True):
             return last
         states = connector_states(apps_by_org)
-        # set_config answers False on a store failure rather than raising, and the write may have landed anyway: forget
-        # what was published, so the next pass writes whatever the graph holds then, even if that equals `last`.
-        if states != last and not await config_service.set_config(LICENCE_CONNECTORS_KEY, states):
+        if states == last:
+            return states
+        try:
+            stored = await config_service.update_config(LICENCE_CONNECTORS_KEY, lambda _current: states)
+        except Exception as e:
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="licence_connector_states")
+            stored = False
+        # A failed write may have landed anyway: forget what was published, so the next pass writes whatever the graph
+        # holds then, even if that equals `last`.
+        if not stored:
             logger.warning("The connector states for the licence notices could not be stored; retrying next pass")
             return None
         return states

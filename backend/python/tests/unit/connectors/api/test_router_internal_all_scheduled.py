@@ -25,11 +25,13 @@ import pytest
 from fastapi import HTTPException
 
 from app.connectors.api.router import (
+    _connector_schedule_state,
     _fetch_connector_sync_block,
     get_all_scheduled_connector_instances_internal,
 )
 from app.core import org_context
 from app.core.org_context import OrgContext, bind, current_or_system
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +181,26 @@ class TestFetchConnectorSyncBlock:
         assert sync is None
         assert read_failed is True
         logger.warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_config_is_a_failed_read_not_a_failed_listing(self) -> None:
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(side_effect=SecretUnavailable("/services/connectors/conn-1/config", "tag_failure"))
+
+        sync, read_failed = await _fetch_connector_sync_block("conn-1", config_service, MagicMock())
+
+        assert (sync, read_failed) == (None, True)
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_config_keeps_the_schedule(self) -> None:
+        graph = MagicMock()
+        graph.get_document = AsyncMock(return_value={"type": "Drive", "orgId": "o1", "isActive": True})
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(side_effect=SecretUnavailable("/services/connectors/conn-1/config", "tag_failure"))
+
+        state = await _connector_schedule_state("conn-1", graph, config_service, None, MagicMock())
+
+        assert state["unreadable"] is True and state["sync"] is None
 
     @pytest.mark.asyncio
     async def test_asks_the_store_to_raise_instead_of_answering_none(self) -> None:

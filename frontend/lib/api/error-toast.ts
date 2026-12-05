@@ -1,6 +1,7 @@
 import { i18n } from '@/lib/i18n';
-import { isToastActive, toast } from '@/lib/store/toast-store';
+import { isToastActive, toast, useToastStore } from '@/lib/store/toast-store';
 import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
+import { getStoredSettingsErrorKind, isStoredSettingsErrorShownInline } from './stored-settings-error';
 import {
   asSentence,
   describeFailure,
@@ -34,15 +35,32 @@ const ERROR_TOAST_MAP: Record<ErrorType, ErrorToastConfig | null> = {
   [ErrorType.UNKNOWN_ERROR]: { titleKey: 'somethingWentWrong' },
 };
 
-export function showErrorToast(error: ProcessedError): void {
+/** Whether the "stored settings can't be read" error is on screen, so a toast saying a setting is missing would contradict it. */
+export function isSettingsUnreadableToastOpen(): boolean {
+  const title = i18n.t('errorToast.settingsUnreadable');
+  return useToastStore.getState().toasts.some((t) => t.title === title && !t.isExiting);
+}
+
+export function showErrorToast(error: ProcessedError, deferred = false): void {
   const config = ERROR_TOAST_MAP[error.type];
   if (!config) return;
+  // A screen that shows a stored-settings error in place claims it in its catch, which runs before this tick ends.
+  if (getStoredSettingsErrorKind(error) && !deferred) {
+    setTimeout(() => {
+      if (!isStoredSettingsErrorShownInline(error)) showErrorToast(error, true);
+    }, 0);
+    return;
+  }
 
   // Busy or slow is worth a retry, not a "Server error" scare. A 502 that our
   // API answered (it carries a reference) means a service it relies on, such as
   // the mail server, failed; a bare proxy 502 is still a server error.
-  const busy = BUSY_STATUSES.has(error.statusCode ?? 0);
-  const titleKey = busy
+  // A stored setting that cannot be read is not busy: retrying never helps, so it is not "try again shortly".
+  const unreadable = getStoredSettingsErrorKind(error) === 'unreadable';
+  const busy = !unreadable && BUSY_STATUSES.has(error.statusCode ?? 0);
+  const titleKey = unreadable
+    ? 'settingsUnreadable'
+    : busy
     ? 'serverBusy'
     : error.statusCode === 502 && error.requestId
       ? 'connectedServiceProblem'

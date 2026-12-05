@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
+
+from tests.support.config_double import bridge_cas
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import MimeTypes
@@ -77,6 +79,8 @@ def _make_connector() -> Any:
     config_svc.get_config = AsyncMock(return_value=None)
     config_svc.set_config = AsyncMock(return_value=True)
     config_svc.delete_config = AsyncMock(return_value=True)
+    # Writes go through compare-and-set; the double runs it over get_config/set_config above.
+    bridge_cas(config_svc)
 
     with patch.object(SlackIndividualConnector, "__init__", lambda self, *a, **kw: None):
         c = SlackIndividualConnector.__new__(SlackIndividualConnector)

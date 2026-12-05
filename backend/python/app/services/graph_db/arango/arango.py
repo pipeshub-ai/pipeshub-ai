@@ -9,6 +9,7 @@ from app.config.constants.service import config_node_constants
 from app.models.graph import Edge, Node
 from app.services.graph_db.arango.config import ArangoConfig
 from app.services.graph_db.interface.graph_db import IGraphService
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,8 @@ class ArangoService(IGraphService):
             self.logger.debug(f"Database object: {self.db}")
 
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Failed to connect to ArangoDB: %s", str(e))
             self.client = None

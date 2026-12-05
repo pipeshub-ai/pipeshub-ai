@@ -114,3 +114,13 @@ async def test_an_expired_claim_that_is_already_gone_counts_as_resolved(store: F
     clock.now += 86400
     store.values.clear()
     assert await c.mark_resolved("warning", current) is True
+
+
+async def test_a_claim_an_earlier_release_stored_encrypted_is_taken_as_absent(store: FakeConfig, clock: Clock) -> None:
+    """Such a claim reads back as its ciphertext text, not a claim: it is replaced, not left to hold back alerts until it expires."""
+    key = "/services/sandbox/alerts/install/critical"
+    store.values[key] = "0a1b:2c3d:4e5f"
+    c = cooldown(store, clock)
+    assert await c.claim("critical", "a1") is True
+    assert store.values[key]["alertId"] == "a1"
+    assert await c.claim("critical", "a2") is False

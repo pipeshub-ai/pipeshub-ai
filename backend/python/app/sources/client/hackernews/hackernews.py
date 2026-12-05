@@ -7,6 +7,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 DEFAULT_BASE_URL = "https://hacker-news.firebaseio.com/v0"
 
@@ -164,6 +165,8 @@ class HackerNewsClient(IClient):
         try:
             config_path = f"/services/connectors/{connector_instance_id}/config"
             return await config_service.get_config(config_path)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             logger.warning(f"No HackerNews connector configuration for instance {connector_instance_id}: {e!s}")
             return None

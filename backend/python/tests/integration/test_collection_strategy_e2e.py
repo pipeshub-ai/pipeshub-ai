@@ -52,6 +52,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
 )
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -286,6 +287,7 @@ def _make_config_service():
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(svc)
     return svc
 
 

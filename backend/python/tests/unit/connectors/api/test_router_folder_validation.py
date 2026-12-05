@@ -17,6 +17,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.connectors.core.registry.connector_builder import CommonFields
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 CONNECTOR_TYPE = "Folder Share"
@@ -52,6 +53,7 @@ def _request(stored: dict[str, Any], body: dict[str, Any], metadata: dict[str, A
         return kwargs.get("default")
 
     config_service.get_config = AsyncMock(side_effect=get_config)
+    bridge_cas(config_service)
 
     async def set_config(path: str, value: dict[str, Any], *args: object, **kwargs: object) -> bool:
         stored.clear()
@@ -219,11 +221,16 @@ class TestARefusedSaveLeavesTheCachedConfigAlone:
         store = AsyncMock()
         store.get_key = AsyncMock(side_effect=lambda key, **kw: copy.deepcopy(stored))
         store.set_key = AsyncMock(return_value=True)
+        store.get_for_update = AsyncMock(side_effect=lambda key: (copy.deepcopy(stored), b"stored"))
+        store.get_raw = AsyncMock(return_value=b"stored")
+        store.decode_raw = MagicMock(side_effect=lambda key, raw: copy.deepcopy(stored))
+        store.compare_and_set = AsyncMock(return_value=True)
         service = ConfigurationService.__new__(ConfigurationService)
         service.logger = logging.getLogger("test")
         service.cache = LRUCache(maxsize=10)
         service._cache_lock = threading.Lock()
         service._cached_at = {}
+        service._unreadable_logged = {}
         service.store = store
         return service
 
@@ -259,7 +266,7 @@ class TestARefusedSaveLeavesTheCachedConfigAlone:
 
         stored = _stored(_folders("in", "reports"))
         service = self._service(stored)
-        service.store.create_key = AsyncMock(return_value=False)  # the write does not land
+        service.store.compare_and_set = AsyncMock(return_value=False)  # the write does not land: someone else changed the key
         path = "/services/connectors/c1/config"
         before = copy.deepcopy(await service.get_config(path))
 
@@ -268,8 +275,10 @@ class TestARefusedSaveLeavesTheCachedConfigAlone:
         with patch(f"{_ROUTER}._get_and_validate_connector_instance", new_callable=AsyncMock,
                    return_value=_instance()), \
              patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock), \
-             patch(f"{_ROUTER}._validate_connector_permissions"):
+             patch(f"{_ROUTER}._validate_connector_permissions"), \
+             pytest.raises(HTTPException) as exc:
             await save_connector_instance_filters("c1", req)
+        assert exc.value.status_code == 409
         assert await service.get_config(path, use_cache=True) == before
 
 class TestEnable:

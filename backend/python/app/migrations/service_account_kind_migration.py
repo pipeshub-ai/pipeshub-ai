@@ -1,6 +1,6 @@
 from typing import Any
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -219,9 +219,7 @@ class ServiceAccountKindMigrationService:
             return
 
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {
                     "version": self.STATE_VERSION,
                     "done": True,
                     # Kept, not replaced by the flag. The user management
@@ -234,8 +232,7 @@ class ServiceAccountKindMigrationService:
                     "disabledUserIds": sorted(disabled),
                     "stamped": stamped,
                     "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
+                })
         except Exception as e:
             self.logger.warning(
                 f"⚠️ Failed to set the service-account kind flag: {e}; it will re-run (harmlessly)"
@@ -257,10 +254,16 @@ class ServiceAccountKindMigrationService:
             return
 
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {**current, "stampedUserIds": sorted(stamped_ids)},
-            )
+            def add_stamped(stored: Any) -> Any:
+                # On the document as it is when the write is made (re-read on a lost race): lists staged meanwhile are
+                # kept, and nothing is marked stamped for a document this pass did not apply.
+                if not isinstance(stored, dict) or list(stored.get("userIds") or []) != processed:
+                    return NO_CHANGE
+                if {str(user_id) for user_id in (stored.get("disabledUserIds") or [])} != disabled:
+                    return NO_CHANGE
+                return {**stored, "stampedUserIds": sorted(stamped_ids)}
+
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, add_stamped)
         except Exception as e:
             self.logger.warning(
                 f"⚠️ Could not record service-account kind progress: {e}; "

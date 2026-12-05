@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createIfAbsent } from '../../../libs/secrets/migrationFlag';
 import { isActiveContentType } from '../../../libs/utils/untrusted-content.utils';
 import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
@@ -365,11 +366,12 @@ export class StorageController {
     defaultValue: string,
   ) {
     const value = await keyValueStoreService.get<string>(key);
-    if (!value) {
-      await keyValueStoreService.set(key, defaultValue);
+    if (value) return value;
+    // Created only if nobody stored a value since the read; otherwise the stored one is the answer.
+    if (await createIfAbsent(keyValueStoreService, key, defaultValue)) {
       return defaultValue;
     }
-    return value;
+    return (await keyValueStoreService.get<string>(key)) ?? defaultValue;
   }
 
   async watchStorageType(keyValueStoreService: KeyValueStoreService) {

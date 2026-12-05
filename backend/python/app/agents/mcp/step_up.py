@@ -14,6 +14,7 @@ from app.agents.constants.mcp_server_constants import get_mcp_step_up_scopes_pat
 from app.agents.mcp.errors import insufficient_scope
 from app.agents.mcp.models import MCPAuthMode
 from app.agents.mcp.www_authenticate import MAX_SCOPES, challenge_scopes
+from app.config.configuration_service import NO_CHANGE
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -38,10 +39,17 @@ async def remember_needed_scopes(
         saved = await step_up_scopes(config_service, instance["_id"], owner_id)
         merged = list(dict.fromkeys([*saved, *scopes]))[:MAX_SCOPES]
         if merged != saved:
-            await config_service.set_config(
-                get_mcp_step_up_scopes_path(instance["_id"], owner_id),
-                {"scopes": merged, "updatedAt": get_epoch_timestamp_in_ms()},
-            )
+
+            def add(current: Any) -> Any:  # noqa: ANN401
+                # The scopes as stored now: another request's scopes saved meanwhile are kept, not replaced by a merge of an older read.
+                stored = current.get("scopes") if isinstance(current, dict) else None
+                held = [s for s in stored if isinstance(s, str) and s] if isinstance(stored, list) else []
+                now_merged = list(dict.fromkeys([*held, *scopes]))[:MAX_SCOPES]
+                if now_merged == held and isinstance(current, dict):
+                    return NO_CHANGE
+                return {"scopes": now_merged, "updatedAt": get_epoch_timestamp_in_ms()}
+
+            await config_service.update_config(get_mcp_step_up_scopes_path(instance["_id"], owner_id), add)
     except Exception:
         logger.warning("Couldn't save the scopes an MCP server asked for", exc_info=True)
     return scopes

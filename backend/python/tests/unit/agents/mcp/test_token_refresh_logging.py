@@ -213,7 +213,9 @@ class TestSuccess:
         assert [(r.levelno, fields(r)["attempt"], fields(r)["mcp_server_id"]) for r in tries] == [
             (logging.WARNING, "1/2", INST), (logging.WARNING, "2/2", INST),
         ]
-        assert all("error_type" not in fields(r) for r in tries)
+        # update_config raises on a write the store refused (ConfigStoreUnavailable), so each try names the error's class
+        # (never its text)
+        assert all(fields(r)["error_type"] == "ConfigStoreUnavailable" for r in tries)
         [error] = _loud(caplog, logging.ERROR)
         assert "could not be saved" in error.getMessage()
         assert CRED not in error.getMessage()
@@ -229,7 +231,7 @@ class TestSuccess:
         await _refresh(store)
 
         tries = [r for r in caplog.records if r.getMessage() == SAVE_FAILED]
-        assert [fields(r)["error_type"] for r in tries] == ["ConnectionError", "ConnectionError"]
+        assert [fields(r)["error_type"] for r in tries] == ["ConfigStoreUnavailable", "ConfigStoreUnavailable"]
         assert all(CRED not in r.getMessage() for r in caplog.records)
 
 

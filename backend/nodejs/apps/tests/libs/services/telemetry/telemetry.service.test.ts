@@ -1,3 +1,4 @@
+import { flagAbsent } from '../../../helpers/mock-kv-store';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import axios from 'axios';
@@ -32,8 +33,9 @@ function storedConfig(overrides: Record<string, string> = {}): string {
 
 function mockKvStore(raw: string | null = storedConfig()) {
   return {
-    get: sinon.stub().resolves(raw),
+    get: sinon.stub().callsFake(flagAbsent(raw)),
     set: sinon.stub().resolves(undefined),
+    compareAndSet: sinon.stub().resolves(true),
     watchKey: sinon.stub().resolves(undefined),
   };
 }
@@ -105,7 +107,7 @@ describe('TelemetryService', () => {
       expect((svc as any).pushIntervalMs).to.equal(60000);
       expect((svc as any).enableMetricCollection).to.be.false;
       // All keys present — nothing should be written back
-      expect(kv.set.called).to.be.false;
+      expect(kv.compareAndSet.called).to.be.false;
     });
 
     it('should fall back to the default push interval for non-numeric or non-positive values', async () => {
@@ -146,7 +148,7 @@ describe('TelemetryService', () => {
       expect((svc as any).instanceId).to.match(
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
       );
-      expect(kv.set.called).to.be.true;
+      expect(kv.compareAndSet.called).to.be.true;
     });
 
     it('should persist all missing defaults in a single write when the store is empty', async () => {
@@ -159,7 +161,7 @@ describe('TelemetryService', () => {
 
       // One read-modify-write for every defaulted key — installId must never
       // be written in a separate racing update.
-      expect(kv.set.calledOnce).to.be.true;
+      expect(kv.compareAndSet.calledOnce).to.be.true;
       expect((svc as any).instanceId).to.match(
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
       );
@@ -183,19 +185,25 @@ describe('TelemetryService', () => {
       await flushAsync();
 
       expect((svc as any).pushIntervalMs).to.equal(300000);
-      expect(kv.set.calledOnce).to.be.true;
+      expect(kv.compareAndSet.calledOnce).to.be.true;
     });
 
-    it('should return an empty config when the store is empty or invalid JSON', async () => {
+    it('should return an empty config when the store is empty, and raise for a value it cannot read', async () => {
       const svc = new TelemetryService(mockKvStore() as any);
       await flushAsync();
 
       const kv = (svc as any).kvStore;
-      kv.get.resolves(null);
+      kv.get.callsFake(flagAbsent(null));
       expect(await (svc as any).getConfig()).to.deep.equal({});
 
-      kv.get.resolves('not-json-at-all');
-      expect(await (svc as any).getConfig()).to.deep.equal({});
+      kv.get.callsFake(flagAbsent('not-json-at-all'));
+      let thrown: any;
+      try {
+        await (svc as any).getConfig();
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown?.code).to.equal('CONFIG_UNREADABLE');
     });
   });
 

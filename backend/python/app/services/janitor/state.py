@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigConflict
+
 if TYPE_CHECKING:
     from logging import Logger
 
@@ -102,7 +104,11 @@ async def load_state(raw_config: ConfigurationService, name: str) -> TaskState:
 
 
 async def save_state(raw_config: ConfigurationService, name: str, state: TaskState) -> None:
-    if not await raw_config.set_config(state_key(name), state.to_dict()):
+    try:
+        saved = await raw_config.update_config(state_key(name), lambda _current: state.to_dict())
+    except (ConnectionError, ConfigConflict) as e:
+        raise JanitorStateError(f"could not save the state of janitor task {name}") from e
+    if not saved:
         raise JanitorStateError(f"could not save the state of janitor task {name}")
 
 

@@ -78,7 +78,8 @@ async def _require_admin(request: Request, action: str) -> None:
 
 
 async def _require_enabled(request: Request) -> None:
-    if not await await_or_503(is_api_toolsets_enabled(_get_config_service(request), raise_on_error=True)):
+    # Settings that cannot be read or reached answer 503 (unavailable), as the MCP routes do, never "disabled".
+    if not await is_api_toolsets_enabled(_get_config_service(request), on_unreadable="raise"):
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="API Toolsets are disabled for this organization.")
 
 
@@ -270,11 +271,14 @@ async def _save(request: Request, body: InstanceRequest, instance_id: str, exist
                 raise _bad_request(service.ApiToolsetError(_SECRET_FOR_OTHER_TOKEN_URL))
             oauth_app = oauth_app.model_copy(update={"client_secret": current.client_secret})
     if existing is not None and not service.credentials_still_apply(existing, instance):
-        # Before anything new is saved, so a failed delete changes nothing else.
+        # Before anything new is saved, so a failed delete changes nothing else (503, and a retry deletes again). An
+        # edit read from a record that changed meanwhile is refused (409) first, so it drops nothing.
+        await store.check_unchanged(existing)
         await _delete_or_503(store.delete_instance_credentials(instance_id))
+    # The guarded save before the OAuth app: an edit refused because the record changed meanwhile leaves the app alone.
+    await store.save_instance(instance, replaces=existing)
     if uses_oauth_app and oauth_app is not None:
         await store.save_oauth_client(instance_id, service.bound_to(oauth_app, instance))
-    await store.save_instance(instance)
     return await _admin_view(store, instance, user_id)
 
 

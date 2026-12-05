@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigConflict
 from app.config.constants.arangodb import CollectionNames
 from app.services.principal_lifecycle.user_transfer import _move_owner_edge
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -40,15 +41,22 @@ async def record_handover(
 ) -> None:
     """Adds ``items`` to the user's record. Raises when the store refuses, so nothing moves unrecorded."""
     key = handover_key(org_id, user_id)
-    current = await config_service.get_config(key, use_cache=False)
-    kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
     new_ids = {(i["c"], i["id"]) for i in items}
-    value = {
-        "heirUserId": heir_user_id,
-        "heirKey": heir_key,
-        "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids] + items,
-    }
-    if not await config_service.set_config(key, value, keep_in_cache=False):
+
+    def add(current: Any) -> dict[str, Any]:  # noqa: ANN401
+        # Merged into the record as stored, so a hand-over recorded meanwhile keeps its items.
+        kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
+        return {
+            "heirUserId": heir_user_id,
+            "heirKey": heir_key,
+            "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids] + items,
+        }
+
+    try:
+        stored = await config_service.update_config(key, add, keep_in_cache=False)
+    except (ConnectionError, ConfigConflict) as e:
+        raise RuntimeError(f"the hand-over record of user {user_id} was not stored") from e
+    if not stored:
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
 
 

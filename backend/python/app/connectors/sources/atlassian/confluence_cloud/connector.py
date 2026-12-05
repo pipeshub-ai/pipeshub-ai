@@ -179,6 +179,7 @@ from app.sources.client.http.http_retry import is_retryable_status
 from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response
 
 # Confluence Cloud OAuth URLs
@@ -4513,6 +4514,8 @@ class ConfluenceConnector(BaseConnector):
             config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
             auth = config.get("auth") if isinstance(config, dict) else None
             site = (auth.get("baseUrl") if isinstance(auth, dict) else None) or ""
+        except SecretUnavailable:
+            raise
         except Exception:
             return
         site = str(site).strip().rstrip("/")

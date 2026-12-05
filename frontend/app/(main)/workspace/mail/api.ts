@@ -1,3 +1,4 @@
+import { getStoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { apiClient } from '@/lib/api';
 import { REVEAL_PARAMS } from '@/lib/hooks/use-secret-reveal-available';
 import type { SmtpConfig } from './types';
@@ -24,7 +25,9 @@ export const SmtpApi = {
       const { data } = await apiClient.get<SmtpConfig>(SMTP_URL);
       if (!data || (!data.host && !data.inherited)) return null;
       return data;
-    } catch {
+    } catch (error) {
+      // "Cannot be read" is not "not configured": the page must say so and must not offer a save over it.
+      if (getStoredSettingsErrorKind(error)) throw error;
       return null;
     }
   },
@@ -37,10 +40,11 @@ export const SmtpApi = {
 
   /**
    * POST /api/v1/configurationManager/smtpConfig
-   * Creates or updates the SMTP configuration.
+   * Creates or updates the SMTP configuration. `replaceUnreadable` is the explicit recovery from stored settings that
+   * cannot be read: the server accepts it only from an admin session with every secret field supplied fresh.
    */
-  async saveSmtpConfig(payload: SmtpConfig): Promise<void> {
-    await apiClient.post(SMTP_URL, payload);
+  async saveSmtpConfig(payload: SmtpConfig, options: { replaceUnreadable?: boolean } = {}): Promise<void> {
+    await apiClient.post(SMTP_URL, options.replaceUnreadable ? { ...payload, replaceUnreadable: true } : payload);
   },
 
   /** DELETE /api/v1/configurationManager/smtpConfig — admin only. */

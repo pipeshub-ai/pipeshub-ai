@@ -16,7 +16,11 @@ import pytest
 
 from app.config.constants.service import config_node_constants
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
-from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from app.utils.encryption.encryption_service import (
+    DecryptionError,
+    EncryptionService,
+    SecretUnavailable,
+)
 
 ENDPOINTS_KEY = config_node_constants.ENDPOINTS.value
 SECRET_KEY = "d98199b9a509244a592d6b8e9aec6dcfd4a2951ce1af5dcf6d2d5a76b7557cb5"
@@ -331,13 +335,14 @@ class TestWriteAndRead:
 class TestUnreadableValues:
     """A value that exists but cannot be read must never look like an empty slot."""
 
-    async def test_value_under_another_secret_key_reads_as_none_by_default(
+    async def test_value_under_another_secret_key_raises_by_default(
         self, store
     ) -> None:
         await store.create_key("/k", {"v": 1})
         store.encryption_service = EncryptionService("aes-256-gcm", OTHER_HEX_KEY, logging.getLogger("etcdcov-test"))
 
-        assert await store.get_key("/k") is None
+        with pytest.raises(SecretUnavailable):
+            await store.get_key("/k")
 
     async def test_value_under_another_secret_key_raises_when_asked(self, store) -> None:
         await store.create_key("/k", {"v": 1})
@@ -351,15 +356,17 @@ class TestUnreadableValues:
     ) -> None:
         fake.data["/k"] = b'{"v": 1}'
 
-        assert await store.get_key("/k") is None
+        with pytest.raises(SecretUnavailable):
+            await store.get_key("/k")
         with pytest.raises(DecryptionError):
             await store.get_key("/k", raise_on_error=True)
 
     async def test_bytes_that_are_not_utf8_raise_when_asked(self, store, fake) -> None:
         fake.data["/k"] = b"\xff\xfe"
 
-        assert await store.get_key("/k") is None
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SecretUnavailable):
+            await store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await store.get_key("/k", raise_on_error=True)
 
     async def test_an_undecryptable_value_is_not_replaced_by_a_claim(self, store, fake) -> None:

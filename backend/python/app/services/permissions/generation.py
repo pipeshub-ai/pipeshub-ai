@@ -44,6 +44,16 @@ GENERATION_DIR = "/services/scopeFields/generation/"
 OFF_AT_KEY = "/services/scopeFields/offAt"
 
 
+def _recorded_generation(value: object) -> int:
+    """The generation in a stored switch-off record; 0 for a record that is not one (a malformed value is replaced by the
+    next switch-off, not carried: it must not make every start fail)."""
+    raw = value.get("generation") if isinstance(value, dict) else None
+    try:
+        return max(int(raw), 0) if raw is not None and not isinstance(raw, bool) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 async def current_generation(config: ConfigurationService) -> int:
     """The largest recorded generation, 0 when none."""
     found = [int(k.rsplit("/", 1)[-1]) for k in await config.list_keys_in_directory(GENERATION_DIR) if k.rsplit("/", 1)[-1].isdigit()]
@@ -61,16 +71,21 @@ async def init_scope_generation(config: ConfigurationService, logger: logging.Lo
         was_on = await config.get_config(ENABLED_KEY, use_cache=False, raise_on_error=True) is True
         if not enabled:
             if was_on:
-                if not await config.set_config(OFF_AT_KEY, {"generation": await current_generation(config)}):
+                off_at = {"generation": await current_generation(config)}
+                if not await config.update_config(
+                    OFF_AT_KEY,
+                    # Never lower than a generation another process recorded at its own switch-off.
+                    lambda current: {"generation": max(off_at["generation"], _recorded_generation(current))},
+                ):
                     raise RuntimeError("the generation at switch-off was not recorded")
-                if not await config.set_config(ENABLED_KEY, False):
+                if not await config.update_config(ENABLED_KEY, lambda _current: False):
                     raise RuntimeError("enabled=False was not recorded")
             return None
         generation = await current_generation(config)
         if not was_on:
             off_at = await config.get_config(OFF_AT_KEY, use_cache=False, raise_on_error=True)
-            await _create(config, int((off_at or {}).get("generation", 0)) + 1)
-            if not await config.set_config(ENABLED_KEY, True):
+            await _create(config, _recorded_generation(off_at) + 1)
+            if not await config.update_config(ENABLED_KEY, lambda _current: True):
                 raise RuntimeError("enabled=True was not recorded")
         floor = env_scope_generation(env)  # optional: forces a bump past the recorded generation
         if floor > generation:
