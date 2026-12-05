@@ -1,0 +1,40 @@
+# SMB simulator for the smb_sim suite (integration-tests/connectors/smb/smb_sim_*_test.py).
+# An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.smb-sim.yml up -d
+#
+# SMB is not HTTP: smb-sim owns the generated file server (control API) and smb-samba, a real Samba server,
+# serves it over SMB 2/3 and follows smb-sim's changes by itself. The connector reaches Samba by its service
+# name. That name resolves to a private address, which PipesHub accepts for a team connector. The test process
+# only uses the control API, on the published port (integration-tests/connectors/smb_sim.env).
+services:
+  smb-sim:
+    image: ${SMB_SIM_IMAGE:-pipeshub/connectors-simulator:smb-it}
+    restart: always
+    command: ["smb"]
+    # A small server: every edge case of the simulator, few enough files that each sync takes seconds.
+    environment:
+      CONNSIM_SOURCES: smb
+      CONNSIM_WORKERS: "1"
+      CONNSIM_PRESET: small
+      CONNSIM_SEED: "42"
+      CONNSIM_SMB_SHARES: "1"
+      CONNSIM_SMB_FILES: "260"
+      CONNSIM_SMB_WIDE_DIR: "120"
+      CONNSIM_SMB_DEEP_CHAIN: "15"
+      CONNSIM_SMB_HOME_USERS: "6"
+      CONNSIM_SMB_NAS_FILES: "20"
+      CONNSIM_SMB_HUGE_BYTES: "2000000"
+    # Not 8101-8110: the other simulators publish those.
+    ports:
+      - "127.0.0.1:8130:80"
+    # Reading and rewriting the whole share renders every file: about 700 MB held afterwards.
+    mem_limit: 2g
+
+  smb-samba:
+    image: ${SMB_SAMBA_IMAGE:-pipeshub/connectors-simulator:smb-samba-it}
+    restart: always
+    environment:
+      CONNSIM_SMB_URL: http://smb-sim:80
+    depends_on: [smb-sim]
+    mem_limit: 1g

@@ -13,6 +13,11 @@ from helper.graph_provider import GraphProviderProtocol
 from helper.source_credentials import missing_env, source_unavailable
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
+from connectors.smb.sim_world import (  # noqa: F401 - fixtures of the smb_sim suite
+    smb_sim,
+    smb_sim_people,
+    smb_world,
+)
 from connectors.smb.smb_storage_helper import SmbStorageHelper
 
 _SECRETS = ["SMB_HOST", "SMB_SHARE", "SMB_USERNAME", "SMB_PASSWORD"]

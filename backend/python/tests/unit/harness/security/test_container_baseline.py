@@ -489,6 +489,7 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.salesforce-sim.yml",
                      "integration/docker-compose.integration.servicenow-sim.yml",
                      "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.smb-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.

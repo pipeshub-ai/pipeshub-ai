@@ -307,7 +307,7 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "sharepoint", "smb_sim",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
@@ -408,12 +408,12 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "linear": ("linear",),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
-    "network_share": ("smb",),
+    "network_share": ("smb", "smb_sim"),
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
     "salesforce": ("salesforce",),
     "servicenow": ("servicenow", "servicenow_sim"),
-    "smb": ("smb",),
+    "smb": ("smb", "smb_sim"),
     "zammad": ("zammad", "zammad_sim"),
     "zendesk": ("zendesk",),
 }
@@ -424,6 +424,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "smb": ("smb", "smb_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
