@@ -1,0 +1,32 @@
+# Drupal Wiki simulator for the drupal_wiki_sim suite (integration-tests/connectors/drupal_wiki/drupal_wiki_sim_*_test.py).
+# An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.drupalwiki-sim.yml up -d
+#
+# Drupal Wiki is configured with a wiki URL and a personal access token, so the connector reaches the simulator by its
+# service name (http://drupalwiki-sim) with no host aliases or certificates. That name resolves to a private address,
+# which PipesHub accepts for a source an admin configures unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on. The image is
+# pipeshub-ai/connectors-simulator (connsim/sources/drupalwiki). It builds a small generated wiki from a fixed seed at
+# start (about 260 pages and 300 attachments in 23 spaces, 60 people, 58 groups); each test resets it through the
+# control API, which the test process drives on the published port (integration-tests/connectors/drupal_wiki_sim.env).
+# It needs no content pack and no secret.
+services:
+  drupalwiki-sim:
+    image: ${DRUPAL_WIKI_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["drupalwiki"]
+    environment:
+      CONNSIM_SOURCES: drupalwiki
+      CONNSIM_PRESET: small
+      CONNSIM_SEED: "42"
+      CONNSIM_DRUPALWIKI_PAGES: "60"
+      # The wide space keeps fewer pages than the default 250; the space of exactly one listing page (100) stays.
+      CONNSIM_DRUPALWIKI_WIDE: "30"
+      CONNSIM_DRUPALWIKI_DEPTH: "12"
+      # The wiki lives in one process's database; one worker keeps the faults and the rate-limit window in one place.
+      CONNSIM_WORKERS: "1"
+    # 8108, the simulator's own port for Drupal Wiki: 8089-8098, 8101-8103, 8106, 8107, 8109, 8110, 8112-8126 are the
+    # stack's other services' and other simulators'.
+    ports:
+      - "127.0.0.1:8108:80"
+    mem_limit: 768m
