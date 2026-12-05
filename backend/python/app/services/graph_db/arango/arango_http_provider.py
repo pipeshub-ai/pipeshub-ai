@@ -1087,8 +1087,9 @@ def _aql_kh_has_children(
             # whether ``v`` lies below a seed depends on ``v`` alone, so it is read once, and not for a node the walk from the App reaches
             # or one with no child (a leaf row of a page pays nothing)
             (f"LET kh_nr = {_aql_has_child(v)} ? {_aql_row_from_app(v)} : false " if own_reach and not exact else "")
-            # a node the check's walk from the App reaches lists its children by the hop (a flat page's sidebar does not know the reach)
-            + f"LET kh_pr = ({reach} OR NOT {_aql_has_child(v)}) ? false : ({_aql_check_from_app(v, 'hf')} ? true : {_aql_below_a_seed(v, 'hr')}) "
+            # below a seed is read as the expansion reads it (`step_browse`): a node the check reaches through a group that hides its children is no seed,
+            # so the arrow does not say it has children the expansion would not list
+            + f"LET kh_pr = ({reach} OR NOT {_aql_has_child(v)}) ? false : {_aql_below_a_seed(v, 'hr')} "
             f"FOR kh_ch, kh_ce IN 1..1 OUTBOUND {v} {CollectionNames.NODE_RELATIONS.value}"
             f" FILTER kh_ce.relationshipType IN {_HIERARCHY_AQL}"
             f" LET kh_pm = {_aql_is_member(v, 'kh_ce')}"
