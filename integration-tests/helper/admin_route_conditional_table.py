@@ -815,6 +815,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
         ),
         params={"version": "draft"},
+        needs_harness=True,
     ),
     ConditionalRoute(
         "api/routes/agent.py::get_agents", "GET", f"{_AGENTS}/",
