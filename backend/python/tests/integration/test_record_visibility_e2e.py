@@ -488,6 +488,7 @@ EXERCISED_HERE: dict[str, str] = {
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
     "get_records_by_parent_record": "test_reindex_walks",
+    "sample_record_ids_in_group": "test_reindex_walks",
     "get_records_owned_by": "test_an_owners_records",
     "get_linked_records": "test_linked_records",
     "get_kb_children": "test_kb_listings",
@@ -981,6 +982,8 @@ async def test_reindex_walks(world: _World) -> None:
     g = world.graph
     in_group = await g.get_records_by_record_group(world.record_group_id, world.connector_id, world.org_id, 0)
     assert _ids(in_group) == {world.ids["live_shared"]}
+    kind = in_group[0].record_type.value
+    assert await g.sample_record_ids_in_group(world.record_group_id, world.connector_id, world.org_id, kind, 5) == [world.ids["live_shared"]]
     under = _ids(await g.get_records_by_parent_record(world.ids["ref_trash_q"], world.connector_id, world.org_id, 1))
     assert world.ids["live"] in under and world.ids["trashed"] not in under
 

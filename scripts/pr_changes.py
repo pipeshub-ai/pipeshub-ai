@@ -91,7 +91,8 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    "node_unit": NODE_APP + (".github/workflows/unit-test.yml",),
+    # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
+    "node_unit": NODE_APP + ("backend/db/versions/**", "backend/db/surface.snapshot.txt", ".github/workflows/unit-test.yml"),
     "python_unit": PYTHON_APP
     + (
         # A frontend file a Python unit test checks against the API

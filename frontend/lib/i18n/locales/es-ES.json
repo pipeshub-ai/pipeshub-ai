@@ -3821,11 +3821,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Idioma de respuesta",
+        "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
+        "default": "Igual que la pregunta (predeterminado)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Idioma de respuesta guardado",
+        "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -4085,7 +4092,11 @@
         "confirm": "Eliminar conector",
         "alreadyRemovingTitle": "Ya se está eliminando",
         "alreadyRemovingDescription": "Este conector ya está siendo eliminado.",
-        "successTitle": "Conector eliminado",
+        "startedTitle": "Quitando {{name}}",
+        "startedDescription": "Se están eliminando sus registros. Un conector grande puede tardar varios minutos.",
+        "removedTitle": "{{name}} eliminado",
+        "revertedTitle": "No se pudo quitar {{name}}",
+        "revertedDescription": "Se ha restaurado tal como estaba. Intenta quitarlo de nuevo.",
         "errorTitle": "Error al eliminar el conector",
         "errorDescription": "Inténtelo de nuevo. Si sigue ocurriendo, póngase en contacto con el administrador de su espacio de trabajo."
       },
@@ -4294,6 +4305,10 @@
         "lastSynced": "Última sincronización",
         "syncEnabled": "Sincronización activada",
         "removing": "Este conector se está quitando.",
+        "removalStarted": "Iniciado {{time}}",
+        "removalProgress": "Registros restantes: {{records}} · iniciado {{time}}",
+        "removalRetrying": "Está tardando más de lo habitual. Se reintentará automáticamente a las {{time}}.",
+        "removalRetryingSoon": "Está tardando más de lo habitual. Se reintentará automáticamente.",
         "configureFirst": "Termine la configuración para poder activar la sincronización.",
         "authenticateFirst": "Autentique este conector para poder activar la sincronización.",
         "selected": "{{field}} seleccionados",
@@ -4325,7 +4340,9 @@
           "queuedTooltip": "Esperando un hueco libre de sincronización. Empezará automáticamente cuando haya uno disponible.",
           "removing": "Eliminando",
           "removingTooltip": "Esta instancia se está eliminando."
-        }
+        },
+        "limited": "Limitado",
+        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo o abrir su contenido. Como administrador, lo ves aquí para poder gestionarlo."
       },
       "localFsDesktop": {
         "offlineToast": "Abre la aplicación de escritorio de PipesHub en el equipo que gestiona esta carpeta para sincronizar.",

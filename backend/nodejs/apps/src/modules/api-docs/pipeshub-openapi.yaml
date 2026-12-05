@@ -6364,6 +6364,39 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ConnectorPermissionFilterBlocker'
+    ConnectorDeletionStatus:
+      type: object
+      required: [connectorId, status, startedAt, recordsLeft, retry]
+      properties:
+        connectorId:
+          type: string
+        status:
+          type: string
+          nullable: true
+          description: The connector's status. `DELETING` while it is being removed; any other value means the removal failed and the connector was put back.
+        startedAt:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the removal started, in epoch milliseconds. `null` unless `status` is `DELETING`.
+        recordsLeft:
+          type: integer
+          nullable: true
+          description: How many of the connector's records are still there. `null` unless `status` is `DELETING`.
+        retry:
+          type: object
+          nullable: true
+          description: Set when a step of the removal failed and is being retried automatically; `null` otherwise.
+          required: [attempts, nextAttemptAt]
+          properties:
+            attempts:
+              type: integer
+              description: How many attempts have failed.
+            nextAttemptAt:
+              type: integer
+              format: int64
+              nullable: true
+              description: When the next attempt is due, in epoch milliseconds.
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -18801,13 +18834,15 @@ components:
             additionalProperties: false
             required:
               - id
-              - name
               - nodeType
             properties:
               id:
                 type: string
               name:
                 type: string
+                description: |
+                  Left out on GET when the source's access limit refuses a viewer who
+                  is not an admin. On update, the stored title is kept for such an editor.
               nodeType:
                 type: string
                 description: "`recordGroup`, `folder` or `record`."
@@ -18946,6 +18981,15 @@ components:
           type: string
         displayName:
           type: string
+        accessLimit:
+          type: string
+          nullable: true
+          enum: [CREATOR, ORG, null]
+          readOnly: true
+          description: |
+            The connector's access limit. When it refuses a viewer who is not an
+            admin, `name` and `displayName` are the connector id and the saved
+            node titles in `filters` and `filtersParsed` are left out.
         filters:
           $ref: '#/components/schemas/AgentFilters'
         filtersParsed:
@@ -22105,6 +22149,14 @@ components:
         isLocked:
           type: boolean
           description: A sync or deletion holds the connector
+        accessLimit:
+          type: string
+          nullable: true
+          enum: [CREATOR, ORG, null]
+          description: |
+            Set when only some people may open the connector: CREATOR its creator,
+            ORG the members of its organization. A member is never listed a limited
+            connector its limit refuses; an admin sees every one with this field.
         status:
           type: string
           description: Lifecycle status, for example SYNCING or DELETING
@@ -22921,6 +22973,11 @@ components:
           maximum: 1073741824
           description: Maximum file upload size in bytes. Default is 30MB (31457280 bytes). Maximum allowed is 1GB.
           example: 31457280
+        responseLanguage:
+          type: string
+          maxLength: 64
+          description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Empty leaves each agent to its own prompt and the language of the question.
+          example: Hindi
         featureFlags:
           type: object
           additionalProperties:
@@ -53581,6 +53638,9 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A Word document that is password-protected or not a `.docx` is refused before it is stored, and
+            one that turns out to be damaged when read is not attached. The `detail` says which.
           content:
             application/json:
               schema:
@@ -53589,9 +53649,22 @@ paths:
           $ref: '#/components/responses/UploadTooLarge'
         '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
+            A PDF or Word document that could not be read within the upload's 50-second budget, or
             whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
+        '503':
+          description: |
+            Word documents are being read for other uploads and this one could not start in time, or
+            this server cannot read them right now (`<name> wasn't attached because ...`). Nothing is kept.
           content:
             application/json:
               schema:
@@ -62365,6 +62438,9 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A Word document that is password-protected or not a `.docx` is refused before it is stored, and
+            one that turns out to be damaged when read is not attached. The `detail` says which.
           content:
             application/json:
               schema:
@@ -62373,9 +62449,22 @@ paths:
           $ref: '#/components/responses/UploadTooLarge'
         '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
+            A PDF or Word document that could not be read within the upload's 50-second budget, or
             whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
+        '503':
+          description: |
+            Word documents are being read for other uploads and this one could not start in time, or
+            this server cannot read them right now (`<name> wasn't attached because ...`). Nothing is kept.
           content:
             application/json:
               schema:
@@ -66380,7 +66469,8 @@ paths:
         '202':
           description: |
             Deletion accepted. The connector is marked `DELETING` and removed in
-            the background, so a `GET` shortly afterwards answers `404`.
+            the background, so a `GET` shortly afterwards answers `404`. Follow its
+            progress with `GET /connectors/{connectorId}/deletion`.
           content:
             application/json:
               schema:
@@ -66453,6 +66543,74 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+  /connectors/{connectorId}/deletion:
+    get:
+      tags:
+        - Connector Instances
+      summary: Get how far a connector's removal has got
+      description: |
+        While a connector is being removed (status `DELETING`), how many of its records
+        are left, when the removal started and whether a step is being retried. Once the
+        connector is gone this answers `404`; if its status left `DELETING` and it is still
+        here, the removal failed and the connector was put back.
+
+        <b>Who can read it:</b> whoever may delete the connector: an org admin, or the
+        user who created it. Anyone else, and an ID no instance of the caller's
+        organization has, get <code>404</code>.
+      operationId: getConnectorDeletionStatus
+      x-pipeshub-sdk: true
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          description: Connector instance ID (`_key` of the instance)
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+      responses:
+        '200':
+          description: The connector's removal progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorDeletionStatus'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The OAuth client's token lacks the `connector:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The connector is gone (its removal finished), or the caller is neither its
+            creator nor an admin. The two answers are the same.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: '`connectorId` is not 1-64 characters of letters, digits, `_` or `-` (`VALIDATION_ERROR`).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error.
           content:
             application/json:
               schema:
@@ -69325,10 +69483,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A Local FS desktop refusal, or the connector is locked. Also, with nothing turned on, the
-            connection to the source has expired or been revoked (reconnect it from Connector Settings), or the
-            server may not reach the source's address (a self-hosted URL that does not resolve or is not allowed);
-            the message says which.
+          description: A Local FS desktop refusal, the connector is locked, or it is being deleted. Also, with
+            nothing turned on, the connection to the source has expired or been revoked (reconnect it from
+            Connector Settings), or the server may not reach the source's address (a self-hosted URL that does
+            not resolve or is not allowed); the message says which.
           content:
             application/json:
               schema:
@@ -84808,6 +84966,11 @@ paths:
                   maximum: 1073741824
                   description: Maximum file upload size in bytes. A whole number; 1073741824 (1 GB) is accepted.
                   example: 31457280
+                responseLanguage:
+                  type: string
+                  maxLength: 64
+                  description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Left out keeps the stored language; an empty string clears it, so each agent follows its own prompt and the language of the question.
+                  example: Hindi
                 featureFlags:
                   type: object
                   additionalProperties:
