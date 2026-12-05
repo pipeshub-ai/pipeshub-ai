@@ -15100,7 +15100,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
 
             # Create event data for router to publish
-            cleared_from = None
             try:
                 if origin == OriginTypes.UPLOAD.value and depth > 0:
                     # KB folder reindex with children: use sync-events (same as connectors)
@@ -15136,13 +15135,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         "topic": "record-events",
                         "payload": payload
                     }
-                    # Clear any terminal status so the consumer's COMPLETED gate does not
-                    # skip the event. The router promotes this to QUEUED once it publishes.
-                    await self.update_indexing_status_for_record_ids(
-                        [record_id], ProgressStatus.NOT_STARTED.value
-                    )
-                    # The router puts this back if its own checks refuse the reindex after this clear.
-                    cleared_from = record.get("indexingStatus")
+                    # The router clears the status to NOT_STARTED (so the consumer's COMPLETED gate does not
+                    # skip the event) once its own checks admit the reindex: a refused one changes nothing.
                 else:
                     # For connector records, use sync-events with connector reindex event
                     connector_for_event = connector_name.replace(" ", "").lower() if connector_name else "unknown"
@@ -15172,7 +15166,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "connector": connector_name if origin == OriginTypes.CONNECTOR.value else Connectors.KNOWLEDGE_BASE.value,
                     "userRole": user_role,
                     "eventData": event_data,
-                    "clearedFrom": cleared_from,
                     "useBatchReindex": origin != OriginTypes.UPLOAD.value  # KB records don't use batch reindex
                 }
 

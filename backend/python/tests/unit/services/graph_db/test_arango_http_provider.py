@@ -4872,8 +4872,8 @@ class TestReindexSingleRecord:
             assert "disabled" in result["reason"]
 
     @pytest.mark.asyncio
-    async def test_a_single_upload_returns_the_status_it_cleared(self, connected_provider) -> None:
-        """The router puts this status back if its own checks refuse the reindex after the clear."""
+    async def test_a_single_upload_writes_no_status(self, connected_provider) -> None:
+        """The route clears the status once its own checks admit the reindex, so a refused one changes nothing."""
         with patch.object(
             connected_provider, "get_document",
             new_callable=AsyncMock,
@@ -4902,9 +4902,9 @@ class TestReindexSingleRecord:
             new_callable=AsyncMock
         ) as clear:
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-        clear.assert_awaited_once_with(["r1"], "NOT_STARTED")
+        clear.assert_not_awaited()
         assert result["success"] is True
-        assert result["clearedFrom"] == "FAILED"
+        assert result["eventData"]["topic"] == "record-events"
 
     @pytest.mark.asyncio
     async def test_depth_normalization(self, connected_provider):

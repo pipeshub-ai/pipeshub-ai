@@ -76,28 +76,32 @@ async def test_a_refused_single_record_is_not_queued() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refusal_site", ["lock", "admission"])
-async def test_a_refused_single_file_gets_its_status_back(refusal_site: str) -> None:
-    # The provider has already cleared the file to NOT_STARTED; a refusal must not leave it there.
+async def test_a_refused_single_file_is_left_as_it_was(refusal_site: str) -> None:
+    # No status write at all: not even the NOT_STARTED clear, which would reset the run's diagnostics too.
     gp = _single_record_graph()
-    gp.reindex_single_record.return_value["clearedFrom"] = "COMPLETED"
     lock = AsyncMock(side_effect=_REFUSED if refusal_site == "lock" else None)
     admit = AsyncMock(side_effect=_REFUSED if refusal_site == "admission" else None)
     with patch(f"{_ROUTER}.require_connector_not_locked_for_record", new=lock), \
          patch("app.edition_services.admit_reindex", new=admit), \
          pytest.raises(HTTPException):
         await reindex_single_record("rec-1", _mock_request(), graph_provider=gp, kafka_service=AsyncMock())
-    gp.compare_and_set_indexing_status.assert_awaited_once_with(["rec-1"], "NOT_STARTED", "COMPLETED")
+    gp.update_indexing_status_for_record_ids.assert_not_awaited()
+    gp.compare_and_set_indexing_status.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_leaves_a_file_that_was_not_started_alone() -> None:
+async def test_an_admitted_single_file_is_cleared_then_queued() -> None:
     gp = _single_record_graph()
-    gp.reindex_single_record.return_value["clearedFrom"] = "NOT_STARTED"
+    order = MagicMock()
+    gp.update_indexing_status_for_record_ids = AsyncMock(side_effect=lambda *a, **k: order.clear(*a))
+    kafka = AsyncMock()
+    kafka.publish_event = AsyncMock(side_effect=lambda *a, **k: order.publish())
     with patch(f"{_ROUTER}.require_connector_not_locked_for_record", new=AsyncMock()), \
-         patch("app.edition_services.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
-         pytest.raises(HTTPException):
-        await reindex_single_record("rec-1", _mock_request(), graph_provider=gp, kafka_service=AsyncMock())
-    gp.compare_and_set_indexing_status.assert_not_awaited()
+         patch("app.edition_services.admit_reindex", new=AsyncMock()):
+        await reindex_single_record("rec-1", _mock_request(), graph_provider=gp, kafka_service=kafka)
+    assert [c[0] for c in order.mock_calls] == ["clear", "publish"]
+    order.clear.assert_called_once_with(["rec-1"], "NOT_STARTED")
+    gp.compare_and_set_indexing_status.assert_awaited_once_with(["rec-1"], "NOT_STARTED", "QUEUED")
 
 
 @pytest.mark.asyncio
