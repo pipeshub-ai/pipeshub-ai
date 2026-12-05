@@ -7865,7 +7865,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars: dict[str, Any] = {}
         no_value = {IS_NULL: "== null", NOT_NULL: "!= null", NOT_TRUE: "!= true", NOT_FALSE: "!= false", IS_TRUE: "== true"}
         for i, cond in enumerate(conditions):
-            bind_vars[f"f{i}"] = cond.field
+            # A node's `id` is stored as `_key` here.
+            bind_vars[f"f{i}"] = "_key" if cond.field == "id" else cond.field
             field = f"{var}[@f{i}]"
             if cond.op in no_value:
                 filters.append(f"FILTER {field} {no_value[cond.op]}")
@@ -7881,7 +7882,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 filters.append(f"FILTER IS_NUMBER({field}) && {field} >= @v{i}")
             elif cond.op == CONTAINS_TEXT:
                 filters.append(
-                    f"FILTER IS_STRING({field}) && CONTAINS(SUBSTITUTE(LOWER({field}), 'ς', 'σ'), SUBSTITUTE(LOWER(@v{i}), 'ς', 'σ'))"
+                    f"FILTER IS_STRING({field}) && CONTAINS(SUBSTITUTE(LOWER(SUBSTITUTE({field}, 'İ', 'i')), 'ς', 'σ'), SUBSTITUTE(LOWER(SUBSTITUTE(@v{i}, 'İ', 'i')), 'ς', 'σ'))"
                 )
             else:
                 # AQL orders a boolean below every number, so the type is checked: a non-number is never "not newer".

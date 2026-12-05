@@ -5968,8 +5968,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     continue
                 # toLower of a non-string raises, and AND does not short-circuit: CASE tests the type first.
                 clauses.append(
-                    f"CASE WHEN {field} IS :: STRING NOT NULL THEN replace(toLower({field}), 'ς', 'σ') "
-                    f"CONTAINS replace(toLower($v{i}), 'ς', 'σ') ELSE false END"
+                    f"CASE WHEN {field} IS :: STRING NOT NULL THEN replace(toLower(replace({field}, 'İ', 'i')), 'ς', 'σ') "
+                    f"CONTAINS replace(toLower(replace($v{i}, 'İ', 'i')), 'ς', 'σ') ELSE false END"
                 )
             else:
                 clauses.append(f"({field} IS NULL OR {field} <= $v{i})")

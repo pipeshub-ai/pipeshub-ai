@@ -28,8 +28,8 @@ IS_TRUE = "is_true"
 NOT_NULL = "not_null"
 #: Passes only when the field holds a number at least the value.
 GE = "ge"
-#: Passes only when the field holds a string that contains the value, ignoring case: both are lowercased and a final
-#: sigma (ς) is read as σ, since stores lowercase a word-final Σ differently.
+#: Passes only when the field holds a string that contains the value, ignoring case: both are lowercased, İ is read as i
+#: and a final sigma (ς) as σ, since stores lowercase these two letters differently.
 CONTAINS_TEXT = "contains_text"
 
 #: Operators that take no value.
@@ -69,8 +69,8 @@ class Cond:
 
 
 def fold_case(text: str) -> str:
-    """How ``contains_text`` compares: lowercased, with a final sigma read as σ (every provider spells the same)."""
-    return text.lower().replace("ς", "σ")
+    """How ``contains_text`` compares: lowercased, with İ read as i and a final sigma as σ (every provider spells the same)."""
+    return text.replace("İ", "i").lower().replace("ς", "σ")
 
 
 def check_conditions(conditions: Sequence[Cond]) -> None:

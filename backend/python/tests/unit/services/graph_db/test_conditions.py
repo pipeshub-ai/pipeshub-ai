@@ -59,6 +59,9 @@ pytestmark = pytest.mark.unit
     (Cond("v", "contains_text", "Σ"), {"v": "ΟΣ"}, True),
     (Cond("v", "contains_text", "σ"), {"v": "ος"}, True),
     (Cond("v", "contains_text", "ς"), {"v": "ΣΟ"}, True),
+    # İ lowercases to "i" plus a combining dot in some stores and to "i" in others: both read as "i".
+    (Cond("v", "contains_text", "in"), {"v": "İN"}, True),
+    (Cond("v", "contains_text", "İn"), {"v": "in"}, True),
 ])
 def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     assert holds(cond, doc) is expected
@@ -153,3 +156,10 @@ def test_a_condition_on_key_reads_the_stored_id() -> None:
     clauses, _ = Neo4jProvider._condition_clauses([Cond("_key", "eq", "k1"), Cond("name", "eq", "x")])
     assert clauses == ["n.`id` = $v0", "n.`name` = $v1"]
     assert [c["f"] for c in json.loads(_conds([Cond("_key", "contains_text", "k"), Cond("name", "eq", "x")]))] == ["id", "name"]
+
+
+def test_an_arango_condition_on_id_reads_the_stored_key() -> None:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+
+    _, binds = ArangoHTTPProvider._condition_filters([Cond("id", "eq", "k1"), Cond("name", "eq", "x")])
+    assert (binds["f0"], binds["f1"]) == ("_key", "name")

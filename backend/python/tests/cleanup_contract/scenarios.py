@@ -741,19 +741,19 @@ def _text_nodes(w: World) -> None:
 
 
 async def conditions_text_and_key(ctx: Ctx, w: World) -> None:
-    """``contains_text`` reads a word-final Σ the same in every store, and a condition on ``_key`` reads the stored key,
-    in a page read and in a conditional write."""
+    """``contains_text`` reads a word-final Σ and an İ the same in every store, and a condition on ``_key`` or ``id``
+    reads the stored key, in a page read and in a conditional write."""
     a = w.orgs["A"]
     g = ctx.graph(a)
     greek, plain = w.k("A", "text-greek"), w.k("A", "text-plain")
-    assert await g.update_node_fields_if(greek, W.RECORDS, {"recordName": "ΟΣ"}, [Cond("_key", EQ, greek)])
+    assert await g.update_node_fields_if(greek, W.RECORDS, {"recordName": "ΟΣ İZ"}, [Cond("_key", EQ, greek)])
     assert not await g.update_node_fields_if(plain, W.RECORDS, {"recordName": "x"}, [Cond("_key", EQ, greek)])
-    assert await g.update_node_fields_if(plain, W.RECORDS, {"recordName": "Plain"}, [Cond("_key", ONE_OF, [plain])])
-    stored = {greek: {"_key": greek, "recordName": "ΟΣ"}, plain: {"_key": plain, "recordName": "Plain"}}
+    assert await g.update_node_fields_if(plain, W.RECORDS, {"recordName": "Plain"}, [Cond("id", ONE_OF, [plain])])
+    stored = {k: {"_key": k, "id": k, "recordName": name} for k, name in ((greek, "ΟΣ İZ"), (plain, "Plain"))}
     wrong = []
     for cond in (Cond("recordName", CONTAINS_TEXT, "Σ"), Cond("recordName", CONTAINS_TEXT, "σ"),
-                 Cond("recordName", CONTAINS_TEXT, "pla"), Cond("_key", CONTAINS_TEXT, greek[-12:]),
-                 Cond("_key", EQ, plain)):
+                 Cond("recordName", CONTAINS_TEXT, "iz"), Cond("recordName", CONTAINS_TEXT, "pla"),
+                 Cond("_key", CONTAINS_TEXT, greek[-12:]), Cond("_key", EQ, plain), Cond("id", EQ, plain)):
         page = await g.get_documents_paginated(W.RECORDS, limit=1000, filters={"orgId": a}, sort_field="_key",
                                                return_fields=["_key"], conditions=[cond], raise_on_error=True)
         read = {d["_key"] for d in page} & set(stored)
