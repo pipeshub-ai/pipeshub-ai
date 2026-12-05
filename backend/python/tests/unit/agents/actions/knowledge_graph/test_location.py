@@ -591,21 +591,27 @@ class TestAConnectionLimitTrimsTheTrail:
 
 @pytest.mark.asyncio
 async def test_another_connectors_app_on_the_trail_is_named_only_when_the_viewer_reaches_it() -> None:
-    """A record of connector B filed under a group of connector A walks up to A. The retrieval check admitted the record,
-    which says nothing about A: A (say, limited to its creator) is named only when the access check admits it."""
+    """A record of connector B filed under a group of connector A (or straight under A's app) walks toward A. The
+    retrieval check admitted the record, which says nothing about A: A (say, limited to its creator) is named only when
+    the access check admits it, and a node the viewer cannot read is stepped over as if it were not there, so the
+    trail falls back to the record's own app."""
     adjacency = _adj(
         {"appA": ("app", "Limited"), "rgA": ("recordGroup", "Theirs"), "appB": ("app", "Mine"), "rgB": ("recordGroup", "Ours")},
         {"jb": [("rgA", "recordGroup", "belongsTo")], "rgA": [("appA", "app", "belongsTo")],
-         "jc": [("rgB", "recordGroup", "belongsTo")], "rgB": [("appB", "app", "belongsTo")]},
+         "jc": [("rgB", "recordGroup", "belongsTo")], "rgB": [("appB", "app", "belongsTo")],
+         "jd": [("appA", "app", "belongsTo")]},
     )
-    docs = {"jb": {"connectorId": "appB"}, "jc": {"connectorId": "appB"}}
-    for admitted, want in ((frozenset(), {"jc": "Mine (App ID: appB)"}),
-                           (frozenset({"appA", "rgB"}), {"jb": "Limited (App ID: appA)", "jc": "Mine (App ID: appB) -> Ours (Record Group ID: rgB)"})):
+    docs = {"jb": {"connectorId": "appB"}, "jc": {"connectorId": "appB"}, "jd": {"connectorId": "appB"}}
+    mine = "Mine (App ID: appB)"
+    for admitted, want in (
+        (frozenset(), {"jb": mine, "jc": mine, "jd": mine}),
+        (frozenset({"appA", "rgB"}), {"jb": mine, "jc": f"{mine} -> Ours (Record Group ID: rgB)", "jd": "Limited (App ID: appA)"}),
+    ):
         mock_provider = MagicMock()
         mock_provider.get_record_parent_adjacency = AsyncMock(return_value=adjacency)
         mock_provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=admitted))
         locs = await resolve_ancestor_locations(
-            ["jb", "jc"], graph_provider=mock_provider, org_id="org", user_key="uk", record_docs=docs,
+            ["jb", "jc", "jd"], graph_provider=mock_provider, org_id="org", user_key="uk", record_docs=docs,
         )
         assert locs == want
         assert set(mock_provider.check_access.call_args.kwargs["node_ids"]) == {"rgA", "rgB", "appA"}  # the record's own app is not asked

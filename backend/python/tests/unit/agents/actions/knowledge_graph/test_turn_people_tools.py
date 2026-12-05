@@ -53,7 +53,7 @@ from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.allowed_scope import frozen_scope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.selection_scope import NamedNode
+from app.modules.retrieval.selection_scope import NamedNode, SelectionScope
 from app.services.graph_db.common.utils import EntityCandidateRows
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.unit.modules.retrieval.entity_access_fakes import entity_graph
@@ -604,7 +604,8 @@ class TestSelectedNodes:
             NamedNode(key="records", id=DOM_REC, doc={"recordName": "Dom ticket"}),
             NamedNode(key="records", id=ROB_REC, doc={"recordName": "Rob ticket"}),
         ]
-        bound = SimpleNamespace(connector_ids=frozenset({JIRA}), app_ids=frozenset())
+        # Two files of one app, named by the bound (no app taken whole).
+        bound = SelectionScope(records={DOM_REC: ("v-dom", JIRA), ROB_REC: ("v-rob", JIRA)})
         with patch(
             "app.modules.retrieval.selection_scope.readable_named_nodes", AsyncMock(return_value=named),
         ), patch(
