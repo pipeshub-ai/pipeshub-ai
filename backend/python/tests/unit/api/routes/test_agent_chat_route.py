@@ -24,6 +24,9 @@ import pytest
 from app.agents.actions.storage_search.storage_search import StoragePatternMatch
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERMISSION_SYNC_LICENCE_KEY,
+)
 from app.harness.credentials.sources import ToolsetSecretSource
 from app.harness.credentials.tool_credentials import (
     REF_KEY,
@@ -803,6 +806,84 @@ class TestChatStreamKnowledge:
         (call,) = loop.calls
         assert call["query_info"]["filters"] == {"apps": [], "kb": ["NO_KB_SELECTED"], "strictScope": True}
         assert not self._reaches_records(self._storage_tool(call), "drive-alice")
+
+    def test_without_a_licence_an_unbound_agent_keeps_only_the_open_sources(self, graph, loop) -> None:
+        self._sources(graph, "sa")
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"pg-team"}
+        assert call["query_info"]["filters"]["apps"] == ["pg-team"]
+        tool = self._storage_tool(call)
+        assert tool._out_of_scope_error("pg-team") is None
+        assert tool._out_of_scope_error("drive-team") is not None
+
+    def test_without_a_licence_an_unbound_agent_with_only_gated_sources_reads_nothing_through_the_storage_tools(
+        self, graph, loop,
+    ) -> None:
+        self._only(graph, "sa", ("drive-team",))
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"].get("knowledgeUserId") == "u-alice"
+        assert self._knowledge(call) == set()
+        tool = self._storage_tool(call)
+        assert not self._reaches_records(tool, "drive-team")
+        asyncio.run(tool._check_accessible_vrids(["v1"]))
+        scope = tool.state["graph_provider"].filter_accessible_virtual_record_ids.await_args.kwargs["scope_connector_ids"]
+        assert scope is not None and "drive-team" not in scope
+
+    def test_without_a_licence_an_unbound_agent_with_no_source_reads_nothing_through_the_storage_tools(
+        self, graph, loop,
+    ) -> None:
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert self._storage_tool(call)._out_of_scope_error("drive-team") is not None
+
+    def test_without_a_licence_an_unbound_agent_reads_nothing_through_the_storage_tools_with_internal_search_off(
+        self, graph, loop,
+    ) -> None:
+        self._sources(graph, "sa")
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        body = {"query": "hi", "agentCapabilities": {"internalSearch": False}}
+        assert _stream(c, "sa", "bob", body).status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"].get("knowledgeUserId") == "u-alice"
+        assert not self._reaches_records(self._storage_tool(call), "drive-team")
+
+    def test_with_a_licence_an_unbound_agent_keeps_its_gated_source_in_the_storage_tools(self, graph, loop) -> None:
+        self._only(graph, "sa", ("drive-team",))
+        c, _ = make_client(graph)
+        _stream(c, "sa", "bob")
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"drive-team"}
+        # The same check does reach the records of a source that is in scope.
+        assert self._reaches_records(self._storage_tool(call), "drive-team")
+
+    def test_without_a_licence_an_agent_bound_to_a_service_account_keeps_its_gated_sources(self, graph, loop) -> None:
+        graph.add_node("users", {"_key": "k-svc", "userId": "u-svc", "orgId": "org-1", "email": "svc@acme.test",
+                                 "kind": "service", "isActive": True})
+        graph.add_agent("sa-bound", "alice", share_with_org=True, isServiceAccount=True, serviceAccountUserId="u-svc")
+        self._sources(graph, "sa-bound")
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        _stream(c, "sa-bound", "bob")
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"pg-team", "drive-team", "kb-1"}
+
+    def test_a_licence_that_cannot_be_read_keeps_only_the_open_sources_and_the_turn_goes_on(self, graph, loop) -> None:
+        class Down(FakeConfigService):
+            async def get_config(self, key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                if key == PERMISSION_SYNC_LICENCE_KEY:
+                    raise RuntimeError("store down")
+                return await super().get_config(key, *args, **kwargs)
+
+        self._sources(graph, "sa")
+        c, _ = make_client(graph, Down())
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"pg-team"}
+        assert self._storage_tool(call)._out_of_scope_error("drive-team") is not None
 
     def test_a_service_account_agent_cannot_be_pointed_at_a_personal_source(self, graph, loop) -> None:
         self._sources(graph, "sa")
