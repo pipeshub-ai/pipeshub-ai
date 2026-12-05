@@ -1323,6 +1323,10 @@ export const toggleConnectorInstance =
           headers,
           { timeoutMs: CONNECTOR_TOGGLE_READ_TIMEOUT_MS },
         );
+        // Only a delete refuses here: turning a running sync off must still work.
+        if ((instance.status ?? '').toUpperCase() === 'DELETING') {
+          throw new ConflictError(DELETING_MESSAGE);
+        }
         ownerDeviceName = instance.ownerDeviceName;
         // An off connector asked to stay off is left alone by the service, so
         // only a real enable needs a device that can serve the pull.
@@ -2125,11 +2129,13 @@ const validateActiveConnector = async (
   });
 };
 
+const DELETING_MESSAGE = 'This connector is being deleted.';
+
 const LOCK_MESSAGES: Record<string, string> = {
   FULL_SYNCING: 'A full sync is in progress. Please wait and try again.',
   SYNCING: 'A sync is already in progress. Please wait and try again.',
   QUEUED: 'A sync is already queued for this connector and will start shortly.',
-  DELETING: 'This connector is being deleted.',
+  DELETING: DELETING_MESSAGE,
 };
 
 const assertConnectorNotLocked = (
