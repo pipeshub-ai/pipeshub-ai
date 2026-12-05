@@ -323,6 +323,8 @@ export const ToolsetsApi = {
     authStatus?: 'authenticated' | 'not-authenticated';
     /** `org`: the organization's instances only, without the caller's personal ones. */
     scope?: 'org';
+    /** For lookups that only enrich a screen: a failure must not raise the global error toast. */
+    quiet?: boolean;
   }): Promise<{ toolsets: BuilderSidebarToolset[]; filterCounts?: ToolsetsFilterCounts }> {
     const limit = params?.limitPerPage ?? PAGE_SIZE;
     return fetchAllToolsetPages((page) =>
@@ -333,6 +335,7 @@ export const ToolsetsApi = {
         includeRegistry: params?.includeRegistry ?? false,
         authStatus: params?.authStatus,
         scope: params?.scope,
+        quiet: params?.quiet,
       })
     );
   },
@@ -364,6 +367,7 @@ export const ToolsetsApi = {
     toolsetType?: string;
     /** `org`: the organization's instances only, without the caller's personal ones. */
     scope?: 'org';
+    quiet?: boolean;
   }): Promise<ToolsetsPageResponse> {
     const limit = Math.min(params.limit ?? PAGE_SIZE, MAX_TOOLSETS_LIST_LIMIT);
     const { data } = await apiClient.get<{
@@ -387,6 +391,7 @@ export const ToolsetsApi = {
         toolsetType: params.toolsetType?.trim() || undefined,
         scope: params.scope,
       },
+      suppressErrorToast: params.quiet,
     });
     observeInstanceToolIds(data);
     const rows = data?.toolsets ?? [];
@@ -448,13 +453,17 @@ export const ToolsetsApi = {
   },
 
   /** Pages through my-toolsets until `instanceId` is found (OAuth verify after popup). */
-  async findMyToolsetByInstanceId(instanceId: string): Promise<BuilderSidebarToolset | undefined> {
+  async findMyToolsetByInstanceId(
+    instanceId: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<BuilderSidebarToolset | undefined> {
     let page = 1;
     for (let guard = 0; guard < 100; guard += 1) {
       const res = await this.getMyToolsets({
         page,
         limit: MAX_TOOLSETS_LIST_LIMIT,
         includeRegistry: false,
+        quiet,
       });
       const hit = res.toolsets.find((t) => t.instanceId === instanceId);
       if (hit) return hit;

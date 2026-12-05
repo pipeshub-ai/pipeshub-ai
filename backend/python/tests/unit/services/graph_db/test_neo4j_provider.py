@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -21,6 +22,7 @@ from app.services.graph_db.neo4j.neo4j_provider import (
     Neo4jProvider,
 )
 from tests.support.log_capture import failure_line
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 @pytest.fixture
@@ -982,11 +984,10 @@ class TestHardDeleteAgent:
             side_effect=[
                 [{"kid_list": ["k1", "k2"], "rel_count": 2}],  # step 1
                 [{"deleted_count": 2}],  # step 2 knowledge delete
-                [{"toolset_ids": ["ts1", "ts2"]}],  # step 3
-                [{"tid_list": ["t1", "t2"], "rel_count": 3}],  # step 4 tool rel delete
-                [{"deleted_count": 2}],  # step 5 tool delete
-                [{"rel_count": 2}],  # step 6 agent->toolset rel delete
-                [{"deleted_count": 2}],  # step 7 toolset delete
+                # steps 3-7, one statement: 2 agent->toolset rels, 2 orphaned toolsets, 2 tools only they held, 3 toolset->tool rels
+                [{"agent_rels": 2, "deleted_count": 2, "tool_count": 2, "rel_count": 3}],
+                # step 7b, one statement: 1 agent->MCP server rel, 1 orphaned server, 1 tool only it held, its 2 server->tool rels
+                [{"agent_rels": 1, "deleted_count": 1, "tool_count": 1, "rel_count": 2}],
                 [{"deleted_count": 1}],  # step 8 delete agent
             ]
         )
@@ -996,11 +997,18 @@ class TestHardDeleteAgent:
         assert result == {
             "agents_deleted": 1,
             "toolsets_deleted": 2,
-            "tools_deleted": 2,
+            "tools_deleted": 3,  # 2 toolset tools + 1 MCP tool
             "knowledge_deleted": 2,
-            "edges_deleted": 7,  # 2 + 3 + 2
+            "edges_deleted": 10,  # 2 + 3 + 2 + 1 agent->server + 2 server->tool
+            "mcp_servers_deleted": 1,
         }
-        assert neo4j_provider.client.execute_query.await_count == 8
+        assert neo4j_provider.client.execute_query.await_count == 5
+        # the agent's toolset and server links and the cleanup they lead to are one statement each: a failed cleanup keeps the
+        # links for a retry
+        steps_3_7 = neo4j_provider.client.execute_query.await_args_list[2].args[0]
+        assert "DELETE x" in steps_3_7 and "DETACH DELETE tool" in steps_3_7 and "DETACH DELETE toolset" in steps_3_7
+        step_7b = neo4j_provider.client.execute_query.await_args_list[3].args[0]
+        assert "DELETE x" in step_7b and "DETACH DELETE tool" in step_7b and "DETACH DELETE server" in step_7b
 
     @pytest.mark.asyncio
     async def test_skips_knowledge_and_toolset_branches_when_lists_empty(
@@ -1009,8 +1017,8 @@ class TestHardDeleteAgent:
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[
                 [{"kid_list": [], "rel_count": 0}],  # step 1
-                [{"toolset_ids": []}],  # step 3
-                [{"rel_count": 0}],  # step 6
+                [],  # steps 3-7: no toolset
+                [],  # step 7b: no MCP server
                 [{"deleted_count": 1}],  # step 8
             ]
         )
@@ -1023,8 +1031,9 @@ class TestHardDeleteAgent:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
-        # Only steps 1, 3, 6, 8 should execute in this branch
+        # Only steps 1, 3-7 (the toolset statement), 7b (the MCP server statement), 8 should execute in this branch
         assert neo4j_provider.client.execute_query.await_count == 4
 
     @pytest.mark.asyncio
@@ -1032,8 +1041,8 @@ class TestHardDeleteAgent:
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[
                 None,  # step 1
-                None,  # step 3
-                None,  # step 6
+                None,  # steps 3-7
+                None,  # step 7b
                 None,  # step 8
             ]
         )
@@ -1046,6 +1055,7 @@ class TestHardDeleteAgent:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
 
@@ -1065,6 +1075,9 @@ class TestHardDeleteAllAgents:
                 [{"tool_count": 2}],  # step 7
                 [{"rel_count": 1}],  # step 8
                 [{"toolset_count": 1}],  # step 9
+                # step 9b, one statement: 1 MCP tool with its link, 1 agent -> server link, 1 server with a link to a tool a
+                # server outside the set holds
+                [{"tool_count": 1, "server_count": 1, "rel_count": 3}],
                 [{"perm_count": 4}],  # step 10
                 [{"agent_count": 5}],  # step 11 count
                 [],  # step 11 detach delete
@@ -1076,9 +1089,10 @@ class TestHardDeleteAllAgents:
         assert result == {
             "agents_deleted": 5,
             "toolsets_deleted": 1,
-            "tools_deleted": 2,
+            "tools_deleted": 3,  # 2 toolset tools + 1 MCP tool
             "knowledge_deleted": 2,
-            "edges_deleted": 10,  # 3 + 2 + 1 + 4
+            "edges_deleted": 13,  # 3 + 2 + 1 + 1 + 1 + 1 + 4
+            "mcp_servers_deleted": 1,
         }
 
     @pytest.mark.asyncio
@@ -1089,6 +1103,7 @@ class TestHardDeleteAllAgents:
                 [{"rel_count": 0}],  # step 2
                 [{"toolset_ids": []}],  # step 4
                 [{"rel_count": 0}],  # step 8
+                [{"tool_count": 0, "server_count": 0, "rel_count": 0}],  # step 9b: no MCP server
                 [{"perm_count": 0}],  # step 10
                 [{"agent_count": 0}],  # step 11 count
                 [],  # detach delete
@@ -1103,6 +1118,7 @@ class TestHardDeleteAllAgents:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
     @pytest.mark.asyncio
@@ -1117,6 +1133,7 @@ class TestHardDeleteAllAgents:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
 
@@ -1528,7 +1545,8 @@ class TestAdvancedEdgeOperations:
         neo4j_provider._parse_arango_id = MagicMock(  # type: ignore[method-assign]
             side_effect=[("users", "u1"), ("records", "r1")]
         )
-        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"created": 1}])
+        note_read = [{"app": "a1", "added": ["TICKET:ASSIGNED_TO", "TICKET:CREATED_BY"]}]
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[note_read, [], [{"created": 1}], [{"created": 1}]])
 
         result = await neo4j_provider.batch_create_entity_relations(
             [
@@ -1550,7 +1568,32 @@ class TestAdvancedEdgeOperations:
         )
 
         assert result is True
-        assert neo4j_provider.client.execute_query.await_count == 2
+        # The role carriers of both records are read and added first, then one statement per (labels, edgeType) group.
+        read, add, *edges = neo4j_provider.client.execute_query.await_args_list
+        assert [c.args[0] for c in (read, add)] == [neo4j_provider._NEW_ROLE_CARRIERS, neo4j_provider._ADD_ROLE_CARRIERS]
+        assert read.kwargs["parameters"]["probes"] == [
+            {"rid": "r1", "edge": "ASSIGNED_TO"}, {"rid": "r2", "edge": "CREATED_BY"},
+        ]
+        assert add.kwargs["parameters"]["notes"] == [{"app": "a1", "props": {
+            "roleCarrier:TICKET:ASSIGNED_TO": True, "roleCarrier:TICKET:CREATED_BY": True}}]
+        assert read.kwargs["txn_id"] == add.kwargs["txn_id"] == "txn-er"
+        assert len(edges) == 2 and all("MERGE (from)-[r:" in c.args[0] for c in edges)
+
+    @pytest.mark.asyncio
+    async def test_batch_create_entity_relations_on_its_own_notes_the_role_before_writing_the_edge(
+        self, neo4j_provider: Neo4jProvider
+    ) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[], [{"created": 1}]])
+
+        await neo4j_provider.batch_create_entity_relations([
+            {"from_id": "r1", "to_id": "u1", "from_collection": "records", "to_collection": "users",
+             "edgeType": "ASSIGNED_TO", "createdAtTimestamp": 1},
+        ])
+
+        first, edge = neo4j_provider.client.execute_query.await_args_list
+        assert first.args[0] == neo4j_provider._NEW_ROLE_CARRIERS
+        assert first.kwargs["parameters"]["probes"] == [{"rid": "r1", "edge": "ASSIGNED_TO"}]
+        assert "MERGE (from)-[r:" in edge.args[0]
 
     @pytest.mark.asyncio
     async def test_batch_create_entity_relations_skips_invalid_edges(
@@ -2509,7 +2552,7 @@ class TestUserAndOrganizationLookups:
             "app-1", "AUTO_INDEX_OFF", only_statuses=["QUEUED"], visibility=RecordVisibility.LIVE
         )
         query = neo4j_provider.client.execute_query.await_args.args[0]
-        assert "(n.isDeleted IS NULL OR n.isDeleted = false)" in query
+        assert "(n.isDeleted IS NULL OR n.isDeleted = false OR NOT n.isDeleted IN [true, false])" in query
 
     @pytest.mark.asyncio
     async def test_get_documents_paginated_after_key(self, neo4j_provider: Neo4jProvider) -> None:
@@ -2564,15 +2607,16 @@ class TestUserAndOrganizationLookups:
             side_effect=[
                 [{"kid_list": ["k1", "k2"], "rel_count": 2}],  # step 1
                 [{"deleted_count": 1}],  # step 2 knowledge deleted only one -> warn
-                [{"toolset_ids": []}],  # step 3
-                [{"rel_count": 0}],  # step 6
+                [],  # steps 3-7: no toolset
+                [{"sid_list": [], "rel_count": 0}],  # step 7b: no MCP server
                 [{"deleted_count": 1}],  # step 8
             ]
         )
 
-        await neo4j_provider.hard_delete_agent("agent-1")
+        result = await neo4j_provider.hard_delete_agent("agent-1")
 
         assert neo4j_provider.logger.warning.called
+        assert result["agents_deleted"] == 1      # the cleanup went on to delete the agent
 
     @pytest.mark.asyncio
     async def test_returns_zero_counts_on_exception(self, neo4j_provider: Neo4jProvider):
@@ -2586,6 +2630,7 @@ class TestUserAndOrganizationLookups:
             "tools_deleted": 0,
             "knowledge_deleted": 0,
             "edges_deleted": 0,
+            "mcp_servers_deleted": 0,
         }
 
     @pytest.mark.asyncio
@@ -3277,7 +3322,7 @@ class TestDuplicateAndSyncOperations:
         # Knowledge Hub then reports as "No items found" for files that exist.
         neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("graph down"))
         with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_app_ids("user-1")
+            await neo4j_provider.get_user_app_ids("user-1", org_id="org-1")
         with pytest.raises(RuntimeError):
             await neo4j_provider.get_user_permission_app_ids("user-1", "org-1")
 
@@ -3353,9 +3398,8 @@ class TestVirtualAccessAndRecordLookup:
     async def test_get_virtual_ids_for_connector_dedupes_and_passes_metadata(
         self, neo4j_provider: Neo4jProvider
     ):
-        neo4j_provider.client.execute_query = AsyncMock(
-            return_value=[{"pairs": [["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]]}]
-        )
+        walk = WalkClient([["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]])
+        neo4j_provider.client.execute_query = walk.execute_query
 
         result = await neo4j_provider._get_virtual_ids_for_connector(
             "user-1",
@@ -3369,14 +3413,16 @@ class TestVirtualAccessAndRecordLookup:
         )
 
         assert result == {"v1": "r1", "v2": "r2"}
-        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["plain"] is True
-        assert kwargs["parameters"]["userId"] == "user-1"
-        assert kwargs["parameters"]["orgId"] == "org-1"
-        assert kwargs["parameters"]["connectorId"] == "conn-1"
-        assert kwargs["parameters"]["departmentNames"] == ["Engineering"]
-        assert kwargs["parameters"]["languageNames"] == ["English"]
-        assert kwargs["parameters"]["topicNames"] == ["AI"]
+        for query, parameters, kwargs in walk.calls:
+            assert kwargs["plain"] is True
+            if query.startswith("SHOW SETTINGS"):  # the page bound is read from the server's settings
+                continue
+            assert parameters["userId"] == "user-1"
+            assert parameters["orgId"] == "org-1"
+            assert parameters["connectorId"] == "conn-1"
+            assert parameters["departmentNames"] == ["Engineering"]
+            assert parameters["languageNames"] == ["English"]
+            assert parameters["topicNames"] == ["AI"]
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_follows_a_role_to_a_record(
@@ -3391,7 +3437,9 @@ class TestVirtualAccessAndRecordLookup:
         query = neo4j_provider.client.execute_query.await_args.args[0]
         assert "(userDoc)-[:PERMISSION]->(g:Group)-[:PERMISSION]->" not in query
         assert "(userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)" in query
-        assert "WHERE (g:Group OR g:Role OR g:Teams)" in query
+        # the principal must be a team, group or role of the request's org (the shared org-scope fragment)
+        from app.services.graph_db.common.org_scope import cypher_team_of_org
+        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_returns_empty_on_exception(
@@ -3478,14 +3526,14 @@ class TestVirtualAccessAndRecordLookup:
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_excludes_hidden_by_default(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1")
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1")
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is False
 
     @pytest.mark.asyncio
     async def test_get_accessible_kb_ids_includes_hidden_when_flagged(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_accessible_kb_ids("user-1", include_hidden=True)
+        await neo4j_provider._get_accessible_kb_ids("user-1", "org-1", include_hidden=True)
         params = neo4j_provider.client.execute_query.await_args.kwargs["parameters"]
         assert params["includeHidden"] is True
 
@@ -3945,6 +3993,20 @@ class TestRecordRelationOperations:
 class TestNeo4jGetFilteredConnectorInstances:
     """Tests for Neo4jProvider.get_filtered_connector_instances."""
 
+    @pytest.fixture(autouse=True)
+    def _team_ids(self, neo4j_provider: Neo4jProvider) -> None:
+        # A member's list with no scope reads the team ids to hide limited connectors; a test that cares sets its own.
+        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=["mine"])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], [{"doc": {"id": "mine"}}]])
+        await neo4j_provider.get_filtered_connector_instances(collection="App", edge_collection="orgAppRelation", org_id="org1", user_id="u1")
+        call = neo4j_provider.client.execute_query.await_args_list[0]
+        assert "(doc.scope <> $team_scope OR doc.accessLimit IS NULL OR doc.id IN $accessible_team_ids)" in call.args[0]
+        assert call.kwargs["parameters"]["accessible_team_ids"] == ["mine"]
+
     @pytest.mark.asyncio
     async def test_basic_no_filters_returns_two_tuple(self, neo4j_provider: Neo4jProvider):
         """Returns (list[dict], int) — 2-tuple, not 3."""
@@ -4013,7 +4075,7 @@ class TestNeo4jGetFilteredConnectorInstances:
         )
         assert total == 2
         assert len(docs) == 2
-        neo4j_provider._get_user_accessible_team_app_ids.assert_awaited_once_with("user1", None)
+        neo4j_provider._get_user_accessible_team_app_ids.assert_awaited_once_with("user1", "org1", None)
 
     @pytest.mark.asyncio
     async def test_team_scope_non_admin_empty_ids_logs_warning(self, neo4j_provider: Neo4jProvider):
@@ -4235,7 +4297,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"app_id": "app1"}, {"app_id": "app2"}]
         )
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
         assert result == ["app1", "app2"]
         neo4j_provider.client.execute_query.assert_awaited_once()
 
@@ -4243,14 +4305,14 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
     async def test_returns_empty_list_when_user_has_no_team_edges(self, neo4j_provider: Neo4jProvider):
         """User exists but has no team app edges — returns []."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user_no_edges")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user_no_edges", "org1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_when_query_returns_none(self, neo4j_provider: Neo4jProvider):
         """Falsy query result (None) treated as empty list."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=None)
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
         assert result == []
 
     @pytest.mark.asyncio
@@ -4260,7 +4322,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
             side_effect=RuntimeError("Connection refused")
         )
         with pytest.raises(RuntimeError, match="Connection refused"):
-            await neo4j_provider._get_user_accessible_team_app_ids("user1")
+            await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1")
 
     @pytest.mark.asyncio
     async def test_with_transaction_parameter(self, neo4j_provider: Neo4jProvider):
@@ -4268,7 +4330,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"app_id": "app-txn"}]
         )
-        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "txn-123")
+        result = await neo4j_provider._get_user_accessible_team_app_ids("user1", "org1", "txn-123")
         assert result == ["app-txn"]
         _, kwargs = neo4j_provider.client.execute_query.call_args
         assert kwargs.get("txn_id") == "txn-123"
@@ -4277,7 +4339,7 @@ class TestNeo4jGetUserAccessibleTeamAppIds:
     async def test_query_uses_userId_not_id(self, neo4j_provider: Neo4jProvider):
         """Cypher must look up the user by userId (MongoDB ID), not by id (graph key)."""
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        await neo4j_provider._get_user_accessible_team_app_ids("mongo-user-123")
+        await neo4j_provider._get_user_accessible_team_app_ids("mongo-user-123", "org1")
         call_args = neo4j_provider.client.execute_query.call_args
         query = call_args[0][0] if call_args[0] else call_args.args[0]
         assert "userId" in query, "query must match on user.userId, not user.id"
@@ -4858,16 +4920,16 @@ class TestGetAppPermissionRoleCypher:
         """Verify Cypher contains team KB sharing logic (user→team PERMISSION + team→app PERMISSION TEAM)"""
         rpm = {"OWNER": 4, "WRITER": 3, "READER": 2, "COMMENTER": 1}
         cypher = neo4j_provider._get_app_permission_role_cypher("node", "u", rpm)
-        
+
         # Check for team KB pattern: user→team (PERMISSION USER) + team→app (PERMISSION TEAM)
         assert "PERMISSION {type: 'USER'}" in cypher
         assert "PERMISSION {type: 'TEAM'}" in cypher
         assert 'team:Teams' in cypher
         assert cypher_team_grant_role("team_grant", "team_member") in cypher
-        
+
         # Check for team KB role variable
         assert 'team_kb_role' in cypher
-        
+
         # Check it's in the CASE priority chain
         assert 'WHEN team_kb_role IS NOT NULL THEN team_kb_role' in cypher
 
@@ -5476,6 +5538,22 @@ class TestPersonMigrationAndReaper:
         p.client = AsyncMock()
         return p
 
+    def test_the_reaper_s_horizon_is_the_transaction_timeout_when_one_is_set(self, mocked, monkeypatch) -> None:
+        mocked.client._transaction_timeout = 120.0
+        monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "5")
+        assert mocked._reap_horizon_ms() == 120_000
+
+    @pytest.mark.parametrize(("env", "want"), [(None, 600_000), ("30", 30_000), ("0", 0)])
+    def test_without_a_transaction_timeout_the_reaper_s_horizon_is_the_grace_setting(self, mocked, monkeypatch, env, want) -> None:
+        """No transaction timeout must not mean never removing: a stale flagged membership keeps opening the app's org-wide grants. The
+        grace (NEO4J_REAP_HORIZON_SECONDS, default 600 s) applies instead; only setting it to 0 turns the removal off."""
+        mocked.client._transaction_timeout = 0
+        if env is None:
+            monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        else:
+            monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", env)
+        assert mocked._reap_horizon_ms() == want
+
     @staticmethod
     def _query_of(mock_client):
         return mock_client.execute_query.await_args.args[0]
@@ -5638,6 +5716,23 @@ class TestPersonMigrationAndReaper:
         assert "uar.isExternalUser = true" in self._query_of(mocked.client)
 
     @pytest.mark.asyncio
+    async def test_reaper_raises_a_conflict_so_its_caller_runs_it_again(self, mocked, monkeypatch) -> None:
+        """A deadlock or lock timeout aborted the transaction: reported as 0 (success) the caller would commit a dead one."""
+        mocked.client.execute_query.side_effect = RuntimeError("DeadlockDetected")
+        monkeypatch.setattr(mocked, "is_write_conflict", lambda e: True)
+        with pytest.raises(RuntimeError):
+            await mocked.reap_stale_external_app_relations("conn-1", transaction="t1")
+
+    @pytest.mark.asyncio
+    async def test_reaper_locks_each_edge_before_it_reads_the_flag_and_the_grant(self, mocked) -> None:
+        mocked.client.execute_query.return_value = [{"reaped_people": 0}]
+        await mocked.reap_stale_external_app_relations("conn-1")
+        q = self._query_of(mocked.client)
+        assert q.index("SET uar.matchLock = true") < q.rindex("WHERE uar.isExternalUser = true\n") < q.index("AS stale")      # the flag read again
+        assert "SET uar.isExternalUser" not in q      # the flag itself is never written
+        assert q.index("SET principal.matchLock = true") < q.index("WHERE NOT (principal)--()")
+
+    @pytest.mark.asyncio
     async def test_reaper_scopes_person_sweep_to_this_pass(self, mocked):
         """A global orphan sweep would race a Person created moments ago whose first edge
         is not committed yet."""
@@ -5789,7 +5884,9 @@ class TestPersonUpsertByEmail:
         await mocked.upsert_person_by_email(Person(email="out@x.io"))
         q = mocked.client.execute_query.await_args.args[0]
         assert "ON CREATE SET p = $props" in q
-        assert "ON MATCH SET" not in q
+        # a match only takes the node's write lock (a flag set and removed again): nothing of the person changes
+        assert "ON MATCH SET p.matchLock = true" in q and "REMOVE p.matchLock" in q
+        assert "ON MATCH SET p =" not in q and "p +=" not in q
 
     @pytest.mark.asyncio
     async def test_get_person_by_email_normalises(self, mocked):
@@ -6132,7 +6229,7 @@ class TestValidateFolderInKb:
     @pytest.mark.parametrize(
         ("call", "clause"),
         [
-            ({}, "(folder.isDeleted IS NULL OR folder.isDeleted = false)"),
+            ({}, "(folder.isDeleted IS NULL OR folder.isDeleted = false OR NOT folder.isDeleted IN [true, false])"),
             ({"visibility": RecordVisibility.DELETED}, "folder.isDeleted = true"),
         ],
         ids=["live-by-default", "in-the-trash"],
@@ -6190,7 +6287,7 @@ class TestRecordMoveIsOneStatement:
             # Its write lock before its trash state is read, so a trash still being written is waited for.
             "SET parent.moveLock = true",
             "REMOVE parent.moveLock",
-            "WHERE (parent.isDeleted IS NULL OR parent.isDeleted = false)",
+            "WHERE (parent.isDeleted IS NULL OR parent.isDeleted = false OR NOT parent.isDeleted IN [true, false])",
             "trashedExternalRecordId: holder.externalRecordId",
             "MERGE (n:Record {id: rest.id})",
             "MERGE (n)-[e:IS_OF_TYPE]->(t)",
@@ -6499,8 +6596,8 @@ class TestGetUserKbPermissionLogging:
         provider.client = AsyncMock()
         provider.client.execute_query.return_value = []
 
-        with caplog.at_level(logging.DEBUG, logger=logger_name):
-            assert await provider.get_user_kb_permission("app-1", "u1") is None
+        with caplog.at_level(logging.DEBUG, logger=logger_name), bind(OrgContext("org-1", None, "job", "job:t", "t")):
+            assert await provider.get_user_kb_permission("app-1", "u1", org_id="org-1") is None
 
         assert any("No permission found" in r.getMessage() for r in caplog.records)
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

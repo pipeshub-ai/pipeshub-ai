@@ -28,9 +28,10 @@ class Tracking(QueryGraphProvider):
         self.scoped.append(None if record_ids is None else set(record_ids))
         return await super().find_uncalled_blocks(org_id, connector_id, record_ids, *args, **kwargs)
 
-    async def get_documents_paginated(self, *args, **kwargs) -> list[dict]:
-        self.pages += 1
-        return await super().get_documents_paginated(*args, **kwargs)
+    async def get_documents_paginated(self, collection, *args, **kwargs) -> list[dict]:
+        if collection == q._BLOCKS:  # the records of the connector are read in pages; its blocks are never scanned client-side
+            self.pages += 1
+        return await super().get_documents_paginated(collection, *args, **kwargs)
 
 
 def big_connector(**kwargs) -> Tracking:
@@ -122,3 +123,120 @@ async def test_only_a_real_limit_caps_the_scan_and_the_note_says_which(monkeypat
 async def test_the_result_marks_the_repos_it_read_for_graph_status() -> None:
     out = await _entry(big_connector(), repo="acme/shop")
     assert out.get("_graph_groups") == ["repo-1"]
+
+
+# RP-8: every read entry_points makes is bounded by a declared number, and the bound is enforced.
+class Counting(Tracking):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.page_sizes: list[int] = []
+        self.unbounded_reads = 0
+
+    async def get_nodes_by_filters(self, collection, *args, **kwargs) -> list[dict]:
+        if collection == q._RECORDS:
+            self.unbounded_reads += 1
+        return await super().get_nodes_by_filters(collection, *args, **kwargs)
+
+    async def get_documents_paginated(self, collection, *args, **kwargs) -> list[dict]:
+        rows = await super().get_documents_paginated(collection, *args, **kwargs)
+        if collection == q._RECORDS:
+            self.page_sizes.append(len(rows))
+        return rows
+
+    async def find_uncalled_blocks(self, org_id, connector_id, record_ids, *args, **kwargs) -> tuple[list[dict], str | None]:
+        self.uncounted_sizes = [*getattr(self, "uncounted_sizes", []), len(kwargs.get("uncounted_caller_records") or [])]
+        return await super().find_uncalled_blocks(org_id, connector_id, record_ids, *args, **kwargs)
+
+
+def many_files(n: int) -> Counting:
+    g = Counting()
+    for i in range(n):
+        rid = f"rec-m{i:04d}"
+        block = _block(f"m{i:04d}", rid, "", f"job_{i}", f"job_{i}")
+        block.pop("filePath")
+        g.blocks[block["_key"]] = block
+        g.code_files[rid] = f"m/job_{i}.py"
+        g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}"}
+    return g
+
+
+async def test_the_connectors_records_are_read_in_declared_pages_never_whole(monkeypatch) -> None:
+    monkeypatch.setattr(q, "_ENTRY_PAGE", 7)
+    g = many_files(30)
+    base = (await _entry(Counting()))["total"]
+    out = await _entry(g)
+    assert g.unbounded_reads == 0
+    assert g.page_sizes and max(g.page_sizes) <= 7 and len(g.page_sizes) >= 30 // 7
+    assert not out.get("scan_capped") and out["total"] == base + 30  # all 30 files were scoped and ranked
+    assert all(len(s) <= 7 for s in g.scoped if s is not None)  # and the database was asked about them 7 at a time
+
+
+async def test_a_connector_past_the_record_limit_is_ranked_in_part_and_says_so(monkeypatch) -> None:
+    monkeypatch.setattr(q, "_ENTRY_PAGE", 7)
+    monkeypatch.setattr(q, "_ENTRY_RECORD_LIMIT", 20)
+    g = many_files(30)
+    base = (await _entry(Counting()))["total"]
+    out = await _entry(g)
+    assert out["scan_capped"] is True and out["truncated"] is True and "first 20 files" in out["note"]
+    assert "uncalled symbols" not in out["note"]  # only the record limit applied: the note must not blame the symbol limit
+    assert out["total"] < base + 30  # only the first 20 records, in key order, were scoped
+    assert max(g.page_sizes) <= 7  # every record is still read, a page at a time, to know whom the caller cannot read
+
+
+async def test_exactly_the_record_limit_is_not_capped(monkeypatch) -> None:
+    records = len(many_files(20).records)
+    monkeypatch.setattr(q, "_ENTRY_RECORD_LIMIT", records)
+    out = await _entry(many_files(20))
+    assert not out.get("scan_capped")
+
+
+async def test_a_caller_in_an_unreadable_file_past_the_record_limit_hides_nothing(monkeypatch) -> None:
+    """The limit ranks a prefix; it must not make the list of unreadable callers a prefix too. A function called only from a
+    file the caller cannot read, which sits past the limit in key order, is an entry point for the caller."""
+    monkeypatch.setattr(q, "_ENTRY_PAGE", 7)
+    monkeypatch.setattr(q, "_ENTRY_RECORD_LIMIT", 20)
+    g = Counting(deny_records=["rec-zz-secret"])
+    for rid, name in (("rec-b0", "target"), ("rec-zz-secret", "secret_caller")):
+        block = _block(f"k-{rid}", rid, "", name, name)
+        block.pop("filePath")
+        g.blocks[block["_key"]] = block
+        g.code_files[rid] = f"m/{rid}.py"
+        g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}"}
+    g.edges.append({"_from": "blocks/k-rec-zz-secret", "_to": "blocks/k-rec-b0", "relationshipType": "CALLS"})
+    for i in range(30):  # enough records between them to put the secret file past the limit
+        g.records[f"rec-c{i:02d}"] = {"_key": f"rec-c{i:02d}", "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-c{i}"}
+    out = await _entry(g)
+    assert out["scan_capped"] is True
+    assert "function:target" in _names(out)  # not hidden by a caller the user cannot read
+
+
+async def test_the_whole_list_of_unreadable_keys_reaches_the_provider_which_counts_it_in_chunks(monkeypatch) -> None:
+    """Nothing is dropped from the list (a dropped key lets an unreadable caller hide an entry point); the provider bounds its statements."""
+    monkeypatch.setattr(q, "_ENTRY_PAGE", 7)
+    g = many_files(40)
+    g.deny_records = {f"rec-m{i:04d}" for i in range(0, 40, 2)}  # 20 files the caller cannot read
+    await _entry(g)
+    assert g.uncounted_sizes and max(g.uncounted_sizes) == 20
+
+
+async def test_a_repo_whose_records_sort_past_the_record_limit_is_still_ranked_whole(monkeypatch) -> None:
+    """Record keys are random, so another repository's records fill the first ``_ENTRY_RECORD_LIMIT`` of a large connector. The limit counts
+    the records of the repo asked for, not the connector's: the repo is ranked whole and the answer is not marked capped."""
+    monkeypatch.setattr(q, "_ENTRY_PAGE", 7)
+    monkeypatch.setattr(q, "_ENTRY_RECORD_LIMIT", 20)
+    g = Counting()
+    g.record_groups["grp-a"] = {"_key": "grp-a", "orgId": ORG, "connectorId": CONN, "groupName": "acme/a"}
+    g.record_groups["grp-b"] = {"_key": "grp-b", "orgId": ORG, "connectorId": CONN, "groupName": "acme/b"}
+    for prefix, group, count in (("rec-a", "grp-a", 30), ("rec-z", "grp-b", 5)):  # repo a sorts first and holds more than the limit
+        for i in range(count):
+            rid = f"{prefix}{i:02d}"
+            block = _block(f"k-{rid}", rid, "", f"{prefix}_fn{i}", f"{prefix}_fn{i}")
+            block.pop("filePath")
+            g.blocks[block["_key"]] = block
+            g.code_files[rid] = f"{prefix}/f{i}.py"
+            g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}", "recordGroupId": group}
+    b = await _entry(g, repo="acme/b", limit=50)
+    assert not b.get("scan_capped") and b["truncated"] is False
+    assert {n for n in _names(b) if "rec-z" in n or n.startswith("function:rec-z")} == {f"function:rec-z_fn{i}" for i in range(5)}
+    a = await _entry(g, repo="acme/a", limit=50)
+    assert a["scan_capped"] is True and "first 20 files" in a["note"] and "pass `repo`" not in a["note"]

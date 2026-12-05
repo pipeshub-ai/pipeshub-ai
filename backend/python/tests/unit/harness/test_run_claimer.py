@@ -24,6 +24,7 @@ from app.services.messaging.config import StreamMessage
 from harness_core import bindings
 from harness_core.driver import AssembledRuntime, RunDriver
 from harness_core.journal import InMemoryContentStore, InMemoryJournal
+from harness_core.journal.types import JournalUnavailable
 from harness_core.kernel.core.messages import AssistantMessage, TextPart
 from harness_core.kernel.durable import SampledTurn
 from harness_core.testing import ManualClock
@@ -382,6 +383,22 @@ async def test_fx1_3_an_unexpected_claim_error_frees_the_slot_and_polling_goes_o
     assert w.journal.status("run-0") == "completed"
     assert w.claimer.free == 2
     assert [e["errorType"] for e in _events(caplog, "slots.claim_failed")] == [type(error).__name__]
+
+
+async def test_a_claim_the_journal_could_not_take_is_not_an_answer_and_the_next_poll_that_is_answered_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The fault suite waits for ``slots.claim_answered`` to know the worker's credential was read: ``slots.poll_empty`` also follows a poll the
+    journal could not take (the credential unreadable while Redis is down), which is no such proof."""
+    caplog.set_level(logging.DEBUG)
+    w = _world(0, slots=1, claims=lambda j: _ClaimsFailingOnce(j, JournalUnavailable("credential not readable")))
+    w.claimer.start()
+    await settle(lambda: bool(_events(caplog, "slots.claim_unavailable")))
+    assert _events(caplog, "slots.claim_answered") == []
+    await w.poll_again()
+    await settle(lambda: bool(_events(caplog, "slots.claim_answered")))
+    assert _events(caplog, "slots.claim_answered")[0]["claimed"] is False
+    await w.claimer.begin_drain()
 
 
 class _ClockFailingOnce(ManualClock):

@@ -124,8 +124,16 @@ class SearchQuery(BaseModel):
     # on that date, and a plain ranked search otherwise. "off" is always the
     # plain ranked search.
     timeline: Literal["created", "modified", "off"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
+
+
+def _code_scope_kwargs(body: "SearchQuery | RetrieveQuery") -> dict[str, str]:
+    """``code_vector_scope`` for the search, only when the request set it, so other requests make the call they always made."""
+    return {"code_vector_scope": body.codeVectorScope} if body.codeVectorScope else {}
 
 
 DEFAULT_RETRIEVE_LIMIT = 8
@@ -158,6 +166,9 @@ class RetrieveQuery(BaseModel):
     # Off by default, unlike /search: a retrieval call is latency-bound, and the
     # caller usually wrote the query itself.
     rewriteQuery: bool = False
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
 
@@ -483,6 +494,17 @@ def _timed_out_response(seconds: float) -> dict[str, Any]:
     }
 
 
+# Fixed, matching EMBEDDING_RATE_LIMITED_MESSAGE: the provider's own wait tells how busy the provider account is.
+_RATE_LIMITED_RETRY_AFTER_SECONDS = 60
+
+
+def _failed_search_headers(results: dict[str, Any]) -> dict[str, str] | None:
+    """Retry-After for a search the embedding provider refused as rate limited, else None."""
+    if results.get("status") != Status.EMBEDDING_RATE_LIMITED.value:
+        return None
+    return {"Retry-After": str(_RATE_LIMITED_RETRY_AFTER_SECONDS)}
+
+
 # A date-bounded search that found nothing in its dates answers 404 (no
 # accessible records); with matches from outside them it answers 200.
 _NOTHING_IN_DATES_STATUS = 404
@@ -559,7 +581,7 @@ async def _unindexed_matches(
         if limits_rows(filter_groups):
             # Apps a selection or limit reaches only through folders or records
             # are not in ``apps``; without them a strict scope reaches nothing.
-            user_key = await resolve_user_key(graph_provider, user_id)
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if user_key:
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
                 source_ids += [c for sc in scopes for c in sorted(sc.connector_ids - sc.app_ids)]
@@ -651,6 +673,7 @@ async def search(
                         filter_groups=filter_groups,
                         knowledge_search=True,
                         time_range=bounds,
+                        **_code_scope_kwargs(body),
                     )
 
                 # Names are not matched by date or entity filters, so a search with
@@ -707,7 +730,9 @@ async def search(
                     "search_type": "timeline" if timeline else "search",
                 })
 
-                return JSONResponse(status_code=custom_status_code, content=results)
+                return JSONResponse(
+                    status_code=custom_status_code, content=results, headers=_failed_search_headers(results),
+                )
 
     except HTTPException:
         raise
@@ -1024,6 +1049,7 @@ async def retrieve(
                     filter_groups=within_connection(body.filters, connection_limit(user)),
                     knowledge_search=True,
                     time_range=time_range,
+                    **_code_scope_kwargs(body),
                 )
                 if body.maxChunksPerRecord is None:
                     results = _apply_result_limit(results, body.limit, body.query)
@@ -1066,7 +1092,10 @@ async def retrieve(
                             "incomplete": bool(results.get("searchIncomplete")),
                             "message": message,
                         })
-                    return JSONResponse(status_code=status_code, content={"message": results.get("message")})
+                    return JSONResponse(
+                        status_code=status_code, content={"message": results.get("message")},
+                        headers=_failed_search_headers(results),
+                    )
                 return JSONResponse(status_code=200, content={
                     "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
                     "incomplete": bool(results.get("searchIncomplete")),

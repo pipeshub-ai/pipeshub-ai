@@ -73,6 +73,8 @@ PYTHON_APP = (
     f"{PYTHON}/.coveragerc",
     # Generated from app/config/file_types.py: the Python parity test is what catches a hand edit.
     "backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts",
+    # The token shapes Node mints: the Python principal-kind tests read them.
+    "backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -98,6 +100,10 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/helm/pipeshub-ai/templates/deployment.yaml",
         "deployment/helm/pipeshub-ai/values.yaml",
         "deployment/process_monitor.sh",
+        # test_wrapper_parity.py runs the Neo4j memory wrapper and compares the Helm chart's copy of it.
+        "deployment/neo4j/**",
+        "deployment/docker-compose/neo4j/**",
+        "deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
@@ -155,6 +161,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/attempt_start.py",
     f"{PYTHON}/tests/unit/agents/adapter/conftest.py",
     f"{PYTHON}/tests/unit/agents/adapter/support/scripted_transport.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/policy_fakes.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/bodies.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/fake_storage.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
@@ -183,6 +190,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/rewrite_kit.py",
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
+    f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
+    f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
@@ -215,11 +224,12 @@ INTEGRATION_HELPERS = (
 # (Node, frontend, docs) skips them, since none of them runs Node.
 MATRIX_PYTHON = (
     f"{PYTHON}/app/**",
+    f"{PYTHON}/harness_core/repos/**",  # the git primitives of the GitHub connector's git mode (also in the workflow's trigger paths)
     f"{INTEGRATION}/**",
-    f"{COMPOSE}/docker-compose.integration.messaging.yml",
-    f"{COMPOSE}/docker-compose.integration.vector-db.yml",
-    f"{COMPOSE}/docker-compose.integration.graph-db.yml",
-    f"{COMPOSE}/docker-compose.integration.kv.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.messaging.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.vector-db.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.graph-db.yml",
+    f"{COMPOSE}/integration/docker-compose.integration.kv.yml",
     ".github/workflows/backend-matrix.yml",
     # Which test files each suite runs.
     "scripts/integration_discovery.py",
@@ -228,6 +238,16 @@ MATRIX_PYTHON = (
 
 for _suite in ("messaging", "vector", "kv", "graph", "gitlab"):
     CHECKS[f"matrix_{_suite}"] = MATRIX_PYTHON
+# The kv suite also runs the Node key-value service against the same stores (tests/integration/kv/test_kv_cross_language.py).
+CHECKS["matrix_kv"] = (
+    *MATRIX_PYTHON,
+    "backend/nodejs/apps/src/libs/services/keyValueStore.service.ts",
+    "backend/nodejs/apps/src/libs/keyValueStore/**",
+    "backend/nodejs/apps/src/libs/encryptor/**",
+    "backend/nodejs/apps/tests/helpers/kv-cross-language-driver.ts",
+    "backend/nodejs/apps/package.json",
+    "backend/nodejs/apps/package-lock.json",
+)
 # The storage job runs the Python storage tests against the Node storage server.
 CHECKS["matrix_storage"] = MATRIX_PYTHON + STORAGE_NODE
 
@@ -240,7 +260,7 @@ CHECKS["redis_cluster"] = (
     NODE_APP
     + PYTHON_APP
     + (
-        f"{COMPOSE}/docker-compose.integration.redis-cluster.yml",
+        f"{COMPOSE}/integration/docker-compose.integration.redis-cluster.yml",
         ".github/workflows/unit-test.yml",
     )
 )

@@ -760,6 +760,42 @@ class TestPurgeConnectorByMembership:
         assert pipeline._forget_virtual_record_mappings.await_args.args[0] == []
 
     @pytest.mark.asyncio
+    async def test_absence_is_proven_however_many_points_the_live_ones_hold(self) -> None:
+        """98 live VRIDs of 2,000 points each fill the matched set far past the
+        walk's point bound. Narrowing the filter after every hit still proves
+        the 2 empty ones absent, in at most one page per VRID plus one."""
+        from types import SimpleNamespace
+
+        from app.services.vector_db.models import ScrollResult
+
+        pipeline = self._pipeline()
+        live = [f"vr-live-{i:03d}" for i in range(98)]
+        empty = ["vr-empty-a", "vr-empty-b"]
+        per_vrid = 2_000
+        calls = []
+
+        async def _scroll(**kw: object) -> ScrollResult:
+            # Honours the filter, in VRID-major point order, offset = position.
+            wanted = set(kw["scroll_filter"]["must"]["virtualRecordId"])
+            calls.append(len(wanted))
+            matched = [v for v in live if v in wanted]
+            start = kw["offset"] or 0
+            stop = min(start + kw["limit"], len(matched) * per_vrid)
+            points = [
+                SimpleNamespace(payload={"metadata": {"virtualRecordId": matched[i // per_vrid]}})
+                for i in range(start, stop)
+            ]
+            return ScrollResult(points=points, next_offset=stop if stop < len(matched) * per_vrid else None)
+
+        pipeline.vector_db_service.scroll = AsyncMock(side_effect=_scroll)
+
+        absent = await pipeline._vrids_without_surviving_points(["records"], live[:49] + empty + live[49:])
+
+        assert absent == empty
+        assert len(calls) <= len(live) + len(empty) + 1, len(calls)
+        pipeline.logger.warning.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_stalled_rewrite_raises_instead_of_reporting_success(self):
         """Acking would retire the only event that can finish the job."""
         from app.exceptions.indexing_exceptions import EmbeddingDeletionError
@@ -828,6 +864,36 @@ class TestPurgeConnectorByMembership:
 
         assert first["success"] is True
         assert second["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_layout_with_a_collection_per_org_reads_only_the_orgs_collections(self) -> None:
+        """Where each org has a records collection of its own, the purge touches that one and any collection the layout
+        does not narrow (here a shared one, and one the managed list does not describe), never another org's."""
+        from app.services.vector_db.collection_manifest import ManagedCollection
+        from app.services.vector_db.strategies.single import SingleCollectionStrategy
+
+        class OwnCollectionPerOrg(SingleCollectionStrategy):
+            def collections_by_org(self, org_ids, collection_type, managed) -> dict[str, list[str]]:
+                names = {m.name for m in managed if m.collection_type == collection_type.value}
+                shared = sorted(n for n in names if not n.endswith("_records"))
+                return {o: sorted({f"{o}_records"} & names) + shared for o in org_ids}
+
+        names = ["org-1_records", "org-2_records", "org-3_records", "records", "undescribed"]
+        pipeline = self._pipeline(collections=names)
+        pipeline.collection_registry.strategy = OwnCollectionPerOrg()
+        pipeline.collection_registry.list_managed_collections = AsyncMock(return_value=[
+            ManagedCollection(name=n, collection_type="records", embedding_dimension=8, strategy_name="s")
+            for n in names[:4]
+        ])
+        _scroll_pages(pipeline, [[]])
+
+        result = await pipeline.purge_connector(self._ctx())
+
+        touched = {c.kwargs["collection_name"] for c in pipeline.vector_db_service.delete_points.await_args_list}
+        scanned = {c.kwargs["collection_name"] for c in pipeline.vector_db_service.scroll.await_args_list}
+        assert touched == {"org-1_records", "records", "undescribed"}
+        assert scanned <= {"org-1_records", "records", "undescribed"} and scanned
+        assert result["collections"] == ["org-1_records", "records", "undescribed"]
 
 
 class TestConcurrentConnectorPurgesDoNotLoseMembership:

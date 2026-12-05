@@ -1,5 +1,6 @@
 'use client';
 
+import { indexingReasonFor } from '../utils/indexing-reason';
 import React, { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Flex, Box, Text, Checkbox, Button, DropdownMenu, IconButton, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -33,6 +34,7 @@ import {
   canDeleteKbTableItem,
   needsCollectionContext,
   runItemMenuOpenFromMenu,
+  type KbPreviewOptions,
   shouldHideIndexingStatusForHubRecord,
   shouldShowDownloadForTableItem,
 } from '../utils/kb-table-item-actions';
@@ -85,8 +87,9 @@ export function getKbItemStatusLabel(item: TableItem, t: TFunction, withReason =
   if (shouldHideIndexingStatusForHubRecord(item)) {
     return '';
   }
+  // List rows don't say who uploaded a file, so a reason written for the uploader reads for anyone.
   const appendReason = (base: string, reason?: string | null, showReason = true): string =>
-    withReason && showReason && reason?.trim() ? `${base} - ${reason.trim()}` : base;
+    withReason && showReason && reason?.trim() ? `${base} - ${indexingReasonFor(reason, t).trim()}` : base;
 
   if (isKnowledgeHubNode(item)) {
     // No status from API — do not imply "Queued"
@@ -210,6 +213,8 @@ export function getKbItemStatusIcon(item: TableItem, isFolder: boolean): ReactNo
 
 export interface KbItemMenuHandlers {
   onOpen: () => void;
+  /** Opens the record's details (file details tab); only set for records. */
+  onDetails?: () => void;
   /** Starts the inline rename in the row or card that owns the menu. */
   onStartRename: () => void;
   onDownload?: (item: TableItem) => void;
@@ -241,8 +246,9 @@ export function getKbItemMenuActions(item: TableItem, t: TFunction, h: KbItemMen
   const reindexLocked = isReindexPermissionLocked(reindexNode, gp);
   return [
     { icon: 'folder_open', label: t('kb.rowActions.open'), onClick: h.onOpen },
-    !isFolder && h.onDownload && shouldShowDownloadForTableItem(item) && { icon: 'file_download', label: t('action.download'), onClick: () => h.onDownload!(item) },
-    h.onRename && canEditItem && { icon: 'edit', label: t('menu.rename'), onClick: h.onStartRename, permissionLocked: editLocked },
+    h.onDetails && { icon: 'info', label: t('kb.rowActions.details'), onClick: h.onDetails },
+    !isFolder && h.onDownload && shouldShowDownloadForTableItem(item) && { icon: 'download', label: t('action.download'), onClick: () => h.onDownload!(item) },
+    h.onRename && canEditItem && { icon: 'drive_file_rename_outline', label: t('menu.rename'), onClick: h.onStartRename, permissionLocked: editLocked },
     ...(showReindexMenu
       ? mapReindexOptionsToMenuActions(reindexMenuOptions, t, (statusFilters) => h.onReindex!(item, statusFilters)).map(
           (action) => ({ ...action, permissionLocked: reindexLocked }),
@@ -410,7 +416,7 @@ interface TableRowProps {
   onSelect: () => void;
   onClick: () => void;
   onOpen: () => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
   onReindex?: (item: TableItem, statusFilters?: string[]) => void;
@@ -876,6 +882,10 @@ function TableRow({
             triggerLabel={t('kb.rowActions.moreFor', { name: item.name })}
             actions={getKbItemMenuActions(item, t, {
               onOpen,
+              onDetails:
+                onPreview && isHubNode
+                  ? () => onPreview(item, { tab: 'file-details' })
+                  : undefined,
               onStartRename: startEditing,
               onDownload,
               onRename,
@@ -916,7 +926,7 @@ interface KbListViewProps {
   onSort: (config: SortConfig | AllRecordsSortConfig) => void;
   onCursorChange?: (cursor: string | null, direction?: 'next' | 'prev') => void;
   onLimitChange?: (limit: number) => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   /** Set while the rows are search or filter results: each row then offers its parent. */
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
@@ -1072,9 +1082,21 @@ export function KbListView({
         {!belowDesktop && extraColumns ? extraColumns.header : null}
 
         {/* Actions */}
-        <Box role="columnheader" style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0 }}>
-          <VisuallyHidden>{t('table.actions')}</VisuallyHidden>
-        </Box>
+        <Flex
+          role="columnheader"
+          align="center"
+          justify="center"
+          style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0, height: headerHeight(isMobile) }}
+        >
+          {/* Phones have no room for the label; it stays for screen readers */}
+          {isMobile ? (
+            <VisuallyHidden>{t('table.actions')}</VisuallyHidden>
+          ) : (
+            <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400 }}>
+              {t('table.actions')}
+            </Text>
+          )}
+        </Flex>
       </Flex>
 
       {/* Table Body */}
@@ -1103,10 +1125,10 @@ export function KbListView({
             actionsWidth={parseInt(actionsWidth(isMobile, !!onGoToParent), 10)}
             columns={[
               { barWidth: 0.62 },
-              ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45 }] : []),
-              ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45 }] : []),
-              ...(!belowDesktop ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55 }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7 }] : []),
-              ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7 }] : []),
+              ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const }] : []),
+              ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
+              ...(!belowDesktop ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const }] : []),
             ]}
           />
         </Box>

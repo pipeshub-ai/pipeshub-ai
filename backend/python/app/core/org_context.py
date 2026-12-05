@@ -85,6 +85,13 @@ def current_or_system() -> OrgContext:
     return ctx
 
 
+def require_system(site: str) -> None:
+    """Refuse unless the ambient context is an explicit cross-org (system) scope: for a method that acts on every org's data."""
+    ctx = _ctx.get()
+    if ctx is None or ctx.kind != "system":
+        raise SystemContextNotAllowed(f"{site} acts on every org and needs a system context")
+
+
 def current() -> OrgContext:
     ctx = current_or_system()
     if ctx.kind == "system":
@@ -260,9 +267,15 @@ def validate_mode() -> bool:
 enforcing = validate_mode
 
 
+# Frames that wrap every store call; naming one as the caller would hide which code made the call.
+_WRAPPER_FILES = ("/app/telemetry/modules/db_metrics.py",)
+
+
 def _caller(depth: int) -> str:
     try:
         f = sys._getframe(depth)
+        while f.f_back is not None and f.f_code.co_filename.endswith(_WRAPPER_FILES):
+            f = f.f_back
         return f"{f.f_code.co_filename.rsplit('/app/', 1)[-1]}:{f.f_lineno}"
     except ValueError:
         return "?"
@@ -295,6 +308,13 @@ def ambient_org(explicit_org_id: str | None, *, site: str, caller: Callable[[], 
     return explicit_org_id
 
 
+def org_optional[F: Callable[..., object]](fn: F) -> F:
+    """Mark a method whose ``org_id`` only narrows what it reads: called without one it needs no ambient org, as before
+    it took one, and an empty one matches nothing; given one, :func:`instrument_org_methods` checks it like any other."""
+    fn._org_optional = True  # type: ignore[attr-defined]
+    return fn
+
+
 def instrument_org_methods(cls: type) -> None:
     """Wrap the coroutine methods `cls` defines that take an `org_id` argument with :func:`ambient_org`."""
     for name, fn in list(vars(cls).items()):
@@ -306,10 +326,13 @@ def instrument_org_methods(cls: type) -> None:
         idx = params.index("org_id")
 
         def make(fn: Callable = fn, idx: int = idx, site: str = f"{cls.__name__}.{name}") -> Callable:
+            optional = getattr(fn, "_org_optional", False)
+
             @functools.wraps(fn)
             async def wrapper(*args: object, **kwargs: object) -> object:
                 explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
-                ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
+                if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
+                    ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
                 return await fn(*args, **kwargs)
 
             wrapper._org_checked = True
