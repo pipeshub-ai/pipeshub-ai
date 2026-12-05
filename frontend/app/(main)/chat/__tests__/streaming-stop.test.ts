@@ -321,6 +321,38 @@ describe('cancelStreamForSlot — early Stop when the stream adopts the server r
   });
 });
 
+describe('cancelStreamForSlot — early Stop on a regenerate when only the connected frame names the server run', () => {
+  it('cancels the server run id once the frame arrives after the grace timer', async () => {
+    let callbacks: { onConnected?: (data: unknown) => void } = {};
+    const regenSpy = vi.spyOn(ChatApi, 'streamRegenerate').mockImplementation(((_c: string, _m: string, cb: typeof callbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    // Unacknowledged, so the cancel keeps retrying and the next attempt shows the id it names.
+    mockedCancelStream.mockResolvedValue({ cancelled: false });
+    seedSlot({
+      isStreaming: false,
+      runId: null,
+      messages: [
+        { role: 'user', id: 'u1', content: [{ type: 'text', text: 'q' }] },
+        { role: 'assistant', id: 'b1', content: [{ type: 'text', text: 'old answer' }], metadata: { custom: { messageId: 'b1' } } },
+      ],
+    });
+    void streamRegenerateForSlot(SLOT_ID, 'b1');
+    await vi.waitFor(() => expect(regenSpy).toHaveBeenCalled());
+
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useChatStore.getState().slots[SLOT_ID]?.runId).toBeNull();
+
+    callbacks.onConnected?.({ conversationId: 'conv-1', runId: 'server-run' });
+    await vi.advanceTimersByTimeAsync(3500);
+
+    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+    regenSpy.mockRestore();
+  });
+});
+
 describe('cancelStreamForSlot — handing a first-turn chat over to the remote-run poll', () => {
   let callbacks: { onConnected?: (data: unknown) => void } = {};
   const startFirstTurn = (): string => {

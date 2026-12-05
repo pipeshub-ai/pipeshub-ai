@@ -2523,8 +2523,9 @@ export async function streamRegenerateForSlot(
     ...turnRouteCallbacks(slotId, streamRunId),
     onRunId: adoptServerRunId,
     onConnected: (data) => {
-      if (!slotIsOnRun(slotId, streamRunId)) return;
+      // Before the slot guard: a Stop that already settled the slot must still cancel the server's id.
       adoptServerRunId(data?.runId);
+      if (!slotIsOnRun(slotId, streamRunId)) return;
       scheduleStatus(statusMessageFromConnectedEvent(data));
     },
 
