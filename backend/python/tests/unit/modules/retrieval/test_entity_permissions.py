@@ -6,8 +6,8 @@ calls, and any failure raises ``EntityAccessError`` instead of looking like
 "no access".
 """
 import asyncio
-import contextlib
 import base64
+import contextlib
 import json
 from collections.abc import Callable, Coroutine
 from types import SimpleNamespace
