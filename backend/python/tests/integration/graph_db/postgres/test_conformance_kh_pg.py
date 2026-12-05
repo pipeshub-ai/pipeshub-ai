@@ -189,6 +189,11 @@ async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
             return []
 
 
+def own_node_elsewhere(world, viewer: str) -> bool:
+    """The viewer's own user node names another org or none (``Principal.org`` set, RULE-L23 to L25): the one viewer the service may refuse as not found."""
+    return next(p for p in world.principals if p.id == viewer).org is not None
+
+
 # The golden worlds the listing refuses as not copied, by scenario, and why. Any other refused world fails the golden tests, so a world is never
 # skipped silently: its rows, counts and browse would go unchecked on PostgreSQL while the access check still ran it.
 KNOWN_REFUSED = {
@@ -343,7 +348,9 @@ async def test_generated_worlds_list_what_the_viewer_may_read(kh_layer, kind: st
 
 
 async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
-    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails."""
+    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails. A viewer whose own
+    user node is not of this org (``own_node_elsewhere``) is refused with 404 on the first page: nothing listed, so the flat listing must be empty
+    too. A 404 for any other viewer is a failure (None)."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
     )
@@ -356,8 +363,8 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     for _ in range(200):
         page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
         if not page.success:
-            # a viewer with no node of the world's org is not a person of it (since 4c77ad5833 and 769eb118a4: RULE-L23 to L25): nothing listed
-            return [] if (page.errorCode, page.error) == (404, "User not found") and not rows else None
+            # a viewer whose own node is not of the world's org is not a person of it (RULE-L23 to L25): nothing listed; any other 404 fails
+            return [] if (page.errorCode, page.error) == (404, "User not found") and cursor is None and own_node_elsewhere(world, viewer) else None
         rows += [ns.local(i.id) for i in page.items]
         if not (cursor := page.pagination.nextCursor):
             return rows
