@@ -98,6 +98,9 @@ class AgentWriteHooks:
 
     check_mcp_tools: Callable[[dict[str, dict[str, Any]]], Awaitable[None]] | None = None
     document_fields: Callable[[str, str, dict[str, Any] | None], Awaitable[dict[str, Any]]] | None = None
+    # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
+    # editor was shown without them (a connector whose access limit does not admit them).
+    keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
 
 
 class AgentService:
@@ -1005,6 +1008,8 @@ class AgentService:
             # Parse knowledge sources first to validate before deletion
             knowledge_sources = _parse_knowledge_sources(body.get("knowledge", []))
             await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
+            if self._hooks.keep_hidden_titles is not None:
+                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
 
             transaction_id = None
             new_knowledge_keys: list[str] = []
