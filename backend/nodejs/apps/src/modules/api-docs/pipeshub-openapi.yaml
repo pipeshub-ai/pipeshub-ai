@@ -6150,6 +6150,10 @@ components:
             toolsError:
               type: string
               nullable: true
+              description: |
+                Why the server's tools could not be listed, or null. The server's own error text can
+                name its address, so on an org server only administrators get it. Anyone else gets a
+                short text that keeps the HTTP status but not the address.
             toolsTimedOut:
               type: boolean
               description: |
