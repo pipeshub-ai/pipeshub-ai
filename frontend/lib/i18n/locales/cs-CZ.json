@@ -4059,11 +4059,18 @@
       "fileUploadLimit": "Limit velikosti nahrávaných souborů",
       "fileUploadLimitLabel": "Limit velikosti nahrávaných souborů",
       "fileUploadLimitDescription": "Maximální velikost nahrávaného souboru",
+      "responseLanguage": {
+        "title": "Jazyk odpovědí",
+        "description": "Chat a globální agent odpovídají v tomto jazyce. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
+        "default": "Podle otázky (výchozí)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Změny se okamžitě projeví u všech nahrávaných souborů, včetně Knowledge Hub a dalších nahrávání vynucovaných backendem",
       "toasts": {
         "saveSuccess": "Limit velikosti nahrávaných souborů byl uložen",
         "saveSuccessDescription": "Limit můžete kdykoli později změnit",
+        "languageSaveSuccess": "Jazyk odpovědí uložen",
+        "languageSaveSuccessDescription": "Nové odpovědi ho použijí od další zprávy",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
         "discardSuccess": "Úpravy byly zahozeny",
         "discardSuccessDescription": "Vaše změny byly vráceny zpět"
@@ -4573,7 +4580,9 @@
           "queuedTooltip": "Čeká na volný slot pro synchronizaci. Spustí se automaticky, jakmile se některý uvolní.",
           "removing": "Odebírání",
           "removingTooltip": "Tato instance se maže."
-        }
+        },
+        "limited": "Omezeno",
+        "limitedTooltip": "Přístup k tomuto konektoru je omezen. Vidět ho nebo otevřít jeho obsah mohou jen lidé, které jeho omezení povoluje. Jako správce ho vidíte zde, abyste ho mohli spravovat."
       },
       "localFsDesktop": {
         "offlineToast": "Pro synchronizaci otevřete desktopovou aplikaci PipesHub na počítači, který tuto složku vlastní.",

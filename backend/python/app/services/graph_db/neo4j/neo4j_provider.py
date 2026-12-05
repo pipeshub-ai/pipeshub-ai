@@ -562,6 +562,15 @@ def _cypher_limit_admits(app: str, user: str) -> str:
 
 
 
+def _cypher_access_limit_keeps(app: str) -> str:
+    """Keep ``app`` unless it is limited and the limit does not admit the requesting user (``$user_id``, a userId) under the
+    request's org (``$org_id``), as the team list's limited arm (``_get_user_accessible_team_app_ids``) weighs it: on the user's own
+    node in that org (``cypher_user_in_org``), not on any node with the userId."""
+    return (f"({app}.accessLimit IS NULL OR ({cypher_app_in_org(app, '$org_id')}"
+            f" AND EXISTS {{ MATCH (kh_lu:User {{userId: $user_id}}) WHERE {cypher_user_in_org('kh_lu', '$org_id')}"
+            f" WITH kh_lu WHERE {_cypher_limit_admits(app, 'kh_lu')} }}))")
+
+
 def _cypher_read_by_app(v: str) -> str:
     """Whether ``v`` is read by this App's rules; ``app`` must be in scope. A record or group of another
     connector that a group edge, a hierarchy edge or an app-level filing joins to this App is read by its
@@ -20680,6 +20689,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """Get filtered connector instances with pagination."""
@@ -20705,6 +20715,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "(doc.scope = $team_scope OR doc.createdBy = $user_id)",
             ]
             params = {"org_id": org_id, "team_scope": "team", "user_id": user_id}
+            if apply_access_limit:
+                conditions.append(_cypher_access_limit_keeps("doc"))
 
             # Exclude KB if requested
             if exclude_kb and kb_connector_type:
@@ -21127,6 +21139,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         personal_scope: str,
         transaction: str | None = None,
         *,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> list[dict]:
         """Get all connector instances accessible to a user (personal + team)."""
@@ -21145,6 +21158,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 n.scope = $team_scope OR
                 (n.scope = $personal_scope AND n.createdBy = $user_id)
               )
+              {"AND " + _cypher_access_limit_keeps("n") if apply_access_limit else ""}
             RETURN n
             """
             results = await self.client.execute_query(
@@ -21911,9 +21925,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                         AND kh_t.connectorId = kh_link.connectorId
                                         AND NOT coalesce(kh_t.isDeleted, false) THEN kh_t.id END) AS kh_own
             UNWIND CASE WHEN size(kh_badges) = 0 THEN [null] ELSE kh_badges END AS kh_badge
+            // The connector is tested in the collect, as for kh_own: as a WHERE on the match, the planner could seek the
+            // connector's RecordGroup(connectorId) index and test each node for an edge from the badge.
             OPTIONAL MATCH (kh_badge)-[:PERMISSION]->(kh_lg:Record|RecordGroup)
-            WHERE kh_lg.connectorId = kh_link.connectorId AND NOT coalesce(kh_lg.isDeleted, false)
-            WITH kh_link, kh_own, collect(DISTINCT kh_lg.id) AS kh_via
+            WITH kh_link, kh_own,
+                 collect(DISTINCT CASE WHEN kh_lg.connectorId = kh_link.connectorId
+                                        AND NOT coalesce(kh_lg.isDeleted, false) THEN kh_lg.id END) AS kh_via
             RETURN collect(CASE WHEN kh_link IS NULL THEN null
                                 ELSE {{connectorId: kh_link.connectorId, ids: kh_own + kh_via}} END) AS linkedSets
         }}
@@ -29968,6 +29985,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 item["name"] = app_doc.get("name", "")
                 item["type"] = app_doc.get("type", "APP")
                 item["displayName"] = app_doc.get("name", "")
+                item["accessLimit"] = app_doc.get("accessLimit")  # who may read its name: hide_names_the_viewer_cannot_open
             else:
                 item["name"] = connector_id
                 item["type"] = "UNKNOWN"

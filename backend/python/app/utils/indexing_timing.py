@@ -359,6 +359,10 @@ def _level(outcome: str, disposition: object, reason: object, cls: str | None) -
         return logging.INFO
     if disposition == "dead_letter" and reason != "terminal":
         return logging.ERROR  # gave up on a record a retry would not fix: a human reindexes it
+    if disposition == "retry":
+        # Another attempt follows. If it fails too, the attempt that gives up logs at ERROR;
+        # one that recovers was never a fault anyone acts on, so it does not page.
+        return logging.WARNING
     return max(logging.WARNING, level_for(cls)) if cls else logging.WARNING
 
 
