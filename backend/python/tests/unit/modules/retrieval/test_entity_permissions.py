@@ -6,6 +6,7 @@ calls, and any failure raises ``EntityAccessError`` instead of looking like
 "no access".
 """
 import asyncio
+import contextlib
 import base64
 import json
 from collections.abc import Callable, Coroutine
@@ -955,7 +956,7 @@ class TestReadPathRoundTrips:
         started = asyncio.Event()
         graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
 
-        async def _grants(*args: object) -> object:
+        async def _grants(*args: object, **kwargs: object) -> object:
             started.set()
             return RESOLVED_ACCESS
 
@@ -982,7 +983,7 @@ class TestReadPathRoundTrips:
         graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
         candidates = graph.get_permitted_entity_records.side_effect
 
-        async def _cold(*args: object) -> object:
+        async def _cold(*args: object, **kwargs: object) -> object:
             await asyncio.sleep(3)
             return RESOLVED_ACCESS
 
@@ -1005,7 +1006,7 @@ class TestReadPathRoundTrips:
         store = _store([_hit("t1", "topic", 0.9)])
         graph = _graph()
 
-        async def _cold(*args: object) -> object:
+        async def _cold(*args: object, **kwargs: object) -> object:
             await asyncio.sleep(3)
             return RESOLVED_ACCESS
 
@@ -1029,7 +1030,7 @@ class TestReadPathRoundTrips:
         store = _store([_hit("t1", "topic", 0.9)])
         graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
 
-        async def _never(*args: object) -> object:
+        async def _never(*args: object, **kwargs: object) -> object:
             await asyncio.sleep(600)
             return RESOLVED_ACCESS
 
@@ -1057,6 +1058,112 @@ class TestReadPathRoundTrips:
 
         assert [h.entity_id for h in hits] == ["t1"]
         graph.check_access.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_grants_read_a_search_starts_is_bounded_in_the_store(self) -> None:
+        store = _store([_hit("t1", "topic", 0.9)])
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+
+        await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+
+        graph.get_knowledge_hub_access_v3.assert_awaited_once_with("ukey", ORG, timeout=ep.ACCESS_RESOLVE_CAP_SECONDS)
+
+    @pytest.mark.parametrize("exit_path", ["vector search fails", "no hits", "grants past their cap", "caller cancels"])
+    def test_a_grants_read_still_running_when_the_search_ends_is_stopped(self, monkeypatch, exit_path: str) -> None:
+        """Whichever way the search ends, the read it started is cancelled (so the store's statement is too), and
+        nothing is left for the loop to report as destroyed while pending."""
+        import gc
+
+        monkeypatch.setattr(ep, "ACCESS_RESOLVE_CAP_SECONDS", 1.0)
+        reads: list[str] = []
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+
+        async def _never(*args: object, **kwargs: object) -> object:
+            reads.append("started")
+            try:
+                await asyncio.sleep(600)
+            except asyncio.CancelledError:
+                reads.append("cancelled")
+                raise
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_never)
+
+        async def _vector(query: str, org_id: str, passes: list, **kwargs: object) -> list[list[dict]]:
+            await asyncio.sleep(0.1)
+            if exit_path == "vector search fails":
+                raise RuntimeError("vector store down")
+            if exit_path == "caller cancels":
+                await asyncio.sleep(600)
+            hits = [] if exit_path == "no hits" else [_hit("t1", "topic", 0.9)]
+            return [hits, *([] for _ in passes[1:])]
+
+        store = MagicMock()
+        store.search_entities_passes = AsyncMock(side_effect=_vector)
+        context = _context()
+        reported: list[dict] = []
+
+        async def main() -> list[str]:
+            asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: reported.append(ctx))
+            with pytest.raises((EntityAccessError, TimeoutError)) if exit_path != "no hits" else contextlib.nullcontext():
+                await asyncio.wait_for(search_entities_for_user(store, graph, context, "q", top_k=5), 5)
+            for _ in range(3):
+                await asyncio.sleep(0)
+            gc.collect()
+            return reads
+
+        assert _on_virtual_time(monkeypatch, main) == ["started", "cancelled"]
+        assert "pending" not in context._resolved_access and not ep._ACCESS_READS
+        assert reported == []
+
+    def test_a_read_that_fails_after_a_search_without_matches_is_read_again(self, monkeypatch) -> None:
+        """The failed read is dropped from the context, not replayed to the next search."""
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+        reads = {"n": 0}
+
+        async def _fails_late_then_works(*args: object, **kwargs: object) -> object:
+            reads["n"] += 1
+            if reads["n"] == 1:
+                await asyncio.sleep(0)
+                raise RuntimeError("graph down")
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_fails_late_then_works)
+        context = _context()
+        # stop the first search's exit from cancelling the read, so it fails with nobody waiting
+        monkeypatch.setattr(ep, "_stop_resolving_access", lambda _context: None)
+
+        async def main() -> list[str]:
+            assert await search_entities_for_user(_store([]), graph, context, "q", top_k=5) == []
+            await asyncio.sleep(1)
+            assert "pending" not in context._resolved_access
+            hits = await search_entities_for_user(_store([_hit("t1", "topic", 0.9)]), graph, context, "q", top_k=5)
+            return [h.entity_id for h in hits]
+
+        assert _on_virtual_time(monkeypatch, main) == ["t1"]
+        assert reads["n"] == 2
+
+    def test_a_read_after_a_failed_one_keeps_the_cap(self, monkeypatch) -> None:
+        """A check that finds the search's read failed and reads again is bounded by the same cap."""
+        monkeypatch.setattr(ep, "ACCESS_RESOLVE_CAP_SECONDS", 1.0)
+        graph = _graph()
+        calls: list[object] = []
+
+        async def _stalls(*args: object, **kwargs: object) -> object:
+            calls.append(kwargs.get("timeout"))
+            await asyncio.sleep(600)
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_stalls)
+
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(TimeoutError):
+                await ep._user_access(graph, _context(), ep.ACCESS_RESOLVE_CAP_SECONDS)
+            return asyncio.get_running_loop().time() - started
+
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(1.0)
+        assert calls == [1.0]
 
     def test_a_slow_record_group_access_check_is_cut_at_the_deadline(self, monkeypatch) -> None:
         """An undecided record group is a timeout, not "no matches", and no probe round starts."""
