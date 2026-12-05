@@ -919,11 +919,18 @@ class TestShutdownContainerResources:
 # ---------------------------------------------------------------------------
 # lifespan
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_heap_freeze() -> Iterator[MagicMock]:
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.connectors_main.freeze_startup_heap") as freeze:
+        yield freeze
+
+
 class TestLifespan:
     """Tests for lifespan() context manager."""
 
     @pytest.mark.parametrize("exit_with", [None, RuntimeError("serving failed"), asyncio.CancelledError()])
-    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None) -> None:
+    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None, _no_heap_freeze: MagicMock) -> None:
         """Started before the app serves; stopped however the lifespan exits, as its watchdog is a thread."""
         from app.connectors_main import lifespan
 
@@ -951,6 +958,7 @@ class TestLifespan:
         ):
             with contextlib.suppress(RuntimeError, asyncio.CancelledError):
                 async with lifespan(mock_app):
+                    _no_heap_freeze.assert_called_once()                # the start-up heap is out of the collector before the app serves
                     monitor.start.assert_called_once()
                     monitor.stop.assert_not_called()
                     if exit_with is not None:

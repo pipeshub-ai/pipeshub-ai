@@ -34,6 +34,7 @@ from app.edition_config import (
 )
 from app.modules.demo_data.router import demo_data_router
 from app.utils import error_class
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.request_context import set_service_suffix
@@ -127,6 +128,7 @@ from app.telemetry.setup import setup_telemetry
 from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog  # noqa: E402 - after set_service_suffix(), like the imports around it
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -1424,6 +1426,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # NOTE: ToolsetTokenRefreshService.start() already performs an initial refresh scan.
     # Avoid triggering another startup scan here to prevent duplicate scheduling attempts.
+
+    # What start-up built (about a million objects, mostly imported code) lives as long as the process: no gen-2 collection walks
+    # it again. Each walk held the GIL, and with it this loop, for about half a second, more than once a minute in a large sync.
+    _ = freeze_startup_heap(HarnessLog(logger))
 
     # Syncs, indexing's content fetches and /health share this one loop. A
     # stall warns after 1s and logs the blocking stack after 5s (the

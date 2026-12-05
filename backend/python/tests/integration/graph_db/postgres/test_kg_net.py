@@ -7,6 +7,7 @@ import contextlib
 import logging
 import os
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -15,12 +16,20 @@ import pytest
 
 from app.core.db import DbConfig, KernelDB
 from app.services.graph_db.postgres.kg import backfill as bf
-from app.services.graph_db.postgres.kg import bootstrap, counts, drainer, net, restamp
+from app.services.graph_db.postgres.kg import (
+    bootstrap,
+    counts,
+    drainer,
+    model,
+    net,
+    restamp,
+)
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg import verify as verify_mod
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kg.worker import KgWorker
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from app.services.permissions import classes
 from tests.support import plan_gate
 
 from .pg_support import new_org
@@ -916,3 +925,27 @@ async def test_a_scan_that_cannot_get_the_lock_in_time_leaves_no_state_and_tries
         finally:
             release.set()
             await writer
+
+
+async def test_the_projection_and_the_verify_compute_off_the_event_loop(pg_db, no_jitter, monkeypatch) -> None:
+    """A page's derivation and its stamps' compilation are seconds of Python on a large connector: on the connectors service's loop they held every request and sync."""
+    p, org = prov(pg_db), new_org()
+    seen: list[tuple[str, str]] = []
+    real_derive, real_compile = model.derive, classes.Compiler.compile
+
+    def derive(*a: object, **k: object) -> object:
+        seen.append(("derive", threading.current_thread().name))
+        return real_derive(*a, **k)
+
+    def compile_(self: classes.Compiler, *a: object, **k: object) -> object:
+        seen.append(("compile", threading.current_thread().name))
+        return real_compile(self, *a, **k)
+    monkeypatch.setattr(model, "derive", derive)
+    monkeypatch.setattr(classes.Compiler, "compile", compile_)
+    await _enforce(p, pg_db, org, extra=10)                                    # the bootstrap projects, stamps and verifies the connector
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r1", "recordName": "changed"}], "records")
+    await drainer.drain_org(pg_db, org)                                        # the drain projects and stamps the change
+    await net.verify_due(pg_db, org, {})                                       # the periodic verify derives its pages
+    assert {t for _, t in seen if not t.startswith("kg-cpu")} == set(), seen
+    assert {what for what, _ in seen} == {"derive", "compile"}
