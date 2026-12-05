@@ -1,0 +1,22 @@
+/** Languages offered for agent answers: the value is the English name the model is told, the label what the admin reads. */
+export const RESPONSE_LANGUAGES = [
+  { value: 'English', label: 'English' },
+  { value: 'Hindi', label: 'हिन्दी (Hindi)' },
+  { value: 'Spanish', label: 'Español (Spanish)' },
+  { value: 'French', label: 'Français (French)' },
+  { value: 'German', label: 'Deutsch (German)' },
+  { value: 'Portuguese', label: 'Português (Portuguese)' },
+  { value: 'Italian', label: 'Italiano (Italian)' },
+  { value: 'Dutch', label: 'Nederlands (Dutch)' },
+  { value: 'Czech', label: 'Čeština (Czech)' },
+  { value: 'Russian', label: 'Русский (Russian)' },
+  { value: 'Arabic', label: 'العربية (Arabic)' },
+  { value: 'Bengali', label: 'বাংলা (Bengali)' },
+  { value: 'Tamil', label: 'தமிழ் (Tamil)' },
+  { value: 'Telugu', label: 'తెలుగు (Telugu)' },
+  { value: 'Marathi', label: 'मराठी (Marathi)' },
+  { value: 'Japanese', label: '日本語 (Japanese)' },
+  { value: 'Korean', label: '한국어 (Korean)' },
+  { value: 'Simplified Chinese', label: '简体中文 (Simplified Chinese)' },
+  { value: 'Traditional Chinese', label: '繁體中文 (Traditional Chinese)' },
+] as const;
