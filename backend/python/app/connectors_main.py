@@ -1015,6 +1015,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built (about a million objects) lives as long as the process: no gen-2 collection walks it again. Each
+    # walk held the GIL, and with it this loop, for about half a second, more than once a minute in a large sync. Frozen
+    # before anything starts, so no work in flight (a token refresh holding a credential in a cycle) is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     # Initialize container
     app_container = await get_initialized_container()
     app.container = app_container  # type: ignore
@@ -1426,10 +1430,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # NOTE: ToolsetTokenRefreshService.start() already performs an initial refresh scan.
     # Avoid triggering another startup scan here to prevent duplicate scheduling attempts.
-
-    # What start-up built (about a million objects, mostly imported code) lives as long as the process: no gen-2 collection walks
-    # it again. Each walk held the GIL, and with it this loop, for about half a second, more than once a minute in a large sync.
-    _ = freeze_startup_heap(HarnessLog(logger))
 
     # Syncs, indexing's content fetches and /health share this one loop. A
     # stall warns after 1s and logs the blocking stack after 5s (the

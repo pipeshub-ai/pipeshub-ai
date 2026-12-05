@@ -942,9 +942,10 @@ class TestLifespan:
         toolsets = MagicMock()
         toolsets.list_toolsets.return_value = []
         monitor = MagicMock()
+        froze_first: list[bool] = []
 
         with (
-            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container) as init,
             patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=registry),
             patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
             patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
@@ -957,8 +958,10 @@ class TestLifespan:
             patch("app.connectors_main.loop_lag_monitor_from_env", return_value=monitor) as from_env,
         ):
             with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                init.side_effect = lambda: froze_first.append(_no_heap_freeze.called) or mock_container
                 async with lifespan(mock_app):
                     _no_heap_freeze.assert_called_once()                # the start-up heap is out of the collector before the app serves
+                    assert froze_first == [True]                        # and before anything starts: no work in flight is frozen with it
                     monitor.start.assert_called_once()
                     monitor.stop.assert_not_called()
                     if exit_with is not None:
