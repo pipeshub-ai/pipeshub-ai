@@ -471,26 +471,40 @@ async def admitted_node_ids(
         raise EntityAccessError("Entity access check failed") from exc
 
 
-# The loop holds tasks weakly: a started grants read is held here until it ends.
+# The loop holds tasks weakly: a grants read is held here until it ends, also after its context let it go.
 _ACCESS_READS: set[asyncio.Task] = set()
 
 
-def _start_resolving_access(graph_provider: "IGraphDBProvider", context: EntityAccessContext) -> asyncio.Task | None:
-    """Start reading the user's grants for this context, once, without waiting for them, and count the
-    caller as one that needs the read until it calls ``_stop_resolving_access``. The statement is
-    bounded by ``ACCESS_RESOLVE_CAP_SECONDS`` in the store."""
+def _join_grants_read(graph_provider: "IGraphDBProvider", context: EntityAccessContext) -> asyncio.Task:
+    """The context's one grants read, started when there is none or the last one failed or was stopped
+    (decided here, when joining, so nobody joins a read that already failed). The caller counts as
+    needing it until ``_leave_grants_read``. The statement is bounded by ``ACCESS_RESOLVE_CAP_SECONDS``
+    in the store. Searches of one context run at once: entity linking searches every mention on one."""
     resolved = context._resolved_access
-    resolved["users"] = resolved.get("users", 0) + 1
-    if "access" in resolved or "pending" in resolved:
-        return resolved.get("pending")
-    task = spawn_in_request(graph_provider.get_knowledge_hub_access_v3(
-        context.user_key, context.org_id, timeout=ACCESS_RESOLVE_CAP_SECONDS,
-    ))
-    _ACCESS_READS.add(task)
-    task.add_done_callback(_ACCESS_READS.discard)
-    task.add_done_callback(lambda t: _settle_read(resolved, t))
-    resolved["pending"] = task
+    task = resolved.get("read")
+    if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+        task = spawn_in_request(graph_provider.get_knowledge_hub_access_v3(
+            context.user_key, context.org_id, timeout=ACCESS_RESOLVE_CAP_SECONDS,
+        ))
+        _ACCESS_READS.add(task)
+        task.add_done_callback(_ACCESS_READS.discard)
+        # A failure nobody waited for is retrieved, so it is not logged as lost.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        resolved["read"], resolved["users"] = task, 0
+    resolved["users"] += 1
     return task
+
+
+def _leave_grants_read(context: EntityAccessContext, task: asyncio.Task) -> None:
+    """The caller no longer needs ``task``. The last one to leave a read still running detaches it from
+    the context, then stops it; a read that finished stays for the next check."""
+    resolved = context._resolved_access
+    if resolved.get("read") is not task:      # replaced since: it failed or was stopped
+        return
+    resolved["users"] -= 1
+    if resolved["users"] == 0 and not task.done():
+        del resolved["read"]
+        task.cancel()
 
 
 @dataclass
@@ -503,8 +517,13 @@ class _Grants:
     waited: float = 0.0
     _awaited: bool = False
 
+    @property
+    def pending(self) -> bool:
+        """Whether an access decision still has to wait for the read."""
+        return self.read is not None and not self._awaited
+
     async def ready(self) -> None:
-        if self.read is None or self._awaited:
+        if not self.pending:
             return
         self._awaited = True
         started = time.monotonic()
@@ -520,54 +539,32 @@ class _Grants:
             self.waited = time.monotonic() - started
 
 
-def _settle_read(resolved: dict[str, Any], task: asyncio.Task) -> None:
-    """Keep what a read of the context found for the next check, or drop a read that failed or was
-    stopped so the next check reads again. Its outcome is retrieved either way, so a failure nobody
-    waited for is not logged as lost."""
-    if resolved.get("pending") is not task:
-        if not task.cancelled():
-            task.exception()
-        return
-    del resolved["pending"]
-    if not task.cancelled() and task.exception() is None:
-        resolved["access"] = task.result()
-
-
-def _stop_resolving_access(context: EntityAccessContext) -> None:
-    """The caller no longer needs the read: the last one to leave stops a read still running.
-    Searches of one context run at once (entity linking searches every mention on one)."""
-    resolved = context._resolved_access
-    resolved["users"] -= 1
-    pending = resolved.get("pending")
-    if resolved["users"] == 0 and pending is not None and not pending.done():
-        pending.cancel()
-
-
 async def _user_access(
     graph_provider: "IGraphDBProvider", context: EntityAccessContext, timeout: float | None = None,
 ) -> Any:  # noqa: ANN401 - the provider's access object
-    """The user's grants, read once per context: the read a search started
-    (``_start_resolving_access``) when there is one, else a read of its own,
-    bounded by ``timeout`` when given."""
+    """The user's grants, read once per context: the context's read when one is running or succeeded,
+    else a read of the caller's own, bounded by ``timeout`` when given."""
     resolved = context._resolved_access
     if "access" in resolved:
         return resolved["access"]
-    pending = resolved.get("pending")
-    if pending is None:
-        if timeout is None:
-            read = graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id)
-        else:      # bounded in the store and here, as a read a search starts is
-            read = asyncio.wait_for(
-                graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id, timeout=timeout), timeout,
-            )
-        resolved["access"] = await read
-        return resolved["access"]
-    # Shielded: this wait cut short leaves the read to the others that need it.
-    resolved["users"] = resolved.get("users", 0) + 1
-    try:
-        return await asyncio.wait_for(asyncio.shield(pending), timeout)
-    finally:
-        _stop_resolving_access(context)
+    task = resolved.get("read")
+    if task is not None and not task.done():
+        task = _join_grants_read(graph_provider, context)
+        try:
+            # Shielded: this wait cut short leaves the read to the others that need it.
+            access = await asyncio.wait_for(asyncio.shield(task), timeout)
+        finally:
+            _leave_grants_read(context, task)
+    elif task is not None and not task.cancelled() and task.exception() is None:
+        access = task.result()
+    elif timeout is None:
+        access = await graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id)
+    else:      # bounded in the store and here, as the context's read is
+        access = await asyncio.wait_for(
+            graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id, timeout=timeout), timeout,
+        )
+    resolved["access"] = access
+    return access
 
 
 async def _run_probes(
@@ -637,8 +634,11 @@ async def _run_probes(
                     window=window,
                     deadline=until(),
                 )
-                if any(len(rows) for rows in found.values()):      # an entity with no candidates needs no grants
+                # an entity with no candidates needs no grants
+                if grants.pending and any(len(rows) for rows in found.values()):
                     left = (timer.when() or loop.time()) - loop.time()
+                    if left <= 0:      # the round's time is spent: it ends undecided, without waiting for grants
+                        raise TimeoutError
                     timer.reschedule(None)
                     await grants.ready()
                     timer.reschedule(loop.time() + max(0.0, left))
@@ -827,7 +827,8 @@ async def search_entities_for_user(
     passes = _search_passes(context)
     if not passes or time.monotonic() >= deadline:
         return EntitySearchHits()
-    grants = _Grants(_start_resolving_access(graph_provider, context))
+    read = None if "access" in context._resolved_access else _join_grants_read(graph_provider, context)
+    grants = _Grants(read)
     try:
         try:
             per_pass = await entity_vector_store.search_entities_passes(
@@ -908,8 +909,9 @@ async def search_entities_for_user(
             raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
         return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, cut=kept[top_k:])
     finally:
-        # Whichever way the search ends, a grants read it started does not outlive it.
-        _stop_resolving_access(context)
+        # Whichever way the search ends, a grants read only it still needs does not outlive it.
+        if read is not None:
+            _leave_grants_read(context, read)
 
 
 async def _one_hit_per_person(

@@ -64,6 +64,20 @@ def _context(
     )
 
 
+def _context_with_grants(**kwargs) -> EntityAccessContext:
+    """A context whose grants an earlier search of the request already read: the cases that jump a fake clock
+    past the deadline inside a round are about the round, and a round that still has to wait for the grants
+    after its time is spent ends undecided."""
+    context = _context(**kwargs)
+    context._resolved_access["access"] = RESOLVED_ACCESS
+    return context
+
+
+def _running_read(context: EntityAccessContext) -> bool:
+    read = context._resolved_access.get("read")
+    return read is not None and not read.done()
+
+
 def _row(key: str, connector_id: str, **extra) -> dict:
     return {"_key": key, "connectorId": connector_id, "recordName": f"doc {key}", **extra}
 
@@ -1166,7 +1180,7 @@ class TestReadPathRoundTrips:
             return reads
 
         assert _on_virtual_time(monkeypatch, main) == ["started", "cancelled"]
-        assert "pending" not in context._resolved_access and not ep._ACCESS_READS
+        assert not _running_read(context) and not ep._ACCESS_READS
         assert reported == []
 
     def test_a_read_that_fails_after_a_search_without_matches_is_read_again(self, monkeypatch) -> None:
@@ -1184,12 +1198,12 @@ class TestReadPathRoundTrips:
         graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_fails_late_then_works)
         context = _context()
         # stop the first search's exit from cancelling the read, so it fails with nobody waiting
-        monkeypatch.setattr(ep, "_stop_resolving_access", lambda _context: None)
+        monkeypatch.setattr(ep, "_leave_grants_read", lambda _context, _read: None)
 
         async def main() -> list[str]:
             assert await search_entities_for_user(_store([]), graph, context, "q", top_k=5) == []
             await asyncio.sleep(1)
-            assert "pending" not in context._resolved_access
+            assert not _running_read(context)
             hits = await search_entities_for_user(_store([_hit("t1", "topic", 0.9)]), graph, context, "q", top_k=5)
             return [h.entity_id for h in hits]
 
@@ -1252,7 +1266,7 @@ class TestReadPathRoundTrips:
         assert [h.entity_id for h in found] == ["t1"]
         assert ended == [] if other == "no hits" else isinstance(ended, EntityAccessError)
         assert reads == ["started"]
-        assert context._resolved_access.get("access") is RESOLVED_ACCESS and "pending" not in context._resolved_access
+        assert context._resolved_access.get("access") is RESOLVED_ACCESS and not _running_read(context)
 
     def test_the_read_is_stopped_once_the_last_search_sharing_it_ends(self, monkeypatch) -> None:
         reads: list[str] = []
@@ -1288,7 +1302,74 @@ class TestReadPathRoundTrips:
             return [*seen, "|", *reads]
 
         assert _on_virtual_time(monkeypatch, main) == ["started", "|", "started", "cancelled"]
-        assert "pending" not in context._resolved_access
+        assert not _running_read(context)
+
+    @pytest.mark.asyncio
+    async def test_a_search_never_joins_a_read_that_already_failed(self) -> None:
+        """A read that failed (its done callbacks not yet run) is replaced when the next search joins, not reused."""
+        context = _context()
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(RuntimeError("graph down"))
+        failed.exception()
+        context._resolved_access["read"], context._resolved_access["users"] = failed, 0
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+
+        hits = await search_entities_for_user(_store([_hit("t1", "topic", 0.9)]), graph, context, "q", top_k=5)
+
+        assert [h.entity_id for h in hits] == ["t1"]
+        graph.get_knowledge_hub_access_v3.assert_awaited_once()
+
+    def test_a_search_right_after_the_last_one_left_gets_a_read_of_its_own(self, monkeypatch) -> None:
+        """The last search to leave detaches the read before stopping it, so the next search never joins a read
+        that is being cancelled."""
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+        reads = {"n": 0}
+
+        async def _first_hangs(*args: object, **kwargs: object) -> object:
+            reads["n"] += 1
+            if reads["n"] == 1:
+                await asyncio.sleep(600)
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_first_hangs)
+        context = _context()
+
+        async def main() -> list[str]:
+            assert await search_entities_for_user(_store([]), graph, context, "a", top_k=5) == []
+            hits = await search_entities_for_user(_store([_hit("t1", "topic", 0.9)]), graph, context, "b", top_k=5)
+            return [h.entity_id for h in hits]
+
+        assert _on_virtual_time(monkeypatch, main) == ["t1"]
+        assert reads["n"] == 2
+
+    @pytest.mark.asyncio
+    async def test_a_round_whose_time_is_spent_does_not_wait_for_the_grants(self, monkeypatch) -> None:
+        """The candidates come back after the round's deadline: the round ends undecided at once instead of
+        waiting up to the grants cap first."""
+        import time as real_time
+
+        clock = {"t": 0.0}
+        monkeypatch.setattr(ep.time, "monotonic", lambda: clock["t"])
+
+        def _late_round(refs: list, org: str, **kwargs: object) -> dict:
+            clock["t"] += ep.SEARCH_DEADLINE_SECONDS + 1
+            return {"t1": [_row("r", "kb-1")]}
+
+        graph = _graph(candidates=_late_round)
+        never = asyncio.Event()
+
+        async def _never(*args: object, **kwargs: object) -> object:
+            await never.wait()
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_never)
+        started = real_time.perf_counter()
+
+        with pytest.raises(EntitySearchTimedOut):
+            await search_entities_for_user(_store([_hit("t1", "topic", 0.9)]), graph, _context(), "q", top_k=5)
+
+        assert real_time.perf_counter() - started < 2
+        graph.check_access.assert_not_awaited()
 
     def test_a_slow_record_group_access_check_is_cut_at_the_deadline(self, monkeypatch) -> None:
         """An undecided record group is a timeout, not "no matches", and no probe round starts."""
@@ -1328,7 +1409,7 @@ class TestReadPathRoundTrips:
         store = _store([_hit("t1", "topic", 0.9)])
         graph = _graph(candidates=_slow_round)
 
-        hits = await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+        hits = await search_entities_for_user(store, graph, _context_with_grants(), "q", top_k=5)
         assert hits == []
         assert graph.get_permitted_entity_records.await_count == 1
         # Its newest records were checked and refused: flagging the answer would
@@ -1384,7 +1465,7 @@ class TestDeadlineNeverAdmitsAnUncheckedEntity:
         store = _store([_hit("t2", "topic", 0.95), _hit("t1", "topic", 0.9)])
         graph = _graph(candidates=_round)
 
-        hits = await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+        hits = await search_entities_for_user(store, graph, _context_with_grants(), "q", top_k=5)
 
         assert [h.entity_id for h in hits] == ["t1"]
         assert hits.incomplete is False
@@ -1447,7 +1528,7 @@ class TestDeadlineNeverAdmitsAnUncheckedEntity:
         readable = {f"{t}-{i}" for t in admitted for i in range(full_window)}
         graph = _graph(candidates=_round, permitted=readable)
 
-        hits = await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+        hits = await search_entities_for_user(store, graph, _context_with_grants(), "q", top_k=5)
 
         assert {h.entity_id for h in hits} == admitted
         assert hits.incomplete is False
