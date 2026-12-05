@@ -229,7 +229,7 @@ class LocalRepoConnector(FolderConnector):
         repo = self._repo()
         try:
             g = lease["g"] if lease is not None else repo.generation()
-            row = repo.snapshot_row(g, scan.normalize_rel(scan._decode_name(rel)))
+            row = repo.snapshot_row(g, scan.normalize_rel(scan.decode_name(rel)))
             if row is None:
                 raise scan.PathRefused(REPOSITORY_REMOVED if not repo.exists() else "no such file at this generation")
             return repo.open_object(row[0], row[1]), row
