@@ -244,9 +244,11 @@ class IdentityMixin(PgBase):
             return None
         rows = await self._principals_by_email(["users"], [email], transaction)
         if rows is not None:
-            d = _doc(rows[0]["doc"]) if rows else None
+            # Only a user whose own orgId names the org, as on the other stores: the partition alone does not make a row this org's user.
+            d = next((doc for r in rows if (doc := _doc(r["doc"])).get("orgId") == org_id), None)
         else:
-            d = await self._one("/* pipeshub:graph.get_user_by_email */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND lower(doc->>'email') = lower($2) LIMIT 1",
+            d = await self._one("/* pipeshub:graph.get_user_by_email */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND lower(doc->>'email') = lower($2)"
+                                " AND doc->>'orgId' = $1 LIMIT 1",
                                 current_org_id(), email, transaction=transaction)
         return User.from_arango_user(_arango(d, "users")) if d else None
 
@@ -265,6 +267,8 @@ class IdentityMixin(PgBase):
         out: dict[str, User] = {}
         for r in rows:
             d = _arango(_doc(r["doc"]), "users")
+            if org_id is not None and d.get("orgId") != org:      # asked for an org's users: only rows whose own orgId names it, as on the other stores
+                continue
             out.setdefault(d["email"].lower(), User.from_arango_user(d))
         return out
 
