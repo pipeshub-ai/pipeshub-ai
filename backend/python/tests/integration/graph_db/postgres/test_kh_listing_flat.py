@@ -1186,6 +1186,46 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_listed(pg_
     assert [r["id"] for r in page["rows"]] == ["n01", "n00", "n02"]      # the separators read as spaces, as before (" " sorts before "-")
 
 
+async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_what_the_walk_lists(pg_db, monkeypatch) -> None:
+    """A search that most of the connector's rows keep, on a connector large enough that it would keep more than twice what the trigram read may hand on: the read
+    would build the bitmap of the whole pattern only for the page to walk the sort order anyway. A sample of the connector's first rows tells it first, and the
+    page walks without the read (a read that cannot run is never run). A rare search, or a common one on a connector too small, still reads by the index.
+    Every page lists the same rows and total as the walk."""
+    p, org = prov(pg_db), new_org()
+    named = {f"n{i:02d}": (f"item {i} handle" if i % 5 else f"rare {i} note") for i in range(30)}
+    await _seed_named(p, pg_db, org, named)
+    readable = sorted(named)[::2]
+    monkeypatch.setattr(kh_listing, "NAME_SAMPLE", 10)
+    read: list[object] = []
+    real = kh_listing.KhListingMixin._kh_name_hits
+
+    async def spy(self, *a, **kw) -> object:
+        got = await real(self, *a, **kw)
+        read.append(got)
+        return got
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", spy)
+
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def both(q: str) -> tuple[list[str], dict, list[str], dict]:
+        kw = {"granted_ids": readable, "filters": {"search_query": q}}
+        read.clear()
+        got, _, first = await walk(p, org, 2, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            want, _, old = await walk(p, org, 2, **kw)
+        return got, first, want, old
+    for hits_max, q, by_index in ((10, "rare", True), (5, "item", False), (30, "item", True)):      # 24 of 30 keep "item" (6 "rare"): past 2 x 5, not past 2 x 30
+        monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", hits_max)
+        with monkeypatch.context() as m:
+            if not by_index:
+                m.setattr(kgl, "NAME_NODES", "/* pipeshub:test.name_nodes_never */ SELECT 1 / 0 AS coll")
+            got, first, want, old = await both(q)
+        assert got == want and first["total"] == old["total"], (q, got, want)
+        assert (read[0] is not None) == by_index, (hits_max, q, read)
+
+
 async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:
     """A record renamed in the graph whose change the drain has not projected yet: kg still holds the old name, and the listing's search condition reads kg's.
     The walk lists it for the old name and not for the new one until the drain; the trigram lookup, which reads the graph's names, must list the same (the

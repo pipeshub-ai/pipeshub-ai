@@ -128,6 +128,20 @@ WITH_CHILDREN = ("(r.kind = 2 OR r.folder OR EXISTS (SELECT 1 FROM kg.records k 
 # The graph nodes of the connector ``$1`` a name search can match (``graph.records_by_name``, graph_0022: a trigram index of the nodes' names): ``$2`` a pattern
 # of :func:`name_pattern`, ``$3`` nodes at most.
 NAME_NODES = "/* pipeshub:kg.listing_name_nodes */ SELECT coll, node_id FROM graph.records_by_name($1, $2, $3)"
+# A name search common enough that the walk of the sort order meets its rows at once, told before the trigram read: that read builds the whole bitmap of its pattern
+# (about 3 million entries for one common trigram of a 10M org, 330 ms) whatever its limit, only for the listing to walk anyway past NAME_HITS_MAX matches. ``$3`` rows of
+# the connector spread evenly over its keys (one seek of records_app each: the first rows by key are its oldest, often its folders), and how many of them the search keeps
+# by its own condition (``filters_sql``).
+def name_sample_sql(query: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(*) AS seen, count(*) FILTER (WHERE true{filters_sql({'search_query': query}, p)}) AS hits "
+            "FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b CROSS JOIN generate_series(0, $3 - 1) AS g(i) "
+            "CROSS JOIN LATERAL (SELECT r.name_key FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
+            "ORDER BY r.sk LIMIT 1) r")
+
+
+# Whether the connector holds more than ``$3`` rows: its ``$3 + 1``-th row by key (an index-only read of records_app, at most $3 entries).
+NAME_REACH = ("/* pipeshub:kg.listing_name_reach */ SELECT EXISTS (SELECT 1 FROM (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 "
+              "ORDER BY r.sk OFFSET $3 LIMIT 1) x) AS beyond")
 # The keys ('code:id') of the connector's nodes whose changes the projection has not taken yet (the capture logs a node under its connector, and under the
 # one it left), ``$3`` at most: their kg rows may still hold the names the graph no longer has, which the listing's search reads.
 NAME_PENDING = ("/* pipeshub:kg.listing_name_pending */ SELECT e AS key FROM kg.graph_changes c CROSS JOIN LATERAL unnest(c.ends) AS e "
