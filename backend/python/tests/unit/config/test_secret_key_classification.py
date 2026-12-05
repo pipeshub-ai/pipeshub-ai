@@ -64,6 +64,23 @@ def test_generated_files_are_current_and_every_literal_key_has_a_case(capsys: py
     ), "run scripts/gen_secret_key_registry.py"
 
 
+def test_the_key_scan_reads_code_literals_not_paths_quoted_in_docstrings() -> None:
+    """A backticked path in a Python docstring or comment is documentation (a connector's docstring may quote its
+    vendor's own ``/services/mcp/v1/...`` URLs), not a key; it must not demand a classification case. A literal in code still does,
+    and in TypeScript a backtick opens a template literal, so a backticked path there is still a key."""
+    generator = _generator()
+    source = (
+        'def url():\n'
+        '    """Oracle serves ``/services/mcp/v1/all``; the store keeps `/services/doc/only`."""\n'
+        '    # see ``/services/comment/only``\n'
+        '    return "/services/real/key", f"/services/real/{org}/item"\n'
+    )
+    assert generator.keys_in(source, python=True) == {"/services/real/key", "/services/real/x/item"}
+    assert generator.keys_in("const k = `/services/node/${id}/config`;", python=False) == {"/services/node/x/config"}
+    assert "/services/mcp/v1/all" not in generator.literal_keys()
+    assert "/services/mcp/v1/suiteapp/com.netsuite.mcpstandardtools" not in generator.literal_keys()
+
+
 def test_the_cases_agree_with_the_independent_reference_rule() -> None:
     """The generator's rule is written without app code; a case whose class differs from it was edited by hand."""
     generator = _generator()

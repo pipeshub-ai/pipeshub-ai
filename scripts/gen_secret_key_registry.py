@@ -104,21 +104,31 @@ def reference_class(registry: dict, key: str) -> str:
 
 
 _LITERAL = re.compile(r"""["'`](/(?:services|migrations)/[^"'`\s]*)["'`]""")
+# Python has no backtick strings: a backticked path in a .py file is rST or Markdown in a docstring or comment (an
+# example path, or another service's URL), not a key the code reads or writes.
+_LITERAL_PY = re.compile(r"""["'](/(?:services|migrations)/[^"'`\s]*)["']""")
 _TEMPLATE = re.compile(r"\{[^}]*\}|\$\{[^}]*\}")
 
 
+def keys_in(source: str, *, python: bool) -> set[str]:
+    """The literal configuration keys in one file's text (template parts become ``x``)."""
+    found: set[str] = set()
+    for raw in (_LITERAL_PY if python else _LITERAL).findall(source):
+        key = _TEMPLATE.sub("x", raw).rstrip("/")
+        if key.count("/") >= 2:
+            found.add(key)
+    return found
+
+
 def literal_keys() -> set[str]:
-    """Every literal configuration key in Python ``app/`` and Node ``src/`` (template parts become ``x``)."""
+    """Every literal configuration key in Python ``app/`` and Node ``src/``."""
     found: set[str] = set()
     roots = [(ROOT / "backend/python/app", "*.py"), (ROOT / "backend/nodejs/apps/src", "*.ts")]
     for base, pattern in roots:
         for path in base.rglob(pattern):
             if "node_modules" in path.parts or path.name.endswith(".generated.ts") or path.name == PY_OUT.name:
                 continue
-            for raw in _LITERAL.findall(path.read_text(encoding="utf-8", errors="replace")):
-                key = _TEMPLATE.sub("x", raw).rstrip("/")
-                if key.count("/") >= 2:
-                    found.add(key)
+            found |= keys_in(path.read_text(encoding="utf-8", errors="replace"), python=path.suffix == ".py")
     return found
 
 
