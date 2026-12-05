@@ -11,6 +11,7 @@ import {
   Heading,
   TextField,
   IconButton,
+  Select,
   Switch,
   Badge,
   Button,
@@ -26,6 +27,10 @@ import {
 import { useToastStore } from '@/lib/store/toast-store';
 import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { labsChanges, useLabsStore } from './store';
+import { RESPONSE_LANGUAGES } from './response-languages';
+
+// Radix Select items cannot have an empty value, so "no language set" travels as this.
+const NO_LANGUAGE = '__none__';
 import { LabsApi, bytesToMb, isLabsChanged, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
@@ -295,6 +300,7 @@ export default function LabsPage() {
 
   const setFileSizeLimitMb = useLabsStore((s) => s.setFileSizeLimitMb);
   const setFlagValue = useLabsStore((s) => s.setFlagValue);
+  const setResponseLanguage = useLabsStore((s) => s.setResponseLanguage);
   const resetFlag = useLabsStore((s) => s.resetFlag);
   const overrides = useLabsStore((s) => s.overrides);
   const setForm = useLabsStore((s) => s.setForm);
@@ -375,6 +381,7 @@ export default function LabsPage() {
             fileSizeLimitMb: bytesToMb(settings.fileUploadMaxSizeBytes),
             featureFlags,
             resets: [],
+            responseLanguage: settings.responseLanguage ?? '',
           },
           flags,
           settings.featureFlagOverrides ?? {},
@@ -414,6 +421,7 @@ export default function LabsPage() {
     if (!validate()) return;
 
     const fileSizeDirty = form.fileSizeLimitMb !== savedForm.fileSizeLimitMb;
+    const languageDirty = form.responseLanguage !== savedForm.responseLanguage;
 
     try {
       // Only what the admin changed: a flag nobody touched keeps following its release default (UX1).
@@ -427,6 +435,13 @@ export default function LabsPage() {
           variant: 'success',
           title: t('workspace.labs.toasts.saveSuccess'),
           description: t('workspace.labs.toasts.saveSuccessDescription'),
+        });
+      }
+      if (languageDirty) {
+        addToast({
+          variant: 'success',
+          title: t('workspace.labs.toasts.languageSaveSuccess'),
+          description: t('workspace.labs.toasts.languageSaveSuccessDescription'),
         });
       }
 
@@ -585,6 +600,48 @@ export default function LabsPage() {
             </InfoCallout>
             </SettingsSection>
           </Flex>
+        </Box>
+
+        {/* ── Response Language Section ── */}
+        <Box data-testid="labs-response-language" style={{ marginBottom: 'var(--space-5)' }}>
+          <SettingsSection>
+            <Flex align="center" justify="between" gap="4" style={{ width: '100%' }}>
+              <Box style={{ flex: 1 }}>
+                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+                  {t('workspace.labs.responseLanguage.title', 'Response language')}
+                </Text>
+                <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
+                  {t(
+                    'workspace.labs.responseLanguage.description',
+                    'Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.'
+                  )}
+                </Text>
+              </Box>
+              <Select.Root
+                value={form.responseLanguage || NO_LANGUAGE}
+                onValueChange={(value) => setResponseLanguage(value === NO_LANGUAGE ? '' : value)}
+              >
+                <Select.Trigger
+                  aria-label={t('workspace.labs.responseLanguage.title', 'Response language')}
+                  style={{ width: 220, flexShrink: 0 }}
+                />
+                <Select.Content>
+                  <Select.Item value={NO_LANGUAGE}>
+                    {t('workspace.labs.responseLanguage.default', 'Match the question (default)')}
+                  </Select.Item>
+                  {form.responseLanguage &&
+                    !RESPONSE_LANGUAGES.some((language) => language.value === form.responseLanguage) && (
+                      <Select.Item value={form.responseLanguage}>{form.responseLanguage}</Select.Item>
+                    )}
+                  {RESPONSE_LANGUAGES.map((language) => (
+                    <Select.Item key={language.value} value={language.value}>
+                      {language.label}
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+            </Flex>
+          </SettingsSection>
         </Box>
 
         {/* ── Feature Flags Section ── */}

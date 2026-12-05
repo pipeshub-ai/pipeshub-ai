@@ -3734,6 +3734,20 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def sample_record_ids_in_group(
+        self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
+    ) -> list[str]:
+        """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
+        particular order. An override raises on a failed read rather than answering ``[]``.
+
+        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, which answers ``[]`` on a
+        failed read) and keeps the ones of ``record_type``. PostgreSQL overrides it with a read that stops at ``limit``.
+        """
+        records = await self.get_records_by_record_group(
+            record_group_id=record_group_id, connector_id=connector_id, org_id=org_id, depth=0, limit=limit,
+        ) or []
+        return [r.id for r in records if getattr(r, "record_type", None) == record_type]
+
     @abstractmethod
     async def get_records_by_parent_record(
         self,

@@ -124,3 +124,8 @@ def golden_contract_patches() -> tuple[tuple[str, object], ...]:
     """``(target, value)`` patches the contract recordings (``tests/contracts``) apply while they run a golden
     scenario, for a rule this build adds that the shared goldens do not record. Here none."""
     return ()
+
+
+# Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
+# whole install.
+WORKER_SETTINGS_PER_ORG = False
