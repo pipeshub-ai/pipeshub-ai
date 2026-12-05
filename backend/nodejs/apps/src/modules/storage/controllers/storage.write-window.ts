@@ -42,6 +42,7 @@ async function boundedEnd(
   orgId: string,
   id: string,
   token: string,
+  windowMs: number,
 ): Promise<void> {
   const attempts = (async () => {
     let last: unknown;
@@ -71,20 +72,32 @@ async function boundedEnd(
     // (an end that finishes late) is not reported as a failure. Only an end that fails leaves the token to expire, the document
     // untrusted for that long. Never thrown over the write's own outcome.
     const started = Date.now();
-    attempts.then(
-      () => {
-        logger.warn('A write window ended after the response', {
-          documentId: id,
-          lateMs: Date.now() - started,
-        });
-      },
-      (error: unknown) => {
-        logger.error('Could not end a write window', {
-          documentId: id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      },
-    );
+    // An end still unsettled when the token expires (a hung call) is logged once then, so it is never silent.
+    const hung = setTimeout(() => {
+      logger.error('A write window did not finish ending', {
+        documentId: id,
+        elapsedMs: Date.now() - started,
+      });
+    }, windowMs);
+    hung.unref();
+    attempts
+      .then(
+        () => {
+          logger.warn('A write window ended after the response', {
+            documentId: id,
+            lateMs: Date.now() - started,
+          });
+        },
+        (error: unknown) => {
+          logger.error('Could not end a write window', {
+            documentId: id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      )
+      .finally(() => {
+        clearTimeout(hung);
+      });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -144,6 +157,6 @@ export async function withWriteWindow<T>(
     return await write();
   } finally {
     stopBeat?.();
-    await boundedEnd(repo, orgId, id, token);
+    await boundedEnd(repo, orgId, id, token, window);
   }
 }

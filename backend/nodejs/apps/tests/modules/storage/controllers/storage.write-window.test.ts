@@ -118,6 +118,39 @@ describe('withWriteWindow', () => {
     }
   })
 
+  it('U5c: an end that never settles is logged once, as not finished, when the token expires; one that settles leaves no timer', async () => {
+    process.env.STORAGE_WRITE_WINDOW_MS = '10000'
+    const error = sinon.stub(Logger.prototype, 'error')
+    const warn = sinon.stub(Logger.prototype, 'warn')
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { repo } = fakeRepo({ endWrite: () => new Promise(() => undefined) })
+      writeWindowHooks.repo = () => repo
+      writeWindowHooks.heartbeat = 'manual'
+      const out = withWriteWindow(doc, async () => 'ok')
+      await clock.tickAsync(END_BUDGET_MS)
+      expect(await out).to.equal('ok')
+      await clock.tickAsync(10000 * 3)
+      const hung = error.getCalls().filter((c) => c.args[0] === 'A write window did not finish ending')
+      expect(hung).to.have.length(1)
+      expect(hung[0]!.args[1]).to.include({ documentId: 'd1', elapsedMs: 10000 })
+      expect(warn.called).to.equal(false)
+      expect(clock.countTimers()).to.equal(0)
+
+      error.resetHistory()
+      const late = fakeRepo({ endWrite: () => new Promise((r) => setTimeout(r, END_BUDGET_MS + 500)) })
+      writeWindowHooks.repo = () => late.repo
+      const out2 = withWriteWindow(doc, async () => 'ok')
+      await clock.tickAsync(END_BUDGET_MS + 600)
+      expect(await out2).to.equal('ok')
+      expect(clock.countTimers(), 'the hard-bound timer is cleared once the end settles').to.equal(0)
+      await clock.tickAsync(10000 * 2)
+      expect(error.called).to.equal(false)
+    } finally {
+      clock.restore()
+    }
+  })
+
   it('U6: an end whose first attempt fails is retried once and the write still succeeds', async () => {
     let n = 0
     const { repo, calls } = fakeRepo({ endWrite: async () => { if (++n === 1) throw new Error('blip') } })
