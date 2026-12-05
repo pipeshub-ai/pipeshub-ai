@@ -78,6 +78,7 @@ import Citation from '../../../../src/modules/enterprise_search/schema/citation.
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { BadRequestError, ConflictError, ForbiddenError, InternalServerError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from '../../../../src/libs/errors/http.errors'
@@ -2096,6 +2097,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2148,6 +2151,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2189,6 +2194,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2285,6 +2292,8 @@ describe('Enterprise Search Controller', () => {
       const handler = shareConversationById(createMockAppConfig())
 
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [],
         isShared: false,
@@ -2320,7 +2329,8 @@ describe('Enterprise Search Controller', () => {
       // Cross-type isolation: both the initiator lookup and the update must be
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat' })
+      // ... and to a live chat (the write is conditional on what was read).
+      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -2374,7 +2384,7 @@ describe('Enterprise Search Controller', () => {
 
     it('shareConversationById: ignores and preserves rows without userId, adds the new user', async () => {
       const valid = { userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }
-      stubThenableFindOne(ChatSession, { _id: VALID_OID, sharedWith: [...malformed(), valid], isShared: false })
+      stubThenableFindOne(ChatSession, { _id: VALID_OID, userId: VALID_OID, sharedWith: [...malformed(), valid], isShared: false })
       sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { _id: VALID_OID2 } })
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ _id: VALID_OID, isShared: true, sharedWith: [] } as any)
@@ -2392,7 +2402,7 @@ describe('Enterprise Search Controller', () => {
     it('unshareConversationById: ignores and preserves rows without userId, removes only the targeted user', async () => {
       const keep = { userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }
       const drop = { userId: new mongoose.Types.ObjectId(VALID_OID2), accessLevel: 'read' }
-      stubThenableFindOne(ChatSession, { _id: VALID_OID, sharedWith: [...malformed(), keep, drop] })
+      stubThenableFindOne(ChatSession, { _id: VALID_OID, userId: VALID_OID, sharedWith: [...malformed(), keep, drop] })
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ _id: VALID_OID, isShared: true, sharedWith: [keep] } as any)
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
@@ -2410,10 +2420,12 @@ describe('Enterprise Search Controller', () => {
   describe('unshareConversationById', () => {
     it('should revoke artifact permissions (in addition to attachment permissions) after unsharing', async () => {
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
-      stubMongooseFind(ChatSession, 'findOne', mockConversation)
+      stubThenableFindOne(ChatSession, mockConversation)
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
@@ -2552,6 +2564,8 @@ describe('Enterprise Search Controller', () => {
 
     it('should unshare conversation successfully', async () => {
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
@@ -2635,8 +2649,10 @@ describe('Enterprise Search Controller', () => {
       const mockSession = createMockSession()
       sinon.stub(mongoose, 'startSession').resolves(mockSession as any)
 
-      const mockDoc = createMockConversationDoc({ title: 'Old title' })
-      stubMongooseFind(ChatSession, 'findOne', mockDoc)
+      // The rename and its `rev` bump (readers of a shared chat learn of it by `rev`) are the repository's, contract-tested.
+      const rename = sinon
+        .stub(getConversationRepository(), 'renameSession')
+        .resolves({ _id: VALID_OID, orgId: VALID_OID2, userId: VALID_OID, title: 'New title', rev: 1 } as never)
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -2648,18 +2664,17 @@ describe('Enterprise Search Controller', () => {
 
       await updateTitle(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-        // Readers of a shared chat learn of a rename by its `rev`.
-        expect(mockDoc.$inc.calledOnceWithExactly('rev', 1)).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      expect(rename.calledOnce).to.be.true
+      expect(rename.firstCall.args.slice(2)).to.deep.equal([VALID_OID2, 'New title'])
     })
 
     it('should call next with NotFoundError when conversation not found', async () => {
       const mockSession = createMockSession()
       sinon.stub(mongoose, 'startSession').resolves(mockSession as any)
 
-      stubMongooseFind(ChatSession, 'findOne', null)
+      sinon.stub(getConversationRepository(), 'renameSession').resolves(null)
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -2672,6 +2687,7 @@ describe('Enterprise Search Controller', () => {
       await updateTitle(req, res, next)
 
       expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError)
     })
   })
 
@@ -2737,7 +2753,8 @@ describe('Enterprise Search Controller', () => {
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // Feedback is appended via appendMessageFeedback (findOneAndUpdate on the
       // message itself), not a positional $push on an embedded array.
-      expect(feedbackUpdate.calledWith({ _id: messageId.toString(), orgId: VALID_OID2 })).to.be.true
+      // ...and only on a live row: a retired one takes no feedback.
+      expect(feedbackUpdate.firstCall.args[0]).to.deep.equal({ _id: messageId.toString(), orgId: VALID_OID2, removedAt: { $exists: false } })
     })
 
     it('should call next when conversation not found for feedback', async () => {
@@ -3385,6 +3402,31 @@ describe('Enterprise Search Controller', () => {
       expect(sent[0]).to.deep.include({ query: 'q', rewriteQuery: false })
       expect(sent[1]).to.deep.include({ query: 'q', rewriteQuery: true })
       expect(sent[2]).to.not.have.property('rewriteQuery')
+    })
+
+    it('forwards codeVectorScope only when the caller set it', async () => {
+      const handler = search(createMockAppConfig())
+      const sent: any[] = []
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        sent.push(JSON.parse(this.body))
+        return Promise.resolve({ statusCode: 200, data: { searchResults: [], records: [] } } as any)
+      })
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      const saved = { _id: new mongoose.Types.ObjectId() }
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves(saved as any)
+
+      for (const body of [
+        { query: 'q', limit: 10, codeVectorScope: 'summary' },
+        { query: 'q', limit: 10, codeVectorScope: 'units' },
+        { query: 'q', limit: 10 },
+      ]) {
+        const req = createMockRequest({ body, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+        await handler(req, createMockResponse(), createMockNext())
+      }
+
+      expect(sent[0]).to.deep.include({ query: 'q', codeVectorScope: 'summary' })
+      expect(sent[1]).to.deep.include({ query: 'q', codeVectorScope: 'units' })
+      expect(sent[2]).to.not.have.property('codeVectorScope')
     })
 
     it('forwards timeline only when the caller set it, and returns its periods as sent', async () => {
@@ -5092,6 +5134,9 @@ describe('Enterprise Search Controller', () => {
     it("deletes the chat's artifacts with the caller's token, then the chat", async () => {
       const conv = agentChat()
       sinon.stub(ChatSession, 'findOne').resolves(conv)
+      // The delete itself is one conditional write.
+      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
+      const write = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ ...conv, isDeleted: true } as never)
       const cleanup = conversationArtifacts.deleteConversationArtifacts as unknown as sinon.SinonStub
       const res = createMockResponse()
       const next = createMockNext()
@@ -5102,8 +5147,8 @@ describe('Enterprise Search Controller', () => {
       expect(cleanup.calledOnce).to.be.true
       expect(cleanup.firstCall.args[1]).to.equal(VALID_OID)
       expect(cleanup.firstCall.args[2].headers.authorization).to.equal('Bearer owner-token')
-      expect(cleanup.calledBefore(conv.save)).to.be.true
-      expect(conv.isDeleted).to.be.true
+      expect(cleanup.calledBefore(write)).to.be.true
+      expect((write.firstCall.args[1] as { $set: Record<string, unknown> }).$set).to.include({ isDeleted: true })
     })
 
     it('leaves the chat in place when its artifacts could not be deleted', async () => {
@@ -8934,10 +8979,12 @@ describe('Enterprise Search Controller', () => {
   describe('unshareConversationById (findOneAndUpdate null)', () => {
     it('should call next when findOneAndUpdate returns null', async () => {
       const mockConversation = {
+        // The caller owns the chat: share changes re-check that on each read.
+        userId: VALID_OID,
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
-      stubMongooseFind(ChatSession, 'findOne', mockConversation)
+      stubThenableFindOne(ChatSession, mockConversation)
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves(null)
       stubChatSessionMessageLeanFind([])
@@ -8955,7 +9002,8 @@ describe('Enterprise Search Controller', () => {
       await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0].message).to.equal('Failed to update conversation sharing settings')
+      // The chat changed between the read and the write: refused as a conflict, never written over.
+      expect(next.firstCall.args[0].message).to.equal('The conversation was shared or unshared meanwhile; try again')
     })
   })
 
@@ -8994,9 +9042,7 @@ describe('Enterprise Search Controller', () => {
       const mockSession = createMockSession()
       sinon.stub(mongoose, 'startSession').resolves(mockSession as any)
 
-      const mockDoc = createMockConversationDoc({ title: 'Old title' })
-      mockDoc.save.rejects(new Error('Save failed'))
-      stubMongooseFind(ChatSession, 'findOne', mockDoc)
+      sinon.stub(getConversationRepository(), 'renameSession').rejects(new Error('Save failed'))
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -9819,10 +9865,12 @@ describe('Enterprise Search Controller', () => {
 
       expectRefusedWithoutStartingARun(res, executeStream)
       expect(markFailed.called).to.be.false
-      const filter = (searchUtils.reserveRun as sinon.SinonStub).firstCall.args[0]
-      expect(String(filter._id)).to.equal(VALID_OID)
-      expect(String(filter.orgId)).to.equal(VALID_OID2)
-      expect(String(filter.userId)).to.equal(VALID_OID)
+      // reserveRun(scope, id, actor): the caller's own chat, in their org.
+      const [scope, id, actor] = (searchUtils.reserveRun as sinon.SinonStub).firstCall.args
+      expect(scope).to.deep.equal({ kind: 'chat' })
+      expect(String(id)).to.equal(VALID_OID)
+      expect(String(actor.orgId)).to.equal(VALID_OID2)
+      expect(String(actor.userId)).to.equal(VALID_OID)
     })
 
     it('addMessageStreamToAgentConversation refuses the message and never starts a second run', async () => {
@@ -13093,6 +13141,9 @@ describe('Enterprise Search Controller', () => {
         save: sinon.stub().rejects(new Error('DB write error')),
       }
       sinon.stub(ChatSession, 'findOne').resolves(mockConv as any)
+      // The delete is one conditional write; its failure reaches the error handler.
+      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
+      sinon.stub(ChatSession, 'findOneAndUpdate').rejects(new Error('DB write error'))
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID, agentKey: 'agent-1' },
@@ -15077,7 +15128,7 @@ describe('Enterprise Search Controller', () => {
 
     it('unshareConversationById scopes both the lookup and the update to sessionType chat', async () => {
       const handler = unshareConversationById(createMockAppConfig())
-      const mockConversation = { _id: VALID_OID, sharedWith: [] }
+      const mockConversation = { _id: VALID_OID, userId: VALID_OID, sharedWith: [] }
       const findOne = stubThenableFindOne(ChatSession, mockConversation)
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
@@ -15102,8 +15153,7 @@ describe('Enterprise Search Controller', () => {
     })
 
     it('updateTitle scopes the lookup to sessionType chat', async () => {
-      const mockConversation = createMockConversationDoc({ title: 'old title' })
-      const findOne = stubThenableFindOne(ChatSession, mockConversation)
+      const rename = sinon.stub(getConversationRepository(), 'renameSession').resolves(null)
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -15114,7 +15164,7 @@ describe('Enterprise Search Controller', () => {
       const next = createMockNext()
       await updateTitle(req, res, next)
 
-      expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
+      expect(rename.firstCall.args[0]).to.deep.equal({ kind: 'chat' })
     })
 
     it('unarchiveConversation scopes both the lookup and the update to sessionType chat', async () => {
@@ -15343,18 +15393,16 @@ describe('Enterprise Search Controller', () => {
       // Content search: matched chatSessionMessages ids feed into the $match.
       const matchStage = (aggregate.firstCall.args[0][0] as any).$match
       expect((messageAggregate.firstCall.args[0][0] as any).$match.sessionId).to.deep.equal({ $in: [accessibleId] })
-      // Every access branch of the assistant predicate carries the search.
-      expect(matchStage.$or[0].$or).to.not.be.empty
-      for (const branch of matchStage.$or[0].$or) {
-        expect(branch.$and.at(-1).$or[1]).to.deep.equal({ _id: { $in: [contentMatchId] } })
+      // One part per kind, each an $or of access branches: every branch carries the search, and the parts stay
+      // mutually exclusive by sessionType even though merged into one aggregation (cross-type isolation).
+      const [assistantPart, agentPart] = matchStage.$or
+      for (const [part, kind] of [[assistantPart, 'chat'], [agentPart, 'agent']] as const) {
+        expect(part.$or).to.not.be.empty
+        for (const branch of part.$or) {
+          expect(branch.$and.at(-1).$or[1]._id.$in.map(String)).to.deep.equal([String(contentMatchId)])
+          expect(branch.$and[0].sessionType).to.equal(kind)
+        }
       }
-      expect(matchStage.$or[1].$and.at(-1).$or[1]).to.deep.equal({ _id: { $in: [contentMatchId] } })
-      // Cross-type isolation: assistant/agent predicates stay mutually
-      // exclusive by sessionType even though merged into one aggregation.
-      for (const branch of matchStage.$or[0].$or) {
-        expect(branch.$and[0].sessionType).to.equal('chat')
-      }
-      expect(matchStage.$or[1].$and[0].sessionType).to.equal('agent')
     })
   })
 

@@ -88,6 +88,38 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
         await p.execute_query("RETURN 1")
 
 
+# The record query and its role-carrier note are not served on PostgreSQL yet: a partial port would give wrong totals, so each
+# refuses, and ``serves`` tells the knowledge-graph policy, which then never offers find_records here.
+RECORD_QUERY_CALLS = {
+    "get_record_query_candidates": (("org-1",), {"connector_ids": [], "pushdown": None}),
+    "get_record_query_rows": (("org-1",), {"record_ids": [], "pushdown": None}),
+    "get_role_carriers": (("org-1", ["app-1"]), {}),
+    "backfill_role_carriers": (("org-1", "app-1"), {}),
+}
+RECORD_QUERY_METHODS = tuple(RECORD_QUERY_CALLS)
+
+
+def test_the_record_query_methods_are_stubbed_and_reported_as_not_served() -> None:
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    assert set(RECORD_QUERY_METHODS) <= set(unimplemented())
+    assert not any(p.serves(name) for name in RECORD_QUERY_METHODS)
+    assert "get_person_nodes" not in unimplemented() and p.serves("get_person_nodes")
+    assert p.serves("find_people") and not p.serves("execute_query")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", RECORD_QUERY_METHODS)
+async def test_a_record_query_method_raises_not_implemented_when_called(name: str) -> None:
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    with pytest.raises(NotImplementedInPostgres, match=name):
+        args, kwargs = RECORD_QUERY_CALLS[name]
+        await getattr(p, name)(*args, **kwargs)
+
+
+def test_every_other_store_serves_every_method_by_default() -> None:
+    assert IGraphDBProvider.serves(MagicMock(spec=IGraphDBProvider), "get_record_query_candidates") is True
+
+
 @pytest.mark.parametrize("name", sorted(unimplemented()))
 def test_a_stub_keeps_the_signature_of_the_interface_method(name: str) -> None:
     """Callers and the cross-provider tests read the parameters (``raise_on_error``, ``transaction``) off the class."""
@@ -252,7 +284,7 @@ async def test_get_user_by_email_reads_only_the_ambient_org(org_id: str | None, 
 
     p = object.__new__(IdentityMixin)
     p.logger = logging.getLogger("t")
-    p._principals_by_email = AsyncMock(return_value=[{"doc": {"email": "a@x.io"}}])      # the vetted read, which takes the ambient org itself
+    p._principals_by_email = AsyncMock(return_value=[{"doc": {"email": "a@x.io", "orgId": "o1"}}])      # the vetted read, which takes the ambient org itself
     user = object()
     with for_org("o1", job="t"), patch.object(identity, "_arango", lambda d, _c: d), \
             patch.object(identity.User, "from_arango_user", return_value=user):

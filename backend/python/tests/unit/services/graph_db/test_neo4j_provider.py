@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -21,6 +22,7 @@ from app.services.graph_db.neo4j.neo4j_provider import (
     Neo4jProvider,
 )
 from tests.support.log_capture import failure_line
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 @pytest.fixture
@@ -1543,7 +1545,8 @@ class TestAdvancedEdgeOperations:
         neo4j_provider._parse_arango_id = MagicMock(  # type: ignore[method-assign]
             side_effect=[("users", "u1"), ("records", "r1")]
         )
-        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"created": 1}])
+        note_read = [{"app": "a1", "added": ["TICKET:ASSIGNED_TO", "TICKET:CREATED_BY"]}]
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[note_read, [], [{"created": 1}], [{"created": 1}]])
 
         result = await neo4j_provider.batch_create_entity_relations(
             [
@@ -1565,7 +1568,32 @@ class TestAdvancedEdgeOperations:
         )
 
         assert result is True
-        assert neo4j_provider.client.execute_query.await_count == 2
+        # The role carriers of both records are read and added first, then one statement per (labels, edgeType) group.
+        read, add, *edges = neo4j_provider.client.execute_query.await_args_list
+        assert [c.args[0] for c in (read, add)] == [neo4j_provider._NEW_ROLE_CARRIERS, neo4j_provider._ADD_ROLE_CARRIERS]
+        assert read.kwargs["parameters"]["probes"] == [
+            {"rid": "r1", "edge": "ASSIGNED_TO"}, {"rid": "r2", "edge": "CREATED_BY"},
+        ]
+        assert add.kwargs["parameters"]["notes"] == [{"app": "a1", "props": {
+            "roleCarrier:TICKET:ASSIGNED_TO": True, "roleCarrier:TICKET:CREATED_BY": True}}]
+        assert read.kwargs["txn_id"] == add.kwargs["txn_id"] == "txn-er"
+        assert len(edges) == 2 and all("MERGE (from)-[r:" in c.args[0] for c in edges)
+
+    @pytest.mark.asyncio
+    async def test_batch_create_entity_relations_on_its_own_notes_the_role_before_writing_the_edge(
+        self, neo4j_provider: Neo4jProvider
+    ) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[], [{"created": 1}]])
+
+        await neo4j_provider.batch_create_entity_relations([
+            {"from_id": "r1", "to_id": "u1", "from_collection": "records", "to_collection": "users",
+             "edgeType": "ASSIGNED_TO", "createdAtTimestamp": 1},
+        ])
+
+        first, edge = neo4j_provider.client.execute_query.await_args_list
+        assert first.args[0] == neo4j_provider._NEW_ROLE_CARRIERS
+        assert first.kwargs["parameters"]["probes"] == [{"rid": "r1", "edge": "ASSIGNED_TO"}]
+        assert "MERGE (from)-[r:" in edge.args[0]
 
     @pytest.mark.asyncio
     async def test_batch_create_entity_relations_skips_invalid_edges(
@@ -3294,7 +3322,7 @@ class TestDuplicateAndSyncOperations:
         # Knowledge Hub then reports as "No items found" for files that exist.
         neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("graph down"))
         with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_app_ids("user-1")
+            await neo4j_provider.get_user_app_ids("user-1", org_id="org-1")
         with pytest.raises(RuntimeError):
             await neo4j_provider.get_user_permission_app_ids("user-1", "org-1")
 
@@ -3370,9 +3398,8 @@ class TestVirtualAccessAndRecordLookup:
     async def test_get_virtual_ids_for_connector_dedupes_and_passes_metadata(
         self, neo4j_provider: Neo4jProvider
     ):
-        neo4j_provider.client.execute_query = AsyncMock(
-            return_value=[{"pairs": [["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]]}]
-        )
+        walk = WalkClient([["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]])
+        neo4j_provider.client.execute_query = walk.execute_query
 
         result = await neo4j_provider._get_virtual_ids_for_connector(
             "user-1",
@@ -3386,14 +3413,16 @@ class TestVirtualAccessAndRecordLookup:
         )
 
         assert result == {"v1": "r1", "v2": "r2"}
-        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["plain"] is True
-        assert kwargs["parameters"]["userId"] == "user-1"
-        assert kwargs["parameters"]["orgId"] == "org-1"
-        assert kwargs["parameters"]["connectorId"] == "conn-1"
-        assert kwargs["parameters"]["departmentNames"] == ["Engineering"]
-        assert kwargs["parameters"]["languageNames"] == ["English"]
-        assert kwargs["parameters"]["topicNames"] == ["AI"]
+        for query, parameters, kwargs in walk.calls:
+            assert kwargs["plain"] is True
+            if query.startswith("SHOW SETTINGS"):  # the page bound is read from the server's settings
+                continue
+            assert parameters["userId"] == "user-1"
+            assert parameters["orgId"] == "org-1"
+            assert parameters["connectorId"] == "conn-1"
+            assert parameters["departmentNames"] == ["Engineering"]
+            assert parameters["languageNames"] == ["English"]
+            assert parameters["topicNames"] == ["AI"]
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_follows_a_role_to_a_record(
@@ -3408,7 +3437,9 @@ class TestVirtualAccessAndRecordLookup:
         query = neo4j_provider.client.execute_query.await_args.args[0]
         assert "(userDoc)-[:PERMISSION]->(g:Group)-[:PERMISSION]->" not in query
         assert "(userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)" in query
-        assert "WHERE (g:Group OR g:Role OR g:Teams)" in query
+        # the principal must be a team, group or role of the request's org (the shared org-scope fragment)
+        from app.services.graph_db.common.org_scope import cypher_team_of_org
+        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_returns_empty_on_exception(
@@ -4889,16 +4920,16 @@ class TestGetAppPermissionRoleCypher:
         """Verify Cypher contains team KB sharing logic (user→team PERMISSION + team→app PERMISSION TEAM)"""
         rpm = {"OWNER": 4, "WRITER": 3, "READER": 2, "COMMENTER": 1}
         cypher = neo4j_provider._get_app_permission_role_cypher("node", "u", rpm)
-        
+
         # Check for team KB pattern: user→team (PERMISSION USER) + team→app (PERMISSION TEAM)
         assert "PERMISSION {type: 'USER'}" in cypher
         assert "PERMISSION {type: 'TEAM'}" in cypher
         assert 'team:Teams' in cypher
         assert cypher_team_grant_role("team_grant", "team_member") in cypher
-        
+
         # Check for team KB role variable
         assert 'team_kb_role' in cypher
-        
+
         # Check it's in the CASE priority chain
         assert 'WHEN team_kb_role IS NOT NULL THEN team_kb_role' in cypher
 
@@ -6565,8 +6596,8 @@ class TestGetUserKbPermissionLogging:
         provider.client = AsyncMock()
         provider.client.execute_query.return_value = []
 
-        with caplog.at_level(logging.DEBUG, logger=logger_name):
-            assert await provider.get_user_kb_permission("app-1", "u1") is None
+        with caplog.at_level(logging.DEBUG, logger=logger_name), bind(OrgContext("org-1", None, "job", "job:t", "t")):
+            assert await provider.get_user_kb_permission("app-1", "u1", org_id="org-1") is None
 
         assert any("No permission found" in r.getMessage() for r in caplog.records)
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

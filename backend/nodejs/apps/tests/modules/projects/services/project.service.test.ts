@@ -6,7 +6,7 @@ import { ProjectService } from '../../../../src/modules/projects/services/projec
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
-import { readFilter } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
+import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
@@ -41,7 +41,8 @@ const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
 const MEMBER_ID = new mongoose.Types.ObjectId().toString();
 const OUTSIDER_ID = new mongoose.Types.ObjectId().toString();
-const VISIBLE = { $and: [{ userId: new mongoose.Types.ObjectId(OWNER_ID) }] };
+/** The project chat list's scope as a policy of its own gives it (its document-store condition). */
+const VISIBLE = { editionFilter: { $and: [{ userId: new mongoose.Types.ObjectId(OWNER_ID) }] } };
 
 function makeProjectDoc(overrides: Record<string, any> = {}): any {
   const doc: any = {
@@ -72,13 +73,37 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
 
 /** The service moves access versions with separate updates after each change; they answer here. */
 function stubAclBumps(): { project: sinon.SinonStub; chat: sinon.SinonStub } {
-  const written = () => ({ exec: () => Promise.resolve({}) });
+  // Awaited directly, a write answers how many of the ids it was given it changed (all of them); `exec` answers too.
+  const written = (filter?: { _id?: { $in?: unknown[] } }) =>
+    Object.assign(Promise.resolve({ modifiedCount: filter?._id?.$in?.length ?? 0 }), { exec: () => Promise.resolve({}) });
   return {
     project: sinon.stub(Project, 'updateMany').callsFake(written as never),
     chat: sinon.stub(ChatSession, 'updateMany').callsFake(written as never),
   };
 }
-const BUMP = { $inc: { aclVersion: 1 } };
+/** One conditional write per row, as the repository loops: each call takes one of `rows`, then none is left. */
+function stubTakeOneAtATime(model: { findOneAndUpdate: unknown }, rows: Array<{ _id: unknown }>): sinon.SinonStub {
+  const left = [...rows];
+  return sinon
+    .stub(model as never, 'findOneAndUpdate' as never)
+    .callsFake((() => ({ lean: () => Promise.resolve(left.shift() ?? null) })) as never);
+}
+/** The repository's batched unlink reads: each read takes the next batch of `batches`, then none is left. */
+function stubUnlinkReads(batches: Array<Array<{ _id: unknown }>>): sinon.SinonStub {
+  const left = [...batches];
+  return sinon
+    .stub(ChatSession, 'find')
+    .callsFake((() => ({ limit: () => ({ lean: () => Promise.resolve(left.shift() ?? []) }) })) as never);
+}
+/** The arguments of the repository's access-version update for these ids. */
+const BUMP = (...ids: Array<{ toString(): string }>) => [
+  {
+    orgId: new mongoose.Types.ObjectId(ORG_ID),
+    _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id.toString())) },
+  },
+  { $inc: { aclVersion: 1 } },
+  { strict: false },
+];
 
 describe('ProjectService', () => {
   beforeEach(() => useConversationExtensions({ acl: testAcl }));
@@ -282,11 +307,9 @@ describe('ProjectService', () => {
         return matched.length > 0 ? [{ _id: projectId, count: matched.length }] : []
       }) as never);
       // The project list's own list scope (`shareRows: 'extendedOnly'`): owned chats and those of projects the caller sees.
-      const visibleConversations = readFilter(
-        { userId: MEMBER_ID, orgId: ORG_ID, teamIds: [] },
-        { kind: 'any' },
-        { accessibleProjectIds: [String(projectId)], includeOwned: true, includeShared: true, includeShareRows: false },
-      ) as never;
+      const visibleConversations = {
+        access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [String(projectId)] },
+      };
 
       const { projects } = await ProjectService.list(ORG_ID, MEMBER_ID, {
         page: 1,
@@ -485,14 +508,16 @@ describe('ProjectService', () => {
         limit: 20,
         scope: 'mine',
         includeArchived: false,
-        visibleConversations: { $and: [{ orgId: ORG_ID, isDeleted: false, $or: [{ userId: OWNER_ID }] }] },
+        visibleConversations: { editionFilter: { $and: [{ orgId: ORG_ID, isDeleted: false, $or: [{ userId: OWNER_ID }] }] } },
       });
 
       const match = (aggregateStub.firstCall.args[0][0] as any).$match;
-      const [visible, scoped] = match.$and;
-      expect(visible.$and[0].orgId).to.be.instanceOf(mongoose.Types.ObjectId);
-      expect(visible.$and[0].$or[0].userId).to.be.instanceOf(mongoose.Types.ObjectId);
-      expect(visible.$and[0].$or[0].userId.toString()).to.equal(OWNER_ID);
+      const [visible, , scoped] = match.$and;
+      // The edition's filter first, cast, then the rule that a temporary chat is never counted.
+      const edition = visible.$and[0].$and[0];
+      expect(edition.orgId).to.be.instanceOf(mongoose.Types.ObjectId);
+      expect(edition.$or[0].userId).to.be.instanceOf(mongoose.Types.ObjectId);
+      expect(edition.$or[0].userId.toString()).to.equal(OWNER_ID);
       expect(scoped.projectId.$in.map(String)).to.deep.equal([projectId.toString()]);
     });
 
@@ -569,7 +594,7 @@ describe('ProjectService', () => {
       expect(bumps.project.called).to.equal(false);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'org' });
       expect(bumps.project.callCount).to.equal(1);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { name: 'x' });
       expect(bumps.project.callCount).to.equal(1);
     });
@@ -978,7 +1003,8 @@ describe('ProjectService', () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
-      sinon.stub(ChatSession, 'find').returns({ lean: () => ({ exec: () => Promise.resolve([{ _id: chatId }]) }) } as never);
+      // The project's live chats, read before the delete for the access-version bump.
+      const reads = sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: chatId }]) } as never);
       const bumps = stubAclBumps();
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
@@ -995,11 +1021,25 @@ describe('ProjectService', () => {
       expect(String(update.$set.deletedBy)).to.equal(OWNER_ID);
       expect(update.$set.lastActivityAt).to.be.a('number');
       // The access versions move after the change: the project's chats (read before the delete), then the project.
-      expect(chatBump?.args).to.deep.equal([{ _id: { $in: [chatId] } }, BUMP]);
+      expect(reads.calledBefore(softDelete!)).to.equal(true);
+      expect(chatBump?.args).to.deep.equal(BUMP(chatId));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       expect(project.isDeleted).to.equal(true);
       expect(project.deletedBy?.toString()).to.equal(OWNER_ID);
+    });
+  });
+
+  describe('unlinkProject without a transaction', () => {
+    it('returns exactly the chats it unlinked, not those another writer moved meanwhile', async () => {
+      const [unlinked, moved] = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+      stubUnlinkReads([[{ _id: unlinked }, { _id: moved }]]);
+      // `moved` went to another project between the read and its write; afterwards nothing tells the two apart.
+      sinon.stub(ChatSession, 'updateOne').callsFake(((filter: { _id: unknown }) =>
+        Promise.resolve({ modifiedCount: String(filter._id) === String(unlinked) ? 1 : 0 })) as never);
+      sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as never);
+      const ids = await new MongoConversationRepository().unlinkProject(new mongoose.Types.ObjectId().toString());
+      expect(ids).to.deep.equal([String(unlinked)]);
     });
   });
 
@@ -1180,7 +1220,7 @@ describe('ProjectService', () => {
         { principalId: MEMBER_ID, role: 'viewer' },
       ]);
       expect(bumps.project.calledOnce).to.equal(true);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
     });
 
@@ -1356,7 +1396,7 @@ describe('ProjectService', () => {
         MEMBER_ID,
       );
       expect(updated.members).to.have.lengthOf(0);
-      expect(bumps.project.firstCall.args).to.deep.equal([{ _id: project._id.toString() }, BUMP]);
+      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
     });
 
     it('only removes the team row when principalType="team" is given, leaving a same-id user row intact', async () => {
@@ -1411,21 +1451,37 @@ describe('ProjectService', () => {
   describe('removeUserFromAllProjects', () => {
     it('pulls the user from every project member list in the org', async () => {
       const memberOf = new mongoose.Types.ObjectId();
-      const find = sinon.stub(Project, 'find').returns({ lean: () => ({ exec: () => Promise.resolve([{ _id: memberOf }]) }) } as never);
+      // One conditional write per project the user is in, so each project pulled is one returned.
+      const pulls = stubTakeOneAtATime(Project, [{ _id: memberOf }]);
       const bumps = stubAclBumps();
       await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
-      const [pull, bump] = bumps.project.getCalls();
-      const [filter, update] = pull!.args as any[];
+      const [filter, update] = pulls.firstCall.args as any[];
       expect(filter.orgId.toString()).to.equal(ORG_ID);
+      expect(filter.members.$elemMatch.principalId.toString()).to.equal(MEMBER_ID);
       expect(update.$pull.members.principalId.toString()).to.equal(MEMBER_ID);
-      // Only the projects the user was a member of (read before the pull) move their access version, after it.
-      expect((find.firstCall.args[0] as any).members.$elemMatch.principalId.toString()).to.equal(MEMBER_ID);
-      expect(bump?.args).to.deep.equal([{ _id: { $in: [memberOf] } }, BUMP]);
+      // Only the projects the user was pulled from move their access version, after the pull.
+      expect(bumps.project.getCalls().map((c) => c.args)).to.deep.equal([BUMP(memberOf)]);
+    });
+
+    it('moves the version of a project already pulled when a later pull fails', async () => {
+      const pulled = new mongoose.Types.ObjectId();
+      let calls = 0;
+      sinon.stub(Project, 'findOneAndUpdate').callsFake((() => ({
+        lean: () => (calls++ === 0 ? Promise.resolve({ _id: pulled }) : Promise.reject(new Error('db down'))),
+      })) as never);
+      const bumps = stubAclBumps();
+      try {
+        await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
+        expect.fail('Expected rejection');
+      } catch (error: any) {
+        expect(error.message).to.equal('db down');
+      }
+      // A retry no longer finds that membership, so only this call can move the version.
+      expect(bumps.project.getCalls().map((c) => c.args)).to.deep.equal([BUMP(pulled)]);
     });
 
     it('propagates DB failures so the caller can abort and retry', async () => {
-      sinon.stub(Project, 'find').returns({ lean: () => ({ exec: () => Promise.resolve([]) }) } as never);
-      sinon.stub(Project, 'updateMany').rejects(new Error('db down'));
+      sinon.stub(Project, 'findOneAndUpdate').returns({ lean: () => Promise.reject(new Error('db down')) } as never);
       try {
         await ProjectService.removeUserFromAllProjects(ORG_ID, MEMBER_ID);
         expect.fail('Expected rejection');

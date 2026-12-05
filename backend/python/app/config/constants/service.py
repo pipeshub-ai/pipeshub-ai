@@ -158,6 +158,9 @@ class OAuthScopes(str, Enum):
     # Data explorer
     DATA_EXPLORER_READ = "data_explorer:read"
 
+    # Configuration (only reading: config:write is retired)
+    CONFIG_READ = "config:read"
+
     # Teams
     TEAM_READ = "team:read"
     TEAM_WRITE = "team:write"

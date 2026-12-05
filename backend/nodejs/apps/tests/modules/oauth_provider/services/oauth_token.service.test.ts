@@ -1016,6 +1016,48 @@ describe('OAuthTokenService', () => {
       const result = await service.introspectToken('invalid-token', 'client-1')
       expect(result.active).to.be.false
     })
+
+    it('returns inactive for an expired token', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth' },
+        testSecret,
+        { algorithm: 'HS256', expiresIn: -10 },
+      )
+      expect(await service.introspectToken(token, 'client-1')).to.deep.equal({ active: false })
+    })
+
+    // RFC 7662 2.3: a token we could not look up is not an inactive one; the controller answers 503.
+    it('rejects when the store cannot be read, instead of calling the token inactive', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth', jti: 'jti-1' },
+        testSecret,
+        { algorithm: 'HS256' },
+      )
+      sinon.stub(OAuthAccessToken, 'findOne').throws(new Error('connection closed'))
+
+      const error = await service.introspectToken(token, 'client-1').then(() => null, (e: unknown) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect((error as Error).message).to.equal('connection closed')
+    })
+
+    it('rejects when the agent registration cannot be read, instead of calling the token inactive', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth', jti: 'jti-1', agent_registration_id: 'reg_r1' },
+        testSecret,
+        { algorithm: 'HS256' },
+      )
+      setIdentityLookup({ resolveToken: async () => ({ orgId: 'org-1', userId: 'user-1' }) } as unknown as IdentityLookup)
+      setOAuthTokenRepository({
+        findAgentRegistrationById: async () => { throw new Error('registration store down') },
+      } as unknown as OAuthTokenRepository)
+      try {
+        const error = await service.introspectToken(token, 'client-1').then(() => null, (e: unknown) => e)
+        expect((error as Error).message).to.equal('registration store down')
+      } finally {
+        setOAuthTokenRepository()
+        setIdentityLookup()
+      }
+    })
   })
 
   describe('listTokensForApp', () => {

@@ -11,6 +11,7 @@ import {
   serviceAccountAdminRoleError,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { stripNul } from '../strip-nul';
+import { escapeRegExp } from '../../../utils/escape-regexp';
 import { ValidationError } from '../../errors/validation.error';
 import {
   Params,
@@ -224,6 +225,10 @@ async function insertUser(
   );
   return dto(rows[0] as UserRow);
 }
+
+/** Who the people picker may offer: never another org's, removed, disabled or service users. */
+const ACTIVE_MEMBER =
+  "u.org_id = $1 AND NOT u.is_deleted AND NOT u.is_disabled AND u.kind = 'human'";
 
 function search(p: Params, text: string): string {
   const pattern = `%${likeEscape(text)}%`;
@@ -480,6 +485,60 @@ export class PgUserRepository implements UserRepository, Importable {
         [list],
       )
     ).map((r) => summary(r));
+  }
+
+  async searchActiveMembers(
+    orgId: string,
+    tokens: string[],
+    q: { tier: 0 | 1 | 2; excludeIds: string[]; limit: number },
+  ): Promise<UserDto[]> {
+    if (tokens.length === 0 || q.limit <= 0) return [];
+    const p = new Params();
+    p.add(null); // $1 is the unit's org, prepended by rowsOf
+    const starts = (col: string, ref: string): string =>
+      `${col} ILIKE ${ref}::text || '%' ESCAPE '\\'`;
+    const word = (ref: string): string =>
+      `u.full_name ~* ('(^|\\s)' || ${ref}::text)`;
+    const refs = tokens.map((t) => ({
+      like: p.add(likeEscape(t)),
+      re: p.add(escapeRegExp(t)),
+    }));
+    const conds = refs.map(
+      ({ like, re }) =>
+        `(${['u.first_name', 'u.middle_name', 'u.last_name', 'u.email'].map((c) => starts(c, like)).join(' OR ')} OR ${word(re)})`,
+    );
+    const { like: like0, re: re0 } = refs[0] as { like: string; re: string };
+    const tier = [
+      `(${starts('u.first_name', like0)} OR ${starts('u.full_name', like0)})`,
+      `(${starts('u.middle_name', like0)} OR ${starts('u.last_name', like0)} OR u.full_name ~* ('\\s' || ${re0}::text))`,
+      'TRUE',
+    ][q.tier];
+    const exclude = p.add(oidsOf(q.excludeIds));
+    const limit = p.add(q.limit);
+    const rows = await this.rowsOf(
+      `/* pipeshub:identity.user_search_active_members */ SELECT @{COLS} FROM identity.users u WHERE ${ACTIVE_MEMBER}
+        AND ${conds.join(' AND ')} AND ${tier} AND NOT (u.id = ANY(${exclude}::text[]))
+        ORDER BY u.full_name COLLATE "C" NULLS FIRST, u.id LIMIT ${limit}`,
+      orgId,
+      p.values.slice(1),
+    );
+    return rows.map(dto);
+  }
+
+  async listNamedActiveMembers(
+    orgId: string,
+    limit: number,
+    excludeIds: string[],
+  ): Promise<UserDto[]> {
+    if (limit <= 0) return [];
+    const rows = await this.rowsOf(
+      `/* pipeshub:identity.user_list_named_active_members */ SELECT @{COLS} FROM identity.users u WHERE ${ACTIVE_MEMBER}
+        AND u.has_logged_in AND u.full_name > '' AND NOT (u.id = ANY($2::text[]))
+        ORDER BY u.full_name COLLATE "C", u.id LIMIT $3`,
+      orgId,
+      [oidsOf(excludeIds), limit],
+    );
+    return rows.map(dto);
   }
 
   async listAllLive(orgId: string): Promise<UserDto[]> {

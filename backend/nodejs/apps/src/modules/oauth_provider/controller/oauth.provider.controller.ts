@@ -17,16 +17,17 @@ import {
   InvalidGrantError,
   InvalidClientError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
   InvalidScopeError,
   AccessDeniedError,
   InvalidRedirectUriError,
   DeviceGrantError,
-  UnauthorizedClientError,
 } from '../../../libs/errors/oauth.errors';
 import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { BaseError } from '../../../libs/errors/base.error';
 import {
@@ -55,7 +56,14 @@ import {
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
-import { isClientIdMetadataUrl } from '../services/client_metadata_document';
+import {
+  ClientMetadataUnavailableError,
+  isClientIdMetadataUrl,
+} from '../services/client_metadata_document';
+import {
+  ClientAssertionReplayStoreError,
+  clientIdOfAssertion,
+} from '../services/client_assertion';
 import { OAuthDeviceService } from '../services/oauth.device.service';
 import { AgentRegistrationService } from '../services/agent-registration.service';
 import {
@@ -459,8 +467,36 @@ export class OAuthProviderController {
         return;
       }
 
+      // A private_key_jwt client may send no client_id: its assertion names it (RFC 7521 section 4.2).
+      // `client_id` is optional in the request body, whatever TokenRequest says.
+      if (
+        ((clientId as string | undefined) ?? '') === '' &&
+        tokenRequest.client_assertion !== undefined
+      ) {
+        clientId = clientIdOfAssertion(tokenRequest.client_assertion) ?? '';
+      }
       if (!clientId) {
         throw new InvalidClientError('client_id is required');
+      }
+      if (
+        tokenRequest.client_assertion !== undefined &&
+        clientIdOfAssertion(tokenRequest.client_assertion) !== clientId
+      ) {
+        throw new InvalidClientError(
+          'client_assertion is for a different client',
+        );
+      }
+
+      // Metadata document clients authenticate with what their document declares; other clients
+      // are checked inside each grant, as before.
+      if (
+        tokenRequest.grant_type === 'authorization_code' ||
+        tokenRequest.grant_type === 'refresh_token'
+      ) {
+        await this.oauthDcrService.authenticateMetadataClient(
+          clientId,
+          tokenRequest,
+        );
       }
 
       const grant = async (): Promise<TokenResponse> => {
@@ -526,6 +562,14 @@ export class OAuthProviderController {
         });
       }
     } catch (error) {
+      // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
+      // Not on a 503: a metadata host that could not answer refused no credentials.
+      if (
+        error instanceof InvalidClientError &&
+        !(error instanceof ClientMetadataUnavailableError) &&
+        req.headers.authorization?.startsWith('Basic ')
+      )
+        res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
       this.answerFailure(res, error);
     }
   }
@@ -662,9 +706,12 @@ export class OAuthProviderController {
         this.answerRefusal(res, error);
         return;
       }
-      if (!isOAuthRefusal(error))
-        logOAuthServerFailure(this.logger, res, error);
-      // RFC 7662: For other errors, return inactive token to prevent information disclosure
+      // RFC 7662 2.3: an answer we could not compute is an error, never `active: false` (the caller would drop the token).
+      if (!isOAuthRefusal(error)) {
+        answerOAuthServerFailure(this.logger, res, error, 503);
+        return;
+      }
+      // RFC 7662 2.2: a refused token is inactive, told apart from nothing else.
       res.json({ active: false });
     }
   }
@@ -675,7 +722,7 @@ export class OAuthProviderController {
   async register(
     req: Request,
     res: Response,
-    next: NextFunction,
+    _next: NextFunction,
   ): Promise<void> {
     try {
       const created = await this.oauthDcrService.register(req.body);
@@ -688,18 +735,22 @@ export class OAuthProviderController {
         });
         return;
       }
+      // RFC 7591 3.2.2
       if (
         error instanceof BadRequestError ||
         error instanceof InvalidScopeError ||
         error instanceof InvalidRedirectUriError
       ) {
         res.status(400).json({
-          error: 'invalid_client_metadata',
+          error:
+            error instanceof InvalidRedirectUriError
+              ? 'invalid_redirect_uri'
+              : 'invalid_client_metadata',
           error_description: error.message,
         });
         return;
       }
-      next(error);
+      this.answerFailure(res, error);
     }
   }
 
@@ -819,7 +870,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'authorization_code')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'authorization_code grant not allowed for this app',
       );
     }
@@ -942,7 +993,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'client_credentials')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'client_credentials grant not allowed for this app',
       );
     }
@@ -986,17 +1037,17 @@ export class OAuthProviderController {
       // deleted, disabled or restored — which means one issued now would
       // outlive those decisions instead of being cleaned up by them.
       if (!identity) {
-        throw new BadRequestError(
+        throw new UnauthorizedClientError(
           'The identity this application acts as no longer exists',
         );
       }
       if (identity.isDisabled === true) {
-        throw new BadRequestError(
+        throw new UnauthorizedClientError(
           'The identity this application acts as is disabled',
         );
       }
       if (identity.restoreOpId !== undefined && identity.restoreOpId !== null) {
-        throw new BadRequestError(
+        throw new ServiceUnavailableError(
           'The identity this application acts as is being restored. Try again once that has finished.',
         );
       }
@@ -1057,7 +1108,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'refresh_token')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'refresh_token grant not allowed for this app',
       );
     }
@@ -1104,8 +1155,23 @@ export class OAuthProviderController {
 
   /** Answers a failed RFC 6749 endpoint: a refusal with its code, anything else as our failure. */
   private answerFailure(res: Response, error: unknown): void {
+    // The client's host, or our replay store, being down is not the client's credentials being
+    // wrong: retry, keep the tokens.
+    if (
+      error instanceof ClientMetadataUnavailableError ||
+      error instanceof ClientAssertionReplayStoreError
+    ) {
+      answerOAuthServerFailure(this.logger, res, error, 503);
+      return;
+    }
     if (isOAuthRefusal(error)) {
       this.answerRefusal(res, error);
+      return;
+    }
+    // A state that passes (an identity being restored, an instance not set up yet): the client retries, told why in
+    // the error's own sentence, which is our wording (an HttpError), as the error middleware would show it.
+    if (error instanceof ServiceUnavailableError) {
+      answerOAuthServerFailure(this.logger, res, error, 503, error.message);
       return;
     }
     answerOAuthServerFailure(this.logger, res, error);

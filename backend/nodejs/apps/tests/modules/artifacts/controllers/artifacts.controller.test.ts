@@ -13,7 +13,6 @@ import {
 } from '../../../../src/modules/artifacts/controllers/artifacts.controller';
 import { ConversationTitleService } from '../../../../src/modules/artifacts/services/conversation-title.service';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
-import { readFilter } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
 import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
@@ -24,6 +23,7 @@ import {
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../../src/libs/errors/http.errors';
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types';
 
@@ -87,10 +87,16 @@ async function invoke(
   res: JsonResponseDouble,
   next: sinon.SinonStub,
 ): Promise<void> {
-  await handler(
-    req,
-    res as unknown as Response,
-    next as unknown as NextFunction,
+  // As the auth middleware does: the caller's org is bound for the rest of the request.
+  await runWithOrgContext(
+    makeOrgContext({
+      orgId: String(req.user?.orgId),
+      userId: String(req.user?.userId),
+      kind: 'user',
+      source: 'jwt',
+    }),
+    () =>
+      handler(req, res as unknown as Response, next as unknown as NextFunction),
   );
 }
 
@@ -168,7 +174,8 @@ describe('Artifacts Controller', () => {
           '507f1f77bcf86cd799439015',
         ],
         {
-          readFilter: LIST_FILTER,
+          orgId: '507f1f77bcf86cd799439012',
+          listScope: { editionFilter: LIST_FILTER },
           userId: '507f1f77bcf86cd799439011',
           accessibleProjectIds: [],
         },
@@ -378,7 +385,8 @@ describe('ConversationTitleService', () => {
   });
 
   const scope = (accessibleProjectIds: string[] = []) => ({
-    readFilter: LIST_FILTER,
+    orgId: '507f1f77bcf86cd799439012',
+    listScope: { editionFilter: LIST_FILTER },
     userId: CALLER_ID,
     accessibleProjectIds,
   });
@@ -407,7 +415,8 @@ describe('ConversationTitleService', () => {
 
     expect(titles.get(CONVERSATION_ID)).to.deep.equal({ title: 'Mine' });
     const [filter] = find.firstCall.args as [{ $and: unknown[] }];
-    expect(filter.$and[0]).to.equal(LIST_FILTER);
+    // The policy's own filter, as given, with the rule that a temporary chat is never listed.
+    expect(filter.$and[0]).to.deep.equal({ $and: [LIST_FILTER, { isTemporary: { $ne: true } }] });
     expect(filter.$and[1]).to.deep.equal({
       _id: { $in: [new Types.ObjectId(CONVERSATION_ID)] },
     });
@@ -424,7 +433,8 @@ describe('ConversationTitleService', () => {
       $or: [
         { isArchived: { $ne: true } },
         { userId: caller },
-        { sessionType: { $ne: 'agent' }, 'sharedWith.userId': caller },
+        // a member row counts only while the chat is shared
+        { sessionType: { $ne: 'agent' }, isShared: true, 'sharedWith.userId': caller },
       ],
     });
   });
@@ -500,14 +510,9 @@ describe('ConversationTitleService: who gets a title, over the filter as the sto
     sinon.stub(ChatSession, 'find').callsFake(((filter: Record<string, unknown>) => ({
       lean: () => Promise.resolve([doc].filter((row) => matchesFilter(row, filter as never))),
     })) as never);
-    const caller = { userId: CALLER_ID, orgId: ORG, teamIds: [] };
     return ConversationTitleService.batchTitles([CONVERSATION_ID], {
-      readFilter: readFilter(caller, { kind: 'any' }, {
-        accessibleProjectIds,
-        includeOwned: true,
-        includeShared: true,
-        includeShareRows: true,
-      }) as never,
+      orgId: ORG,
+      listScope: { access: { kind: 'any', owned: true, shareRows: true, projectIds: accessibleProjectIds } },
       userId: CALLER_ID,
       accessibleProjectIds,
     });
