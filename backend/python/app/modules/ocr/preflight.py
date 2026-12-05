@@ -9,6 +9,12 @@ parse worker.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Final
+
+# How deep into nested form XObjects a page's objects are walked. pdfium stops loading nested forms at 40 levels and
+# never loads a form inside itself, so this sees every object it loaded: an image under a few wrapping forms is
+# neither missed by the detector (a page read as blank) nor left out of the pixel cap.
+MAX_FORM_DEPTH: Final = 64
 
 
 @dataclass(frozen=True)
@@ -42,7 +48,7 @@ def preflight(pdf: bytes | str, max_pages: int, max_page_mpixels: float, candida
                 page = document[number - 1]
                 try:
                     pixels = 0
-                    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=4):
+                    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH):
                         width, height = obj.get_px_size()
                         pixels += int(width) * int(height)
                 finally:

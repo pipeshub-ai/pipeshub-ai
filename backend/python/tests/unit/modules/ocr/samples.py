@@ -226,3 +226,15 @@ def nested_image_pdf(depth: int, width: int = 100, height: int = 100) -> bytes:
         objects.append(_stream(b"/Im0 Do" if last else b"/Fm0 Do",
                                f"/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {child} >> >>"))
     return _pdf(objects)
+
+
+def cyclic_form_pdf() -> bytes:
+    """One page drawing a form XObject that draws itself."""
+    return _pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm0 5 0 R >> >> "
+        b"/Contents 4 0 R >>",
+        _stream(b"q 612 0 0 792 0 0 cm /Fm0 Do Q"),
+        _stream(b"/Fm0 Do", "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Fm0 5 0 R >> >>"),
+    ])

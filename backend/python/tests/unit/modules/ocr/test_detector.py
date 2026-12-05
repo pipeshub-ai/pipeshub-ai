@@ -120,3 +120,17 @@ def test_a_text_page_records_its_script_in_any_language() -> None:
     assert dominant_script("Сертификат калибровки прибора давления выдан лабораторией") == "CYRILLIC"
     assert [v.script for v in classify_pages(text_pdf_with([JAPANESE[:30], JAPANESE[30:60]], font="HeiseiMin-W3"))] == ["CJK"]
     assert [v.script for v in classify_pages(mixed_pdf())] == ["LATIN", None, None, None]
+
+
+@pytest.mark.parametrize("depth", [0, 3, 4, 5, 8, 20])
+def test_a_picture_nested_in_forms_is_read_however_deep(depth: int) -> None:
+    """pdfium itself stops nesting at 40 levels; the detector looks as deep as pdfium loaded."""
+    from tests.unit.modules.ocr.samples import nested_image_pdf
+
+    assert classify_pages(nested_image_pdf(depth))[0].kind == "no_text"
+
+
+def test_a_form_that_draws_itself_ends() -> None:
+    from tests.unit.modules.ocr.samples import cyclic_form_pdf
+
+    assert classify_pages(cyclic_form_pdf())[0].kind in ("blank", "no_text")

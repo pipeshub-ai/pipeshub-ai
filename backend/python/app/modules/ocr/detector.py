@@ -25,6 +25,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from app.modules.ocr.preflight import MAX_FORM_DEPTH
 from app.modules.parsers.pdf.pdf_inspection import (
     TEXTLESS_PAGE_IMAGE_SHARE,
     TEXTLESS_PAGE_MAX_CHARS,
@@ -131,7 +132,7 @@ def _drawn(page: object, pdfium_c: object) -> DrawnContent:
     left, bottom, right, top = page.get_mediabox()  # type: ignore[attr-defined]
     paths, images = 0, []
     for obj in page.get_objects(  # type: ignore[attr-defined]
-        filter=[pdfium_c.FPDF_PAGEOBJ_PATH, pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=4  # type: ignore[attr-defined]
+        filter=[pdfium_c.FPDF_PAGEOBJ_PATH, pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH  # type: ignore[attr-defined]
     ):
         if obj.type == pdfium_c.FPDF_PAGEOBJ_PATH:  # type: ignore[attr-defined]
             paths += 1
@@ -144,7 +145,7 @@ def _drawn(page: object, pdfium_c: object) -> DrawnContent:
 def _all_text_invisible(page: object, pdfium_c: object) -> bool:
     modes = [
         pdfium_c.FPDFTextObj_GetTextRenderMode(obj.raw)  # type: ignore[attr-defined]
-        for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=4)  # type: ignore[attr-defined]
+        for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=MAX_FORM_DEPTH)  # type: ignore[attr-defined]
     ]
     return bool(modes) and all(mode == _INVISIBLE for mode in modes)
 

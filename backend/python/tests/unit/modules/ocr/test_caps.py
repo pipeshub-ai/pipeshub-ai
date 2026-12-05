@@ -127,3 +127,16 @@ def test_an_engine_job_runs_under_the_address_space_cap(
 
     assert (result.pages, result.failed_pages, held) == ((), (1, 2), [])
     assert resource.getrlimit(resource.RLIMIT_AS) == before
+
+
+@pytest.mark.parametrize("depth", [4, 8, 20])
+def test_a_bomb_nested_in_forms_is_refused(depth: int) -> None:
+    from tests.unit.modules.ocr.samples import nested_image_pdf
+
+    assert preflight(nested_image_pdf(depth, 30_000, 30_000), 300, 50.0).skipped == {1: "image_too_large"}
+
+
+def test_a_form_that_draws_itself_passes_the_pre_flight() -> None:
+    from tests.unit.modules.ocr.samples import cyclic_form_pdf
+
+    assert preflight(cyclic_form_pdf(), 300, 50.0).allowed == (1,)
