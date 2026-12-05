@@ -232,12 +232,15 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
 
 # ---- the permission corpus and the generated worlds ------------------------------------------------------------------------------------------------------------------------------
 
-async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any]:
-    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts."""
+async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any] | None:
+    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts.
+    None when the service refuses the viewer as not found (404 on the first page): it has no user node of this org (RULE-L23/L24)."""
     ns = await layer._ns(world)
     svc, out, cursor = KnowledgeHubService(logging.getLogger("kh-all-records"), layer._provider, khl._Config()), [], None
     for _ in range(khl.MAX_PAGES):
         resp = await svc.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, include=["counts"], limit=khl.PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        if not resp.success and resp.errorCode == 404 and not out:
+            return None
         assert resp.success, resp.error
         out.append(([(ns.local(i.id), i.parentId and ns.local(i.parentId), i.hasChildren) for i in resp.items], resp.pagination.totalItems,
                     resp.counts.model_dump() if resp.counts else None))
@@ -283,6 +286,8 @@ async def _same(layer: KhPgLayer, worlds: list, tag: str) -> tuple[list[Any], li
                     old = await as_before(layer._provider, _root(layer, world, viewer))
                     if new != old:
                         diffs.append(f"{tag}-{start + offset} {viewer}: by kg keys {new} as before {old}")
+                    elif new is None and (rows := (await khl.listing(layer, world, viewer)).rows):      # refused as not found: the oracle's listing must be empty too
+                        diffs.append(f"{tag}-{start + offset} {viewer}: All Records refuses the viewer as not found, the listing has {[r['id'] for r in rows]}")
         await layer.release(chunk)
     return found, diffs
 
