@@ -269,11 +269,6 @@ function postCancelUntilAcknowledged(
   const stop: PendingStop = { runId, convId: knownConvId };
   pendingStops.set(runId, stop);
 
-  // `cancelled: true` came for a run id the stream replaced while it was in flight. Some servers stop the
-  // run the client id named; others only acknowledge an id nobody owns. So the current id is asked too,
-  // and once it answers, the run is stopped (`true`) or already gone (`false`).
-  let staleAcknowledged = false;
-
   const done = new Promise<void>((resolve) => {
     const finish = (): void => {
       if (pendingStops.get(stop.runId) === stop) pendingStops.delete(stop.runId);
@@ -289,10 +284,11 @@ function postCancelUntilAcknowledged(
             ChatApi.cancelStream(convId, attemptedRunId, agentId ?? undefined),
             STOP_CANCEL_ATTEMPT_TIMEOUT_MS,
           );
+          // The stream replaced the run id while this was in flight. Some servers stop the run the old id
+          // named; others acknowledge an id nobody owns. Only the current id's answer says the run stopped.
           if (attemptedRunId !== stop.runId) {
-            staleAcknowledged ||= result?.cancelled === true;
             askAgainNow = true;
-          } else if (result?.cancelled || (staleAcknowledged && result)) {
+          } else if (result?.cancelled) {
             acknowledged = true;
             finish();
             return;

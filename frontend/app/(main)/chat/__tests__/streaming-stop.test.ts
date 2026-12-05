@@ -356,8 +356,7 @@ describe('cancelStreamForSlot — an acknowledgement for the client run id after
     expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
   });
 
-  it('finishes the Stop when the server run is already gone, since the client id stopped it', async () => {
-    mockedCancelStream.mockResolvedValueOnce({ cancelled: false });
+  it('finishes the Stop once the server run id is acknowledged', async () => {
     answerFirst({ cancelled: true });
     await vi.advanceTimersByTimeAsync(5000);
 
@@ -365,6 +364,16 @@ describe('cancelStreamForSlot — an acknowledgement for the client run id after
     const slot = useChatStore.getState().slots[SLOT_ID];
     expect(slot?.isStreaming).toBe(false);
     expect(slot?.remoteRunInProgress, 'the next send is not held back').toBe(false);
+  });
+
+  it('holds the thread when the server run id is not acknowledged, since that run may still be going', async () => {
+    mockedCancelStream.mockResolvedValue({ cancelled: false });
+    answerFirst({ cancelled: true });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(mockedCancelStream.mock.calls.length).toBeGreaterThan(2);
+    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+    expect(useChatStore.getState().slots[SLOT_ID]?.remoteRunInProgress, 'sends wait for the server').toBe(true);
   });
 
   it('keeps retrying the server run id when the stale answer was not an acknowledgement', async () => {
