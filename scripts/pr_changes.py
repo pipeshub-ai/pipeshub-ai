@@ -100,6 +100,10 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/helm/pipeshub-ai/templates/deployment.yaml",
         "deployment/helm/pipeshub-ai/values.yaml",
         "deployment/process_monitor.sh",
+        # test_wrapper_parity.py runs the Neo4j memory wrapper and compares the Helm chart's copy of it.
+        "deployment/neo4j/**",
+        "deployment/docker-compose/neo4j/**",
+        "deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
@@ -157,6 +161,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/attempt_start.py",
     f"{PYTHON}/tests/unit/agents/adapter/conftest.py",
     f"{PYTHON}/tests/unit/agents/adapter/support/scripted_transport.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/policy_fakes.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/bodies.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/fake_storage.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
@@ -186,6 +191,10 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
+    f"{PYTHON}/tests/permissions/limit_reach.py",
+    f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
+    f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).

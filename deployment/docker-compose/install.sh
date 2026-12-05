@@ -647,6 +647,9 @@ get_existing_val() {
   printf '%s' "${val:-$default}"
 }
 
+# Read before anything rewrites .env (a reconfigure drops keys the installer does not manage); see the ARANGO_MEMORY_LIMIT warning below.
+ARANGO_MEMORY_LIMIT_WAS="$(get_existing_val ARANGO_MEMORY_LIMIT "")"
+
 # The value Compose reads for KEY from .env: its last line, unquoted. args: key [default]
 env_unquoted() {
   local val
@@ -3436,11 +3439,12 @@ ARANGO_PASSWORD=${ARANGO_PASSWORD}
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
 NEO4J_DATABASE=neo4j
-# Neo4j memory. Keep heap max + page cache clearly below the container limit,
-# and the initial heap no larger than the maximum.
-$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "1G")
-$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "2G")
-$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "1G")
+# Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
+# Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
+# remains. The initial heap must be no larger than the maximum.
+$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "")
+$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "")
+$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "")
 $(optional_env_line NEO4J_MEMORY_LIMIT "$NEO4J_MEMORY_LIMIT" "4G")
 $(optional_env_line NEO4J_MEMORY_RESERVATION "$NEO4J_MEMORY_RESERVATION" "2G")
 
@@ -3828,16 +3832,26 @@ _parse_neo4j_bytes() {
   echo "$n"
 }
 
+# ARANGO_MEMORY_LIMIT used to size the ArangoDB container. The limit and the memory ArangoDB reports (ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY, which
+# reads whole numbers only: 4.5G stops it) are now one literal in docker-compose.yml, so the variable is no longer read. Say so instead of ignoring it.
+if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
+  warn "ARANGO_MEMORY_LIMIT in .env is no longer read: ArangoDB's container limit and the memory it reports are fixed at 4G in docker-compose.yml. To change them, edit the arango service's memory limit and ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY together there."
+fi
+
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
 # would then restart in a loop with only a JVM error in its log. Only Neo4j
 # reads these settings, so an ArangoDB deployment is not held to them.
 if [[ "$DATA_STORE" == "neo4j" ]]; then
-  _neo4j_heap_init="$(_parse_neo4j_bytes "${NEO4J_HEAP_INITIAL:-1G}")" || _neo4j_heap_init=""
-  _neo4j_heap_max="$(_parse_neo4j_bytes "${NEO4J_HEAP_MAX:-2G}")" || _neo4j_heap_max=""
-  if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
-    warn "Could not read NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) or NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}) as a size; not checking that the initial heap fits the maximum."
-  elif (( _neo4j_heap_init > _neo4j_heap_max )); then
-    die "NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) must be <= NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}). Lower NEO4J_HEAP_INITIAL in .env before launching."
+  # Only when the operator set BOTH: an unset one is derived by the wrapper from the container's limit (and the wrapper refuses an
+  # initial heap above the derived maximum itself), so there is no default to compare an initial heap with.
+  if [[ -n "${NEO4J_HEAP_INITIAL:-}" && -n "${NEO4J_HEAP_MAX:-}" ]]; then
+    _neo4j_heap_init="$(_parse_neo4j_bytes "$NEO4J_HEAP_INITIAL")" || _neo4j_heap_init=""
+    _neo4j_heap_max="$(_parse_neo4j_bytes "$NEO4J_HEAP_MAX")" || _neo4j_heap_max=""
+    if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
+      warn "Could not read NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) or NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX) as a size; not checking that the initial heap fits the maximum."
+    elif (( _neo4j_heap_init > _neo4j_heap_max )); then
+      die "NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) must be <= NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX). Lower NEO4J_HEAP_INITIAL (or raise NEO4J_HEAP_MAX) in .env before launching."
+    fi
   fi
 fi
 
@@ -3881,7 +3895,11 @@ printf "  %-22s %s\n" "Image tag:"     "${IMAGE_TAG:-latest}"
 # This override puts every store on PostgreSQL, whatever the selections in .env say.
 _pg_only=""
 [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]] && _pg_only="postgres (docker-compose.postgres-only.yml)"
-printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-${DATA_STORE:-(unset)}}"
+# This one puts the graph on PostgreSQL, whatever DATA_STORE in .env says.
+_pg_graph=""
+[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
+_graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
+printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
 printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"

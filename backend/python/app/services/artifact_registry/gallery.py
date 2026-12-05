@@ -241,9 +241,7 @@ class ArtifactGalleryService:
         return readable[-1] if readable else None
 
     async def _resolve_user_key(self, actor: Actor) -> str:
-        from app.edition_config import user_lookup_scope
-
-        user = await get_caller_user(self._graph, actor.user_id, **user_lookup_scope(actor.org_id))
+        user = await get_caller_user(self._graph, actor.user_id, org_id=actor.org_id)
         if not user:
             raise ArtifactNotFoundError("User not found")
         user_key = user.get("_key") or user.get("id")

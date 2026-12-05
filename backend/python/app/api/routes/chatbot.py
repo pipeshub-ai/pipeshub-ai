@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
@@ -48,12 +49,13 @@ from app.api.middlewares.identified_caller import (
     require_identified_caller,
     require_live_person,
 )
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
 from app.containers.query import QueryAppContainer
-from app.core.org_context import bound_org_id
+from app.core.org_context import bound_org_id, spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.legacy.errors import ResolvedTurnRefused
 from app.harness.legacy.resolved_request import resolved_turn_for, with_resolved_stages
@@ -87,7 +89,10 @@ from app.modules.retrieval.selection_scope import (
 )
 from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.graphdb import GraphDBTransformer
-from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+from app.modules.transformers.sink_orchestrator import (
+    SinkOrchestrator,
+    collecting_late_writes,
+)
 from app.modules.transformers.transformer import (
     IMAGE_DESCRIPTION_BUDGET_S,
     TransformContext,
@@ -108,9 +113,15 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.chat_attachments import presentations
 from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
+)
+from app.services.chat_attachments.cancelled import (
+    UploadMarker,
+    UploadMarkerError,
+    begin_upload,
 )
 from app.services.chat_attachments.erasure import ERASE_PAGE as ATTACHMENT_ERASE_PAGE
 from app.services.chat_attachments.erasure import (
@@ -150,6 +161,7 @@ from app.telemetry.identity import domain_from_email
 from app.utils.attachment_mime_types import (
     DELIMITED_MIME_TYPES,
     DOCX_MIME_TYPES,
+    PRESENTATION_MIME_TYPES,
     SPREADSHEET_MIME_TYPES,
     SUPPORTED_ATTACHMENT_MIME_TYPES,
     TEXT_ATTACHMENT_MIME_TYPES,
@@ -160,6 +172,7 @@ from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported 
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
+from app.utils.error_class import mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -242,6 +255,9 @@ class ChatQuery(BaseModel):
     # as agents calling chat over MCP. Ignored under HIGH_ACCURACY_MODE.
     # Absent or "full": waits for all of it, as before.
     keywordSearchBudget: Literal["short", "full"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` can target it. Absent for callers
     # that predate this field or don't need cancellation (the agent loop
@@ -304,16 +320,42 @@ class AttachmentUploadRequest(BaseModel):
 _BodyT = TypeVar("_BodyT", bound=BaseModel)
 
 
-async def _parse_body(request: Request, model: type[_BodyT], problem: str) -> _BodyT:
-    """The JSON body as ``model``, or a 400 naming each refused field and rule, never the value sent."""
+async def _parse_body(
+    request: Request, model: type[_BodyT], problem: str, *, max_bytes: int | None = None,
+) -> _BodyT:
+    """The JSON body as ``model``, or a 400 naming each refused field and rule, never the value sent.
+
+    With *max_bytes*, a body past it is refused with a 413 as soon as it is seen to be, before it is held whole.
+    """
     try:
-        body = await request.json()
+        if max_bytes is not None and isinstance(request, Request):
+            body = json.loads(await _read_body(request, max_bytes))
+        else:  # a stand-in request with no ASGI stream to read
+            body = await request.json()
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON in request body")
     try:
         return model.model_validate(body)
     except ValidationError as e:
         raise HTTPException(status_code=400, detail=f"{problem}: {validation_error_text(e)}") from e
+
+
+async def _read_body(request: Request, max_bytes: int) -> bytes:
+    too_large = HTTPException(
+        status_code=413,
+        detail="These attachments are too large to upload together. Attach fewer or smaller files.",
+    )
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > max_bytes:
+        raise too_large
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > max_bytes - len(body):
+            raise too_large
+        body += chunk
+    return bytes(body)
 
 
 def _build_pdf_image_blocks(png_pages: list[bytes]) -> BlocksContainer:
@@ -594,9 +636,19 @@ def _attachment_too_slow(file_name: str) -> str:
 # Cap tabular chat-attachment context so large CSV/XLSX files don't blow the LLM window.
 _CHAT_ATTACHMENT_MAX_TABLE_ROWS = 500
 
-# The browser gives an attachment upload 90s, and one stalled vision call can run
-# for minutes. An image left undescribed still reaches a multimodal chat model.
+# One stalled vision call can run for minutes, and the upload must answer within its
+# budget below. An image left undescribed still reaches a multimodal chat model.
 _CHAT_ATTACHMENT_IMAGE_DESCRIPTION_BUDGET_S = 40
+
+# The same limits as Node's upload routes, held here too: the internal route and a direct
+# caller reach this service without passing them. Sizes are the decoded bytes, never the
+# size a caller declares.
+CHAT_ATTACHMENT_MAX_FILES = 10
+CHAT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+# What one upload may carry in all: ten files at the general cap, or two decks.
+CHAT_ATTACHMENT_MAX_REQUEST_BYTES = CHAT_ATTACHMENT_MAX_FILES * CHAT_ATTACHMENT_MAX_BYTES
+# The JSON body that carries that much as base64, with room for the field names.
+_CHAT_ATTACHMENT_MAX_BODY_BYTES = (CHAT_ATTACHMENT_MAX_REQUEST_BYTES * 4) // 3 + 1024 * 1024
 
 # Reading the PDFs and describing images share this, so the upload answers
 # before a proxy in front of the app gives up on it (60s on a load balancer,
@@ -629,6 +681,21 @@ def _is_delimited_attachment(mime_type: str) -> bool:
     return mime_type.lower() in DELIMITED_MIME_TYPES
 
 
+def _is_presentation_attachment(mime_type: str) -> bool:
+    return mime_type.lower() in PRESENTATION_MIME_TYPES
+
+
+def _attachment_max_bytes(mime_type: str) -> int:
+    return file_types.chat_attachment_max_bytes().get(mime_type.lower(), CHAT_ATTACHMENT_MAX_BYTES)
+
+
+def _attachment_too_large(file_name: str, max_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {max_bytes // (1024 * 1024)} MB a file attached to a message can be. "
+        "Attach a smaller file, or add it to a knowledge base."
+    )
+
+
 def _attachment_extension(file_name: str, mime_type: str) -> str:
     suffix = Path(file_name).suffix.strip().lower()
     if suffix:
@@ -650,6 +717,8 @@ def _attachment_extension(file_name: str, mime_type: str) -> str:
         return "docx"
     if mime_lower in SPREADSHEET_MIME_TYPES:
         return "xlsx"
+    if mime_lower in PRESENTATION_MIME_TYPES:
+        return "pptx"
     if mime_lower == "text/csv":
         return "csv"
     if mime_lower == "text/tab-separated-values":
@@ -681,6 +750,20 @@ async def _purge_stored_attachments(
             await blob_storage.purge_virtual_record_documents(org_id, virtual_record_id)
         except Exception:
             logger.warning("attachments.upload_purge_failed", exc_info=True)
+
+
+async def _drop_virtual_record_mappings(graph_provider: IGraphDBProvider, stored: list[tuple[str, str]]) -> None:
+    """A failed upload's mapping nodes, which its sink wrote next to the parsed blocks. Each is the upload's own new
+    virtual record. After the purge, so a failed purge leaves the node; best-effort like the purge."""
+    virtual_record_ids = list(dict.fromkeys(vrid for _, vrid in stored if vrid))
+    if not virtual_record_ids:
+        return
+    try:
+        await graph_provider.delete_nodes_and_edges(
+            virtual_record_ids, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+        )
+    except Exception:
+        logger.warning("attachments.upload_mapping_drop_failed", exc_info=True)
 
 
 async def _rollback_attachment_records(
@@ -716,6 +799,64 @@ async def _rollback_attachment_records(
             )
 
 
+# How long an undone upload waits for a store write that outlasted its cancel. A write still running then is
+# cancelled and the upload undone anyway: the bound keeps a stalled store from holding a task for ever.
+_LATE_WRITE_UNDO_BOUND_S = 120.0
+
+# How long the late undo waits for the writes it cancelled at its bound to end: a file save that finished at the bound
+# is still named by its cancelled naming step (a marker write), which the purge must come after.
+_CANCELLED_WRITE_END_S = 10.0
+
+# Holds each late undo until it ends: the event loop keeps only a weak reference to a task.
+_late_undos: set[asyncio.Task[None]] = set()
+
+
+def _undo_after_late_writes(
+    writes: list[asyncio.Task[Any]],
+    graph_provider: IGraphDBProvider,
+    record_ids: list[str],
+    blob_storage: BlobStorage,
+    org_id: str,
+    stored: list[tuple[str, str]],
+) -> None:
+    """Undo a cancelled upload once more, off the request, after the store writes its first undo could not wait for.
+
+    Such a write is still in the store's hands, so what it lands comes after the rollback and purge already run;
+    nothing else names these records or documents again. It outlives the request yet keeps its context: the deletes
+    are scoped to the request's org. A write cancelled at the bound may still commit after this undo, and the process
+    may end first: the upload's marker stays, and the janitor's ``chatCancelledUploads`` sweeps it until it settles.
+    """
+    undo = spawn_in_request(
+        _undo_once_settled(writes, graph_provider, record_ids, blob_storage, org_id, stored),
+        name="chat-attachment-late-undo",
+    )
+    _late_undos.add(undo)
+    undo.add_done_callback(_late_undos.discard)
+
+
+async def _undo_once_settled(
+    writes: list[asyncio.Task[Any]],
+    graph_provider: IGraphDBProvider,
+    record_ids: list[str],
+    blob_storage: BlobStorage,
+    org_id: str,
+    stored: list[tuple[str, str]],
+) -> None:
+    _, pending = await asyncio.wait(writes, timeout=_LATE_WRITE_UNDO_BOUND_S)
+    for write in pending:
+        write.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=_CANCELLED_WRITE_END_S)
+    await _rollback_attachment_records(graph_provider, record_ids)
+    await _purge_stored_attachments(blob_storage, org_id, stored)
+    await _drop_virtual_record_mappings(graph_provider, stored)
+    logger.log(
+        logging.WARNING if pending else logging.INFO,
+        "chat_attachment.late_undo",
+        extra={"writes": len(writes), "outlasted_bound": len(pending), "bound_s": _LATE_WRITE_UNDO_BOUND_S},
+    )
+
+
 # Node's conversation routes (conversation:chat) and agent conversation routes
 # (agent:execute) both forward here with the caller's token.
 @router.post(
@@ -736,19 +877,146 @@ async def upload_chat_attachments(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(get_config_service),
 ) -> dict[str, Any]:
+    payload = await _parse_body(
+        request, AttachmentUploadRequest, "Invalid attachment upload payload",
+        max_bytes=_CHAT_ATTACHMENT_MAX_BODY_BYTES,
+    )
     # A person is waiting: every parse below, however deep in a parser, runs on
     # the chat attachment pool, never behind background indexing.
     with interactive_parsing():
-        return await _upload_chat_attachments(request, graph_provider, config_service)
+        try:
+            return await _until_disconnected(
+                request, _upload_chat_attachments(request, payload, graph_provider, config_service),
+            )
+        except HTTPException as exc:
+            # Its detail names the person's file: the answer may, the request's log line (http.request.end) may not.
+            mark_error(exc, hide_text=True)
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=action_failed("attach these files")) from e
 
+
+async def _settled(task: asyncio.Task[Any], within: float | None = None) -> bool:
+    """Return once *task* is done, however many times the caller is cancelled meanwhile, without ever cancelling it.
+
+    For cleanup that needs a write's outcome: awaiting the task itself would pass a second cancel (a shutdown after
+    a disconnect) on to the write. The caller is already handling a cancel and re-raises it afterwards. With
+    *within*, False once that many seconds pass first; the task is left running.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = None if within is None else loop.time() + within
+    while not task.done():
+        remaining = None if deadline is None else deadline - loop.time()
+        if remaining is not None and remaining <= 0:
+            return False
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({task}, timeout=remaining)
+    return True
+
+
+# How long a cancelled upload waits for the file save it interrupted, as the sink's store writes do: a shutdown's
+# cancel comes with about 10 s of the process monitor's stop wait left, and the storage session has no total timeout,
+# so a peer that stops reading the body would otherwise hold the cancel, and the shutdown, for ever.
+_SAVE_CANCEL_WAIT_S = 10.0
+
+
+async def _name_late_save(
+    saving: asyncio.Task[Any], marker: UploadMarker, record_id: str, virtual_record_id: str,
+    stored: list[tuple[str, str]],
+) -> None:
+    """Wait for a save the cancelled upload stopped waiting for, then name its document to the late undo and the
+    marker: storage chooses the id, so nothing else could erase the file it lands."""
+    try:
+        saved_id, _ = await saving
+    except asyncio.CancelledError:
+        # The late undo gave up at its bound: a save that finished before this step resumed has landed all the same,
+        # and the purge the undo runs next erases only what is named here.
+        if saving.done() and not saving.cancelled() and saving.exception() is None:
+            saved_id, _ = saving.result()
+            await _name_saved(marker, record_id, virtual_record_id, saved_id, stored)
+        raise
+    except Exception:
+        return
+    await _name_saved(marker, record_id, virtual_record_id, saved_id, stored)
+
+
+async def _name_saved(
+    marker: UploadMarker, record_id: str, virtual_record_id: str, saved_id: str | None,
+    stored: list[tuple[str, str]],
+) -> None:
+    stored.append((saved_id or "", virtual_record_id))
+    if saved_id:
+        with contextlib.suppress(UploadMarkerError):
+            await marker.stored(record_id, saved_id)
+
+
+# How often an upload checks that its caller is still there.
+_DISCONNECT_POLL_S = 0.5
+
+
+async def _until_disconnected(request: Request, work: Any) -> Any:  # noqa: ANN401 - the coroutine's own result
+    """Await *work*, cancelling it when the caller goes away (a removed chip, a closed tab, Node's abort).
+
+    The cancellation reaches whatever the upload is doing: a parse worker is killed, a LibreOffice run is stopped,
+    vision calls end, and the upload's own cleanup removes what it stored. Starts only once the body is read: until
+    then a check for a disconnect would take a chunk of the body.
+    """
+    task = spawn_in_request(work, name="chat-attachment-upload")
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=_DISCONNECT_POLL_S)
+            if done:
+                return task.result()
+            try:
+                gone = await request.is_disconnected()
+            except Exception:
+                logger.debug("chat_attachment.upload cannot watch for a disconnect", exc_info=True)
+                # Shielded: a cancel of the route reaches the upload once, from the finally below.
+                return await asyncio.shield(task)
+            if gone is True:
+                logger.info("chat_attachment.upload", extra={"outcome": "client_disconnected"})
+                route = asyncio.current_task()
+                cancels_before = route.cancelling() if route is not None else 0
+                task.cancel()
+                await _settled(task)
+                # The upload's rollback ran to its end; a cancel of the route meanwhile (a shutdown) goes on now.
+                if route is not None and route.cancelling() > cancels_before:
+                    raise asyncio.CancelledError
+                with contextlib.suppress(asyncio.CancelledError):
+                    task.result()
+                return JSONResponse(status_code=499, content={"detail": "The upload was cancelled."})
+    finally:
+        if not task.done():
+            task.cancel()
+            # Awaiting the task would pass a second cancel of the route into the upload's rollback.
+            await _settled(task)
+            if not task.cancelled():
+                task.exception()
+
+
+async def _begin_upload_marker(
+    config_service: ConfigurationService, org_id: str, planned: list[tuple[str, str]],
+) -> UploadMarker:
+    """The upload's write-ahead marker, or a refusal: no store write may happen that nothing could later erase."""
+    try:
+        return await begin_upload(config_service, org_id, planned, get_epoch_timestamp_in_ms())
+    except UploadMarkerError as e:
+        raise HTTPException(status_code=503, detail=action_failed("upload these files")) from e
+
+
+async def _name_stored_document(marker: UploadMarker, record_id: str, document_id: str) -> None:
+    try:
+        await marker.stored(record_id, document_id)
+    except UploadMarkerError as e:
+        raise HTTPException(status_code=503, detail=action_failed("upload these files")) from e
 
 
 async def _upload_chat_attachments(
     request: Request,
+    payload: AttachmentUploadRequest,
     graph_provider: IGraphDBProvider,
     config_service: ConfigurationService,
 ) -> dict[str, Any]:
-    payload = await _parse_body(request, AttachmentUploadRequest, "Invalid attachment upload payload")
 
     user = request.state.user or {}
     org_id = user.get("orgId")
@@ -763,6 +1031,11 @@ async def _upload_chat_attachments(
 
     if not payload.attachments:
         raise HTTPException(status_code=400, detail="No attachments provided")
+    if len(payload.attachments) > CHAT_ATTACHMENT_MAX_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A message can have at most {CHAT_ATTACHMENT_MAX_FILES} attachments. Attach fewer files.",
+        )
 
     # Resolve the auth `userId` to the User node's internal key so that
     # permission edges MATCH the User node (graph providers key User nodes
@@ -786,6 +1059,7 @@ async def _upload_chat_attachments(
     file_docs: list[dict[str, Any]] = []
     parsed_blocks_by_record: dict[str, BlocksContainer] = {}
     ocr_image_pages_used = 0
+    request_bytes = 0
     loop = asyncio.get_running_loop()
     upload_deadline = loop.time() + _CHAT_ATTACHMENT_UPLOAD_BUDGET_S
 
@@ -798,43 +1072,87 @@ async def _upload_chat_attachments(
     # Bytes are stored before the request can fail (an unreadable file, a graph write): a failed upload purges
     # what it stored, or nothing would ever name those documents again (CLEANUP-G5).
     stored: list[tuple[str, str]] = []
+    late_writes: list[asyncio.Task[Any]] = []
+    # Chosen up front so the marker written before the first store write already names every id the upload writes.
+    planned = [(str(uuid4()), str(uuid4())) for _ in payload.attachments]
+    marker: UploadMarker | None = None
     try:
-        for item in payload.attachments:
+        for item, (record_id, virtual_record_id) in zip(payload.attachments, planned, strict=True):
             if not _is_supported_attachment_mime(item.mimeType):
                 raise HTTPException(
                     status_code=400,
                     detail=(
                         f"{item.fileName} can't be attached because that file type isn't supported. "
-                        "You can attach PDF, Word (DOCX), Excel (XLSX), CSV, TSV, text, Markdown, "
-                        "JPEG and PNG files."
+                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, TSV, text, "
+                        "Markdown, JPEG and PNG files."
                     ),
                 )
             if item.size <= 0:
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
+            max_bytes = _attachment_max_bytes(item.mimeType)
+            # Checked on the base64 first, so an oversized file is never decoded.
+            if len(item.contentBase64) > (max_bytes * 4) // 3 + 4:
+                raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
 
-            record_id = str(uuid4())
-            virtual_record_id = str(uuid4())
             extension = _attachment_extension(item.fileName, item.mimeType)
             is_image = _is_image_attachment(item.mimeType)
             is_text = _is_text_attachment(item.mimeType)
             is_docx = _is_docx_attachment(item.mimeType)
             is_spreadsheet = _is_spreadsheet_attachment(item.mimeType)
             is_delimited = _is_delimited_attachment(item.mimeType)
+            is_presentation = _is_presentation_attachment(item.mimeType)
 
             try:
                 file_binary = base64.b64decode(item.contentBase64, validate=True)
             except Exception:
                 raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "upload"))
+            if not file_binary:
+                raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
+            if len(file_binary) > max_bytes:
+                raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            request_bytes += len(file_binary)
+            if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="These attachments are too large to upload together. Attach fewer or smaller files.",
+                )
+            if is_presentation:
+                # Before the bytes are stored: a deck that will never be read costs no write and no purge.
+                try:
+                    presentations.preflight(file_binary, item.fileName, record_id=record_id)
+                except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
 
-            storage_doc_id, _ = await blob_storage.save_binary_to_storage(
+            if marker is None:
+                marker = await _begin_upload_marker(config_service, org_id, planned)
+            saving = spawn_in_request(blob_storage.save_binary_to_storage(
                 org_id=org_id,
                 record_id=record_id,
                 file_name=item.fileName,
                 extension=extension,
                 content_type=item.mimeType,
                 binary_data=file_binary,
-            )
+            ), name="chat-attachment-save")
+            try:
+                storage_doc_id, _ = await asyncio.shield(saving)
+            except asyncio.CancelledError:
+                # Cancelled mid-write (the caller left): wait for the write so the purge below can name it.
+                if not await _settled(saving, within=_SAVE_CANCEL_WAIT_S):
+                    late_writes.append(spawn_in_request(
+                        _name_late_save(saving, marker, record_id, virtual_record_id, stored),
+                        name="chat-attachment-late-save",
+                    ))
+                    raise
+                with contextlib.suppress(Exception):
+                    saved_id, _ = saving.result()
+                    stored.append((saved_id or "", virtual_record_id))
+                    if saved_id:
+                        # The purge below may fail: the marker must name what it is to erase.
+                        await marker.stored(record_id, saved_id)
+                raise
             stored.append((storage_doc_id or "", virtual_record_id))
+            if storage_doc_id:
+                await _name_stored_document(marker, record_id, storage_doc_id)
             external_record_id = storage_doc_id if storage_doc_id else record_id
 
             record_doc, file_doc = attachment_documents(
@@ -845,7 +1163,7 @@ async def _upload_chat_attachments(
                     file_name=item.fileName,
                     extension=extension,
                     mime_type=item.mimeType,
-                    size=item.size,
+                    size=len(file_binary),
                     external_record_id=external_record_id,
                 ),
                 uploader,
@@ -900,6 +1218,15 @@ async def _upload_chat_attachments(
                 except Exception as e:
                     logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"))
+            elif is_presentation:
+                try:
+                    block_containers = await presentations.read_presentation(
+                        file_binary, item.fileName, deadline=upload_deadline, record_id=record_id,
+                    )
+                except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+                parsed_blocks_by_record[record_id] = block_containers
+                parse_mode = "presentation"
             elif is_delimited:
                 try:
                     block_containers = await _build_csv_blocks(
@@ -988,9 +1315,16 @@ async def _upload_chat_attachments(
         # trips with no shared transaction, so a failure partway leaves a record the
         # user can neither see nor delete. Undo the graph writes before surfacing it.
         try:
-            await write_attachment_graph(
+            writing = spawn_in_request(write_attachment_graph(
                 graph_provider, org_id, record_docs, file_docs, uploader, user_key, get_epoch_timestamp_in_ms()
-            )
+            ), name="chat-attachment-graph-write")
+            try:
+                await asyncio.shield(writing)
+            except asyncio.CancelledError:
+                # A statement the store already received commits whether or not anyone waits: the undo below must
+                # follow it, or it deletes nothing and the write lands afterwards.
+                await _settled(writing)
+                raise
 
             sink_orchestrator = SinkOrchestrator(
                 graphdb=graphdb,
@@ -1006,25 +1340,27 @@ async def _upload_chat_attachments(
             describe_deadline = min(
                 loop.time() + _CHAT_ATTACHMENT_IMAGE_DESCRIPTION_BUDGET_S, upload_deadline
             )
-            for record_doc in record_docs:
-                record_id = record_doc.get("_key") or record_doc.get("id")
-                block_containers = parsed_blocks_by_record.get(record_id)
-                if block_containers is None:
-                    continue
+            with collecting_late_writes() as late_writes:
+                for record_doc in record_docs:
+                    record_id = record_doc.get("_key") or record_doc.get("id")
+                    block_containers = parsed_blocks_by_record.get(record_id)
+                    if block_containers is None:
+                        continue
 
-                record = convert_record_dict_to_record(record_doc)
-                record.block_containers = block_containers
-                record.virtual_record_id = record_doc.get("virtualRecordId")
-                ctx = TransformContext(
-                    record=record,
-                    settings={
-                        "sink_only": True,
-                        "skip_vector_store": True,
-                        IMAGE_DESCRIPTION_BUDGET_S: max(describe_deadline - loop.time(), 0.0),
-                    },
-                )
-                await sink_orchestrator.index(ctx)
-        except Exception:
+                    record = convert_record_dict_to_record(record_doc)
+                    record.block_containers = block_containers
+                    record.virtual_record_id = record_doc.get("virtualRecordId")
+                    ctx = TransformContext(
+                        record=record,
+                        settings={
+                            "sink_only": True,
+                            "skip_vector_store": True,
+                            IMAGE_DESCRIPTION_BUDGET_S: max(describe_deadline - loop.time(), 0.0),
+                        },
+                    )
+                    await sink_orchestrator.index(ctx)
+        except BaseException:
+            # A cancelled upload (its caller went away) is undone too: nobody will ever name these records.
             await _rollback_attachment_records(
                 graph_provider, [rd["_key"] for rd in record_docs]
             )
@@ -1032,8 +1368,17 @@ async def _upload_chat_attachments(
 
     except BaseException:
         await _purge_stored_attachments(blob_storage, org_id, stored)
+        await _drop_virtual_record_mappings(graph_provider, stored)
+        if late_writes:
+            _undo_after_late_writes(
+                # The list itself, not a copy: a late save names its document in it once it lands.
+                late_writes, graph_provider, [rd["_key"] for rd in record_docs], blob_storage, org_id, stored,
+            )
+        # The marker stays: the janitor sweeps it until no write this upload began is left to land.
         raise
 
+    if marker is not None:
+        await marker.finish()
     return {
         "conversationId": payload.conversationId,
         "attachments": uploaded_refs,
@@ -1485,26 +1830,35 @@ async def readable_for_reader(
     return readable
 
 
-async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str]) -> set[str]:
+def _of_org(row: Mapping[str, Any], org_id: str) -> bool:
+    """Whether a looked-up node is the reader's org's. A node stored with no org is taken as theirs."""
+    owner = row.get("orgId")
+    return owner in (None, "") or str(owner) == org_id
+
+
+async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id: str) -> set[str]:
     """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
-    no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
-    answer whose only missing source was deleted stays with its asker. A lookup that fails says none."""
+    no record, record group or app of the reader's org at all: gone. Said apart from the ones the reader may
+    not open, so an answer whose only missing source was deleted stays with its asker. Another org's node
+    reads as gone, as an id that names nothing does, so the answer never tells whether it exists. A lookup
+    that fails says none."""
     if not ids:
         return set()
     try:
         rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted"], raise_on_error=True,
+            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted", "orgId"],
+            raise_on_error=True,
         )
-        found = {str(r.get("id")): r for r in rows or [] if r.get("id")}
+        found = {str(r.get("id")): r for r in rows or [] if r.get("id") and _of_org(r, org_id)}
         deleted = {i for i, r in found.items() if r.get("isDeleted") is True}
         rest = [i for i in ids if i not in found]
         for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value):
             if not rest:
                 break
             named = await graph_provider.get_nodes_by_field_in(
-                collection, "id", rest, return_fields=["id"], raise_on_error=True,
+                collection, "id", rest, return_fields=["id", "orgId"], raise_on_error=True,
             )
-            have = {str(r.get("id")) for r in named or [] if r.get("id")}
+            have = {str(r.get("id")) for r in named or [] if r.get("id") and _of_org(r, org_id)}
             rest = [i for i in rest if i not in have]
     except Exception:
         logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
@@ -1559,7 +1913,7 @@ async def check_viewer_record_access(
                     if any(limit.values()) else set(readable)
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
-            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable])
+            deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
@@ -1592,11 +1946,16 @@ async def grant_attachment_permissions(
     """Grant READER on chat attachment records to the users a conversation was shared with."""
     org_id, grantor_user_id = _permission_grantor(claims)
     payload = await _parse_body(request, AttachmentPermissionRequest, "Invalid request payload")
-    record_ids = await _grantor_chat_attachments(graph_provider, org_id, grantor_user_id, payload.recordIds)
-    granted = await _grant_reader_permissions(
-        graph_provider, org_id, grantor_user_id, payload.userIds, record_ids
-    )
-    return {"granted": granted}
+    try:
+        record_ids = await _grantor_chat_attachments(graph_provider, org_id, grantor_user_id, payload.recordIds)
+        granted = await _grant_reader_permissions(
+            graph_provider, org_id, grantor_user_id, payload.userIds, record_ids
+        )
+        return {"granted": granted}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("share these attachments")) from e
 
 
 @router.delete("/chat/attachments/permissions")
@@ -1610,14 +1969,19 @@ async def revoke_attachment_permissions(
     ``allReaders`` from everyone it gave access to (its delete)."""
     org_id, grantor_user_id = _permission_grantor(claims)
     payload = await _parse_body(request, AttachmentPermissionRequest, "Invalid request payload")
-    record_ids = await _grantor_chat_attachments(graph_provider, org_id, grantor_user_id, payload.recordIds)
-    user_ids = (
-        await _with_all_readers(graph_provider, payload.userIds, record_ids) if payload.allReaders else payload.userIds
-    )
-    revoked = await _revoke_reader_permissions(
-        graph_provider, org_id, grantor_user_id, user_ids, record_ids
-    )
-    return {"revoked": revoked}
+    try:
+        record_ids = await _grantor_chat_attachments(graph_provider, org_id, grantor_user_id, payload.recordIds)
+        user_ids = (
+            await _with_all_readers(graph_provider, payload.userIds, record_ids) if payload.allReaders else payload.userIds
+        )
+        revoked = await _revoke_reader_permissions(
+            graph_provider, org_id, grantor_user_id, user_ids, record_ids
+        )
+        return {"revoked": revoked}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("unshare these attachments")) from e
 
 
 @router.post("/chat/artifacts/permissions")
@@ -1638,27 +2002,32 @@ async def grant_artifact_permissions(
     if not payload.userIds:
         return {"granted": 0, "revoked": 0}
 
-    record_ids = await _get_artifact_record_ids_for_conversation(
-        graph_provider, org_id, payload.conversationId
-    )
-    if not record_ids:
-        return {"granted": 0, "revoked": 0}
-    viewer_access = artifact_viewer_access(graph_provider)
-    granted = revoked = 0
-    for user_id in dict.fromkeys(payload.userIds):
-        statuses = await viewer_access.decide(Actor(org_id=org_id, user_id=user_id), record_ids)
-        readable = [rid for rid in record_ids if statuses.get(rid) == "readable"]
-        hidden = [rid for rid in record_ids if statuses.get(rid) != "readable"]
-        granted += await _grant_reader_permissions(graph_provider, org_id, grantor_user_id, [user_id], readable)
-        revoked += await _revoke_reader_permissions(graph_provider, org_id, grantor_user_id, [user_id], hidden)
-    logger.info(
-        "artifacts.permissions_reconciled users=%d artifacts=%d granted=%d revoked=%d",
-        len(dict.fromkeys(payload.userIds)),
-        len(record_ids),
-        granted,
-        revoked,
-    )
-    return {"granted": granted, "revoked": revoked}
+    try:
+        record_ids = await _get_artifact_record_ids_for_conversation(
+            graph_provider, org_id, payload.conversationId
+        )
+        if not record_ids:
+            return {"granted": 0, "revoked": 0}
+        viewer_access = artifact_viewer_access(graph_provider)
+        granted = revoked = 0
+        for user_id in dict.fromkeys(payload.userIds):
+            statuses = await viewer_access.decide(Actor(org_id=org_id, user_id=user_id), record_ids)
+            readable = [rid for rid in record_ids if statuses.get(rid) == "readable"]
+            hidden = [rid for rid in record_ids if statuses.get(rid) != "readable"]
+            granted += await _grant_reader_permissions(graph_provider, org_id, grantor_user_id, [user_id], readable)
+            revoked += await _revoke_reader_permissions(graph_provider, org_id, grantor_user_id, [user_id], hidden)
+        logger.info(
+            "artifacts.permissions_reconciled users=%d artifacts=%d granted=%d revoked=%d",
+            len(dict.fromkeys(payload.userIds)),
+            len(record_ids),
+            granted,
+            revoked,
+        )
+        return {"granted": granted, "revoked": revoked}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("share this conversation's artifacts")) from e
 
 
 @router.delete("/chat/artifacts/permissions")
@@ -1675,16 +2044,21 @@ async def revoke_artifact_permissions(
     if not payload.userIds and not payload.allReaders:
         return {"revoked": 0}
 
-    record_ids = await _get_artifact_record_ids_for_conversation(
-        graph_provider, org_id, payload.conversationId
-    )
-    user_ids = (
-        await _with_all_readers(graph_provider, payload.userIds, record_ids) if payload.allReaders else payload.userIds
-    )
-    revoked = await _revoke_reader_permissions(
-        graph_provider, org_id, grantor_user_id, user_ids, record_ids
-    )
-    return {"revoked": revoked}
+    try:
+        record_ids = await _get_artifact_record_ids_for_conversation(
+            graph_provider, org_id, payload.conversationId
+        )
+        user_ids = (
+            await _with_all_readers(graph_provider, payload.userIds, record_ids) if payload.allReaders else payload.userIds
+        )
+        revoked = await _revoke_reader_permissions(
+            graph_provider, org_id, grantor_user_id, user_ids, record_ids
+        )
+        return {"revoked": revoked}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("unshare this conversation's artifacts")) from e
 
 
 class ArtifactEraseRequest(BaseModel):
@@ -1720,57 +2094,62 @@ async def erase_artifacts(
     if not org_id:
         raise HTTPException(status_code=400, detail="Service token must carry orgId")
     payload = await _parse_body(request, ArtifactEraseRequest, "Invalid request payload")
-    container: QueryAppContainer = request.app.container
-    eraser = ArtifactEraser(
-        graph_provider,
-        BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
-    )
-    uploads = candidates = learned = 0
-    if payload.conversationId is not None:
-        report = await eraser.erase_conversation(org_id, payload.conversationId)
-        remaining = report.remaining
-        if not remaining:
-            # Uploads into the conversation no message carried (and those it did), and skill candidates learned
-            # from it (CLEANUP-G5, CLEANUP-G7): Node's artifacts step repeats this call while `remaining`.
-            blob_storage = BlobStorage(
-                logger=container.logger(), config_service=config_service, graph_provider=graph_provider,
-            )
-            swept = await AttachmentEraser(
-                graph_provider,
-                blob_storage,
-                lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
-            ).erase_conversation_uploads(org_id, payload.conversationId)
-            candidates, more_candidates = await erase_session_skill_candidates(
-                graph_provider, org_id, payload.conversationId,
-            )
-            # Skills its runs wrote go with it, as its memories do (FOLLOWUPS1-1).
-            learned, more_learned = await erase_session_learned_skills(
-                graph_provider, org_id, payload.conversationId,
-            )
-            uploads = swept.attachments
-            remaining = swept.remaining or more_candidates or more_learned
-    else:
-        report = await eraser.collect_discarded(org_id, payload.discardedBefore or 0)
-        remaining = report.remaining
-    logger.info(
-        "artifacts.erased selector=%s artifacts=%d blobs=%d uploads=%d skillCandidates=%d learnedSkills=%d "
-        "remaining=%s",
-        "conversation" if payload.conversationId is not None else "discarded",
-        report.artifacts,
-        report.blobs,
-        uploads,
-        candidates,
-        learned,
-        remaining,
-    )
-    return {
-        "artifacts": report.artifacts,
-        "blobs": report.blobs,
-        "uploads": uploads,
-        "skillCandidates": candidates,
-        "learnedSkills": learned,
-        "remaining": remaining,
-    }
+    try:
+        container: QueryAppContainer = request.app.container
+        eraser = ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        )
+        uploads = candidates = learned = 0
+        if payload.conversationId is not None:
+            report = await eraser.erase_conversation(org_id, payload.conversationId)
+            remaining = report.remaining
+            if not remaining:
+                # Uploads into the conversation no message carried (and those it did), and skill candidates learned
+                # from it (CLEANUP-G5, CLEANUP-G7): Node's artifacts step repeats this call while `remaining`.
+                blob_storage = BlobStorage(
+                    logger=container.logger(), config_service=config_service, graph_provider=graph_provider,
+                )
+                swept = await AttachmentEraser(
+                    graph_provider,
+                    blob_storage,
+                    lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
+                ).erase_conversation_uploads(org_id, payload.conversationId)
+                candidates, more_candidates = await erase_session_skill_candidates(
+                    graph_provider, org_id, payload.conversationId,
+                )
+                # Skills its runs wrote go with it, as its memories do (FOLLOWUPS1-1).
+                learned, more_learned = await erase_session_learned_skills(
+                    graph_provider, org_id, payload.conversationId,
+                )
+                uploads = swept.attachments
+                remaining = swept.remaining or more_candidates or more_learned
+        else:
+            report = await eraser.collect_discarded(org_id, payload.discardedBefore or 0)
+            remaining = report.remaining
+        logger.info(
+            "artifacts.erased selector=%s artifacts=%d blobs=%d uploads=%d skillCandidates=%d learnedSkills=%d "
+            "remaining=%s",
+            "conversation" if payload.conversationId is not None else "discarded",
+            report.artifacts,
+            report.blobs,
+            uploads,
+            candidates,
+            learned,
+            remaining,
+        )
+        return {
+            "artifacts": report.artifacts,
+            "blobs": report.blobs,
+            "uploads": uploads,
+            "skillCandidates": candidates,
+            "learnedSkills": learned,
+            "remaining": remaining,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
 
 
 class OrgEraseRequest(BaseModel):
@@ -1799,26 +2178,31 @@ async def erase_org(
     if not org_id:
         raise HTTPException(status_code=400, detail="Service token must carry orgId")
     payload = await _parse_body(request, OrgEraseRequest, "Invalid request payload")
-    container: QueryAppContainer = request.app.container
-    report = await erase_org_page(
-        graph_provider,
-        BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
-        org_id,
-        page=payload.pageLimit,
-    )
-    logger.info(
-        "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d remaining=%s",
-        report.artifacts, report.attachments, report.blobs, report.skill_candidates, report.agent_versions,
-        report.remaining,
-    )
-    return {
-        "attachments": report.attachments,
-        "artifacts": report.artifacts,
-        "blobs": report.blobs,
-        "skillCandidates": report.skill_candidates,
-        "agentVersions": report.agent_versions,
-        "remaining": report.remaining,
-    }
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await erase_org_page(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+            org_id,
+            page=payload.pageLimit,
+        )
+        logger.info(
+            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d remaining=%s",
+            report.artifacts, report.attachments, report.blobs, report.skill_candidates, report.agent_versions,
+            report.remaining,
+        )
+        return {
+            "attachments": report.attachments,
+            "artifacts": report.artifacts,
+            "blobs": report.blobs,
+            "skillCandidates": report.skill_candidates,
+            "agentVersions": report.agent_versions,
+            "remaining": report.remaining,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("erase this organization's chat data")) from e
 
 
 class TraceEraseRequest(BaseModel):
@@ -1881,8 +2265,13 @@ async def mark_attachments_sent(
     if not org_id:
         raise HTTPException(status_code=400, detail="Service token must carry orgId")
     payload = await _parse_body(request, AttachmentSentRequest, "Invalid request payload")
-    marked = await mark_sent(graph_provider, org_id, payload.recordIds, payload.conversationId)
-    return {"marked": marked}
+    try:
+        marked = await mark_sent(graph_provider, org_id, payload.recordIds, payload.conversationId)
+        return {"marked": marked}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("mark these uploads as sent")) from e
 
 
 class UnsentUploadsRequest(BaseModel):
@@ -1910,14 +2299,19 @@ async def list_unsent_attachments(
     if not org_id:
         raise HTTPException(status_code=400, detail="Service token must carry orgId")
     payload = await _parse_body(request, UnsentUploadsRequest, "Invalid request payload")
-    page = await list_unsent(graph_provider, org_id, payload.before, payload.limit, after=payload.after)
-    return {
-        "uploads": [
-            {"recordId": u.record_id, "ownerId": u.owner_id, "conversationId": u.conversation_id} for u in page.uploads
-        ],
-        "remaining": page.remaining,
-        "next": page.next,
-    }
+    try:
+        page = await list_unsent(graph_provider, org_id, payload.before, payload.limit, after=payload.after)
+        return {
+            "uploads": [
+                {"recordId": u.record_id, "ownerId": u.owner_id, "conversationId": u.conversation_id} for u in page.uploads
+            ],
+            "remaining": page.remaining,
+            "next": page.next,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("list the uploads waiting for a message")) from e
 
 
 class AttachmentEraseItem(BaseModel):
@@ -1954,26 +2348,31 @@ async def erase_attachments(
     if not org_id:
         raise HTTPException(status_code=400, detail="Service token must carry orgId")
     payload = await _parse_body(request, AttachmentEraseRequest, "Invalid request payload")
-    container: QueryAppContainer = request.app.container
-    eraser = AttachmentEraser(
-        graph_provider,
-        BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
-        lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
-    )
-    report = await eraser.erase(
-        org_id, [AttachmentRef(record_id=item.recordId, owner_id=item.ownerId) for item in payload.attachments]
-    )
-    logger.info(
-        "attachments.erased attachments=%d blobs=%d refused=%d unrecorded=%d",
-        report.attachments, report.blobs, report.refused, report.unrecorded,
-    )
-    return {
-        "attachments": report.attachments,
-        "blobs": report.blobs,
-        "refused": report.refused,
-        "unrecorded": report.unrecorded,
-        "removed": list(report.removed),
-    }
+    try:
+        container: QueryAppContainer = request.app.container
+        eraser = AttachmentEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+            lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
+        )
+        report = await eraser.erase(
+            org_id, [AttachmentRef(record_id=item.recordId, owner_id=item.ownerId) for item in payload.attachments]
+        )
+        logger.info(
+            "attachments.erased attachments=%d blobs=%d refused=%d unrecorded=%d",
+            report.attachments, report.blobs, report.refused, report.unrecorded,
+        )
+        return {
+            "attachments": report.attachments,
+            "blobs": report.blobs,
+            "refused": report.refused,
+            "unrecorded": report.unrecorded,
+            "removed": list(report.removed),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("erase these attachments")) from e
 
 
 class ArtifactCopyItem(BaseModel):
@@ -2015,30 +2414,38 @@ async def copy_artifacts(
     """
     org_id, user_id = _permission_grantor(claims)
     payload = await _parse_body(request, ArtifactCopyBody, "Invalid request payload")
-    container: QueryAppContainer = request.app.container
-    blob_store = BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider)
-    copier = ArtifactCopier(ArtifactRegistryService(graph_provider, blob_store), graph_provider)
-    outcomes = await copier.copy(
-        actor=Actor(org_id=org_id, user_id=user_id),
-        from_conversation_id=payload.fromConversationId,
-        to_conversation_id=payload.toConversationId,
-        refs=[CopyRequest(item.artifactId, item.version) for item in payload.artifacts],
-    )
-    return {
-        "copies": [
-            {
-                "artifactId": outcome.artifact_id,
-                "version": outcome.version,
-                "copy": (
-                    {"artifactId": outcome.copy_id, "documentId": outcome.document_id, "version": outcome.copy_version}
-                    if outcome.copy_id is not None
-                    else None
-                ),
-                **({"reason": outcome.reason} if outcome.reason is not None else {}),
-            }
-            for outcome in outcomes
-        ]
-    }
+    try:
+        container: QueryAppContainer = request.app.container
+        blob_store = BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider)
+        copier = ArtifactCopier(ArtifactRegistryService(graph_provider, blob_store), graph_provider)
+        outcomes = await copier.copy(
+            actor=Actor(org_id=org_id, user_id=user_id),
+            from_conversation_id=payload.fromConversationId,
+            to_conversation_id=payload.toConversationId,
+            refs=[CopyRequest(item.artifactId, item.version) for item in payload.artifacts],
+        )
+        return {
+            "copies": [
+                {
+                    "artifactId": outcome.artifact_id,
+                    "version": outcome.version,
+                    "copy": (
+                        {"artifactId": outcome.copy_id, "documentId": outcome.document_id, "version": outcome.copy_version}
+                        if outcome.copy_id is not None
+                        else None
+                    ),
+                    **({"reason": outcome.reason} if outcome.reason is not None else {}),
+                }
+                for outcome in outcomes
+            ]
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        # A copy can stop between its writes, and a retry with the same ids then answers that partial copy as made.
+        failure = HTTPException(status_code=500, detail=action_failed("copy these artifacts"))
+        failure.retry_safe = False  # type: ignore[attr-defined]  # so the request log's hand-over keeps it a 500
+        raise failure from e
 
 
 # Node's conversation routes (conversation:chat) and agent conversation routes
@@ -2072,35 +2479,40 @@ async def delete_chat_attachment(
     The stored file and parsed-block documents go first (CLEANUP-G5), then the
     FILES node and the RECORDS node with every edge touching it.
     """
-    org_id, caller_key, _ = await _attachment_caller(request, graph_provider)
-
-    record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
-    # record_id comes from the client: only a chat attachment, and only by its
-    # uploader, or any member could delete any record in the org (KB and
-    # connector records included). One answer for a missing id, another org's
-    # record and one that is not the caller's, so the id is never confirmed.
-    if (
-        not record
-        or record.get("connectorName") != Connectors.ATTACHMENTS.value
-        or not is_chat_attachment(record, org_id)
-        or not await _owned_chat_attachments(graph_provider, org_id, caller_key, [record_id])
-    ):
-        raise HTTPException(status_code=404, detail="Attachment not found")
-    # A sent message still shows this attachment; it goes with that conversation's purge.
     try:
-        carried = await NodeCarriedLookup(config_service)(org_id, [record_id])
-    except CarriedLookupError as exc:
-        raise HTTPException(status_code=503, detail="Attachment use check unavailable") from exc
-    if record_id in carried:
-        raise HTTPException(status_code=409, detail="The attachment is part of a sent message")
+        org_id, caller_key, _ = await _attachment_caller(request, graph_provider)
 
-    container: QueryAppContainer = request.app.container
-    eraser = AttachmentEraser(
-        graph_provider,
-        BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
-        lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
-    )
-    await eraser.erase_record(org_id, record_id, record)
+        record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+        # record_id comes from the client: only a chat attachment, and only by its
+        # uploader, or any member could delete any record in the org (KB and
+        # connector records included). One answer for a missing id, another org's
+        # record and one that is not the caller's, so the id is never confirmed.
+        if (
+            not record
+            or record.get("connectorName") != Connectors.ATTACHMENTS.value
+            or not is_chat_attachment(record, org_id)
+            or not await _owned_chat_attachments(graph_provider, org_id, caller_key, [record_id])
+        ):
+            raise HTTPException(status_code=404, detail="Attachment not found")
+        # A sent message still shows this attachment; it goes with that conversation's purge.
+        try:
+            carried = await NodeCarriedLookup(config_service)(org_id, [record_id])
+        except CarriedLookupError as exc:
+            raise HTTPException(status_code=503, detail="Attachment use check unavailable") from exc
+        if record_id in carried:
+            raise HTTPException(status_code=409, detail="The attachment is part of a sent message")
+
+        container: QueryAppContainer = request.app.container
+        eraser = AttachmentEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+            lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
+        )
+        await eraser.erase_record(org_id, record_id, record)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove this attachment")) from e
 
 
 async def _load_user_doc(graph_provider: IGraphDBProvider, user_id: str | None, org_id: str | None) -> dict | None:
@@ -2340,6 +2752,7 @@ async def _stream_chat_via_agent_loop(
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
         "includeRetrievalContext": query_info.includeRetrievalContext,
         "keywordSearchBudget": query_info.keywordSearchBudget,
+        "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
         "is_service_account": bool(user.get("isServiceAccount")),

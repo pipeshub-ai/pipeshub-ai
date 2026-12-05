@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from fastapi import Request
+    from starlette.datastructures import Headers
 
     from app.config.configuration_service import ConfigurationService
 
@@ -141,9 +142,18 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
     return {SERVICE_AUTHORIZATION_HEADER: f"Bearer {token}"}
 
 
+def repeats_a_credential_header(headers: Headers) -> bool:
+    """Whether the request sends a header this module forwards more than once.
+
+    Two checks could read different copies, so the auth gate refuses such a request rather than pick one.
+    """
+    return any(len(headers.getlist(name)) > 1 for name in _FORWARDED_HEADERS)
+
+
 def _forwarded_headers(headers: Mapping[str, str]) -> dict[str, str]:
     present = {name.lower(): value for name, value in headers.items()}
-    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name)}
+    # A value outside ASCII cannot be sent on; Node judges the call without it.
+    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name) and present[name].isascii()}
 
 
 async def fetch_caller_role(

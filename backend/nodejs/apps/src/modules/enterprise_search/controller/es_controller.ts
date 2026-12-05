@@ -1,6 +1,7 @@
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import { withServedAssistantMode } from '../validators/es_validators';
 import {
+  asTurnSession,
   buildMessageSortOptions,
   deleteAgentConversation,
   replaceMessageWithError,
@@ -32,15 +33,19 @@ import { createScheduleStore } from '../../../libs/repositories/agent-harness/sc
 import { detachAgentFromSlackBots } from '../../configuration_manager/controller/cm_controller';
 import {
   getConversationRepository,
+  type ChatSessionDto,
+  type ConversationListPart,
+  type EditionRowFilter,
+  type EditionSessionFilter,
   type ConversationRepository,
+  type SessionScope,
 } from '../../../libs/repositories/conversation';
-import { idOf, isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
   type SearchQuery,
   type SemanticSearchRepository,
 } from '../../../libs/repositories/semantic-search';
-import mongoose, { ClientSession, QueryFilter, Types } from 'mongoose';
 import {
   AuthenticatedUserRequest,
   AuthenticatedServiceRequest,
@@ -48,6 +53,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
+  ConflictError,
   GatewayTimeoutError,
   InternalServerError,
   NotFoundError,
@@ -71,16 +77,11 @@ import {
   IChatAttachmentRef,
   IChatSessionDocument,
   IMessage,
-  IMessageCitation,
   IMessageDocument,
   IMessagePart,
+  TurnSession,
 } from '../types/conversation.interfaces';
 import { IConversation } from '../types/conversation.interfaces';
-import { ChatSession } from '../schema/chat.session.schema';
-import {
-  ChatSessionMessage,
-  NOT_REMOVED,
-} from '../schema/chat.session.message.schema';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import {
   addComputedFields,
@@ -101,9 +102,7 @@ import {
   getMessages,
   attachMessages,
   appendMessageFeedback,
-  composeListFilter,
   findSessionIdsMatchingContent,
-  listSearchClause,
   validateAndEscapeSearch,
   withoutSharedWith,
   withoutErrorStacks,
@@ -148,10 +147,10 @@ import {
   conversationGrantOf,
   conversationContextOf,
   guardedProjectOf,
-  kindFilterOf,
-  listFilterOf,
+  editionKindOf,
+  listScopeOf,
   readSessionOf,
-  sharedListFilterOf,
+  sharedListScopeOf,
   type ConversationRequestContext,
 } from '../services/conversation/http/conversation-context';
 import {
@@ -183,7 +182,6 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
-import { MongoTx } from '../../../libs/repositories/mongo';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -195,8 +193,6 @@ import {
   ConversationSharing,
   IConversationSharing,
 } from '../services/conversation/sharing/conversation-sharing';
-import Citation from '../schema/citation.schema';
-import { EXCLUDE_AGENT, ONLY_AGENT } from '../constants/constants';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
@@ -205,7 +201,6 @@ import {
 } from '../utils/project-context';
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
-import { schemaExtensions } from '../../../edition-schemas';
 import {
   CHAT_ERROR_MESSAGES,
   userFacingChatError,
@@ -246,7 +241,10 @@ import {
   outcomeForStatus,
   TurnOutcome,
 } from '../services/conversation/turn/turn-lifecycle';
-import { TurnRun } from '../services/conversation/turn/turn-run';
+import {
+  inShortTransaction,
+  TurnRun,
+} from '../services/conversation/turn/turn-run';
 import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationNotFoundError } from '../services/conversation/domain/errors';
@@ -266,6 +264,13 @@ import { regenerateQuery } from '../utils/chat-command';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { keepsTypedOnly } from '../../agent-harness/domain/commands';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import { envFlag } from '../../../libs/utils/env-flags';
+import {
+  assertNotTemporary,
+  isTemporarySession,
+} from '../utils/temporary-chat';
+import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 /** Node hand-builds the AI request body, so the protocol has to ride in it: a header alone never reaches Python. */
@@ -278,6 +283,8 @@ const scheduleOriginField = (
   const origin = scheduledConversationOrigin(metadata);
   return origin === null ? {} : { origin };
 };
+
+const CHAT_SCOPE: SessionScope = { kind: 'chat' };
 
 /**
  * A chat deleted or archived for everyone takes its Compare models branches with it. Run after the change commits:
@@ -303,9 +310,13 @@ const listViews = (): ConversationExtensions['lists'] =>
 const aclVersionBump = (): Record<string, unknown> =>
   conversationExtensions().acl.versionBump();
 
+/** Whether the access policy keeps access versions on chats (`acl.versionBump` names a change). */
+const keepsAclVersions = (): boolean =>
+  Object.keys(aclVersionBump()).length > 0;
+
 /** A chat's stored project and its visibility to it, as `acl.projectPlacement` compares them. */
 const placementOf = (conversation: {
-  projectId?: mongoose.Types.ObjectId | string | null;
+  projectId?: { toString(): string } | null;
   projectVisibility?: 'private' | 'project';
 }): ProjectPlacement => ({
   ...(conversation.projectId != null && {
@@ -482,8 +493,24 @@ async function checkedForViewer(
     ),
   ]);
   if (access?.unavailable === true) ids.checkFailed = true;
-  return withArtifacts.messages(access?.messages(messages) ?? messages);
+  // A placeholder for a source the check could not verify says so: the reader check words that answer as unconfirmed.
+  return withArtifacts.messages(
+    access?.messages(messages, { markUnverifiable: true }) ?? messages,
+  );
 }
+
+/** Whether a session change writes fields beyond `own` (the access policy's placement fields or access version). */
+const needsEditionUpdate = (
+  update: Record<string, unknown>,
+  own: readonly string[],
+): boolean =>
+  Object.entries(update).some(
+    ([op, fields]) =>
+      Object.keys(fields as Record<string, unknown>).some(
+        (field) => !own.includes(field),
+      ) ||
+      (op !== '$set' && op !== '$unset'),
+  );
 
 /** `cause` is read through a cast: the compiler's lib target predates it. */
 const causeCode = (error: unknown): string | undefined => {
@@ -661,7 +688,8 @@ const TURN_READ_STEPS = 10;
  * The rows a page's first and last turns hold past its edges. A turn's rows go with its hidden answer wherever they
  * sit, and a turn can run past either edge of the page, so the rows back to the turn's question and forward to the
  * next one are read through the repository and judged with the page. Each side reads at most `TURN_READ_STEPS` steps
- * of `TURN_READ_ROWS`; past that the turn's rows on the page are hidden as unconfirmed, never shown.
+ * of `TURN_READ_ROWS`; past that the turn's rows on the page are hidden as unconfirmed, never shown. An edition's row
+ * filter (`filter`) is read with them, so the rows around the page are the same rows its `skip` and `total` count.
  */
 interface TurnEdges<M> {
   lead: M[];
@@ -675,12 +703,14 @@ const turnEdgesOf = async <M extends ViewerMessage>(
   messages: M[],
   skip: number,
   total: number,
+  filter?: EditionRowFilter,
 ): Promise<TurnEdges<M>> => {
   const read = async (from: number, limit: number): Promise<M[]> =>
     (await getMessages(conversation._id, {
       orgId: conversation.orgId,
       skip: from,
       limit,
+      ...(filter !== undefined && { filter }),
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
@@ -718,60 +748,10 @@ const turnEdgesOf = async <M extends ViewerMessage>(
   return { lead, trail, leadUnknown, trailUnknown };
 };
 
-/** Session paths a find never returns unless asked (`select: false`); an aggregate has to leave them out itself. */
-const unselectedSessionPaths = (): Record<string, 0> => {
-  const hidden: Record<string, 0> = {};
-  ChatSession.schema.eachPath((path, type) => {
-    if (
-      (type as { options?: { select?: unknown } }).options?.select === false
-    ) {
-      hidden[path] = 0;
-    }
-  });
-  return hidden;
-};
-
-/** Edition-only session fields an archive row leaves out unless collaborative chats are on, as list rows do. */
-const editionFieldsHidden = (
-  req: AuthenticatedUserRequest,
-): Record<string, 0> =>
-  conversationContextOf(req).extended === true
-    ? {}
-    : Object.fromEntries(
-        schemaExtensions.editionSessionFields.map((field) => [
-          field,
-          0 as const,
-        ]),
-      );
-
 /** The `select` of an archive list: the fields the edition names for its rows, else a list's default. */
 const archiveSelect = (ctx: ConversationRequestContext): string => {
   const fields = conversationExtensions().archives.rowFields(ctx);
   return fields ? fields.join(' ') : listViews().select(ctx);
-};
-
-/**
- * The `$project` of an archive aggregate: the fields the edition names for its rows, with those the pipeline adds
- * before it (`computed`); else everything but what a find would leave out, `hidden`, and the edition's own fields.
- */
-const archiveProject = (
-  req: AuthenticatedUserRequest,
-  computed: readonly string[] = [],
-  hidden: Record<string, 0> = {},
-): Record<string, 0 | 1> => {
-  const fields = conversationExtensions().archives.rowFields(
-    conversationContextOf(req),
-  );
-  return fields
-    ? Object.fromEntries(
-        [...fields, ...computed].map((field) => [field, 1 as const]),
-      )
-    : {
-        __v: 0,
-        ...unselectedSessionPaths(),
-        ...hidden,
-        ...editionFieldsHidden(req),
-      };
 };
 
 /**
@@ -932,6 +912,8 @@ const redactPageForViewer = async <M extends object>(
   citationsDecided = false,
   // The harness's citation check could not be made: another person's answers are unconfirmed.
   checkFailed = false,
+  // The edition's row filter the page was read with: the rows around the page are read with it too.
+  filter?: EditionRowFilter,
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
@@ -940,6 +922,7 @@ const redactPageForViewer = async <M extends object>(
     messages as unknown as ViewerMessage[],
     skip,
     total,
+    filter,
   );
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
@@ -1354,76 +1337,6 @@ export const addMessageStreamInternal = (
   asInternal(addMessageStream(appConfig, deps), appConfig);
 
 /** The most pinned chats a list page reads to put them first. */
-const PINNED_ROWS_CAP = 1000;
-
-/** The caller's own pins: their `isPinned` as creator, and the ones `pins.setOwn` keeps. */
-const pinnedByCaller = (
-  userId: string,
-  ownPinIds: readonly mongoose.Types.ObjectId[],
-): QueryFilter<IChatSessionDocument> => ({
-  $or: [
-    { isPinned: true, userId: new mongoose.Types.ObjectId(userId) },
-    { _id: { $in: [...ownPinIds] } },
-  ],
-});
-
-/**
- * `filter` and `clause`, with `clause` added to each branch when `filter` is one top-level `$or` (as
- * `composeListFilter` builds a list's): an `$or` under an `$and` is read in full and sorted in memory, where a
- * top-level one is read branch by branch in index order.
- */
-const andInEachBranch = (
-  filter: QueryFilter<IChatSessionDocument>,
-  clause: QueryFilter<IChatSessionDocument>,
-): QueryFilter<IChatSessionDocument> => {
-  const branches = (filter as { $or?: unknown }).$or;
-  if (Object.keys(filter).length !== 1 || !Array.isArray(branches)) {
-    return { $and: [filter, clause] };
-  }
-  return {
-    $or: branches.map((branch: QueryFilter<IChatSessionDocument>) =>
-      Object.keys(branch).length === 1 && Array.isArray(branch.$and)
-        ? { $and: [...branch.$and, clause] }
-        : { $and: [branch, clause] },
-    ),
-  };
-};
-
-/**
- * Rows `skip` to `skip + count` of `filter` with the `pinned` ones first, each part in `sort` order:
- * what one sort with the pin as its first key returns, for a pin `find` can't sort by.
- */
-const pinnedFirstRows = async (
-  filter: QueryFilter<IChatSessionDocument>,
-  pinned: QueryFilter<IChatSessionDocument>,
-  sort: Record<string, 1 | -1>,
-  skip: number,
-  count: number,
-  select: string,
-): Promise<object[]> => {
-  const pinnedRows = await ChatSession.find({ $and: [filter, pinned] })
-    .sort(sort)
-    .limit(PINNED_ROWS_CAP)
-    .select(select)
-    .lean()
-    .exec();
-  const head = pinnedRows.slice(skip, skip + count);
-  if (head.length === count) return head;
-  const pinnedIds = pinnedRows.map((row) => row._id);
-  const rest = await ChatSession.find(
-    pinnedIds.length === 0
-      ? filter
-      : andInEachBranch(filter, { _id: { $nin: pinnedIds } }),
-  )
-    .sort(sort)
-    .skip(Math.max(0, skip - pinnedRows.length))
-    .limit(count - head.length)
-    .select(select)
-    .lean()
-    .exec();
-  return [...head, ...rest];
-};
-
 export const getAllConversations = async (
   req: AuthenticatedUserRequest,
   res: Response,
@@ -1458,50 +1371,34 @@ export const getAllConversations = async (
     // A pin belongs to its owner, so only the owner's own list is pinned-first.
     const sortOptions = buildSortOptions(req, { pinnedFirst: isOwned });
     const ctx = conversationContextOf(req);
-    const stateFilter = {
-      isArchived: false,
-      // Chats shared with the user include agent chats, so the recipient can open them
-      // from the sidebar without first finding the agent. Owned chats stay plain-chat only:
-      // agent chats are listed per agent.
-      ...(isOwned && EXCLUDE_AGENT),
-      // A Compare models branch is opened by its id, never listed.
-      ...(conversationId
-        ? { _id: new mongoose.Types.ObjectId(conversationId as string) }
-        : { compareOf: { $exists: false } }),
-    };
-    const { filter, queryConstraints } = await buildListQuery(req, {
+    const { part, queryConstraints } = await buildListQuery(req, {
       orgId,
-      listFilter: listFilterOf(req),
-      stateFilter,
+      part: {
+        scope: listScopeOf(req),
+        archived: 'no',
+        // Chats shared with the user include agent chats, so the recipient can open them from the sidebar without first
+        // finding the agent. Owned chats stay plain-chat only: agent chats are listed per agent.
+        ...(isOwned && { chatsOnly: true }),
+        // A Compare models branch is opened by its id, never listed.
+        ...(typeof conversationId === 'string' && { id: conversationId }),
+      },
     });
     // Other people's pins of a shared chat are theirs alone, so they order only their own shared list.
     const ownPinIds = isOwned
       ? undefined
       : await conversationExtensions().pins.ownIds(ctx);
-    const select = listViews().select(ctx);
-    const rowsRead =
-      ownPinIds === undefined
-        ? ChatSession.find(filter)
-            .sort(sortOptions as any)
-            .skip(skip)
-            .limit(limit + 1)
-            .select(select)
-            .lean()
-            .exec()
-        : pinnedFirstRows(
-            filter,
-            pinnedByCaller(String(userId), ownPinIds),
-            sortOptions as Record<string, 1 | -1>,
-            skip,
-            limit + 1,
-            select,
-          );
-
     // The count is exact, as main's was; one row past the page tells whether another page follows.
-    const [rows, totalCount] = await Promise.all([
-      rowsRead,
-      ChatSession.countDocuments(filter),
-    ]);
+    const { rows, total: totalCount } = await convRepo().listConversations({
+      ...part,
+      orgId,
+      userId,
+      sort: sortOptions as Record<string, 1 | -1>,
+      skip,
+      limit: limit + 1,
+      countCap: 0,
+      ...(ownPinIds !== undefined && { ownPinIds: ownPinIds.map(String) }),
+      editionSelect: listViews().select(ctx),
+    });
     const conversations = rows.slice(0, limit);
     const ownPinned = new Set(ownPinIds?.map(String));
 
@@ -1601,61 +1498,31 @@ export const getConversationById =
       );
 
       const grant = conversationGrantOf(req);
-      const session = await ChatSession.findOne({
-        _id: grant.session._id,
-        orgId,
-        isDeleted: false,
-        isArchived: false,
-        ...kindFilterOf(req, EXCLUDE_AGENT),
-      })
-        .select({
-          orgId: 1,
-          title: 1,
-          initiator: 1,
-          createdAt: 1,
-          isShared: 1,
-          sharedWith: 1,
-          status: 1,
-          failReason: 1,
-          // The newest saved failure tells whose run `failReason` is from; the response never carries it.
-          conversationErrors: { $slice: -1 },
-          // Who asked the run that failed, so `Failed` is said to them alone; never sent.
-          failedRunBy: 1,
-          modelInfo: 1,
-          projectId: 1,
-          projectVisibility: 1,
-          // Where a fork came from and its agent, for `resolveForkOrigin` / `resolveForks`.
-          metadata: 1,
-          agentKey: 1,
-          // Read before the rows: a change that lands while they are read moves `rev` past this
-          // value, so a reader that resumes from it still gets that change.
-          rev: 1,
-        })
-        .lean()
-        .exec();
+      // Read before the rows: a change that lands while they are read moves `rev` past this value, so a reader that
+      // resumes from it still gets that change.
+      const session = await convRepo().findDetail(
+        CHAT_SCOPE,
+        String(grant.session._id),
+        String(orgId),
+        { liveOnly: true, editionFilter: editionKindOf(req) },
+      );
 
       if (!session) {
         throw new NotFoundError('Conversation not found');
       }
 
       const sessionId = session._id;
-      const harness = await harnessSessionView(
-        String(sessionId),
-        String(session.orgId),
-      );
+      const harness = await harnessSessionView(sessionId, session.orgId);
 
       // Only the rows the caller is given count, and fill the pages.
       const rowFilter =
-        (await conversationExtensions().details.rowFilter?.(
-          req,
-          String(sessionId),
-        )) ?? {};
-      const totalMessages = await ChatSessionMessage.countDocuments({
-        ...rowFilter,
+        (await conversationExtensions().details.rowFilter?.(req, sessionId)) ??
+        {};
+      const totalMessages = await convRepo().countMessages(
         sessionId,
-        orgId,
-        ...NOT_REMOVED,
-      });
+        String(orgId),
+        { rowFilter },
+      );
 
       const { skip, limit: effectiveLimit } = olderMessagesWindow(
         totalMessages,
@@ -1665,7 +1532,7 @@ export const getConversationById =
 
       // A fork written before forks detached their copies names the original's runs (FORKFIX).
       const messages = await withForeignRunsDetached(
-        { _id: String(sessionId), metadata: harness.metadata },
+        { _id: sessionId, metadata: harness.metadata },
         String(orgId),
         await getMessages(sessionId, {
           orgId,
@@ -1678,8 +1545,8 @@ export const getConversationById =
 
       await conversationExtensions().content.viewed({
         appConfig,
-        conversationId: String(sessionId),
-        ownerId: session.initiator?.toString() ?? '',
+        conversationId: sessionId,
+        ownerId: session.initiator ?? '',
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -1699,7 +1566,7 @@ export const getConversationById =
       // Whose read it is, and whether the harness's citation check could be made (set by withViewerChecks).
       const viewerRead = {
         orgId: String(orgId),
-        sessionId: String(sessionId),
+        sessionId: sessionId,
         checkFailed: false,
       };
       const baseResponse = await attachSharedByIfRecipient(
@@ -1739,13 +1606,13 @@ export const getConversationById =
         );
       // Hidden in stored order, then sorted as the client asked: a turn's tool rows follow their
       // answer, and `sortBy` must not separate them first.
-      const initiatorId = session.initiator?.toString();
+      const initiatorId = session.initiator;
       const shown = await redactPageForViewer(
         req,
         appConfig,
         {
-          _id: String(sessionId),
-          orgId: String(session.orgId),
+          _id: sessionId,
+          orgId: session.orgId,
           initiator: initiatorId,
         },
         conversationResponse.messages,
@@ -1754,6 +1621,7 @@ export const getConversationById =
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
+        rowFilter,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -1775,8 +1643,8 @@ export const getConversationById =
       );
 
       const forkView = {
-        _id: String(sessionId),
-        orgId: String(session.orgId),
+        _id: sessionId,
+        orgId: session.orgId,
         metadata: session.metadata,
         agentKey: session.agentKey,
       };
@@ -1846,6 +1714,61 @@ async function stopDeletedChatRun(
   }
 }
 
+const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
+
+export const purgeTemporaryConversation =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next?: NextFunction,
+  ): Promise<void> => {
+    const requestId = req.context?.requestId;
+    const conversationId = req.params.conversationId ?? '';
+    try {
+      const userId = req.user?.userId as string | undefined;
+      const orgId = req.user?.orgId as string | undefined;
+      const actor = { orgId: String(orgId), userId: String(userId) };
+      const existing = await convRepo().findOwned(
+        { kind: 'chat' },
+        conversationId,
+        actor,
+      );
+      if (!existing) {
+        throw new NotFoundError('Conversation not found');
+      }
+      if (!isTemporarySession(existing)) {
+        throw new BadRequestError('Not a temporary chat');
+      }
+      // Artifacts first (strict); then this chat's attachment recordIds only
+      // (best-effort). A normal chat that uploaded the same file has a different
+      // recordId, so that copy is not touched.
+      await purgeTemporaryChatSideEffects(appConfig, conversationId, {
+        authorization:
+          typeof req.headers.authorization === 'string'
+            ? req.headers.authorization
+            : '',
+        orgId: orgId ?? '',
+        userId: userId ?? '',
+      });
+      const result = await unitOfWork.run((tx) =>
+        convRepo().hardDeleteTemporary(conversationId, actor, tx),
+      );
+      if (!result) {
+        throw new NotFoundError('Conversation not found');
+      }
+      res.status(HTTP_STATUS.NO_CONTENT).end();
+    } catch (error: unknown) {
+      logger.error('Error purging temporary conversation', {
+        requestId,
+        conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (next) next(error);
+      else throw error;
+    }
+  };
+
 const deleteConversation = async (
   appConfig: AppConfig,
   req: AuthenticatedUserRequest,
@@ -1856,7 +1779,6 @@ const deleteConversation = async (
 ) => {
   const requestId = req.context?.requestId;
   const startTime = Date.now();
-  let session: ClientSession | null = null;
   const { conversationId } = req.params;
 
   try {
@@ -1871,66 +1793,36 @@ const deleteConversation = async (
       timestamp: new Date().toISOString(),
     });
 
-    const deletable: Record<string, unknown> = {
-      _id: conversationGrantOf(req).session._id,
-      orgId,
-      isDeleted: false,
-      ...EXCLUDE_AGENT,
-    };
+    const grantedId = String(conversationGrantOf(req).session._id);
 
     // The chat's artifacts go first, outside the transaction (a network call
     // would hold it open): if they cannot be deleted the chat stays, so a
     // retry finishes the cleanup instead of orphaning them.
-    if (!(await ChatSession.findOne(deletable))) {
+    if (!(await convRepo().findLive(CHAT_SCOPE, grantedId, String(orgId)))) {
       throw new NotFoundError('Conversation not found');
     }
     await deleteConversationArtifacts(appConfig, String(conversationId), req);
 
-    // Common helper that performs the delete operation.
-    async function performDeleteConversation(session?: ClientSession | null) {
-      // Get conversation with access control
-      const conversation = await ChatSession.findOne(deletable, undefined, {
-        session,
-      });
-
-      if (!conversation) {
-        throw new NotFoundError('Conversation not found');
-      }
-
-      // Perform soft delete on the conversation
-      const updatedConversation = await ChatSession.findOneAndUpdate(
-        { _id: conversationId, orgId, ...EXCLUDE_AGENT },
-        {
-          $set: {
-            isDeleted: true,
-            deletedBy: userId,
-            lastActivityAt: Date.now(),
-          },
-          ...aclVersionBump(),
-        },
-        {
-          returnDocument: 'after',
-          session,
-          runValidators: true,
-        },
+    const result = await inShortTransaction(async (tx) => {
+      // Soft delete of the chat with the citations its messages carry; an access policy that keeps access versions
+      // moves the chat's in the same write.
+      const deleted = await convRepo().softDeleteGranted(
+        grantedId,
+        String(orgId),
+        String(userId),
+        { bumpAcl: keepsAclVersions() },
+        tx,
       );
-
-      if (!updatedConversation) {
-        throw new InternalServerError('Failed to delete conversation');
+      if (!deleted) {
+        throw new NotFoundError('Conversation not found');
       }
       if (erasures !== undefined) {
         // In the delete's own unit of work, so a lost enqueue is still found (E7B).
-        const tx = new MongoTx(session ?? undefined);
-        await markErasureRequested(
-          String(conversationId),
-          String(orgId),
-          Date.now(),
-          tx,
-        );
+        await markErasureRequested(grantedId, String(orgId), Date.now(), tx);
         await erasures.enqueue(
           {
             orgId: String(orgId),
-            sessionId: String(conversationId),
+            sessionId: grantedId,
             reason: 'user_delete',
             by: principalRefFor(String(userId)),
           },
@@ -1941,55 +1833,13 @@ const deleteConversation = async (
       await conversationExtensions().events.conversationDeleted(
         req,
         conversationGrantOf(req),
-        session ?? undefined,
+        tx,
       );
-
-      // Extract all citation IDs from messages (projected query, not the
-      // full document — message bodies are no longer embedded)
-      const sessionMessages = await ChatSessionMessage.find(
-        { sessionId: conversationId },
-        { citations: 1 },
-        { session: session || undefined },
-      ).lean();
-      const citationIds = sessionMessages
-        .filter((msg) => msg.citations?.length)
-        .flatMap((msg) =>
-          msg.citations?.map(
-            (citation: IMessageCitation) => citation.citationId,
-          ),
-        );
-
-      // Update all associated citations if any exist
-      if (citationIds.length > 0) {
-        await Citation.updateMany(
-          {
-            _id: { $in: citationIds as Types.ObjectId[] },
-            orgId,
-            isDeleted: false,
-          },
-          {
-            $set: {
-              isDeleted: true,
-              deletedBy: userId,
-            },
-          },
-          { session: session || undefined },
-        );
-      }
-
-      return { updatedConversation, citationIds };
-    }
-
-    let result;
-    if (rsAvailable) {
-      session = await mongoose.startSession();
-      // withTransaction starts and commits (or aborts and retries) the transaction itself.
-      result = await session.withTransaction(() =>
-        performDeleteConversation(session),
-      );
-    } else {
-      result = await performDeleteConversation();
-    }
+      return {
+        updatedConversation: deleted.session,
+        citationIds: deleted.citationIds,
+      };
+    });
     await stopDeletedChatRun(
       stopper,
       String(orgId),
@@ -2034,15 +1884,7 @@ const deleteConversation = async (
       duration: Date.now() - startTime,
     });
 
-    if (session?.inTransaction()) {
-      await session.abortTransaction();
-    }
     next(error);
-  } finally {
-    if (session) {
-      void session.endSession();
-      session = null;
-    }
   }
 };
 
@@ -2233,24 +2075,28 @@ export const setConversationProject = async (
   try {
     const userId = req.user?.userId;
     const orgId = req.user?.orgId;
-    const { conversationId, agentKey } = req.params;
+    const { agentKey } = req.params;
     const { projectId } = req.body as { projectId: string | null };
 
-    const sessionTypeFilter = agentKey
-      ? { ...ONLY_AGENT, agentKey }
-      : EXCLUDE_AGENT;
+    const scope: SessionScope = agentKey
+      ? { kind: 'agent', agentKey }
+      : CHAT_SCOPE;
+    const grantedId = String(conversationGrantOf(req).session._id);
 
-    const conversation = await ChatSession.findOne({
-      _id: conversationGrantOf(req).session._id,
-      orgId,
-      isDeleted: false,
-      ...sessionTypeFilter,
-    });
+    const conversation = await convRepo().findLive(
+      scope,
+      grantedId,
+      String(orgId),
+    );
     if (!conversation) {
       throw new NotFoundError('Conversation not found or unauthorized');
     }
 
     let update: Record<string, unknown>;
+    let link: {
+      projectId: string;
+      projectVisibility: 'private' | 'project';
+    } | null = null;
     if (projectId === null) {
       const placed = placementChange(placementOf(conversation), {});
       update = {
@@ -2274,12 +2120,13 @@ export const setConversationProject = async (
             ? 'project'
             : 'private';
       const placed = placementChange(placementOf(conversation), {
-        projectId: String(new mongoose.Types.ObjectId(projectId)),
+        projectId,
         visibility: projectVisibility,
       });
+      link = { projectId, projectVisibility };
       update = {
         $set: {
-          projectId: new mongoose.Types.ObjectId(projectId),
+          projectId,
           projectVisibility,
           ...placed.set,
         },
@@ -2289,11 +2136,18 @@ export const setConversationProject = async (
       void ProjectService.touchActivity(projectId);
     }
 
-    const updated = await ChatSession.findOneAndUpdate(
-      { _id: conversationId, ...sessionTypeFilter },
-      update,
-      { returnDocument: 'after' },
-    );
+    // An access policy that moves more than the link (placement fields, access versions) applies its whole change.
+    const updated = needsEditionUpdate(update, [
+      'projectId',
+      'projectVisibility',
+    ])
+      ? await convRepo().applyEditionUpdate(
+          scope,
+          grantedId,
+          String(orgId),
+          update,
+        )
+      : await convRepo().setProjectLink(scope, grantedId, link);
     if (!updated) {
       throw new InternalServerError(
         'Failed to update conversation project link',
@@ -2331,19 +2185,19 @@ export const setConversationProjectVisibility = async (
 ) => {
   try {
     const orgId = req.user?.orgId;
-    const { conversationId, agentKey } = req.params;
+    const { agentKey } = req.params;
     const { visibility } = req.body as { visibility: 'private' | 'project' };
 
-    const sessionTypeFilter = agentKey
-      ? { ...ONLY_AGENT, agentKey }
-      : EXCLUDE_AGENT;
+    const scope: SessionScope = agentKey
+      ? { kind: 'agent', agentKey }
+      : CHAT_SCOPE;
+    const grantedId = String(conversationGrantOf(req).session._id);
 
-    const conversation = await ChatSession.findOne({
-      _id: conversationGrantOf(req).session._id,
-      orgId,
-      isDeleted: false,
-      ...sessionTypeFilter,
-    });
+    const conversation = await convRepo().findLive(
+      scope,
+      grantedId,
+      String(orgId),
+    );
     if (!conversation) {
       throw new NotFoundError('Conversation not found or unauthorized');
     }
@@ -2353,15 +2207,20 @@ export const setConversationProjectVisibility = async (
 
     const before = placementOf(conversation);
     const placed = placementChange(before, { ...before, visibility });
-    const updated = await ChatSession.findOneAndUpdate(
-      { _id: conversationId, ...sessionTypeFilter },
-      {
-        $set: { projectVisibility: visibility, ...placed.set },
-        ...(Object.keys(placed.unset).length > 0 && { $unset: placed.unset }),
-        ...aclVersionBump(),
-      },
-      { returnDocument: 'after' },
-    );
+    const update = {
+      $set: { projectVisibility: visibility, ...placed.set },
+      ...(Object.keys(placed.unset).length > 0 && { $unset: placed.unset }),
+      ...aclVersionBump(),
+    };
+    // An access policy that moves more than the visibility applies its whole change.
+    const updated = needsEditionUpdate(update, ['projectVisibility'])
+      ? await convRepo().applyEditionUpdate(
+          scope,
+          grantedId,
+          String(orgId),
+          update,
+        )
+      : await convRepo().setProjectVisibility(scope, grantedId, visibility);
     if (!updated) {
       throw new InternalServerError('Failed to update conversation visibility');
     }
@@ -2380,12 +2239,11 @@ export const setConversationProjectVisibility = async (
  */
 interface RegenerationConfig {
   isAgentSession: boolean;
-  buildQueryFilter: (
-    conversationId: string,
-    orgId: string | undefined,
-    userId: string | undefined,
+  /** The kind of conversation the route regenerates in, and the guard's own condition on it when it set one. */
+  lookup: (
+    req: AuthenticatedUserRequest,
     agentKey?: string,
-  ) => any;
+  ) => { scope: SessionScope; editionFilter?: EditionSessionFilter };
   buildAIEndpoint: (appConfig: AppConfig, agentKey?: string) => string;
 }
 
@@ -2553,14 +2411,14 @@ export function ranApprovedCall(
   );
 }
 /** A row of the turn being regenerated, as the lean reads return it. */
-type TurnRow = IMessage & { _id: mongoose.Types.ObjectId; seq: number };
+type TurnRow = IMessage & { _id: string; seq: number };
 
 /** What the regenerate request was checked against before the run starts. */
 interface RegenerationValidation {
-  conversation: IChatSessionDocument;
+  conversation: TurnSession;
   userQuery: TurnRow;
-  staleAskToolCallIds: mongoose.Types.ObjectId[];
-  cardEdit: CardTurnQuestion<mongoose.Types.ObjectId> | null;
+  staleAskToolCallIds: string[];
+  cardEdit: CardTurnQuestion | null;
   editBlocked: boolean;
   newerQuestion: boolean;
 }
@@ -2585,7 +2443,8 @@ async function regenerateAnswersInternal(
   const requestId = req.context?.requestId;
   const startTime = Date.now();
   const streamRun = new ChatStreamRun(req, res);
-  let session: ClientSession | null = null;
+  // The stream outlives this request: its writes run in no unit of work of the request's.
+  const session: Tx | null = null;
   const { conversationId, messageId, agentKey } = req.params;
   const userId = req.user?.userId;
   const orgId = req.user?.orgId;
@@ -2599,7 +2458,7 @@ async function regenerateAnswersInternal(
       ? regenAnswersBody.answers
       : undefined;
 
-  let existingConversation: IChatSessionDocument | null = null;
+  let existingConversation: TurnSession | null = null;
   let reservation: RunReservation | null = null;
   let run: TurnRun | undefined;
   /** Set once the AI service opened the stream: from here a failure is the run's, and replaces its answer. */
@@ -2757,57 +2616,58 @@ async function regenerateAnswersInternal(
 
   // Helper function to validate and get conversation
   async function performRegenerateAnswersValidation(
-    session?: ClientSession | null,
+    tx: Tx,
   ): Promise<RegenerationValidation> {
     if (!conversationId) {
       throw new BadRequestError('Conversation ID is required');
     }
 
-    // Get conversation with access control
-    const queryFilter = config.buildQueryFilter(
-      conversationId,
-      orgId,
-      userId,
-      agentKey,
+    // The conversation the guard authorised, of the route's kind (or the guard's own).
+    const { scope, editionFilter } = config.lookup(req, agentKey);
+    const row = await convRepo().findLive(
+      scope,
+      String(conversationGrantOf(req).session._id),
+      String(orgId),
+      tx,
+      { editionFilter },
     );
 
-    const conversation = await ChatSession.findOne(
-      queryFilter,
-      null,
-      session ? { session } : undefined,
-    );
-
-    if (!conversation) {
+    if (!row) {
       throw new NotFoundError('Conversation not found or unauthorized');
     }
+    const conversation = asTurnSession(row);
 
-    const rowsOf = (
-      filter: QueryFilter<IMessage>,
+    const rowsOf = async (
+      within: {
+        messageTypes?: readonly string[];
+        afterSeq?: number;
+        maxSeq?: number;
+      },
       sort: 1 | -1,
       limit: number,
-    ): Promise<TurnRow[]> => {
-      let query = ChatSessionMessage.find({
-        sessionId: conversation._id,
-        orgId: conversation.orgId,
-        ...filter,
-        ...NOT_REMOVED,
-      })
-        .sort({ seq: sort })
-        .limit(limit);
-      if (session) {
-        query = query.session(session);
-      }
-      return query.lean<TurnRow[]>().exec();
-    };
+    ): Promise<TurnRow[]> =>
+      (
+        await convRepo().listMessages(
+          row._id,
+          {
+            orgId: row.orgId,
+            ...within,
+            order: sort === 1 ? 'asc' : 'desc',
+            limit,
+          },
+          tx,
+        )
+      ).map((r) => r.dto as unknown as TurnRow);
     // The newest answer and its question, however many rows came after them. An ask_user_question
     // turn ends with `tool_call` rows saved after its answer, so the answer is not always the newest row.
     // A failed run's row stands in its answer's place: Try again redoes it there, and the new answer replaces it.
     const [lastBot] = await rowsOf(
-      { messageType: { $in: ['bot_response', 'error'] } },
+      { messageTypes: ['bot_response', 'error'] },
       -1,
       1,
     );
-    if (!lastBot || lastBot._id?.toString() !== messageId) {
+    // Stored ids are lower case; the route takes either case.
+    if (!lastBot || lastBot._id !== messageId?.toLowerCase()) {
       throw new BadRequestError(
         'Can only regenerate the last message in the conversation',
       );
@@ -2819,7 +2679,7 @@ async function regenerateAnswersInternal(
     }
 
     const [userQuery] = await rowsOf(
-      { messageType: 'user_query', seq: { $lt: lastBot.seq } },
+      { messageTypes: ['user_query'], maxSeq: lastBot.seq - 1 },
       -1,
       1,
     );
@@ -2837,7 +2697,7 @@ async function regenerateAnswersInternal(
     const looksLikeCardAnswer = isAskUserQuestionAnswer(userQuery.content);
     const behindCard = looksLikeCardAnswer
       ? findQuestionBehindCard(
-          await rowsOf({ seq: { $lt: lastBot.seq } }, -1, REGENERATE_TURN_ROWS),
+          await rowsOf({ maxSeq: lastBot.seq - 1 }, -1, REGENERATE_TURN_ROWS),
         )
       : null;
     // Only a stored card makes a card turn: a question the reader typed with the same first words has none.
@@ -2848,7 +2708,7 @@ async function regenerateAnswersInternal(
     const newerQuestion =
       (
         await rowsOf(
-          { messageType: 'user_query', seq: { $gt: lastBot.seq } },
+          { messageTypes: ['user_query'], afterSeq: lastBot.seq },
           1,
           1,
         )
@@ -2869,9 +2729,9 @@ async function regenerateAnswersInternal(
 
     // The turn as it stands before the regeneration overwrites it, oldest first.
     const staleAskToolCallIds = staleAskUserQuestionToolCallIds(
-      await rowsOf({ seq: { $gte: userQuery.seq } }, 1, REGENERATE_TURN_ROWS),
+      await rowsOf({ afterSeq: userQuery.seq - 1 }, 1, REGENERATE_TURN_ROWS),
       lastBot._id,
-    ).map((id) => new mongoose.Types.ObjectId(id));
+    );
 
     return {
       conversation,
@@ -2949,29 +2809,18 @@ async function regenerateAnswersInternal(
     // A lease already holds the thread for this run.
     if (!gate.lease) {
       reservation = await reserveRun(
-        config.buildQueryFilter(
-          conversationId,
-          orgId as string | undefined,
-          userId as string | undefined,
-          agentKey,
-        ) as QueryFilter<IChatSessionDocument>,
+        agentKey ? { kind: 'agent', agentKey } : { kind: 'chat' },
+        conversationId,
+        { orgId: String(orgId ?? ''), userId: String(userId ?? '') },
       );
       gate = reservedGate(reservation);
     }
 
     // Validate conversation and message
     let validationResult: RegenerationValidation | null = null;
-    if (rsAvailable) {
-      session = await mongoose.startSession();
-      validationResult = await session.withTransaction(() =>
-        performRegenerateAnswersValidation(session),
-      );
-      // The stream outlives this request, so its listeners write without the session.
-      await session.endSession();
-      session = null;
-    } else {
-      validationResult = await performRegenerateAnswersValidation();
-    }
+    validationResult = await inShortTransaction((tx) =>
+      performRegenerateAnswersValidation(tx),
+    );
 
     if (!validationResult) {
       throw new NotFoundError('Conversation or message not found');
@@ -3039,7 +2888,7 @@ async function regenerateAnswersInternal(
     existingConversation = validationResult.conversation;
     let turnRun: TurnRun = {
       lease: gate.lease,
-      requestedBy: new mongoose.Types.ObjectId(String(userId)),
+      requestedBy: String(userId),
       inReplyTo: userQuery._id,
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
@@ -3059,7 +2908,7 @@ async function regenerateAnswersInternal(
     const regenHistory = await deps.feed.historyBefore(
       existingConversation._id,
       askedQuestion.seq,
-      { withLabels: true },
+      { orgId: String(existingConversation.orgId), withLabels: true },
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
@@ -3284,7 +3133,7 @@ async function regenerateAnswersInternal(
       chatMode: parsedRegenChatMode,
       conversationId: conversationId || null,
       // A new id per press, so the answer on screen is the newest id of the question.
-      regenerationId: new Types.ObjectId().toString(),
+      regenerationId: newObjectId(),
       timezone: req.body.timezone || null,
       currentTime: req.body.currentTime || null,
       runId:
@@ -3748,11 +3597,6 @@ async function regenerateAnswersInternal(
     }
     await gate.settle(outcome);
     res.end();
-  } finally {
-    if (session) {
-      void session.endSession();
-      session = null;
-    }
   }
 }
 
@@ -3764,11 +3608,9 @@ export const regenerateAnswers = (
     if (await refuseIfDraining(res)) return;
     await regenerateAnswersInternal(appConfig, deps, req, res, {
       isAgentSession: false,
-      buildQueryFilter: (conversationId, orgId) => ({
-        _id: conversationId,
-        orgId,
-        isDeleted: false,
-        ...kindFilterOf(req, EXCLUDE_AGENT),
+      lookup: (request) => ({
+        scope: CHAT_SCOPE,
+        editionFilter: editionKindOf(request),
       }),
       buildAIEndpoint: (appConfig) =>
         `${appConfig.aiBackend}/api/v1/chat/stream`,
@@ -3795,12 +3637,13 @@ export const cancelConversationStream =
     const { runId } = req.body;
     const orgId = req.user?.orgId;
     try {
-      const conversation = await ChatSession.findOne({
-        _id: conversationGrantOf(req).session._id,
-        orgId,
-        isDeleted: false,
-        ...kindFilterOf(req, EXCLUDE_AGENT),
-      });
+      const conversation = await convRepo().findLive(
+        CHAT_SCOPE,
+        String(conversationGrantOf(req).session._id),
+        String(orgId),
+        undefined,
+        { editionFilter: editionKindOf(req) },
+      );
       if (!conversation) {
         throw new NotFoundError('Conversation not found or unauthorized');
       }
@@ -3845,7 +3688,6 @@ export const updateTitle = async (
 ) => {
   const requestId = req.context?.requestId;
   const startTime = Date.now();
-  let session: ClientSession | null = null;
   try {
     const { conversationId } = req.params;
     const userId = req.user?.userId;
@@ -3860,47 +3702,21 @@ export const updateTitle = async (
       timestamp: new Date().toISOString(),
     });
 
-    const applyTitleUpdate = async (txnSession: ClientSession | null) => {
-      const conv = await ChatSession.findOne(
-        {
-          _id: conversationGrantOf(req).session._id,
-          orgId,
-          isDeleted: false,
-          ...EXCLUDE_AGENT,
-        },
-        null,
-        txnSession ? { session: txnSession } : {},
-      );
-
-      if (!conv) {
-        throw new NotFoundError('Conversation not found');
-      }
-
-      conv.title = req.body.title;
-      // Readers learn of a change by `rev`, a rename too.
-      conv.$inc('rev', 1);
-      // A rename is no activity: the chat keeps its `updatedAt`.
-      await conv.save({
-        ...(txnSession ? { session: txnSession } : {}),
-        timestamps: false,
-      });
-      return conv;
-    };
-
-    let conversation;
-    if (rsAvailable) {
-      session = await mongoose.startSession();
-      conversation = await session.withTransaction(() =>
-        applyTitleUpdate(session),
-      );
-    } else {
-      conversation = await applyTitleUpdate(null);
+    // Readers learn of a change by `rev`, a rename too.
+    const conversation = await convRepo().renameSession(
+      CHAT_SCOPE,
+      String(conversationGrantOf(req).session._id),
+      String(orgId),
+      req.body.title,
+    );
+    if (!conversation) {
+      throw new NotFoundError('Conversation not found');
     }
 
     const response = {
       conversation: {
         ...conversationExtensions().views.viewRunFailures(
-          withoutErrorStacks(conversation.toObject()),
+          withoutErrorStacks(conversation),
           userId,
         ),
         title: conversation.title,
@@ -3929,11 +3745,6 @@ export const updateTitle = async (
       duration: Date.now() - startTime,
     });
     next(error);
-  } finally {
-    if (session) {
-      await session.endSession();
-      session = null;
-    }
   }
 };
 
@@ -3975,7 +3786,7 @@ interface ForkTarget {
     orgId: string,
     userId: string,
     conversationId: string,
-  ) => Promise<IChatSessionDocument | null>;
+  ) => Promise<TurnSession | null>;
   copyArtifacts: ArtifactCopier;
   /** Removes the artifacts copied under a fork that could not be created. */
   discardArtifacts: (forkId: string) => Promise<void>;
@@ -4018,6 +3829,27 @@ export const forkArtifactCopier =
     return outcome;
   };
 
+/**
+ * The chat the fork guard authorised, reloaded: still the caller's org and not deleted; `liveOnly` also refuses an
+ * archived one (a plain chat is never forked from the archive). The guard checked its kind.
+ */
+const forkSourceOf = async (
+  req: AuthenticatedUserRequest,
+  // The auth layer's id may come in either form, hence `String` below.
+  orgId: { toString(): string },
+  opts: { liveOnly: boolean },
+): Promise<TurnSession | null> => {
+  const row = await convRepo().findById(
+    String(conversationGrantOf(req).session._id),
+  );
+  return row &&
+    row.orgId === String(orgId) &&
+    row.isDeleted !== true &&
+    !(opts.liveOnly && row.isArchived === true)
+    ? asTurnSession(row)
+    : null;
+};
+
 const runFork = async (
   req: AuthenticatedUserRequest,
   res: Response,
@@ -4026,12 +3858,11 @@ const runFork = async (
 ): Promise<void> => {
   const requestId = req.context?.requestId;
   const startTime = Date.now();
-  let session: ClientSession | null = null;
   const conversationId = req.params.conversationId ?? '';
   const messageId = req.params.messageId ?? '';
   // Allocated up front: the artifacts are copied under this id before the chat
   // exists, and a retried transaction must reuse them, not copy again.
-  const forkId = new mongoose.Types.ObjectId();
+  const forkId = newObjectId();
   const copy = { started: false };
   try {
     const userId = req.user?.userId as string | undefined;
@@ -4076,33 +3907,24 @@ const runFork = async (
       },
       rowFilter,
     );
-    const performFork = (
-      txnSession: ClientSession | null,
-    ): Promise<ForkChatSessionResult> =>
+    const result: ForkChatSessionResult = await inShortTransaction((tx) =>
       copySessionUpToMessage(
         source,
         messageId,
         userId,
         orgId,
         fields,
-        txnSession,
+        tx,
         artifacts,
         rowFilter,
-      );
-
-    let result: ForkChatSessionResult;
-    if (rsAvailable) {
-      session = await mongoose.startSession();
-      result = await session.withTransaction(() => performFork(session));
-    } else {
-      result = await performFork(null);
-    }
+      ),
+    );
     const fork = {
       orgId,
       userId,
       sourceId: conversationId,
       messageId,
-      forkId: String(forkId),
+      forkId,
       messages: result.messageCount,
       artifacts: artifacts.copies.size,
     };
@@ -4141,11 +3963,11 @@ const runFork = async (
     if (copy.started) {
       // The artifacts live outside MongoDB, so no rollback reaches them.
       try {
-        await target.discardArtifacts(String(forkId));
+        await target.discardArtifacts(forkId);
       } catch (cleanupError) {
         logger.warn('Could not remove the artifacts of a failed fork', {
           requestId,
-          forkId: String(forkId),
+          forkId,
           error:
             cleanupError instanceof Error
               ? cleanupError.message
@@ -4154,11 +3976,6 @@ const runFork = async (
       }
     }
     next(error);
-  } finally {
-    if (session) {
-      await session.endSession();
-      session = null;
-    }
   }
 };
 
@@ -4185,14 +4002,7 @@ export const forkConversation =
       discardArtifacts: (forkId) =>
         deleteConversationArtifacts(appConfig, forkId, req),
       // An archived chat is out of the owner's list and cannot be forked (404).
-      findSource: (orgId) =>
-        ChatSession.findOne({
-          _id: conversationGrantOf(req).session._id,
-          orgId,
-          isDeleted: false,
-          isArchived: { $ne: true },
-          ...kindFilterOf(req, EXCLUDE_AGENT),
-        }),
+      findSource: (orgId) => forkSourceOf(req, orgId, { liveOnly: true }),
     });
 
 /** Guarded as `forkConversation` is. */
@@ -4214,14 +4024,7 @@ export const forkAgentConversation =
       copyArtifacts: forkArtifactCopier(appConfig, req),
       discardArtifacts: (forkId) =>
         deleteConversationArtifacts(appConfig, forkId, req),
-      findSource: (orgId) =>
-        ChatSession.findOne({
-          _id: conversationGrantOf(req).session._id,
-          agentKey,
-          orgId,
-          isDeleted: false,
-          ...kindFilterOf(req, ONLY_AGENT),
-        }),
+      findSource: (orgId) => forkSourceOf(req, orgId, { liveOnly: false }),
     });
   };
 
@@ -4261,46 +4064,43 @@ const runIdOfMessage = (message: object): string | undefined => {
 };
 
 async function performFeedbackUpdate(params: {
-  query: Record<string, any>;
+  /** The conversation the guard authorised, and the kind its route serves (the guard's own kind condition when it set one). */
+  sessionId: string;
+  scope: SessionScope;
+  editionFilter?: EditionSessionFilter;
+  orgId: string;
   conversationId: string;
   messageId: string;
   // `req.user.userId` as it came: not always a string, so the sink's copy is converted.
   userId: unknown;
   body: FeedbackBody;
   userAgent: string | undefined;
-  session?: ClientSession | null;
+  tx?: Tx;
   /** Whether the caller sees the row; when not it is answered as missing, before anything tells what kind it is. */
   shown: (message: object) => Promise<boolean>;
   runs?: FeedbackRuns | undefined;
 }): Promise<{ updatedConversation: any; feedbackEntry: any }> {
-  const { query, messageId, userId, body, userAgent, session, shown, runs } =
-    params;
+  const { messageId, userId, body, userAgent, tx, shown, runs } = params;
 
-  const conversation = await ChatSession.findOne(
-    query,
-    null,
-    session ? { session } : undefined,
+  // Reloaded by the id the guard authorised: still the caller's org, still live, still the route's kind.
+  const conversation = await convRepo().findLive(
+    params.scope,
+    params.sessionId,
+    params.orgId,
+    tx,
+    { editionFilter: params.editionFilter },
   );
   if (!conversation) {
     throw new NotFoundError('Conversation not found');
   }
 
-  const message = await ChatSessionMessage.findOne(
-    {
-      _id: messageId,
-      sessionId: conversation._id,
-      orgId: conversation.orgId,
-      ...NOT_REMOVED,
-    },
-    null,
-    session ? { session } : undefined,
+  const message = await convRepo().findMessage(
+    conversation._id,
+    conversation.orgId,
+    messageId,
+    tx,
   );
-  if (
-    !message ||
-    !(await shown(
-      typeof message.toObject === 'function' ? message.toObject() : message,
-    ))
-  ) {
+  if (!message || !(await shown(message))) {
     throw new NotFoundError('Message not found');
   }
 
@@ -4308,8 +4108,8 @@ async function performFeedbackUpdate(params: {
     throw new BadRequestError('Feedback is only allowed for bot responses');
   }
 
-  const orgId = String(conversation.orgId);
-  const sessionId = String(conversation._id);
+  const orgId = conversation.orgId;
+  const sessionId = conversation._id;
   const link =
     runs !== undefined
       ? await runs.link(orgId, sessionId, runIdOfMessage(message))
@@ -4324,10 +4124,7 @@ async function performFeedbackUpdate(params: {
       link,
       body: { ...body },
       question: () =>
-        questionBefore(
-          { sessionId, orgId, seq: message.seq },
-          new MongoTx(session ?? undefined),
-        ),
+        questionBefore({ sessionId, orgId, seq: message.seq }, tx),
       answer: message.content,
     });
   }
@@ -4357,12 +4154,27 @@ async function performFeedbackUpdate(params: {
     messageId,
     conversation.orgId,
     feedbackEntry,
-    session,
+    tx,
   );
   if (!updatedMessage) {
     throw new InternalServerError('Failed to update feedback');
   }
 
+  // A reader rating another person's answer is told nothing of the asker's run: the stored entry keeps it.
+  const asker = rowOwnerOf(conversation.initiator)(message);
+  if (asker !== String(userId)) {
+    const {
+      runId: _runId,
+      agentKey: _agentKey,
+      agentVersion: _agentVersion,
+      ...forReader
+    } = feedbackEntry as typeof feedbackEntry & {
+      runId?: unknown;
+      agentKey?: unknown;
+      agentVersion?: unknown;
+    };
+    return { updatedConversation: conversation, feedbackEntry: forReader };
+  }
   return { updatedConversation: conversation, feedbackEntry };
 }
 
@@ -4375,7 +4187,6 @@ export const updateFeedbackWith =
   ): Promise<void> => {
     const requestId = req.context?.requestId;
     const startTime = Date.now();
-    let session: ClientSession | null = null;
     try {
       const { conversationId, messageId } = req.params;
       const userId = req.user?.userId;
@@ -4390,15 +4201,11 @@ export const updateFeedbackWith =
         timestamp: new Date().toISOString(),
       });
 
-      const query = {
-        _id: conversationGrantOf(req).session._id,
-        orgId,
-        isDeleted: false,
-        ...EXCLUDE_AGENT,
-      };
-
       const feedbackArgs = {
-        query,
+        sessionId: String(conversationGrantOf(req).session._id),
+        scope: CHAT_SCOPE,
+        editionFilter: editionKindOf(req),
+        orgId: String(orgId),
         conversationId: conversationId!,
         messageId: messageId!,
         userId,
@@ -4408,16 +4215,9 @@ export const updateFeedbackWith =
         shown: (message: object) =>
           conversationExtensions().views.rowShownTo(req, message),
       };
-      let updatedConversation, feedbackEntry;
-      if (rsAvailable) {
-        session = await mongoose.startSession();
-        ({ updatedConversation, feedbackEntry } = await session.withTransaction(
-          () => performFeedbackUpdate({ ...feedbackArgs, session }),
-        ));
-      } else {
-        ({ updatedConversation, feedbackEntry } =
-          await performFeedbackUpdate(feedbackArgs));
-      }
+      const { updatedConversation, feedbackEntry } = await inShortTransaction(
+        (tx) => performFeedbackUpdate({ ...feedbackArgs, tx }),
+      );
 
       logger.debug('Feedback updated successfully', {
         requestId,
@@ -4447,15 +4247,77 @@ export const updateFeedbackWith =
         duration: Date.now() - startTime,
       });
       next(error);
-    } finally {
-      if (session) {
-        await session.endSession();
-        session = null;
-      }
     }
   };
 
 export const updateFeedback = updateFeedbackWith();
+
+/**
+ * Archives or unarchives the conversation the guard authorised, in one unit of work: the access policy's own change
+ * (an archive for one member) when it decides one, else the conversation-wide flag.
+ */
+async function archiveGranted(
+  req: AuthenticatedUserRequest,
+  scope: SessionScope,
+  action: 'archive' | 'unarchive',
+  words: { missing: string; unchanged: string },
+): Promise<ChatSessionDto> {
+  const orgId = String(req.user?.orgId);
+  const userId = String(req.user?.userId);
+  const grantedId = String(conversationGrantOf(req).session._id);
+  const archives = conversationExtensions().archives;
+  const ctx = conversationContextOf(req);
+  return inShortTransaction(async (tx) => {
+    const conversation = await convRepo().findLive(
+      scope,
+      grantedId,
+      orgId,
+      tx,
+      {
+        ...(archives.projection !== undefined && {
+          editionFields: archives.projection,
+        }),
+      },
+    );
+    if (!conversation) {
+      throw new NotFoundError(words.missing);
+    }
+    const state = archives.decide(
+      ctx,
+      asTurnSession(conversation),
+      userId,
+      action,
+    );
+    if (state.archived === (action === 'archive')) {
+      throw new ConflictError(words.unchanged);
+    }
+    const updated = state.update
+      ? await convRepo().applyEditionUpdate(
+          scope,
+          grantedId,
+          orgId,
+          state.update,
+          tx,
+        )
+      : await convRepo().setArchived(
+          scope,
+          grantedId,
+          orgId,
+          action === 'archive' ? { by: userId } : null,
+          tx,
+        );
+    if (!updated) {
+      // The conversation-wide write is made only from the other state: a concurrent request got there first.
+      if (!state.update) throw new BadRequestError(words.unchanged);
+      throw new InternalServerError(
+        action === 'archive'
+          ? 'Failed to archive conversation'
+          : 'Failed to unarchive conversation',
+      );
+    }
+    return updated;
+  });
+}
 
 export const archiveConversation = async (
   req: AuthenticatedUserRequest,
@@ -4468,9 +4330,6 @@ export const archiveConversation = async (
     const { conversationId } = req.params;
     const userId = req.user?.userId;
     const orgId = req.user?.orgId;
-    const grantedId = conversationGrantOf(req).session._id;
-    const archives = conversationExtensions().archives;
-    const ctx = conversationContextOf(req);
 
     logger.debug('Attempting to archive conversation', {
       requestId,
@@ -4480,70 +4339,15 @@ export const archiveConversation = async (
       timestamp: new Date().toISOString(),
     });
 
-    async function performArchiveConversation(
-      session?: ClientSession | null,
-    ): Promise<IChatSessionDocument> {
-      // Get conversation with access control
-      const conversation = await ChatSession.findOne(
-        {
-          _id: grantedId,
-          orgId,
-          isDeleted: false,
-          ...EXCLUDE_AGENT,
-        },
-        archives.projection,
-      );
-
-      if (!conversation) {
-        throw new NotFoundError(
-          'Conversation not found or no archive permission',
-        );
-      }
-
-      const state = archives.decide(ctx, conversation, `${userId}`, 'archive');
-      if (state.archived) {
-        throw new BadRequestError('Conversation already archived');
-      }
-
-      // Perform soft delete
-      const updatedConversation: IChatSessionDocument | null =
-        await ChatSession.findOneAndUpdate(
-          { _id: conversationId, ...EXCLUDE_AGENT },
-          state.update
-            ? state.update
-            : {
-                $set: {
-                  isArchived: true,
-                  archivedBy: userId,
-                  lastActivityAt: Date.now(),
-                },
-                // An archived chat is out of the list; restoring it should not
-                // bring back a pin the owner no longer remembers setting.
-                $unset: { isPinned: 1 },
-              },
-          {
-            returnDocument: 'after',
-            session,
-            runValidators: true,
-          },
-        ).exec();
-
-      if (!updatedConversation) {
-        throw new InternalServerError('Failed to archive conversation');
-      }
-
-      return updatedConversation;
-    }
-
-    let updatedConversation: IChatSessionDocument | null = null;
-    if (rsAvailable) {
-      const session = await mongoose.startSession();
-      session.startTransaction();
-      updatedConversation = await performArchiveConversation(session);
-      await session.commitTransaction();
-    } else {
-      updatedConversation = await performArchiveConversation();
-    }
+    const updatedConversation = await archiveGranted(
+      req,
+      CHAT_SCOPE,
+      'archive',
+      {
+        missing: 'Conversation not found or no archive permission',
+        unchanged: 'Conversation already archived',
+      },
+    );
     // A chat archived for one member only (`archivedFor`) keeps its branches.
     if (updatedConversation?.isArchived === true) {
       await discardCompareBranches(orgId, conversationId);
@@ -4589,10 +4393,6 @@ export const unarchiveConversation = async (
   try {
     const { conversationId } = req.params;
     const userId = req.user?.userId;
-    const orgId = req.user?.orgId;
-    const grantedId = conversationGrantOf(req).session._id;
-    const archives = conversationExtensions().archives;
-    const ctx = conversationContextOf(req);
 
     logger.debug('Attempting to unarchive conversation', {
       requestId,
@@ -4602,71 +4402,15 @@ export const unarchiveConversation = async (
       timestamp: new Date().toISOString(),
     });
 
-    async function performUnarchiveConversation(
-      session?: ClientSession | null,
-    ): Promise<IChatSessionDocument> {
-      // Get conversation with access control
-      const conversation = await ChatSession.findOne(
-        {
-          _id: grantedId,
-          orgId,
-          isDeleted: false,
-          ...EXCLUDE_AGENT,
-        },
-        archives.projection,
-      );
-
-      if (!conversation) {
-        throw new NotFoundError(
-          'Conversation not found or no unarchive permission',
-        );
-      }
-
-      const state = archives.decide(
-        ctx,
-        conversation,
-        `${userId}`,
-        'unarchive',
-      );
-      if (!state.archived) {
-        throw new BadRequestError('Conversation is not archived');
-      }
-
-      // Perform soft delete
-      const updatedConversation: IChatSessionDocument | null =
-        await ChatSession.findOneAndUpdate(
-          { _id: conversationId, ...EXCLUDE_AGENT },
-          state.update
-            ? state.update
-            : {
-                $set: {
-                  isArchived: false,
-                  archivedBy: null,
-                  lastActivityAt: Date.now(),
-                },
-              },
-          {
-            returnDocument: 'after',
-            session,
-            runValidators: true,
-          },
-        ).exec();
-
-      if (!updatedConversation) {
-        throw new InternalServerError('Failed to unarchive conversation');
-      }
-      return updatedConversation;
-    }
-
-    let updatedConversation: IChatSessionDocument | null = null;
-    if (rsAvailable) {
-      const session = await mongoose.startSession();
-      session.startTransaction();
-      updatedConversation = await performUnarchiveConversation(session);
-      await session.commitTransaction();
-    } else {
-      updatedConversation = await performUnarchiveConversation();
-    }
+    const updatedConversation = await archiveGranted(
+      req,
+      CHAT_SCOPE,
+      'unarchive',
+      {
+        missing: 'Conversation not found or no unarchive permission',
+        unchanged: 'Conversation is not archived',
+      },
+    );
 
     // Prepare response
     const response = {
@@ -4725,23 +4469,12 @@ const setConversationPinned =
 
       // The guard proves the caller can see the chat; this pin is its creator's.
       const grant = conversationGrantOf(req);
-      const updated = await ChatSession.findOneAndUpdate(
-        {
-          _id: grant.session._id,
-          userId,
-          orgId,
-          initiator: userId,
-          isDeleted: false,
-          // An archived chat is out of the list, so there is nothing to pin.
-          // Unpinning stays allowed so a stale pin can always be cleared.
-          ...(pinned ? { isArchived: false } : {}),
-          ...EXCLUDE_AGENT,
-        },
-        // Unpinning removes the field rather than storing `false`; see the schema.
-        pinned ? { $set: { isPinned: true } } : { $unset: { isPinned: 1 } },
-        // Pinning is not an edit of the chat, so it must not change `updatedAt`.
-        { returnDocument: 'after', timestamps: false },
-      ).exec();
+      assertNotTemporary(grant.session);
+      const updated = await convRepo().setPinned(
+        String(grant.session._id),
+        { orgId, userId },
+        pinned,
+      );
 
       if (
         !updated &&
@@ -4801,50 +4534,44 @@ export const listAllArchivesConversation =
 
       const { skip, limit, page } = getPaginationParams(req);
       const ctx = conversationContextOf(req);
-      const { filter: sessionFilter, queryConstraints } = await buildListQuery(
-        req,
-        {
-          orgId,
-          listFilter: listFilterOf(req),
-          stateFilter: {
-            ...listViews().archivedStateFilter(ctx),
-            // A Compare models branch is opened by its id, never listed.
-            ...(conversationId
-              ? { _id: new mongoose.Types.ObjectId(conversationId as string) }
-              : { compareOf: { $exists: false } }),
-          },
+      const editionState = listViews().archivedStateFilter(ctx);
+      const { part, queryConstraints } = await buildListQuery(req, {
+        orgId,
+        part: {
+          scope: listScopeOf(req),
+          archived: 'only',
+          ...(editionState !== undefined && { editionState }),
+          // A Compare models branch is opened by its id, never listed.
+          ...(typeof conversationId === 'string' && { id: conversationId }),
         },
-      );
+      });
       const sortOptions = buildSortOptions(req);
 
-      // Execute query
-      const [conversations, totalCount] = await Promise.all([
-        ChatSession.find(sessionFilter)
-          .sort(sortOptions as any)
-          .skip(skip)
-          .limit(limit)
-          .select(archiveSelect(ctx))
-          .lean()
-          .exec(),
-        ChatSession.countDocuments(sessionFilter),
-      ]);
+      const { rows: conversations, total: totalCount } =
+        await convRepo().listConversations({
+          ...part,
+          orgId,
+          userId,
+          sort: sortOptions as Record<string, 1 | -1>,
+          skip,
+          limit,
+          countCap: 0,
+          editionSelect: archiveSelect(ctx),
+        });
 
-      // Batch-fetch every message for the page in one query, grouped in
-      // memory by sessionId — never a per-row query.
+      // Every message of the page in one read, grouped by session: never a per-row query.
       const pageIds = conversations.map((c) => c._id);
-      const storedMessages = await ChatSessionMessage.find({
-        sessionId: { $in: pageIds },
-        orgId,
-        ...NOT_REMOVED,
-      })
-        .sort({ seq: 1 })
-        .lean()
-        .exec();
+      const bySession = await convRepo().listMessagesOfSessions(pageIds, {
+        orgId: String(orgId),
+      });
+      const storedMessages = pageIds.flatMap((id) =>
+        (bySession.get(id) ?? []).map((row) => row.dto),
+      );
       const ownerBySession = new Map(
-        conversations.map((c) => [String(c._id), String(c.initiator)]),
+        conversations.map((c) => [c._id, c.initiator]),
       );
       const chatOwnerBySession = new Map(
-        conversations.map((c) => [String(c._id), String(c.userId)]),
+        conversations.map((c) => [c._id, c.userId]),
       );
       // Each archived chat's rows as its detail shows them to the caller, sources included; none they are given none of.
       const allMessages = await conversationExtensions().views.viewSources(
@@ -4853,22 +4580,22 @@ export const listAllArchivesConversation =
             req,
             appConfig,
             storedMessages,
-            (m) => rowOwnerOf(ownerBySession.get(String(m.sessionId)))(m),
+            (m) => rowOwnerOf(ownerBySession.get(m.sessionId))(m),
             new Map(
               conversations.map((c) => [
-                String(c._id),
-                { userId: String(c.userId), initiator: String(c.initiator) },
+                c._id,
+                { userId: c.userId, initiator: c.initiator },
               ]),
             ),
           ),
         ),
         viewerOf(userId, orgId),
-        (m) => chatOwnerBySession.get(String(m.sessionId)) ?? '',
+        (m) => chatOwnerBySession.get(m.sessionId) ?? '',
         storedMessages,
       );
       const messagesBySession = new Map<string, any[]>();
       for (const message of allMessages) {
-        const key = message.sessionId.toString();
+        const key = message.sessionId;
         const bucket = messagesBySession.get(key);
         if (bucket) {
           bucket.push(message);
@@ -4991,83 +4718,54 @@ export const searchArchivedConversations =
       });
 
       const ctx = conversationContextOf(req);
-      const orgOid = new mongoose.Types.ObjectId(`${orgId}`);
-      const userOid = new mongoose.Types.ObjectId(`${userId}`);
-
-      const stateFilter = {
-        ...listViews().archivedStateFilter(ctx),
-        // A Compare models branch is opened by its id, never listed.
-        compareOf: { $exists: false },
+      const editionState = listViews().archivedStateFilter(ctx);
+      const ownArchived = listViews().ownArchivedClause(ctx);
+      const assistantPart: ConversationListPart = {
+        scope: listScopeOf(req),
+        archived: 'only',
+        ...(editionState !== undefined && { editionState }),
       };
       // Agent chats stay owner-only here: this route has no agentKey, which the access filter needs.
-      const agentAccessFilter = {
-        orgId: orgOid,
-        isDeleted: false,
-        ...ONLY_AGENT,
-        userId: userOid,
+      const agentPart: ConversationListPart = {
+        scope: {
+          access: {
+            kind: 'agent',
+            owned: true,
+            shareRows: false,
+            projectIds: [],
+          },
+        },
+        archived: 'only',
+        ...(editionState !== undefined && { editionState }),
+        ...(ownArchived !== undefined && { editionClause: ownArchived }),
         ...(deletedAgentKeys !== null && {
-          agentKey: { $nin: deletedAgentKeys },
+          agentKeysExcluded: deletedAgentKeys,
         }),
       };
 
-      // Message content now lives in chatSessionMessages; resolve matching
-      // session ids within the accessible sessions only, so the content cap
-      // cannot hide accessible results behind other users' matches.
-      const assistantScope = composeListFilter(listFilterOf(req), stateFilter);
-      const agentScope = composeListFilter(
-        agentAccessFilter,
-        stateFilter,
-        listViews().ownArchivedClause(ctx),
-      );
+      // Message content lives with the messages; matching sessions are resolved within the accessible sessions only,
+      // so the content cap cannot hide accessible results behind other users' matches.
       const contentMatchIds = await findSessionIdsMatchingContent(
         orgId,
         escapedSearch,
-        {
-          ownerId: String(userId),
-          sessionFilter: { $or: [assistantScope, agentScope] },
-        },
+        { ownerId: String(userId), parts: [assistantPart, agentPart] },
       );
-      const searchFilter = listSearchClause({
-        escaped: escapedSearch,
-        contentMatchIds,
+      const search = { escaped: escapedSearch, contentMatchIds };
+      const {
+        rows: aggregateResult,
+        counts: [assistantCount = 0, agentCount = 0],
+      } = await convRepo().listConversationUnion({
+        orgId: String(orgId),
+        userId: String(userId),
+        parts: [
+          { ...assistantPart, search },
+          { ...agentPart, search },
+        ],
+        skip,
+        limit,
+        rowFields: conversationExtensions().archives.rowFields(ctx),
+        editionFieldsShown: ctx.extended === true,
       });
-      const assistantFilter = composeListFilter(
-        listFilterOf(req),
-        stateFilter,
-        searchFilter,
-      );
-      const agentFilter = composeListFilter(
-        agentAccessFilter,
-        stateFilter,
-        listViews().ownArchivedClause(ctx),
-        searchFilter,
-      );
-
-      // ── Execute: single $match ORing both per-type predicates, one
-      // combined aggregation replacing the old cross-collection $unionWith,
-      // and one countDocuments per predicate ──
-      const [aggregateResult, assistantCount, agentCount] = await Promise.all([
-        ChatSession.aggregate([
-          { $match: { $or: [assistantFilter, agentFilter] } },
-          {
-            $addFields: {
-              source: {
-                $cond: [
-                  { $eq: ['$sessionType', 'agent'] },
-                  'agent',
-                  'assistant',
-                ],
-              },
-            },
-          },
-          { $sort: { lastActivityAt: -1 } },
-          { $skip: skip },
-          { $limit: limit },
-          { $project: archiveProject(req, ['source']) },
-        ]),
-        ChatSession.countDocuments(assistantFilter),
-        ChatSession.countDocuments(agentFilter),
-      ]);
 
       const totalCount = assistantCount + agentCount;
 
@@ -5136,7 +4834,8 @@ export const search =
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
     try {
-      const { query, limit, filters, rewriteQuery, timeline } = req.body;
+      const { query, limit, filters, rewriteQuery, timeline, codeVectorScope } =
+        req.body;
       // Only the bounds the caller set, so a search without dates sends what it always did.
       const body = req.body as Record<string, unknown>;
       const dateBounds: Record<string, string> = {};
@@ -5173,6 +4872,7 @@ export const search =
           // Sent only when the caller set it, so other searches send what they always did.
           ...(typeof rewriteQuery === 'boolean' ? { rewriteQuery } : {}),
           ...(typeof timeline === 'string' ? { timeline } : {}),
+          ...(typeof codeVectorScope === 'string' ? { codeVectorScope } : {}),
         },
       });
 
@@ -5353,6 +5053,7 @@ export const retrieve =
         'limit',
         'maxChunksPerRecord',
         'rewriteQuery',
+        'codeVectorScope',
         ...SEARCH_DATE_BOUNDS,
       ]) {
         if (body[key] !== undefined) forwarded[key] = body[key];
@@ -5826,14 +5527,14 @@ export const archiveSearch = async (
       String(orgId),
       String(userId),
       searchId as string,
-      { query: narrowing },
+      { archived: 'any', query: narrowing },
     );
     if (!search) {
       throw new NotFoundError('Search Id not found or no archive permission');
     }
 
     if (search.isArchived) {
-      throw new BadRequestError('Search already archived');
+      throw new ConflictError('Search already archived');
     }
 
     const updatedSearch = await searches().archive(
@@ -5902,14 +5603,14 @@ export const unarchiveSearch = async (
       String(orgId),
       String(userId),
       searchId as string,
-      { archived: true, query: narrowing },
+      { archived: 'any', query: narrowing },
     );
     if (!search) {
       throw new NotFoundError('Search Id not found or no unarchive permission');
     }
 
     if (!search.isArchived) {
-      throw new BadRequestError('Search is not archived');
+      throw new ConflictError('Search is not archived');
     }
 
     const updatedSearch = await searches().unarchive(
@@ -6627,12 +6328,9 @@ export const regenerateAgentAnswers = (
     if (await refuseIfDraining(res)) return;
     await regenerateAnswersInternal(appConfig, deps, req, res, {
       isAgentSession: true,
-      buildQueryFilter: (_conversationId, orgId, _userId, agentKey) => ({
-        _id: conversationGrantOf(req).session._id,
-        agentKey,
-        orgId,
-        isDeleted: false,
-        ...kindFilterOf(req, ONLY_AGENT),
+      lookup: (request, agentKey) => ({
+        scope: { kind: 'agent', agentKey },
+        editionFilter: editionKindOf(request, { agentKey }),
       }),
       buildAIEndpoint: (appConfig, agentKey) =>
         `${appConfig.aiBackend}/api/v1/agent/${encodeURIComponent(agentKey as string)}/chat/stream`,
@@ -6713,47 +6411,42 @@ export const getAllAgentConversations = async (
 
     const { skip, limit, page } = getPaginationParams(req);
     const ctx = conversationContextOf(req);
-    const { filter, queryConstraints } = await buildListQuery(req, {
+    const { part, queryConstraints } = await buildListQuery(req, {
       orgId,
-      listFilter: listFilterOf(req),
-      stateFilter: {
+      part: {
+        scope: listScopeOf(req),
         // Sidebar / chat list: omit archived threads (archived view uses a dedicated route).
-        isArchived: { $ne: true },
+        archived: 'notTrue',
         // A Compare models branch is opened by its id, never listed.
-        ...(conversationId
-          ? { _id: new mongoose.Types.ObjectId(conversationId) }
-          : { compareOf: { $exists: false } }),
+        ...(conversationId !== undefined && { id: conversationId }),
       },
       formatSpecifiers: true,
     });
-    const sortOptions = buildSortOptions(req);
+    const sortOptions = buildSortOptions(req) as Record<string, 1 | -1>;
+    const page_ = { orgId, userId, sort: sortOptions, skip };
 
-    // sharedWith Me Conversation
-    const sharedWithMeFilter = composeListFilter(sharedListFilterOf(req), {
-      isArchived: { $ne: true },
-      ...(typeof req.query.status === 'string' && {
-        status: req.query.status,
-      }),
-    });
-
-    // Execute query
-    const [rows, totalCount, sharedWithMeConversations] = await Promise.all([
-      ChatSession.find(filter)
-        .sort(sortOptions as any)
-        .skip(skip)
-        .limit(limit + 1)
-        .select(listViews().select(ctx))
-        .lean()
-        .exec(),
-      ChatSession.countDocuments(filter),
-      ChatSession.find(sharedWithMeFilter)
-        .sort(sortOptions as any)
-        .skip(skip)
-        .limit(limit)
-        .select(listViews().select(ctx))
-        .lean()
-        .exec(),
-    ]);
+    const [{ rows, total: totalCount }, { rows: sharedWithMeConversations }] =
+      await Promise.all([
+        convRepo().listConversations({
+          ...part,
+          ...page_,
+          limit: limit + 1,
+          // The count is exact.
+          countCap: 0,
+          editionSelect: listViews().select(ctx),
+        }),
+        // Shared with me
+        convRepo().listConversations({
+          scope: sharedListScopeOf(req),
+          archived: 'notTrue',
+          ...(typeof req.query.status === 'string' && {
+            status: req.query.status,
+          }),
+          ...page_,
+          limit,
+          editionSelect: listViews().select(ctx),
+        }),
+      ]);
     const conversations = rows.slice(0, limit);
 
     const views = await listViews().accessViews(ctx, [
@@ -6864,59 +6557,30 @@ export const getAgentConversationById =
         sortOrder as string,
       );
 
-      const session = await ChatSession.findOne({
-        _id: grantedId,
-        agentKey,
-        orgId,
-        isDeleted: false,
-        ...kindFilterOf(req, ONLY_AGENT),
-      })
-        .select({
-          orgId: 1,
-          title: 1,
-          initiator: 1,
-          createdAt: 1,
-          isShared: 1,
-          sharedWith: 1,
-          status: 1,
-          failReason: 1,
-          // The newest saved failure tells whose run `failReason` is from; the response never carries it.
-          conversationErrors: { $slice: -1 },
-          // Who asked the run that failed, so `Failed` is said to them alone; never sent.
-          failedRunBy: 1,
-          modelInfo: 1,
-          projectId: 1,
-          projectVisibility: 1,
-          // Where a fork came from, for `resolveForkOrigin` / `resolveForks`.
-          metadata: 1,
-          // Read before the rows, for the same reason as in getConversationById.
-          rev: 1,
-        })
-        .lean()
-        .exec();
+      // Read before the rows, for the same reason as in getConversationById.
+      const session = await convRepo().findDetail(
+        { kind: 'agent', agentKey },
+        String(grantedId),
+        String(orgId),
+        { editionFilter: editionKindOf(req, { agentKey }) },
+      );
 
       if (!session) {
         throw new NotFoundError('Conversation not found');
       }
 
       const sessionId = session._id;
-      const harness = await harnessSessionView(
-        String(sessionId),
-        String(session.orgId),
-      );
+      const harness = await harnessSessionView(sessionId, session.orgId);
 
       // Only the rows the caller is given count, and fill the pages.
       const rowFilter =
-        (await conversationExtensions().details.rowFilter?.(
-          req,
-          String(sessionId),
-        )) ?? {};
-      const totalMessages = await ChatSessionMessage.countDocuments({
-        ...rowFilter,
+        (await conversationExtensions().details.rowFilter?.(req, sessionId)) ??
+        {};
+      const totalMessages = await convRepo().countMessages(
         sessionId,
-        orgId,
-        ...NOT_REMOVED,
-      });
+        String(orgId),
+        { rowFilter },
+      );
 
       const { skip, limit: effectiveLimit } = olderMessagesWindow(
         totalMessages,
@@ -6926,7 +6590,7 @@ export const getAgentConversationById =
 
       // A fork written before forks detached their copies names the original's runs (FORKFIX).
       const messages = await withForeignRunsDetached(
-        { _id: String(sessionId), metadata: harness.metadata },
+        { _id: sessionId, metadata: harness.metadata },
         String(orgId),
         await getMessages(sessionId, {
           orgId,
@@ -6939,10 +6603,10 @@ export const getAgentConversationById =
 
       // A recipient may be on the conversation only through a share, so what the owner
       // created since sharing is granted as they read.
-      const initiatorId = session.initiator?.toString() ?? '';
+      const initiatorId = session.initiator ?? '';
       await conversationExtensions().content.viewed({
         appConfig,
-        conversationId: String(sessionId),
+        conversationId: sessionId,
         ownerId: initiatorId,
         viewerId: String(userId),
         orgId: String(orgId),
@@ -6964,7 +6628,7 @@ export const getAgentConversationById =
       // Whose read it is, and whether the harness's citation check could be made (set by withViewerChecks).
       const viewerRead = {
         orgId: String(orgId),
-        sessionId: String(sessionId),
+        sessionId: sessionId,
         checkFailed: false,
       };
       const baseResponse = await withViewerChecks(
@@ -7014,8 +6678,8 @@ export const getAgentConversationById =
         req,
         appConfig,
         {
-          _id: String(sessionId),
-          orgId: String(session.orgId),
+          _id: sessionId,
+          orgId: session.orgId,
           initiator: initiatorId,
         },
         conversationResponse.messages,
@@ -7024,6 +6688,7 @@ export const getAgentConversationById =
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
+        rowFilter,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -7045,8 +6710,8 @@ export const getAgentConversationById =
       );
 
       const forkView = {
-        _id: String(sessionId),
-        orgId: String(session.orgId),
+        _id: sessionId,
+        orgId: session.orgId,
         metadata: session.metadata,
         agentKey: agentKey as string,
       };
@@ -7149,7 +6814,7 @@ const deleteAgentConversationOf = async (
       conversation:
         conversation &&
         conversationExtensions().views.viewRunFailures(
-          withoutErasureMarker(withoutErrorStacks(conversation.toJSON())),
+          withoutErasureMarker(withoutErrorStacks(conversation)),
           userId,
         ),
     });
@@ -7191,14 +6856,10 @@ export const archiveAgentConversation = async (
 ) => {
   const requestId = req.context?.requestId;
   const startTime = Date.now();
-  let session: ClientSession | null = null;
+
   try {
     const { conversationId, agentKey } = req.params;
     const userId = req.user?.userId;
-    const orgId = req.user?.orgId;
-    const grantedId = conversationGrantOf(req).session._id;
-    const archives = conversationExtensions().archives;
-    const ctx = conversationContextOf(req);
 
     logger.debug('Attempting to archive agent conversation', {
       requestId,
@@ -7209,59 +6870,15 @@ export const archiveAgentConversation = async (
       timestamp: new Date().toISOString(),
     });
 
-    async function performArchive(
-      s?: ClientSession | null,
-    ): Promise<IChatSessionDocument> {
-      const conversation = await ChatSession.findOne(
-        {
-          _id: grantedId,
-          orgId,
-          agentKey,
-          isDeleted: false,
-          ...ONLY_AGENT,
-        },
-        archives.projection,
-        { session: s },
-      );
-
-      if (!conversation) {
-        throw new NotFoundError('Agent conversation not found');
-      }
-
-      const state = archives.decide(ctx, conversation, `${userId}`, 'archive');
-      if (state.archived) {
-        throw new BadRequestError('Agent conversation already archived');
-      }
-
-      const updated = await ChatSession.findOneAndUpdate(
-        { _id: conversationId, ...ONLY_AGENT },
-        state.update
-          ? state.update
-          : {
-              $set: {
-                isArchived: true,
-                archivedBy: userId,
-                lastActivityAt: Date.now(),
-              },
-            },
-        { returnDocument: 'after', session: s, runValidators: true },
-      ).exec();
-
-      if (!updated) {
-        throw new InternalServerError('Failed to archive agent conversation');
-      }
-      return updated;
-    }
-
-    let updated: any = null;
-    if (rsAvailable) {
-      session = await mongoose.startSession();
-      session.startTransaction();
-      updated = await performArchive(session);
-      await session.commitTransaction();
-    } else {
-      updated = await performArchive();
-    }
+    const updated = await archiveGranted(
+      req,
+      { kind: 'agent', agentKey },
+      'archive',
+      {
+        missing: 'Agent conversation not found',
+        unchanged: 'Agent conversation already archived',
+      },
+    );
 
     logger.debug('Agent conversation archived successfully', {
       requestId,
@@ -7288,10 +6905,6 @@ export const archiveAgentConversation = async (
       stack: error.stack,
     });
     next(error);
-  } finally {
-    if (session) {
-      await session.endSession();
-    }
   }
 };
 
@@ -7302,14 +6915,10 @@ export const unarchiveAgentConversation = async (
 ) => {
   const requestId = req.context?.requestId;
   const startTime = Date.now();
-  let session: ClientSession | null = null;
+
   try {
     const { conversationId, agentKey } = req.params;
     const userId = req.user?.userId;
-    const orgId = req.user?.orgId;
-    const grantedId = conversationGrantOf(req).session._id;
-    const archives = conversationExtensions().archives;
-    const ctx = conversationContextOf(req);
 
     logger.debug('Attempting to unarchive agent conversation', {
       requestId,
@@ -7320,64 +6929,15 @@ export const unarchiveAgentConversation = async (
       timestamp: new Date().toISOString(),
     });
 
-    async function performUnarchive(
-      s?: ClientSession | null,
-    ): Promise<IChatSessionDocument> {
-      const conversation = await ChatSession.findOne(
-        {
-          _id: grantedId,
-          orgId,
-          agentKey,
-          isDeleted: false,
-          ...ONLY_AGENT,
-        },
-        archives.projection,
-        { session: s },
-      );
-
-      if (!conversation) {
-        throw new NotFoundError('Agent conversation not found');
-      }
-
-      const state = archives.decide(
-        ctx,
-        conversation,
-        `${userId}`,
-        'unarchive',
-      );
-      if (!state.archived) {
-        throw new BadRequestError('Agent conversation is not archived');
-      }
-
-      const updated = await ChatSession.findOneAndUpdate(
-        { _id: conversationId, ...ONLY_AGENT },
-        state.update
-          ? state.update
-          : {
-              $set: {
-                isArchived: false,
-                archivedBy: null,
-                lastActivityAt: Date.now(),
-              },
-            },
-        { returnDocument: 'after', session: s, runValidators: true },
-      ).exec();
-
-      if (!updated) {
-        throw new InternalServerError('Failed to unarchive agent conversation');
-      }
-      return updated;
-    }
-
-    let updated: any = null;
-    if (rsAvailable) {
-      session = await mongoose.startSession();
-      session.startTransaction();
-      updated = await performUnarchive(session);
-      await session.commitTransaction();
-    } else {
-      updated = await performUnarchive();
-    }
+    const updated = await archiveGranted(
+      req,
+      { kind: 'agent', agentKey },
+      'unarchive',
+      {
+        missing: 'Agent conversation not found',
+        unchanged: 'Agent conversation is not archived',
+      },
+    );
 
     logger.debug('Agent conversation unarchived successfully', {
       requestId,
@@ -7404,10 +6964,6 @@ export const unarchiveAgentConversation = async (
       stack: error.stack,
     });
     next(error);
-  } finally {
-    if (session) {
-      await session.endSession();
-    }
   }
 };
 
@@ -7429,28 +6985,29 @@ export const listAllArchivesAgentConversation =
 
       const { skip, limit, page } = getPaginationParams(req);
       const ctx = conversationContextOf(req);
-      const { filter, queryConstraints } = await buildListQuery(req, {
-        orgId,
-        listFilter: listFilterOf(req),
-        stateFilter: {
-          ...listViews().archivedStateFilter(ctx),
-          // A Compare models branch is opened by its id, never listed.
-          compareOf: { $exists: false },
+      const editionState = listViews().archivedStateFilter(ctx);
+      const { part, queryConstraints } = await buildListQuery(req, {
+        orgId: String(orgId),
+        part: {
+          scope: listScopeOf(req),
+          archived: 'only',
+          ...(editionState !== undefined && { editionState }),
         },
         formatSpecifiers: true,
       });
       const sortOptions = buildSortOptions(req);
 
-      const [conversations, totalCount] = await Promise.all([
-        ChatSession.find(filter)
-          .sort(sortOptions as any)
-          .skip(skip)
-          .limit(limit)
-          .select(archiveSelect(ctx))
-          .lean()
-          .exec(),
-        ChatSession.countDocuments(filter),
-      ]);
+      const { rows: conversations, total: totalCount } =
+        await convRepo().listConversations({
+          ...part,
+          orgId: String(orgId),
+          userId: String(userId),
+          sort: sortOptions as Record<string, 1 | -1>,
+          skip,
+          limit,
+          countCap: 0,
+          editionSelect: archiveSelect(ctx),
+        });
 
       const views = await listViews().accessViews(ctx, conversations);
       // A shared agent chat lists here for its members too: who else is in it is its owner's to see, as on every list.
@@ -7527,20 +7084,12 @@ export const updateAgentConversationTitle = async (
       throw new BadRequestError('Title is required and cannot be empty');
     }
 
-    // One `$set`: a load-and-save would write back the defaults Mongoose filled in on load (`rev`, `aclVersion`)
-    // over a concurrent bump.
-    const conversation = await ChatSession.findOneAndUpdate(
-      {
-        _id: conversationGrantOf(req).session._id,
-        orgId,
-        agentKey,
-        isDeleted: false,
-        ...ONLY_AGENT,
-      },
-      // Readers learn of a change by `rev`, a rename too.
-      { $set: { title }, $inc: { rev: 1 } },
-      // A rename is no activity: the chat keeps its `updatedAt`.
-      { returnDocument: 'after', timestamps: false },
+    // Readers learn of a change by `rev`, a rename too.
+    const conversation = await convRepo().renameSession(
+      { kind: 'agent', agentKey },
+      String(conversationGrantOf(req).session._id),
+      String(orgId),
+      title,
     );
 
     if (!conversation) {
@@ -7557,7 +7106,7 @@ export const updateAgentConversationTitle = async (
     res.status(HTTP_STATUS.OK).json({
       conversation: {
         ...conversationExtensions().views.viewRunFailures(
-          withoutErrorStacks(conversation.toObject()),
+          withoutErrorStacks(conversation),
           userId,
         ),
         title: conversation.title,
@@ -7589,7 +7138,6 @@ export const updateAgentFeedbackWith =
   ): Promise<void> => {
     const requestId = req.context?.requestId;
     const startTime = Date.now();
-    let session: ClientSession | null = null;
     try {
       const { agentKey, conversationId, messageId } = req.params;
       const userId = req.user?.userId;
@@ -7604,16 +7152,11 @@ export const updateAgentFeedbackWith =
         timestamp: new Date().toISOString(),
       });
 
-      const query = {
-        _id: conversationGrantOf(req).session._id,
-        orgId,
-        agentKey,
-        isDeleted: false,
-        ...kindFilterOf(req, ONLY_AGENT),
-      };
-
       const feedbackArgs = {
-        query,
+        sessionId: String(conversationGrantOf(req).session._id),
+        scope: { kind: 'agent' as const, agentKey },
+        editionFilter: editionKindOf(req, { agentKey }),
+        orgId: String(orgId),
         conversationId: conversationId!,
         messageId: messageId!,
         userId,
@@ -7623,16 +7166,9 @@ export const updateAgentFeedbackWith =
         shown: (message: object) =>
           conversationExtensions().views.rowShownTo(req, message),
       };
-      let updatedConversation, feedbackEntry;
-      if (rsAvailable) {
-        session = await mongoose.startSession();
-        ({ updatedConversation, feedbackEntry } = await session.withTransaction(
-          () => performFeedbackUpdate({ ...feedbackArgs, session }),
-        ));
-      } else {
-        ({ updatedConversation, feedbackEntry } =
-          await performFeedbackUpdate(feedbackArgs));
-      }
+      const { updatedConversation, feedbackEntry } = await inShortTransaction(
+        (tx) => performFeedbackUpdate({ ...feedbackArgs, tx }),
+      );
 
       logger.debug('Agent feedback updated successfully', {
         requestId,
@@ -7662,11 +7198,6 @@ export const updateAgentFeedbackWith =
         duration: Date.now() - startTime,
       });
       next(error);
-    } finally {
-      if (session) {
-        await session.endSession();
-        session = null;
-      }
     }
   };
 
@@ -7727,61 +7258,21 @@ export const listAllAgentsArchivedConversationsGrouped =
 
       // No agentKey on this route, which the shared access filter requires, so it stays owner-only.
       const ctx = conversationContextOf(req);
-      const ownedArchives = {
-        orgId: new mongoose.Types.ObjectId(`${orgId}`),
-        userId: new mongoose.Types.ObjectId(`${userId}`),
-        ...listViews().archivedStateFilter(ctx),
-        isDeleted: false,
-        ...ONLY_AGENT,
-        ...(deletedAgentKeys !== null && {
-          agentKey: { $nin: deletedAgentKeys },
-        }),
-      };
-      const perUserArchives = listViews().ownArchivedClause(ctx);
-      const filter = perUserArchives
-        ? { $and: [ownedArchives, perUserArchives] }
-        : ownedArchives;
-
-      // Amazon DocumentDB does not support the $facet stage (see AWS aggregation compatibility).
-      // Use a cheap count pipeline + the full data pipeline instead of $facet.
-      const [countRows, rawGroups] = await Promise.all([
-        ChatSession.aggregate<{ totalAgentCount: number }>([
-          { $match: filter },
-          { $group: { _id: '$agentKey' } },
-          { $count: 'totalAgentCount' },
-        ]),
-        ChatSession.aggregate([
-          { $match: filter },
-          // Sort by lastActivityAt desc — must match the per-agent archive endpoint's default sort
-          // so that the initial 5 chats here align with page 1 of the per-agent pagination
-          { $sort: { lastActivityAt: -1 as const } },
-          // Only a row's fields go into the groups (no embedded messages of an older chat, nothing `select: false`).
-          { $project: archiveProject(req, [], { messages: 0 }) },
-          {
-            $group: {
-              _id: '$agentKey',
-              conversations: { $push: '$$ROOT' },
-              totalCount: { $sum: 1 },
-              latestActivity: { $first: '$lastActivityAt' },
-            },
-          },
-          // Sort agent groups by most recent activity
-          { $sort: { latestActivity: -1 as const } },
-          { $skip: agentSkip },
-          { $limit: agentLimit },
-          {
-            $project: {
-              agentKey: '$_id',
-              conversations: {
-                $slice: ['$conversations', AGENT_ARCHIVES_INITIAL_CHAT_LIMIT],
-              },
-              totalCount: 1,
-            },
-          },
-        ]),
-      ]);
-
-      const totalAgentCount = countRows[0]?.totalAgentCount ?? 0;
+      const editionState = listViews().archivedStateFilter(ctx);
+      const editionClause = listViews().ownArchivedClause(ctx);
+      const { groups: rawGroups, totalAgents: totalAgentCount } =
+        await convRepo().listArchivedAgentGroups({
+          orgId: String(orgId),
+          userId: String(userId),
+          deletedAgentKeys,
+          agentSkip,
+          agentLimit,
+          chatsPerAgent: AGENT_ARCHIVES_INITIAL_CHAT_LIMIT,
+          ...(editionState !== undefined && { editionState }),
+          ...(editionClause !== undefined && { editionClause }),
+          rowFields: conversationExtensions().archives.rowFields(ctx),
+          editionFieldsShown: ctx.extended === true,
+        });
 
       // Apply computed fields (isOwner, accessLevel) to sliced conversations
       const groups = rawGroups.map((g: any) => ({

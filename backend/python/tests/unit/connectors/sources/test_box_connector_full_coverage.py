@@ -699,8 +699,8 @@ class TestBoxShouldIncludeFile:
 
 
 class TestBoxGetFilterOptions:
-    async def test_raises(self, box_connector):
-        with pytest.raises(NotImplementedError):
+    async def test_a_key_with_no_picker_is_refused(self, box_connector):
+        with pytest.raises(ValueError):
             await box_connector.get_filter_options("any_key")
 
 

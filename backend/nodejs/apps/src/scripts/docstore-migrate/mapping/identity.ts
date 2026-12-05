@@ -120,7 +120,8 @@ export const users: CollectionMapping = {
       col: 'has_logged_in',
       path: 'hasLoggedIn',
       type: 'bool',
-      readAbsentAs: false,
+      // MongoDB's lists read a user without the field as signed in (`$ne: false`); the copy keeps that.
+      readAbsentAs: true,
     },
     { col: 'designation', path: 'designation', type: 'text' },
     { col: 'kind', path: 'kind', type: 'text', readAbsentAs: 'human' },

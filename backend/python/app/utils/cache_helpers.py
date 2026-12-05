@@ -54,10 +54,8 @@ async def get_cached_user_info(
     # Cache miss or expired - fetch from database
     # Use asyncio.gather for parallel fetching
     try:
-        from app.edition_config import user_lookup_scope
-
         user_info, org_info = await asyncio.gather(
-            graph_provider.get_user_by_user_id(user_id, **user_lookup_scope(org_id)),
+            graph_provider.get_user_by_user_id(user_id, org_id=org_id),
             graph_provider.get_document(org_id, CollectionNames.ORGS.value),
             return_exceptions=True
         )

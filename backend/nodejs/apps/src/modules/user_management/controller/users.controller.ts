@@ -1924,8 +1924,9 @@ export class UserController {
         user,
       );
       if (emailSentResponse.statusCode !== 200) {
-        throw new InternalServerError(
-          'Could not send the verification email to the new address',
+        throw mailFailureError(
+          emailSentResponse,
+          'send the verification email to the new address',
         );
       }
       auditUserChange('user.email_change.request', id as string);
@@ -2465,10 +2466,10 @@ export class UserController {
       }
 
       if (result.mailFailed.length > 0) {
-        res.status(result.mailErrorCode ?? 500).json({
-          message: 'Error sending mail invite. Please try again.',
-        });
-        return;
+        throw mailFailureError(
+          { statusCode: result.mailErrorCode ?? 500, data: undefined },
+          'send the invitations',
+        );
       }
 
       res.status(200).json({
@@ -3311,11 +3312,9 @@ export class UserController {
       }
       const result = await this.sendValidateEmailIdEmail(user, newEmail);
 
+      // The send's own status and words: `updateEmail` answers by them, `updateUser` only records the failure.
       if (result.statusCode !== 200) {
-        return {
-          statusCode: 400,
-          data: 'Failed to send email',
-        };
+        return result;
       }
       return {
         statusCode: 200,
@@ -3325,7 +3324,7 @@ export class UserController {
       // return;
     } catch (error) {
       return {
-        statusCode: 400,
+        statusCode: 500,
         data: 'Failed to send email',
       };
     }
@@ -3360,10 +3359,7 @@ export class UserController {
       });
 
       if (emailSentResponse.statusCode !== 200) {
-        return {
-          statusCode: 400,
-          data: 'Failed to send email',
-        };
+        return emailSentResponse;
       }
 
       // Tell the current address too, so an account moved by someone who
@@ -3409,7 +3405,7 @@ export class UserController {
       };
     } catch (error) {
       return {
-        statusCode: 400,
+        statusCode: 500,
         data: 'Failed to send email',
       };
     }

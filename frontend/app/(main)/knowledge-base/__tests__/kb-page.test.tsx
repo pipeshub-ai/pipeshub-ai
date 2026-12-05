@@ -1424,7 +1424,8 @@ describe('Knowledge base page — working with files', () => {
     expect(api.kb.streamRecord).toHaveBeenCalledWith('rec-spec', undefined);
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Close preview' }));
-    expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull();
+    // It slides out before it goes.
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull());
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
   });
 

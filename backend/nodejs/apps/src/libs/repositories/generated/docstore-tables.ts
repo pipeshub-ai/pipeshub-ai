@@ -91,6 +91,19 @@ export interface ContentPrompts {
   updated_at: Date;
 }
 
+export interface ConversationAnswerClosures {
+  org_id: string;
+  id: string;
+  session_id: string;
+  row_id: string;
+  ver: string;
+  rev: number;
+  payload: unknown;
+  size: number;
+  digest: string;
+  at: Date;
+}
+
 export interface ConversationChatMessages {
   org_id: string;
   session_id: string;
@@ -123,6 +136,13 @@ export interface ConversationChatMessages {
   consent: unknown;
   consent_to: Generated<unknown>;
   share_requests: Generated<unknown>;
+  unavailable_tools: Generated<unknown>;
+  change_rev: number | null;
+  removed_at: Date | null;
+  removed_by: string | null;
+  author_user_id: string | null;
+  requested_by: string | null;
+  in_reply_to: string | null;
 }
 
 export interface ConversationChatSessionMembers {
@@ -176,6 +196,10 @@ export interface ConversationChatSessions {
   harness_seen: unknown;
   deleted_at: string | null;
   access_revoked_at: string | null;
+  rev: Generated<number>;
+  failed_run_by: string | null;
+  is_temporary: Generated<boolean>;
+  expires_at: Date | null;
 }
 
 export interface ConversationCitations {
@@ -704,6 +728,7 @@ export interface DB {
   'content.project_members': ContentProjectMembers;
   'content.projects': ContentProjects;
   'content.prompts': ContentPrompts;
+  'conversation.answer_closures': ConversationAnswerClosures;
   'conversation.chat_messages': ConversationChatMessages;
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;

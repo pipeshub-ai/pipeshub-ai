@@ -37,11 +37,9 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.connectors.core.base.user_access import delete_user_everywhere
 from app.connectors.core.constants import ConnectorStateKeys
-from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.sync_coordinator import get_coordinator, stop_wait_sec
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services.connector_delete_request import request_connector_delete
-from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.storage_release import release_connector_storage
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.containers.connector import (
@@ -61,6 +59,11 @@ from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
+)
+from app.services.graph_db.departments import (
+    ensure_org_departments,
+    link_org_departments,
+    seed_departments,
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -299,39 +302,25 @@ class EntityEventService(BaseEventService):
                 created = await self.graph_provider.create_node_if_absent(
                     org_id, CollectionNames.ORGS.value, {k: v for k, v in org_data.items() if k != "id"}
                 )
-                if not created:
-                    return True  # it is there: the event, or what made it, did the rest
             else:
+                created = True
                 await self.graph_provider.batch_upsert_nodes(
                     [org_data], CollectionNames.ORGS.value
                 )
+            # Before the early return, so a bootstrap retried after a failure that followed the org's write still gets them.
+            try:
+                await seed_departments(self.graph_provider)
+                linked = await link_org_departments(self.graph_provider, payload["orgId"])
+            except Exception as e:
+                if not bootstrap:
+                    raise  # the event is delivered again
+                # A first request does not wait on departments: the orgCreated event and the start-up step write them.
+                error_class.log_failure(self.logger, "entity_event.step_failed", e, step="org_departments")
+                linked = 0
+            if not created:
+                return True  # it is there: the event, or what made it, did the rest
 
-            # raise_on_error: a failed read would otherwise create the org with no
-            # department links and acknowledge the event.
-            departments = await self.graph_provider.get_nodes_by_filters(
-                collection=CollectionNames.DEPARTMENTS.value,
-                filters={"orgId": None},
-                raise_on_error=True,
-            )
-
-            # Create relationships between org and departments
-            org_department_relations = []
-            for department in departments:
-                dept_id = department.get("id") or department.get("_key")
-                relation_data = {
-                    "from_id": payload["orgId"],
-                    "from_collection": CollectionNames.ORGS.value,
-                    "to_id": dept_id,
-                    "to_collection": CollectionNames.DEPARTMENTS.value,
-                    "createdAtTimestamp": get_epoch_timestamp_in_ms(),
-                }
-                org_department_relations.append(relation_data)
-
-            if org_department_relations:
-                await self.graph_provider.batch_create_edges(
-                    org_department_relations,
-                    CollectionNames.ORG_DEPARTMENT_RELATION.value,
-                )
+            if linked:
                 self.logger.info(
                     f"Successfully created organization: {payload['orgId']} and relationships with departments"
                 )
@@ -549,6 +538,14 @@ class EntityEventService(BaseEventService):
                 if org.get("registeredName"):
                     org_payload["registeredName"] = org["registeredName"]
                 await self._handle_org_created(org_payload, bootstrap=True)
+            else:
+                # A bootstrap or event that wrote the org and then failed left it without departments: the next first request repairs them
+                # (both writes are no-ops once they are there). A failure here does not stop the caller's user being written; the
+                # orgCreated event and the start-up step write them too.
+                try:
+                    await ensure_org_departments(self.graph_provider, org_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "entity_event.step_failed", e, step="ensure_user_departments")
             user_payload = {"orgId": org_id, "userId": user_id, "email": user["email"], "fullName": user.get("fullName") or ""}
             if user.get("kind"):
                 user_payload["kind"] = user["kind"]
@@ -1124,6 +1121,10 @@ class EntityEventService(BaseEventService):
                 app_doc = await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value
                 )
+                if app_doc and app_doc.get("status") == APP_STATUS_DELETING:
+                    # A toggle that read the connector just before its delete was marked: nothing to start.
+                    self.logger.info(f"Skipping app enabled event for connector {connector_id}: it is being deleted")
+                    return True
                 if app_doc and _enable_superseded_by_a_newer_toggle(payload, app_doc):
                     self.logger.info(
                         f"Skipping app enabled event for connector {connector_id}: a newer toggle "
@@ -1293,6 +1294,9 @@ class EntityEventService(BaseEventService):
                 )
             except Exception as sweep_err:
                 error_class.log_failure(self.logger, "entity_event.step_failed", sweep_err, step="park_queued_records")
+
+            # Imported here: the event service loads every connector, which only the connector service needs.
+            from app.connectors.services.event_service import evict_cached_connector
 
             await evict_cached_connector(self.app_container, connector_id, self.logger)
 
@@ -1661,6 +1665,11 @@ class EntityEventService(BaseEventService):
             # Two writers of one user both reach here with the same kb_key: one instance is built.
             async with connector_init_lock(kb_key):
                 if kb_key not in self.app_container.connectors_map:
+                    # Imported here: the factory loads every connector, which only this path needs.
+                    from app.connectors.core.factory.connector_factory import (
+                        ConnectorFactory,
+                    )
+
                     connector = await ConnectorFactory.create_and_start_sync(
                         name="kb",
                         logger=self.logger,
