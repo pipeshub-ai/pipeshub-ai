@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -27,7 +28,6 @@ from tests.support import presentation_decks as decks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 pytestmark = pytest.mark.timeout(300)
 needs_libreoffice = pytest.mark.skipif(
@@ -118,8 +118,9 @@ async def test_a_ppt_load_failure_is_blamed_on_the_file_once_a_known_good_ppt_co
         assert refused.value.status == 400
         assert refused.value.message == presentations.legacy_unreadable("old.ppt")
 
-    # Two decks plus one probe of two runs: the second deck reuses the probe's answer.
-    assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 4
+    # Two decks, one install probe of two runs, and one run of its sample through the kept profile per deck: the
+    # second deck reuses the install probe's answer and sample.
+    assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 6
 
 
 async def test_a_ppt_load_failure_where_a_known_good_ppt_fails_too_is_a_server_failure(
@@ -132,6 +133,29 @@ async def test_a_ppt_load_failure_where_a_known_good_ppt_fails_too_is_a_server_f
 
     assert refused.value.status == 503
     assert refused.value.message == presentations.unavailable("old.ppt")
+
+
+async def test_a_ppt_the_kept_profile_could_not_load_drops_that_profile_and_is_a_server_failure(
+    pool: None, fake_libreoffice: Callable[..., None], tmp_path: Path,
+) -> None:
+    # Any run through a kept chat profile cannot load its input, as with an I/O error there; a fresh one can.
+    fake_libreoffice(before_probe=(
+        'case "$*" in *pipeshub-chat-lo-*) echo "Error: source file could not be loaded" >&2; exit 1;; esac\n'
+    ))
+
+    with pytest.raises(PresentationAttachmentError) as refused:
+        await read_presentation(decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id="r")
+
+    assert refused.value.status == 503
+    assert refused.value.message == presentations.unavailable("old.ppt")
+    kept = {
+        line for line in (tmp_path / "libreoffice-args.log").read_text().splitlines() if "pipeshub-chat-lo-" in line
+    }
+    assert len(kept) == 1  # the deck and the probe of its profile ran through the one kept profile
+    failed = Path(kept.pop().removeprefix("-env:UserInstallation=file://"))
+    assert presentations._Profile.current() != failed
+    assert not failed.exists()
+    assert libreoffice_convert._format_probe_results[("ppt", "pptx")][0] is True
 
 
 async def test_a_ppt_load_failure_whose_probe_outlasts_the_deadline_is_a_server_failure_keeping_the_profile(

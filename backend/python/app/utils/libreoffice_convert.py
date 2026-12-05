@@ -96,6 +96,8 @@ _PROBE_FAILURE_TTL_SECONDS = 300.0
 _RECENT_PROBE_SECONDS = 60.0
 _format_probe_results: dict[tuple[str, str], tuple[bool, float]] = {}
 _probes_in_flight: dict[tuple[str, str], asyncio.Task[bool]] = {}
+# The known-good file a probe made of each input format, so a probe of a kept profile needs one run, not two.
+_probe_samples: dict[str, bytes] = {}
 
 
 class LibreOfficeCouldNotReadFileError(DocumentProcessingError):
@@ -277,10 +279,19 @@ async def can_convert_known_good_file(input_ext: str, output_ext: str) -> bool:
     return await _libreoffice_can_convert(input_ext, output_ext, success_ttl=_RECENT_PROBE_SECONDS) is True
 
 
-async def known_good_file_converts(input_ext: str, output_ext: str) -> bool:
+async def known_good_file_converts(input_ext: str, output_ext: str, *, profile_dir: Path | None = None) -> bool:
     """Whether LibreOffice on this host converts a known-good *input_ext* file to *output_ext*: the probe a
-    ``probe=False`` caller runs on its own deadline, sharing its cached answer with every other caller."""
-    return await _libreoffice_can_convert(input_ext, output_ext) is True
+    ``probe=False`` caller runs on its own deadline, sharing its cached answer with every other caller.
+
+    With *profile_dir*, whether it does so through that kept profile, whose own I/O error also reads as a load
+    failure. That answer is about the profile, not the install, so it neither reads nor writes the shared cache;
+    the caller must hold the profile, as for :func:`convert_with_libreoffice`."""
+    if profile_dir is None:
+        return await _libreoffice_can_convert(input_ext, output_ext) is True
+    sample = _PROBE_SAMPLES.get(input_ext) or _PREVIEW_PROBE_SAMPLES.get(input_ext)
+    if sample is None:
+        return False
+    return await _sample_converts(input_ext, output_ext, sample, profile_dir=profile_dir)
 
 
 async def _libreoffice_can_convert(
@@ -309,19 +320,30 @@ async def _libreoffice_can_convert(
 
 
 async def _probe_format(key: tuple[str, str], sample: tuple[str, str]) -> bool:
-    input_ext, output_ext = key
+    ok = await _sample_converts(*key, sample)
+    _format_probe_results[key] = (ok, time.monotonic())
+    return ok
+
+
+async def _sample_converts(
+    input_ext: str, output_ext: str, sample: tuple[str, str], *, profile_dir: Path | None = None,
+) -> bool:
     sample_ext, sample_text = sample
-    ok = False
     try:
-        made = await _run_libreoffice(sample_text.encode("utf-8"), sample_ext, input_ext, stem="probe")
-        if made.returncode == 0 and made.output:
-            read = await _run_libreoffice(made.output, input_ext, output_ext, stem="probe")
-            ok = read.returncode == 0 and read.output is not None
+        made = _probe_samples.get(input_ext)
+        if made is None:
+            run = await _run_libreoffice(
+                sample_text.encode("utf-8"), sample_ext, input_ext, stem="probe", profile_dir=profile_dir,
+            )
+            if run.returncode != 0 or not run.output:
+                return False
+            made = _probe_samples[input_ext] = run.output
+        read = await _run_libreoffice(made, input_ext, output_ext, stem="probe", profile_dir=profile_dir)
+        return read.returncode == 0 and read.output is not None
     # Any failure here, expected or not, means support could not be confirmed.
     except Exception:
         logger.debug("LibreOffice probe for .%s -> .%s raised", input_ext, output_ext, exc_info=True)
-    _format_probe_results[key] = (ok, time.monotonic())
-    return ok
+        return False
 
 
 async def convert_with_libreoffice(
