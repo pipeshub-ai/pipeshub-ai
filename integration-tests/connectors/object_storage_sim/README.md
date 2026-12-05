@@ -27,6 +27,9 @@ The simulator image (`pipeshub/connectors-simulator:it`) is `docker build` of th
 `gcs_sim` suite needs a commit with the `put_bucket` op. Run one suite at a time against a stack: the people they make
 are shared, and a GCS run can keep the connector service from answering the others (`gcs_sim` EDGE-012).
 
+A run that is killed leaves its containers behind. The Azure connectors sync every container of the account, so restart
+their simulator before the next run, or the leftovers show up as EXTRA.
+
 ## How a test decides
 
 Each test makes its own containers (`its-<run>-<name>`), creates a connector, syncs, changes the containers, syncs
