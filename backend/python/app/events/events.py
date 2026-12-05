@@ -96,6 +96,7 @@ from app.modules.parse_engine.inspection import (
 )
 from app.modules.parsers.code_parser.routing import (
     CodeFileRoute,
+    CodeFilePlan,
     has_grammar,
     plan_code_file,
     plan_reads_as_lines,
@@ -424,17 +425,24 @@ class EventProcessor:
         )
 
     @classmethod
-    def _lines_route_refuses(
+    def _lines_route_skip(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
         event_data: Mapping[str, Any], content: object, record_type: str | None = None,
-    ) -> bool:
-        """Whether a repository file the lines route reads would be refused on these bytes (an LFS pointer, generated or binary
-        content, over the size limit). A copy of such a file is never an unchanged one: the update reaches the route's own skip."""
+    ) -> CodeFilePlan | None:
+        """The skip the lines route gives a repository file on these bytes (an LFS pointer, generated or binary content, over
+        the size limit), else None. Only bytes already in memory are read: a spooled file is not judged here."""
+        if isinstance(content, str):
+            content = content.encode("utf-8")
         if not isinstance(content, (bytes, bytearray)):
-            return False
+            return None
         if not cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, content, record_type):
-            return False
-        return repository_skip(record_name, event_data.get("filePath"), bytes(content)) is not None
+            return None
+        return repository_skip(record_name, event_data.get("filePath"), bytes(content))
+
+    @classmethod
+    def _lines_route_refuses(cls, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        """Whether the lines route refuses these bytes: a copy of such a file is never an unchanged one."""
+        return cls._lines_route_skip(*args, **kwargs) is not None
 
     @staticmethod
     def _repository_code_file_as_lines(
@@ -2847,6 +2855,22 @@ class EventProcessor:
             early_md5 = page_gate.md5
             skip_over_limit_twins = page_gate.skip_over_limit_twins
             late_page_limit = page_gate.late_check
+
+            # A repository file the lines route refuses is refused before a twin can be attached: a copy of the same bytes
+            # indexed earlier (or its label) must never make a refused file share an indexed copy.
+            if (early_skip := self._lines_route_skip(
+                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
+                code_ext, extension, event_data, file_content, doc.get("recordType"),
+            )) is not None:
+                skipped_size = len(file_content.encode("utf-8")) if isinstance(file_content, str) else len(file_content)
+                async for event in self.processor._skip_code_file(
+                    record_name, record_id, skipped_size, early_skip.skip_cause.value, early_skip.skip_reason,
+                    org_id=org_id, virtual_record_id=virtual_record_id,
+                ):
+                    if event.event == IndexingEvent.PARSING_COMPLETE:
+                        file_content = content_bytes = None
+                    yield event
+                return
 
             rebuild_shared_vrid = False
             # Calculate MD5 hash and check for duplicates for ALL record types
