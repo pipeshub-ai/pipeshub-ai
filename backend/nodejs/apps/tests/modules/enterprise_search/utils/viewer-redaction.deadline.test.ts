@@ -238,4 +238,20 @@ describe('the viewer access check of one read', () => {
     expect(again.ids.has('r1')).to.equal(false)
     expect(execute.callCount).to.equal(1)
   })
+
+  it('a check that waits on an id another check of the read is asking waits no longer than its own deadline', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+      await sleep(400)
+      return allReadable(JSON.parse(this.body))
+    })
+    const known = newReadable()
+    const owner = readableRecordIds(appConfig, VIEWER, ['r1'], [], known, 2000)
+    const started = Date.now()
+    const joined = await readableRecordIds(appConfig, VIEWER, ['r1'], [], known, 50)
+    expect(Date.now() - started).to.be.lessThan(300)
+    expect(joined.failed).to.equal(true)
+    expect(joined.ids.has('r1')).to.equal(false)
+    // The check that asked still settles the id for the read.
+    expect((await owner).ids.has('r1')).to.equal(true)
+  })
 })

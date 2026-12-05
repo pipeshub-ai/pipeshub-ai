@@ -9,6 +9,9 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { EnterpriseFeatureNotice } from '@/config';
 import useSWR from 'swr';
@@ -28,6 +31,7 @@ import { localFsDesktopToast } from '../utils/local-fs-helpers';
 import { runSyncToggleWithFeedback } from '../utils/sync-toggle-feedback';
 import { filterConnectorsForScope } from '../utils/filter-connectors-by-scope';
 import {
+  instanceNameOf,
   refreshAllConnectorInstances,
   refreshConnectorInstanceDetails,
 } from '../utils/refresh-instance-details';
@@ -153,7 +157,7 @@ function TeamConnectorsPageContent() {
 
   // The personal page writes the same store field, so the team list is applied on every mount too.
   useEffect(() => {
-    if (teamList) setActiveConnectors(filterConnectorsForScope(teamList.connectors ?? [], 'team'));
+    if (teamList) setActiveConnectors(filterConnectorsForScope(teamList.connectors ?? [], 'team'), 'team');
   }, [teamList, setActiveConnectors]);
 
   const [isRegistryLoading, setIsRegistryLoading] = useState(true);
@@ -181,12 +185,12 @@ function TeamConnectorsPageContent() {
   const bothListsFailed = registryFailed && Boolean(teamListError);
   useEffect(() => {
     if (!bothListsFailed) return;
-    setError(t('workspace.connectors.toasts.loadError'));
-    addToast({
-      variant: 'error',
-      title: t('workspace.connectors.toasts.loadError'),
-    });
-  }, [bothListsFailed, setError, addToast, t]);
+    const title = t('workspace.connectors.toasts.loadError');
+    setError(getUserFacingErrorMessage(teamListError, title));
+    // The active list is read quietly, so its reason goes under the title here.
+    toastApiFailure(teamListError, title);
+    // Only a new failure raises the toast, not each new error object SWR gives for the same one.
+  }, [bothListsFailed, setError, t]);
 
   /** Stable across upserts that only change fields on existing instances (same ids → same string). */
   const instanceDetailKeys = useMemo(() => {
@@ -251,11 +255,12 @@ function TeamConnectorsPageContent() {
 
   /** Re-sync catalog lists without toggling page `isLoading` (e.g. after sync toggle). */
   const refreshConnectorsListsQuiet = useCallback(async () => {
-    const { registry, active, activeResponse } = await fetchFilteredConnectorLists('team');
+    const { registry, active, activeResponse, failure } = await fetchFilteredConnectorLists('team');
     if (registry) setRegistryConnectors(registry);
-    if (active) setActiveConnectors(active);
+    if (active) setActiveConnectors(active, 'team');
     // The page re-applies the cached list on mount, so the cache must hold this newer answer.
     if (activeResponse) writeSwrKey(ACTIVE_TEAM_CONNECTORS_KEY, activeResponse);
+    if (failure !== undefined) throw failure;
   }, [setRegistryConnectors, setActiveConnectors]);
 
   const handleRefreshAllInstances = useCallback(async () => {
@@ -264,13 +269,14 @@ function TeamConnectorsPageContent() {
 
     setIsRefreshingAllInstances(true);
     try {
-      await refreshConnectorsListsQuiet();
-      await refreshAllConnectorInstances(instanceIds, refreshConnectorInstanceDetails);
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.toasts.refreshInstancesError'),
-      });
+      // The instances refresh even when a list did not load; a failure of both names both.
+      await refreshListsThenInstances(refreshConnectorsListsQuiet, () =>
+        refreshAllConnectorInstances(instanceIds, refreshConnectorInstanceDetails)
+      );
+    } catch (error) {
+      toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), (id) =>
+        id === CONNECTOR_LISTS_ITEM ? t('workspace.connectors.toasts.connectorListsName') : instanceNameOf(id)
+      );
     } finally {
       setIsRefreshingAllInstances(false);
     }
@@ -459,11 +465,8 @@ function TeamConnectorsPageContent() {
       if (result !== 'done') return;
       try {
         await refreshConnectorsListsQuiet();
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.refreshInstancesError'),
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.connectors.toasts.refreshInstancesError'));
       }
     },
     [addToast, refreshConnectorRowQuiet, refreshConnectorsListsQuiet, t]

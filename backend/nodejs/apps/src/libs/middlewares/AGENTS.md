@@ -30,6 +30,7 @@ flowchart LR
 | `validation.middleware.ts` | `ValidationMiddleware.validate(schema, options)`: array guard, then the zod parse |
 | `request.context.ts` | `requestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
 | `auth.middleware.ts`, `require-scopes.middleware.ts`, `require-session-auth.middleware.ts` | Authentication, OAuth scope checks, in-person-only routes |
+| `agent-call-hooks.ts` | `recordAgentCall` (called by `authenticate` after it accepts a bearer token; records nothing unless `setAgentCallRecorder` installed a recorder), `markScopeDenied` / `wasScopeDenied`; `eraseAgentCallsForUser` (the user purge; erases nothing unless `setAgentCallEraser` installed an eraser) |
 | `rate-limit.middleware.ts`, `email-rate-limit.middleware.ts` | IP and per-address rate limits |
 | `operator-key-guard.middleware.ts` | Refuses query parameter names that could act as MongoDB operators |
 | `xss-sanitization.middleware.ts`, `no-framing.middleware.ts` | Input sanitising and anti-framing headers |
@@ -37,7 +38,7 @@ flowchart LR
 
 ## Rules
 
-**The error middleware writes the one failure line for a request.** A controller or middleware passes the failure to `next(err)` and does not log it too (root [AGENTS.md](../../../../../../AGENTS.md), "Logging and errors"). `writeRequestError` logs `http.request.error` at `levelFor(classifyRequestError(...))`, so a 4xx is WARNING and only our own failures are ERROR. Tested in `error.middleware.test.ts` ("log level").
+**The error middleware writes the one failure line for a request.** A controller or middleware passes the failure to `next(err)` and does not log it too (root [AGENTS.md](../../../../../../AGENTS.md), "Logging and errors"). `writeRequestError` logs `http.request.error` at `levelFor(classifyRequestError(...))`, so a 4xx is WARNING and only our own failures are ERROR. Two error classes override the level: `ExpectedRefusalError` is INFO (a refusal the domain already logged), and `CompareAndSetExhaustedError` (a 409 for a save that lost every compare-and-set attempt, more likely a stuck store than real contention) is ERROR with `setting` and `attempts` in its metadata. Tested in `error.middleware.test.ts` ("log level") and `cm_controller.save-conflict.http.test.ts`.
 
 **A route that answers its own errors marks the response.** The OpenAI-compatible API (before or inside its stream), the skills export and the OAuth provider write their own error body, so the error middleware never runs. They call `markRequestError(res, errorClass)` so the access line still reads `outcome=failure` with the right class. See docs/logging.md, ["Routes that answer their own errors (Node)"](../../../../../../docs/logging.md#routes-that-answer-their-own-errors-node).
 

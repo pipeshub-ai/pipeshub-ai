@@ -1,14 +1,15 @@
 'use client';
 
+import { McpAccessSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Badge, Box, Button, Flex, Heading, Switch, Text, TextField } from '@radix-ui/themes';
 import { SettingsSaveBar, SettingsSection } from '../components';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { McpAccessApi, type McpAccessPolicy, type McpAccessTool } from './api';
@@ -165,12 +166,9 @@ export default function McpAccessPage() {
       setSaved(stored);
       setForm(stored);
       addToast({ variant: 'success', title: t('workspace.mcpAccess.toasts.saveSuccess') });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.mcpAccess.toasts.saveError'),
-        description: t('workspace.mcpAccess.toasts.saveErrorDescription'),
-      });
+    } catch (err: unknown) {
+      // A quiet call: this toast is the only place the server's reason shows.
+      toastApiFailure(err, t('workspace.mcpAccess.toasts.saveError'));
     } finally {
       setIsSaving(false);
     }
@@ -180,9 +178,7 @@ export default function McpAccessPage() {
 
   if (!loadFailed && (!form || tools === null)) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <McpAccessSkeleton />
     );
   }
 

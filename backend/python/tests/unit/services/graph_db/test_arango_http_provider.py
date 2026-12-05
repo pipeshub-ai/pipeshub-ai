@@ -3144,14 +3144,12 @@ class TestDeleteNodesByConnectorIdError:
 
 class TestDeleteSyncPointsByConnectorIdDelegation:
     @pytest.mark.asyncio
-    async def test_delegates(self, connected_provider):
-        with patch.object(
-            connected_provider, "_delete_nodes_by_connector_id",
-            new_callable=AsyncMock, return_value=(5, True)
-        ):
-            total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-            assert total == 5
-            assert success is True
+    async def test_deletes_all_but_the_lasting_ones(self, connected_provider):
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1] * 5)
+        total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
+        assert (total, success) == (5, True)
+        query = connected_provider.http_client.execute_aql.await_args.kwargs["query"]
+        assert "doc.keepOnFullSync != true" in query
 
 
 # ---------------------------------------------------------------------------
@@ -3652,7 +3650,7 @@ class TestDeleteConnectorSyncEdgesPartialFailure:
     @pytest.mark.asyncio
     async def test_partial_failure(self, connected_provider):
         with patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock,
             return_value={"all_node_ids": ["records/r1"]}
         ), patch.object(
@@ -3966,19 +3964,19 @@ class TestGetUserKbPermission:
     @pytest.mark.asyncio
     async def test_has_permission(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["OWNER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "OWNER"
 
     @pytest.mark.asyncio
     async def test_no_permission(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [None]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_empty_result(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -3986,7 +3984,7 @@ class TestGetUserKbPermission:
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
         # None means "no access"; a failed read must not look like that.
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "u1")
+            await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
 
 # ---------------------------------------------------------------------------
@@ -4540,7 +4538,7 @@ class TestDeleteConnectorInstance:
             new_callable=AsyncMock,
             return_value={"id": "c1", "type": "DRIVE"}
         ), patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock,
             return_value={"all_node_ids": ["records/r1"],
                           "record_keys": [], "record_group_keys": [],
@@ -5101,6 +5099,7 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
         }
 
 
@@ -5288,7 +5287,7 @@ class TestBatchUpsertAppUsersMissingInputs:
 
 
 # ---------------------------------------------------------------------------
-# _collect_connector_entities edge cases
+# collect_connector_entities edge cases
 # ---------------------------------------------------------------------------
 
 
@@ -5301,7 +5300,7 @@ class TestCollectConnectorEntitiesEdgeCases:
             [],  # roles
             [],  # groups
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["virtual_record_ids"] == []
         assert "r1" in result["record_keys"]
 
@@ -5313,7 +5312,7 @@ class TestCollectConnectorEntitiesEdgeCases:
             None,  # roles
             None,  # groups
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["record_keys"] == []
         assert result["record_group_keys"] == []
 
@@ -7794,7 +7793,7 @@ class TestDeleteConnectorSyncEdges:
     @pytest.mark.asyncio
     async def test_no_entities(self, connected_provider):
         with patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock, return_value={"all_node_ids": []}
         ):
             count, success = await connected_provider.delete_connector_sync_edges("conn1")
@@ -7804,7 +7803,7 @@ class TestDeleteConnectorSyncEdges:
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         with patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
             count, success = await connected_provider.delete_connector_sync_edges("conn1")
@@ -7901,7 +7900,7 @@ class TestBulkGetEntityIdsByEmail:
 
 
 # ---------------------------------------------------------------------------
-# _collect_connector_entities
+# collect_connector_entities
 # ---------------------------------------------------------------------------
 
 
@@ -7912,7 +7911,7 @@ class TestCollectConnectorEntities:
         connected_provider.http_client.execute_aql = AsyncMock(
             return_value=None
         )
-        result = await connected_provider._collect_connector_entities("conn1")
+        result = await connected_provider.collect_connector_entities("conn1")
         assert result["record_keys"] == []
         assert result["record_group_keys"] == []
         # Should still have apps/ entry
@@ -9456,7 +9455,7 @@ class TestDeleteConnectorSyncEdgesProvider:
     @pytest.mark.asyncio
     async def test_no_entities(self, connected_provider):
         with patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock, return_value={"all_node_ids": []}
         ):
             deleted, success = await connected_provider.delete_connector_sync_edges("c1")
@@ -9466,7 +9465,7 @@ class TestDeleteConnectorSyncEdgesProvider:
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         with patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
             deleted, success = await connected_provider.delete_connector_sync_edges("c1")
@@ -9808,6 +9807,7 @@ class TestCreateKbPermissions:
 
     @pytest.mark.asyncio
     async def test_users_and_teams_are_inserted_in_one_write(self, connected_provider):
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": ["t1"]}])   # the team is of the collection's org
         with patch.object(connected_provider, "batch_create_edges", new_callable=AsyncMock) as write:
             result = await connected_provider.create_kb_permissions("kb1", "u1", ["u2", "u3"], ["t1"], "READER")
         assert result["success"] is True and result["grantedCount"] == 3
@@ -10710,7 +10710,7 @@ class TestDeleteConnectorSyncEdgesExpanded:
     @pytest.mark.asyncio
     async def test_with_edge_collections(self, connected_provider):
         with patch.object(
-            connected_provider, "_collect_connector_entities",
+            connected_provider, "collect_connector_entities",
             new_callable=AsyncMock,
             return_value={"all_node_ids": ["records/r1"]}
         ), patch.object(
@@ -10955,13 +10955,10 @@ class TestGetConnectorInstancesWithFiltersExpanded:
 class TestDeleteSyncPointsByConnectorIdExpanded:
     @pytest.mark.asyncio
     async def test_failure(self, connected_provider):
-        with patch.object(
-            connected_provider, "_delete_nodes_by_connector_id",
-            new_callable=AsyncMock, return_value=(0, False)
-        ):
-            total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-            assert total == 0
-            assert success is False
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=RuntimeError("down"))
+        total, success = await connected_provider.delete_sync_points_by_connector_id("c1")
+        assert total == 0
+        assert success is False
 
 
 # ---------------------------------------------------------------------------
@@ -11647,17 +11644,7 @@ class TestValidateFolderExistsInKbExtended:
 class TestCreateKbPermissionsExtended:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
-        query_result = {
-            "is_valid": True,
-            "requester_found": True,
-            "kb_exists": True,
-            "user_operations": [],
-            "team_operations": [],
-            "users_to_insert": [{"user_key": "u2", "user_id": "u2"}],
-            "users_to_update": [],
-            "teams_to_insert": [],
-        }
-        connected_provider.execute_query = AsyncMock(return_value=[query_result])
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": []}])
         connected_provider.batch_create_edges = AsyncMock()
         result = await connected_provider.create_kb_permissions(
             "kb1", "u1", ["u2"], [], "READER"
@@ -11667,12 +11654,7 @@ class TestCreateKbPermissionsExtended:
 
     @pytest.mark.asyncio
     async def test_with_teams(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=[{
-            "is_valid": True, "requester_found": True, "kb_exists": True,
-            "user_operations": [], "team_operations": [],
-            "users_to_insert": [],
-            "teams_to_insert": [{"team_key": "t1", "team_id": "t1"}],
-        }])
+        connected_provider.execute_query = AsyncMock(return_value=[{"kb_org": "org-1", "team_ids": ["t1"]}])
         connected_provider.batch_create_edges = AsyncMock()
         result = await connected_provider.create_kb_permissions(
             "kb1", "u1", [], ["t1"], "READER"
@@ -13297,19 +13279,19 @@ class TestGetUserAppIds:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=["app1", "app2"])
-        result = await connected_provider.get_user_app_ids("uk1")
+        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == ["app1", "app2"]
 
     @pytest.mark.asyncio
     async def test_empty(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider.get_user_app_ids("uk1")
+        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_none(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=None)
-        result = await connected_provider.get_user_app_ids("uk1")
+        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == []
 
 
@@ -13445,16 +13427,16 @@ class TestGetKnowledgeHubContextPermissions:
         assert "permission_role" in q
 
     @pytest.mark.asyncio
-    async def test_empty_rows_returns_reader_default(self, connected_provider):
-        """Typed query runs; no RETURN row (e.g. missing doc) → default READER with false flags."""
+    async def test_empty_rows_returns_no_access(self, connected_provider):
+        """Typed query runs; no RETURN row (a missing doc, or one outside the request's org) → no role and false flags."""
         mock_aql = AsyncMock(return_value=[])
         connected_provider.http_client.execute_aql = mock_aql
         result = await connected_provider.get_knowledge_hub_context_permissions(
             "uk1", "org1", "rk", parent_type="record"
         )
-        assert result["role"] == "READER"
+        assert result["role"] is None
         assert result["canUpload"] is False
-        assert mock_aql.await_count == 1
+        assert mock_aql.await_count == 2        # the typed query, then the check that the node is of the request's org
 
 
 # ---------------------------------------------------------------------------
@@ -13790,7 +13772,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_isoftype_collection_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_group_keys": [], "role_keys": [],
             "group_keys": [], "virtual_record_ids": [],
         })
@@ -13802,7 +13784,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_success_empty_connector(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_group_keys": [], "role_keys": [],
             "group_keys": [], "virtual_record_ids": [],
         })
@@ -13823,7 +13805,7 @@ class TestDeleteConnectorInstanceFull:
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
         # Nothing was written during the delete, so its sweep finds nothing left at once.
         connected_provider._count_connector_blocks_and_stage_states = AsyncMock(return_value=0)
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1"],
             "record_group_keys": ["rg1"],
             "role_keys": [],
@@ -13854,7 +13836,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_record_deletion_failure_rollback(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1"],
             "record_group_keys": [],
             "role_keys": [],
@@ -13876,7 +13858,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_with_failed_edge_collections(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_group_keys": [], "role_keys": [],
             "group_keys": [], "virtual_record_ids": [],
         })
@@ -13910,7 +13892,7 @@ class TestDeleteConnectorInstanceFull:
     async def test_partial_record_deletion(self, connected_provider):
         """Test that partial record deletion (deleted < expected) causes rollback."""
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1", "r2"],
             "record_group_keys": [],
             "role_keys": [],
@@ -13933,7 +13915,7 @@ class TestDeleteConnectorInstanceFull:
     async def test_failed_record_batches(self, connected_provider):
         """Test that failed record batches cause rollback."""
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1"],
             "record_group_keys": [],
             "role_keys": [],
@@ -13954,7 +13936,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_failed_rg_deletion(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": ["rg1"],
             "role_keys": [],
@@ -13980,7 +13962,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_failed_roles_deletion(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": ["role1"],
@@ -14007,7 +13989,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_failed_groups_deletion(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": [],
@@ -14035,7 +14017,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_sync_point_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": [],
@@ -14063,7 +14045,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_app_deletion_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": [],
@@ -14093,7 +14075,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_with_existing_transaction(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": [],
@@ -14122,7 +14104,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_rg_failed_batches(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": ["rg1"],
             "role_keys": [],
@@ -14147,7 +14129,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_roles_failed_batches(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": ["role1"],
@@ -14173,7 +14155,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_groups_failed_batches(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": [],
@@ -14200,7 +14182,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_app_failed_batches(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [],
             "record_group_keys": [],
             "role_keys": [],
@@ -14229,7 +14211,7 @@ class TestDeleteConnectorInstanceFull:
     @pytest.mark.asyncio
     async def test_rollback_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1"],
             "record_group_keys": [],
             "role_keys": [],

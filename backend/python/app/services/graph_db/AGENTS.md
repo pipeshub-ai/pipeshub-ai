@@ -35,7 +35,7 @@ How a query reaches each store:
 | `common/` | Helpers shared by the providers (record visibility, name matching, cascade retry) |
 | `conditions.py`, `push_claim.py`, `edge_effects.py` | Shared types for conditional writes, push claims and edge-write results |
 | `graph_db_factory.py`, `arango/arango.py`, `interface/graph_db.py` | The old `GraphDBFactory` / `ArangoService` / `IGraphService`. Only example scripts and `sources/client/asana` use them. Don't use them in new code |
-| `../../exceptions/graph_db_exceptions.py` | `GraphQueryError`, `PermissionVerificationUnavailableError` and the other graph errors |
+| `../../exceptions/graph_db_exceptions.py` | `GraphQueryError`, `PermissionVerificationUnavailableError` and the other graph errors. `GraphUnavailableError` (a `GraphQueryError`, raised only by `ArangoHTTPClient.get_document(raise_on_error=True)` for 502/503/504) and `Neo4jUnavailableError` (a `RuntimeError`, raised by `Neo4jClient` when it has no driver or cannot rebuild one) mean the server could not serve; the message classifier retries a record they stopped |
 
 ## Rules
 
@@ -58,10 +58,13 @@ Root AGENTS.md ("Logging and errors") says an outage is not an absence. In this 
 Raise it `from` the cause and never pass `str(exc)`. The driver's text (host, query, bound values) would otherwise reach every log line and tool result that prints the error. The exception's docstring says why. Pinned by `tests/unit/services/graph_db/test_permission_unavailable_text.py`.
 
 **Provider `except` handlers follow the logging contract.**
-A handler that re-raises logs nothing. A handler that answers a default writes one `graph.provider.failed`, and a step that carries on writes one `graph.provider.step_failed`. Both go through `log_failure(..., include_error_text=False)`, and any `if raise_on_error: raise` comes before the log call. Never put a driver error's `{e}` or `str(e)` in a log line. The details are in [docs/logging.md](../../../../../docs/logging.md), "Database queries (Python)". Pinned by `tests/unit/services/graph_db/test_provider_failure_logs_no_driver_text.py`.
+A handler that re-raises logs nothing. A handler that answers a default writes one `graph.provider.failed`, and a step that carries on writes one `graph.provider.step_failed`. Both go through `log_failure(..., include_error_text=False)`, and any `if raise_on_error: raise` comes before the log call. Never put a driver error's `{e}` or `str(e)` in a log line, or in the message of an exception raised from it (`GraphQueryError`, `GraphLockUnavailableError`, `UniqueConstraintViolation`): raise `from` it with a message of our own. A classifier that finds a store's code in an error's text (`[1200]`, `[18]`) matches through `error_text_matches` (`errors.py`), which also reads the cause of these three, so the fixed message does not change what is retried. Pinned by `tests/unit/services/graph_db/test_fixed_message_errors_keep_their_retry_class.py`. The details are in [docs/logging.md](../../../../../docs/logging.md), "Database queries (Python)". Pinned by `tests/unit/services/graph_db/test_provider_failure_logs_no_driver_text.py`. `GraphDBProviderFactory` re-raises a failure to build or connect a provider without a line of its own; the caller that handles it logs it once. Pinned by `tests/unit/services/graph_db/test_graph_db_factory.py`.
 
 **Every PostgreSQL method that writes the graph is listed in `postgres/kg/registry.py`.**
 `WRITERS` marks each one `projected` or `no_projection` (with the reason). A writer missing from the list fails `test_the_registry_lists_every_writer_of_the_provider` (`tests/integration/graph_db/postgres/test_kg_guard.py`). If it runs unlisted under `PG_KG_GUARD=strict`, it raises.
+
+**A writer of person-role edges notes the pair before the edge, and never writes a set back.**
+`batch_create_entity_relations` and `replace_record_entity_relations` add the record type and role of each person-role edge to its connector (`roleCarriers`, see [docs/record-query.md](../../../../../docs/record-query.md), "Role carriers") before the edges are written, whatever the transaction: a stop between the two leaves an extra pair (it only widens recall), never an edge whose pair is missing. A pair is added as a write of its own (a property per pair on Neo4j, an `UPDATE` that fails with 1200 rather than overwrite on ArangoDB), never as a set read, extended and written back. The connector's set is exact only for the `role_carriers_version` it was backfilled under, and one process pages a connector at a time (`roleCarriersClaim`). Pinned by `test_role_carrier_writes.py`, `test_role_carrier_backfill_pages.py` and the role-carrier cases of `tests/integration/graph_db/test_record_query_real_backends.py`.
 
 ## Decisions
 
