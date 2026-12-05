@@ -465,18 +465,25 @@ class TestStderrHelpers:
 
         assert said == "bad header [REDACTED]"
 
-    @pytest.mark.parametrize("key", ["q7Rz2mXv9LpT4wKsN3bY", "q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L#pT4wKsN3bY"])
-    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self, key: str) -> None:
+    @pytest.mark.parametrize(("key", "in_path"), [
+        ("q7Rz2mXv9LpT4wKsN3bY", "q7Rz2mXv9LpT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L?pT4wKsN3bY"),
+        ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L#pT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L%3FpT4wKsN3bY"),
+        ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L%23pT4wKsN3bY"),
+    ])
+    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self, key: str, in_path: str) -> None:
         import httpx
 
         from app.agents.mcp.client import _describe_error
 
-        request = httpx.Request("GET", f"https://mcp.example.com/keys/{key}/mcp?token=x")
+        request = httpx.Request("GET", f"https://mcp.example.com/keys/{in_path}/mcp?token=x")
         error = httpx.HTTPStatusError("boom", request=request, response=httpx.Response(403, request=request))
 
         described = _describe_error(error, (key,))
 
         assert "q7Rz2m" not in described
+        assert "pT4wKs" not in described
         assert described.startswith("HTTP 403 Forbidden from ")
 
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:

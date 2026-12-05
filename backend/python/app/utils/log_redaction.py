@@ -18,6 +18,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
+from urllib.parse import quote
 
 from app.utils.sensitive_names import is_credential_name, name_words
 from app.utils.url_redaction import (
@@ -338,6 +339,10 @@ def redact_secrets_in_text(text: str) -> str:
 # all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
+# How a URL can hold a value: every character encoded, `quote`'s default, and every character
+# RFC 3986 lets a path keep (what httpx keeps). A server can echo any of them.
+_URL_SAFE_CHARS = ("", "/", "!$&'()*+,;=:@/")
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-F]{2}")
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
 
@@ -387,12 +392,15 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
     a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
     (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone. A value is
-    also found as a JSON string holds it (quotes and backslashes escaped), and overlapping matches
+    also found as a JSON string holds it (quotes and backslashes escaped) and as a URL holds it
+    (percent-encoded, in either case of hex), and overlapping matches
     are masked as one, so no part of either survives. A value under 4 characters is masked where it
     stands alone; if one that could still be a secret is also inside a word, the whole text is
     ``WITHHELD``."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
+    in_urls = {quote(v, safe=safe) for v in found for safe in _URL_SAFE_CHARS}
+    found |= in_urls | {_PERCENT_ESCAPE.sub(lambda m: m.group().lower(), v) for v in in_urls}
     if not text or not found:
         return text
     spans = sorted(

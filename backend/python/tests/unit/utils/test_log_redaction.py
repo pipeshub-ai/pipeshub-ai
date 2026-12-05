@@ -917,6 +917,15 @@ class TestRedactValues:
 
         assert masked == "key [REDACTED] refused"
 
+    @pytest.mark.parametrize("in_url", ["q7Rz2mXv9L%3FpT4w%20KsN3bY", "q7Rz2mXv9L%3fpT4w%20KsN3bY", "q7Rz2mXv9L%3FpT4w+KsN3bY"])
+    def test_a_value_a_url_holds_percent_encoded_is_masked(self, in_url: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        value = "q7Rz2mXv9L?pT4w KsN3bY" if "%20" in in_url else "q7Rz2mXv9L?pT4w+KsN3bY"
+        masked = redact_values(f"no access to https://mcp.example.com/keys/{in_url}/mcp", (value,))
+
+        assert masked == "no access to https://mcp.example.com/keys/[REDACTED]/mcp"
+
     def test_a_repetitive_value_in_a_long_text_takes_linear_time(self) -> None:
         from app.utils.log_redaction import redact_values
 
