@@ -9,6 +9,7 @@ import { formatSize, formatDate } from '@/lib/utils/formatters';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { ItemActionMenu, type ItemActionMenuProps } from './item-action-menu';
+import { useKbItemMenuExtras } from '@/config';
 
 type MenuActionList = ItemActionMenuProps['actions'];
 import { KbPaginationFooter } from './kb-pagination';
@@ -225,6 +226,14 @@ export interface KbItemMenuHandlers {
   onDelete?: (item: TableItem) => void;
   /** Group permissions: an action the caller may not take stays listed, locked. */
   groupPermissions?: CollectionGroupPermissions;
+  /** Actions added by an edition, listed before Delete. */
+  extraActions?: MenuActionList;
+}
+
+/** What an edition adds to an item's menu: the actions, and anything they open (a dialog). */
+export interface KbItemMenuExtras {
+  actions: MenuActionList;
+  node: ReactNode;
 }
 
 /** The "…" menu of one item, shared by the list rows and the grid cards so both offer the same actions. */
@@ -257,6 +266,7 @@ export function getKbItemMenuActions(item: TableItem, t: TFunction, h: KbItemMen
     !isFolder && h.onReplace && canEditItem && { icon: 'drive_folder_upload', label: t('action.replace'), onClick: () => h.onReplace!(item), permissionLocked: editLocked },
     // Move relocates an item within its collection — a collection itself has nothing to move into.
     h.onMove && canEditItem && !(isHubNode && item.nodeType === 'app') && { icon: 'drive_file_move', label: t('action.move'), onClick: () => h.onMove!(item), permissionLocked: editLocked },
+    ...(h.extraActions ?? []),
     // Includes "a collection only by its OWNER", the same rule the bulk bar applies.
     h.onDelete && canDeleteKbTableItem(item) && { icon: 'delete', label: t('action.delete'), onClick: () => h.onDelete!(item), color: 'red' as const, permissionLocked: gp ? !gp.canDelete : false },
   ];
@@ -454,6 +464,7 @@ function TableRow({
   const [isFocused, setIsFocused] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const menuExtras = useKbItemMenuExtras(item);
   const [editValue, setEditValue] = useState('');
   const [isNameTruncated, setIsNameTruncated] = useState(false);
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -894,8 +905,10 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
+              extraActions: menuExtras.actions,
             })}
           />
+          {menuExtras.node}
         </Box>
       </Flex>
     </Flex>
