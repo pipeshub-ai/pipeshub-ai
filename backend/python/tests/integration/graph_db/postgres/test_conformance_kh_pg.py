@@ -343,7 +343,9 @@ async def test_generated_worlds_list_what_the_viewer_may_read(kh_layer, kind: st
 
 
 async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
-    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails."""
+    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails. A viewer with no
+    user node of this org (its own orgId names another, RULE-L23/L24) is refused with 404 on the first page: nothing listed, so the flat listing
+    must be empty too."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
     )
@@ -356,7 +358,7 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     for _ in range(200):
         page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
         if not page.success:
-            return None
+            return [] if page.errorCode == 404 and cursor is None else None
         rows += [ns.local(i.id) for i in page.items]
         if not (cursor := page.pagination.nextCursor):
             return rows

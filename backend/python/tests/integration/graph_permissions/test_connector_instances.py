@@ -284,13 +284,14 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
     assert await AccessPolicy(provider).resolve_user_key(Actor(org_id=org, user_id=person)) == ids["here"]
 
 
-async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_membership_edge(
+async def test_a_person_is_found_in_the_request_org_by_their_node_there_not_by_a_membership_edge(
     provider, neo4j_settings, arango_settings,
 ) -> None:
     """Both shapes in one world. ``p`` has a node in each org, and its org-B node, stored first, also holds a membership edge
     into org A: every read under org A takes the org-A node. ``q`` has one node, whose own orgId names org B, with its only
-    membership edge into org A: it is a person of org A through that edge. ``r`` has one node of org B with its edge to org B:
-    it is not found under org A, so nothing of org A is listed or reached for it. ``q``'s org-B node also holds org B's own
+    membership edge into org A: a node of another org is never found, whatever membership edge it holds, so ``q`` is not a
+    person of org A. ``r`` has one node of org B with its edge to org B. Neither is found under org A, so nothing of org A is
+    listed or reached for them, not even ``q``'s own CREATOR-limited connector. ``q``'s org-B node also holds org B's own
     unlimited connectors (one direct, one APP_LEVEL through a team) and a collection of org B shared with it: none of them is
     org A's, so none is listed or reached under org A."""
     suffix = uuid.uuid4().hex[:8]
@@ -347,7 +348,7 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_
         )
         return {d.get("_key") or d.get("id") for d in docs}
 
-    for person, node, own in ((p, "pHere", "pMine"), (q, "qNode", "qMine")):
+    for person, node, own in ((p, "pHere", "pMine"),):
         reached = {ids[own], ids["company"]}
         assert await listed(person) == reached, person
         team_keys = getattr(provider, "_get_user_accessible_team_app_keys", None) or provider._get_user_accessible_team_app_ids
@@ -360,11 +361,12 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_or_by_a_
             got = await provider.check_record_access_with_details(person, org, f"r-{ids[key]}")
             assert (got is not None) == (ids[key] in reached), (person, key)
 
-    assert await listed(r) == set()
-    assert not ((await provider.get_entity_access_context(r, org)) or {}).get("apps")
-    assert not await provider.get_accessible_virtual_record_ids(r, org, raise_on_error=True)
-    for key in ("pMine", "qMine", "company", "theirs"):
-        assert await provider.check_record_access_with_details(r, org, f"r-{ids[key]}") is None, key
+    for person in (q, r):
+        assert await listed(person) == set(), person
+        assert not ((await provider.get_entity_access_context(person, org)) or {}).get("apps"), person
+        assert not await provider.get_accessible_virtual_record_ids(person, org, raise_on_error=True), person
+        for key in ("pMine", "qMine", "company", "theirs"):
+            assert await provider.check_record_access_with_details(person, org, f"r-{ids[key]}") is None, (person, key)
 
 
 class _PassThroughCache(NoopAccessibleRecordsCache):

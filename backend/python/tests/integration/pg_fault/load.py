@@ -682,6 +682,10 @@ class Reads(Component):
             name = "postgres-kh"
             not_ready = 0
 
+            def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+                super().__init__(*args, **kwargs)
+                self.refused: list = []      # check() of test_conformance_kh_pg appends the worlds the listing refused as not copied
+
             async def _ns(self, world: Any) -> Any:  # noqa: ANN401
                 await super()._ns(world)
                 return _Ns(self._prefix[world])

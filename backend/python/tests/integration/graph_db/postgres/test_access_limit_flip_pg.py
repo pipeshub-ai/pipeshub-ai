@@ -14,9 +14,9 @@ from app.services.graph_db.postgres.kg.drainer import drain_org
 from tests.permissions.graph import Namespace, compile_world
 from tests.permissions.test_access_limit_flip import (
     STEPS,
+    _step_findings,
     at_step,
     flip_world,
-    step_findings,
 )
 
 from .test_conformance import _hex, _props
@@ -66,7 +66,8 @@ async def test_flipping_the_limit_is_seen_at_once_when_kg_serves_the_connector(p
                 await drain_org(pg_db, org)
             world = at_step(base, limit, model)
             graph = compile_world(world, prefix)
-            found += [f"postgres step {i} ({limit}): {b}" for b in await step_findings(_Hexed(pg_provider, org), world, graph, ns)]
+            # _Hexed binds the store's org on every call; step_findings would bind the world's own org around it first (OrgMismatch)
+            found += [f"postgres step {i} ({limit}): {b}" for b in await _step_findings(_Hexed(pg_provider, org), world, graph, ns)]
         assert not found, "\n".join(found[:40])
     finally:
         await layer.release(list(layer._prefix))
