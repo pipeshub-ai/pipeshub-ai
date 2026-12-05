@@ -14,14 +14,8 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
-from app.agents.actions.knowledge_graph.ops.scope import (
-    chat_attachment_ids,
-    ids_outside_scope,
-)
-from app.agents.actions.knowledge_graph.ops.turn_people import (
-    admits_record,
-    turn_people_scope,
-)
+from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
@@ -228,19 +222,7 @@ def _not_read_note(
 
 async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> list[str]:
     state = context.tool_state or {}
-    outside = await _ids_outside_place_scope(context, state, record_ids)
-    people = await turn_people_scope(context.tool_state)
-    if people is None:
-        return outside
-    unmatched = [rid for rid in record_ids if rid not in outside and not admits_record(people, rid)]
-    if unmatched:
-        # A file attached to this conversation is part of the question: the turn's people never hold it.
-        attached = await chat_attachment_ids(context.tool_state or {}, context.graph_provider, context.org_id, unmatched)
-        unmatched = [rid for rid in unmatched if rid not in attached]
-    return [*outside, *unmatched]
-
-
-async def _ids_outside_place_scope(context: "AgentContext", state: dict, record_ids: list[str]) -> list[str]:
+    # The turn's sources and its people both hold here (``ids_outside_scope``); a chat attachment is exempt from both.
     outside = await ids_outside_scope(state, context.graph_provider, context.user_id, context.org_id, record_ids)
     if not outside:
         return outside
@@ -252,6 +234,11 @@ async def _ids_outside_place_scope(context: "AgentContext", state: dict, record_
     if not user_key:
         return outside
     published = await published_within_scope(state, context.graph_provider, user_key, context.org_id, outside)
+    if published:
+        # A publication lifts the place scope only: the turn's people still hold.
+        held = await ids_by_turn_people(state, context.graph_provider, context.org_id, sorted(published))
+        if held is not None:
+            published &= held
     return [record_id for record_id in outside if record_id not in published]
 
 

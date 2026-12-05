@@ -7,6 +7,10 @@ turn's people, roles and sources, read once per turn (``turn_people_scope``). It
 so the entity tools take it as one more row scope and the others keep a record only when the scope names it. A tool's
 own ``people`` argument narrows inside it and never widens past it.
 
+``ids_by_turn_people`` is the gate every tool that returns records by id, name or folder goes through (through
+``scope.ids_within_scope``, ``ids_outside_scope`` and ``navigation_nameable_ids``, or directly in a listing), so a new
+tool that uses the scope checks inherits it. The entity tools take the scope as a row scope instead.
+
 A turn without people asks nothing here. A filter that names no readable record is a scope that admits nothing. Any
 other early answer (too broad, timed out, the access check unavailable) fails closed: the tool reports that it could
 not check, never an unfiltered answer.
@@ -29,7 +33,9 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 TURN_PEOPLE_SCOPE_KEY = "_kg_turn_people_scope"
 
@@ -55,10 +61,11 @@ async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | No
     groups: dict[str, Any] = {**search_scope(state).to_filter_groups(), PEOPLE_FILTER_KEY: clauses}
     if (state.get("filters") or {}).get(STRICT_SCOPE_FILTER_KEY):
         groups[STRICT_SCOPE_FILTER_KEY] = True
+    org_id = str(state.get("org_id") or "")
     reader = knowledge_user_id_of(state)
     caller = caller_user_id_of(state.get("user_info"))
     self_user = token_user_id_of(state)
-    key = json.dumps([groups, reader, caller, self_user], sort_keys=True, default=str)
+    key = json.dumps([org_id, groups, reader, caller, self_user], sort_keys=True, default=str)
     cached = state.get(TURN_PEOPLE_SCOPE_KEY)
     if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
         return cached[1]
@@ -67,7 +74,7 @@ async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | No
     if retrieval is None:
         raise PermissionVerificationUnavailableError()
     scope = await retrieval.allowed_scope(
-        reader, str(state.get("org_id") or ""), groups, caller_user_id=caller, people_self_user_id=self_user,
+        reader, org_id, groups, caller_user_id=caller, people_self_user_id=self_user,
     )
     if scope.early is not None:
         if scope.early.get("status") not in _NOTHING_MATCHED:
@@ -81,6 +88,51 @@ async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | No
     return people
 
 
+async def ids_by_turn_people(
+    state: dict[str, Any] | None,
+    graph_provider: IGraphDBProvider,
+    org_id: str,
+    node_ids: Iterable[str],
+) -> set[str] | None:
+    """Of ``node_ids``, those the turn's people let a tool return; None for a turn without people (all of them).
+
+    The one gate every tool that returns records by id, name or folder goes through (``scope.ids_within_scope``
+    and the listings call it): a content record only when the people scope admits it; a file attached to this
+    conversation always (it is part of the question, as for the turn's sources); a folder, a record group or an
+    app always, since none of them has an author and they lead to the records that do. It only narrows: the
+    caller still applies its own access check.
+
+    Raises:
+        PermissionVerificationUnavailableError: the scope or the node kinds could not be read.
+    """
+    people = await turn_people_scope(state)
+    if people is None:
+        return None
+    ids = [i for i in dict.fromkeys(node_ids) if i]
+    kept = {i for i in ids if i in people.records}
+    rest = [i for i in ids if i not in kept]
+    if not rest:
+        return kept
+    from app.agents.actions.knowledge_graph.ops.scope import chat_attachment_ids
+    from app.config.constants.arangodb import CollectionNames
+    from app.modules.pipeline.parse_now import is_folder_record
+
+    try:
+        kept |= await chat_attachment_ids(state or {}, graph_provider, org_id, rest)
+        rest = [i for i in rest if i not in kept]
+        rows = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", rest,
+            return_fields=["id", "isFile", "mimeType"], raise_on_error=True,
+        ) if rest else []
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    records = {str(row.get("id") or row.get("_key")): row for row in rows or [] if isinstance(row, dict)}
+    # Not a record (a record group or an app), or a folder: kept. Any other record is outside the people.
+    return kept | {i for i in rest if i not in records or is_folder_record(records[i])}
+
+
 def admits_record(people: SelectionScope | None, record_id: str | None) -> bool:
     """Whether ``record_id`` may be returned under the turn's people: always without them."""
     return people is None or (bool(record_id) and record_id in people.records)
@@ -89,6 +141,7 @@ def admits_record(people: SelectionScope | None, record_id: str | None) -> bool:
 __all__ = [
     "TURN_PEOPLE_SCOPE_KEY",
     "admits_record",
+    "ids_by_turn_people",
     "turn_people_clauses",
     "turn_people_scope",
 ]

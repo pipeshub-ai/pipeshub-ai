@@ -119,6 +119,12 @@ def _next_page_hint(page: int) -> str:
     return f"(More items follow: call again with page={page + 1}.)"
 
 
+def _more_matches_hint(response: KnowledgeHubNodesResponse, page: int) -> str:
+    next_cursor = getattr(getattr(response, "pagination", None), "nextCursor", None)
+    call = f'cursor="{next_cursor}"' if next_cursor else f"page={page + 1}"
+    return f"(Later pages may hold more matches: call again with {call}.)"
+
+
 def _render_flat_text(
     response: KnowledgeHubNodesResponse,
     query: str | None,
@@ -126,8 +132,12 @@ def _render_flat_text(
     cite_refs: "Mapping[str, str] | None" = None,
     *,
     page: int = 1,
+    more_matches: bool | None = None,
 ) -> str:
     """Render list_files output in the same flat-text grammar as navigate().
+
+    ``more_matches`` is set when the items were narrowed after the page was read (the turn's people): no total is
+    shown, and when the page read had more after it, the next page is offered as one that may hold more matches.
 
     `shortener` is the TEMPORARY token-savings `RecordIdShortener` (see
     `app.utils.chat_helpers`) — when supplied, every printed id becomes a
@@ -144,6 +154,8 @@ def _render_flat_text(
     items = response.items or []
     if not items and getattr(response, "preparing", None) is True:
         return PREPARING
+    if not items and more_matches:
+        return f"No matching items on this page. {_more_matches_hint(response, page)}"
     if not items:
         if query:
             return f'No items found matching "{query}".'
@@ -176,7 +188,11 @@ def _render_flat_text(
 
     lines.append("")
     total = getattr(response, "total", None)
-    if total and total > len(items):
+    if more_matches is not None:
+        if more_matches:
+            lines.append(_more_matches_hint(response, page))
+            lines.append("")
+    elif total and total > len(items):
         remaining = total - len(items)
         lines.append(f"({remaining} more items — increase page or limit to see them)")
         lines.append("")
@@ -559,8 +575,8 @@ async def execute_list_files(
                 return False, _NOT_THIS_LISTING_CURSOR
 
         from app.agents.actions.knowledge_graph.ops.turn_people import (
-            admits_record,
-            turn_people_scope,
+            ids_by_turn_people,
+            turn_people_clauses,
         )
         from app.modules.agents.context.named_sources import nameable_source_ids
         from app.modules.agents.privacy.ledger import note_shown
@@ -575,14 +591,18 @@ async def execute_list_files(
             ]
             unnamed_sources = len(response.items) - len(kept)
             response.items = kept
-        people = await turn_people_scope(state)
-        if people is not None and response.items:
+        people_filtered = turn_people_clauses(state) is not None
+        if people_filtered:
             # The turn's people hold for each file; the folders and sources that lead to them stay.
-            response.items = [
-                item for item in response.items
-                if getattr(item.nodeType, "value", item.nodeType) != NodeType.RECORD.value
-                or admits_record(people, item.id)
-            ]
+            # shortcut: they are applied to the page the hub read (page numbers up to 50, at most 200 rows), not
+            # pushed into get_nodes, so the hub's total counts files outside them: it is not shown, and a next
+            # page is offered as one that may hold more matches.
+            more_pages = bool(
+                (getattr(response, "total", None) or 0) > len(response.items or [])
+                or getattr(getattr(response, "pagination", None), "hasNext", False)
+            )
+            held = await ids_by_turn_people(state, graph_provider, org_id, [item.id for item in response.items or []])
+            response.items = [item for item in response.items or [] if held is None or item.id in held]
         fetchable = _record_ids_in_items(response.items)
         remember_record_ids(
             state,
@@ -597,7 +617,10 @@ async def execute_list_files(
         from app.utils.chat_helpers import get_record_id_shortener_if_enabled
         record_id_shortener = get_record_id_shortener_if_enabled(state)
 
-        text = _render_flat_text(response, planned.query, record_id_shortener, cite_refs, page=page)
+        text = _render_flat_text(
+            response, planned.query, record_id_shortener, cite_refs, page=page,
+            more_matches=more_pages if people_filtered else None,
+        )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
         return True, "\n".join(part for part in (planned.note, text, hint) if part)

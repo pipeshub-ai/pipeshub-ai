@@ -108,6 +108,10 @@ async def test_assistant_turn_people_reach_the_tools_that_open_records_by_id() -
     )
     context = MagicMock()
     context.tool_state, context.graph_provider = state, AsyncMock()
+    # Both ids are content files: the people decide each (a folder or a non-record would pass).
+    context.graph_provider.get_nodes_by_field_in = AsyncMock(
+        side_effect=lambda _coll, _field, ids, **_: [{"id": i, "isFile": True} for i in ids],
+    )
     context.user_id, context.org_id = "user-1", "org-1"
 
     assert await _ids_outside_scope(context, ["rec-mine", "rec-theirs"]) == ["rec-theirs"]

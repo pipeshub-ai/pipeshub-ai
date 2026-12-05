@@ -657,6 +657,40 @@ class TestFetchThreadRecordsImplAccess:
 
         assert [r["id"] for r in out["records"]] == ["inside"]
 
+    @patch.object(fst, "_fetch_record_by_id", new_callable=AsyncMock)
+    @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
+    @patch.object(fst, "user_can_access_node", new_callable=AsyncMock)
+    @patch.object(fst, "resolve_user_key", new_callable=AsyncMock)
+    async def test_thread_messages_not_by_the_turns_people_are_left_out(
+        self, mock_key, mock_access, mock_resolve, mock_fetch,
+    ):
+        """An Author chip holds for a thread's messages too: only the ones the turn's people wrote are read."""
+        from app.modules.retrieval.allowed_scope import frozen_scope
+
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        mock_resolve.return_value = {"record_group_id": "trg", "connector_id": "c", "org_id": "org1"}
+        mock_fetch.side_effect = lambda rid, **_: {"id": rid}
+        graph = AsyncMock()
+        graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
+        graph.check_access = AsyncMock(side_effect=lambda user_key, org_id, node_ids=(), scopes=(), **_: AccessCheck(
+            node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids),
+        ))
+        graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "by-them"}, {"id": "by-another"}])
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, ids, **_: [{"id": i, "isFile": True} for i in ids])
+        retrieval = MagicMock()
+        mine = {"v-rid": "rid", "v-them": "by-them"}
+        retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True))
+        state = {"org_id": "org1", "user_id": "member", "retrieval_service": retrieval,
+                 "filters": {"kb": [], "people": [{"roles": ["author"], "ids": ["u-them"]}]}}
+
+        out = await fst._fetch_thread_records_impl(
+            "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org1",
+            user_id="member", scope_state=state,
+        )
+
+        assert [r["id"] for r in out["records"]] == ["by-them"]
+
     @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
     @patch.object(fst, "user_can_access_node", new_callable=AsyncMock)
     @patch.object(fst, "resolve_user_key", new_callable=AsyncMock)
