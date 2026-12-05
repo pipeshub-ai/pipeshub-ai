@@ -8,7 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { chatSlots } from '@/config';
 import { MentionIcon } from '@/chat/components/mention-icon';
 import { MentionMenu, useMentionPhoneLayout, type MentionMenuHandle, type MentionPick } from '@/chat/components/mention-menu';
-import type { MentionGroupsContext, MentionGroupsResult } from '@/chat/chat-extension';
+import type { ComposerTriggerContext, ComposerTriggerMenu, MentionGroupsContext, MentionGroupsResult } from '@/chat/chat-extension';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import type { ChatKnowledgeFilters } from '@/chat/types';
 import {
@@ -32,6 +32,13 @@ const PHONE_GUTTER = 8;
 
 const NO_GROUPS: MentionGroupsResult = { groups: [] };
 const useNoMentionGroups = (_ctx: MentionGroupsContext): MentionGroupsResult => NO_GROUPS;
+const useNoComposerTrigger = (_ctx: ComposerTriggerContext): ComposerTriggerMenu | null => null;
+
+/** The typed text a menu runs on, as it stood when something was ticked from it. */
+interface TypedToken {
+  start: number;
+  typed: string;
+}
 
 interface Box2D {
   left: number;
@@ -122,13 +129,15 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     const menuRef = useRef<MentionMenuHandle | null>(null);
     // A dismissed `@query` stays closed while the user types on after it.
     const [dismissed, setDismissed] = useState<ActiveMention | null>(null);
+    // The same for the host's trigger menu, by the text it ran on.
+    const [triggerDismissed, setTriggerDismissed] = useState<TypedToken | null>(null);
     // Kept with the text it was measured against, so any change to the text hides it.
     const [hovered, setHovered] = useState<HoveredChip | null>(null);
     const [menuBox, setMenuBox] = useState<{ left: number; width: number; bottom: number; maxHeight: number } | null>(null);
     const [caret, setCaret] = useState(0);
     // Ticking scopes the chat; the `@query` ticked from is then not part of the message.
     // Held as it was at the tick: words typed after it, which the query runs on into, are the user's.
-    const tickedTokenRef = useRef<ActiveMention | null>(null);
+    const tickedTokenRef = useRef<TypedToken | null>(null);
     // After the first change of hint, each new one rises into place (the span is keyed by its text). Set before paint,
     // so the first new hint does not show for a frame without it.
     const [hintRises, setHintRises] = useState(false);
@@ -165,6 +174,33 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     const spans = useMemo(() => locateMentions(value, mentions), [value, mentions]);
     // A plain field holds source chips only; `richItems: false` tells the groups' provider so.
     const useMentionGroups = chatSlots?.useMentionGroups ?? useNoMentionGroups;
+    const useComposerTrigger = chatSlots?.useComposerTrigger ?? useNoComposerTrigger;
+    // `@` and the host's trigger never both open: the host is asked only while `@` is not.
+    const triggerMenu = useComposerTrigger({
+      value,
+      caret,
+      enabled: !readOnly && active === null,
+      selection,
+      surface: context?.surface ?? 'chat',
+    });
+    const triggerDismissedIntact =
+      triggerDismissed !== null &&
+      value.slice(triggerDismissed.start, triggerDismissed.start + triggerDismissed.typed.length) === triggerDismissed.typed;
+    const triggerOpen =
+      !readOnly &&
+      active === null &&
+      triggerMenu !== null &&
+      triggerMenu.groups.some((group) => group.items.length > 0) &&
+      !(
+        triggerDismissed &&
+        triggerDismissedIntact &&
+        triggerDismissed.start === triggerMenu.start &&
+        triggerMenu.typed.startsWith(triggerDismissed.typed)
+      );
+    useEffect(() => {
+      if (triggerDismissed && !triggerDismissedIntact) setTriggerDismissed(null);
+    }, [triggerDismissed, triggerDismissedIntact]);
+    const anyMenuOpen = menuOpen || triggerOpen;
     const extraGroups = useMentionGroups({
       query: menuOpen && active ? active.query : '',
       enabled: menuOpen,
@@ -174,12 +210,12 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
 
     // However the menu closes after a tick (Escape, a click elsewhere, no more matches), the `@query` goes.
     useEffect(() => {
-      if (menuOpen) return;
+      if (anyMenuOpen) return;
       const token = tickedTokenRef.current;
       tickedTokenRef.current = null;
       if (!token) return;
       const text = valueRef.current;
-      const typed = `@${token.query}`;
+      const typed = token.typed;
       if (text.slice(token.start, token.start + typed.length) !== typed) return;
       let end = token.start + typed.length;
       if (end < text.length && !/\s/.test(text[end] ?? '')) return;
@@ -187,6 +223,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       if ((token.start === 0 || /\s/.test(text[token.start - 1] ?? '')) && text[end] === ' ') end += 1;
       onChange(text.slice(0, token.start) + text.slice(end));
       setDismissed(null);
+      setTriggerDismissed(null);
       const field = innerRef.current;
       const position = field?.selectionStart ?? text.length;
       const next = position > token.start ? Math.max(token.start, position - (end - token.start)) : position;
@@ -194,7 +231,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       if (field && document.activeElement === field) {
         requestAnimationFrame(() => field.setSelectionRange(next, next));
       }
-    }, [menuOpen, onChange]);
+    }, [anyMenuOpen, onChange]);
 
     const placeMenu = () => {
       const el = innerRef.current;
@@ -213,7 +250,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     // The composer moves without scrolling or resizing (a chip added, content below it changing),
     // so the menu follows it frame by frame while open; placed before paint so it never shows where it last was.
     useLayoutEffect(() => {
-      if (!menuOpen) return;
+      if (!anyMenuOpen) return;
       let frame = 0;
       let last = '';
       const follow = () => {
@@ -228,7 +265,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       };
       follow();
       return () => cancelAnimationFrame(frame);
-    }, [menuOpen]);
+    }, [anyMenuOpen]);
 
     const replaceToken = (keep: string) => {
       const field = innerRef.current;
@@ -245,7 +282,10 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       });
     };
 
-    const closeMenu = () => setDismissed(active);
+    const closeMenu = () => {
+      if (triggerOpen && triggerMenu) setTriggerDismissed({ start: triggerMenu.start, typed: triggerMenu.typed });
+      else setDismissed(active);
+    };
     // Names have spaces, so a query runs on past one; once it has a space and matches nothing, the user is writing on.
     const onNoMatches = () => {
       if (active && /\s/.test(active.query)) closeMenu();
@@ -295,7 +335,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     };
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (menuOpen) {
+      if (anyMenuOpen) {
         const at = event.currentTarget.selectionStart ?? value.length;
         const caretAtEnd = at >= value.length || /\s/.test(value[at] ?? '');
         if (menuRef.current?.keyDown(event, caretAtEnd)) return;
@@ -419,7 +459,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     });
     if (cursor < value.length) highlighted.push(value.slice(cursor));
 
-    const menu = menuOpen && menuBox && active
+    const menu = anyMenuOpen && menuBox && (active || triggerMenu)
       ? createPortal(
           <Box
             data-composer-popover=""
@@ -442,29 +482,44 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
           >
             <MentionMenu
               ref={menuRef}
-              query={active.query}
+              query={active ? active.query : (triggerMenu?.query ?? '')}
               parent={parent}
               selection={selection}
               onSelectionChange={
                 onSelectionChange
                   ? (next) => {
-                      if (active) tickedTokenRef.current = active;
+                      if (active) tickedTokenRef.current = { start: active.start, typed: `@${active.query}` };
                       onSelectionChange(next);
                     }
                   : undefined
               }
-              onPick={pickFromMenu}
+              onPick={
+                active
+                  ? pickFromMenu
+                  : (picked) => {
+                      // The host's rows; the text the menu ran on goes when the menu closes.
+                      if (picked.kind !== 'item' || !triggerMenu) return;
+                      tickedTokenRef.current = { start: triggerMenu.start, typed: triggerMenu.typed };
+                      triggerMenu.onPick(picked.item);
+                    }
+              }
               onNoMatches={onNoMatches}
               onClearQuery={() => replaceToken('@')}
               maxHeight={menuBox.maxHeight - 14}
               listId={listId}
               onActiveChange={onActiveChange}
-              groups={extraGroups.groups}
-              footer={extraGroups.footer}
-              sources={{
-                preferred: context?.preferredSources,
-                first: Boolean(context?.sourcesFirst || extraGroups.sourcesFirst),
-              }}
+              groups={active ? extraGroups.groups : (triggerMenu?.groups ?? [])}
+              footer={active ? extraGroups.footer : (triggerMenu?.footer ?? null)}
+              manualHighlight={!active}
+              listLabel={active ? undefined : triggerMenu?.label}
+              sources={
+                active
+                  ? {
+                      preferred: context?.preferredSources,
+                      first: Boolean(context?.sourcesFirst || extraGroups.sourcesFirst),
+                    }
+                  : { hidden: true }
+              }
             />
           </Box>,
           // Inside the theme root, so Radix tokens and components (the checkboxes) are styled.
@@ -543,8 +598,8 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
           aria-describedby={ariaDescription ? descriptionId : undefined}
           // A textarea can't be a combobox: it stays a textbox, tied to the menu by aria-controls and aria-activedescendant.
           aria-autocomplete="list"
-          aria-controls={menuOpen ? listId : listboxControls}
-          aria-activedescendant={menuOpen ? activeOption : listboxActiveDescendant}
+          aria-controls={anyMenuOpen ? listId : listboxControls}
+          aria-activedescendant={anyMenuOpen ? activeOption : listboxActiveDescendant}
           placeholder={placeholder}
           onChange={(event) => {
             onChange(event.target.value);
@@ -562,7 +617,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
           }}
           onFocus={onFocus}
           onBlur={() => {
-            if (menuOpen) closeMenu();
+            if (anyMenuOpen) closeMenu();
             onBlur?.();
           }}
           onScroll={syncScroll}
