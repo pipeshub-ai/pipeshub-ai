@@ -126,9 +126,12 @@ class CoreMixin(PgBase):
         if key_sort and hot and 0 < skip + limit <= _HOT_PAGE and len(after_key or "") <= 200:      # served by the vetted read; the skipped rows are dropped here
             rows = (await self._q(lambda tx: _hot_rows(tx, hot, keys, vals, after_key or "", skip + limit, null_absent=False), transaction))[skip:]
         elif key_sort:      # the primary-key order: the limit stops the scan
+            # So the plan walks the primary key and stops, never sorting the org's documents (a sort spilled to disk under OFFSET paging): coll is
+            # an InitPlan value, which proves no partial index (WHERE coll = '...', smaller and in no id order) usable; and the filters are a scalar
+            # subquery, not a NOT EXISTS, whose anti-join the planner guessed kept 1 % of the rows, so it expected no limit to stop the scan.
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_documents_paginated */ SELECT n.doc FROM graph.nodes n
-                WHERE n.org_id = $1 AND n.coll = $2 AND ($3::text IS NULL OR n.id > $3)
-                  AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
+                WHERE n.org_id = $1 AND n.coll = (SELECT $2::text) AND ($3::text IS NULL OR n.id > $3)
+                  AND NOT coalesce((SELECT bool_or(n.doc->f.k IS DISTINCT FROM f.v::jsonb) FROM unnest($6::text[], $7::text[]) f(k, v)), false)
                   AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
                 WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
