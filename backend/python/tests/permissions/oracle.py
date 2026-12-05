@@ -132,7 +132,7 @@ def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
             apps.add(a)
     # an unstamped app is the org's only when that org alone links it (aql_app_in_org / cypher_app_in_org)
     linked = {a for a in (e["to"] for e in s.out[("ORG_APP_RELATION", org)])
-              if sum(1 for e in s.inc[("ORG_APP_RELATION", a)] if s.kind(e["from"]) == "Organization") == 1}
+              if len({e["from"] for e in s.inc[("ORG_APP_RELATION", a)] if s.kind(e["from"]) == "Organization"}) == 1}
     limited = {n["id"] for n in s.nodes if n["kind"] == "App" and n["props"].get("accessLimit") is not None
                and (n["props"].get("orgId") == org or (not n["props"].get("orgId") and n["id"] in linked))}
     return (apps - limited) | {a for a in limited if _limit_admits(s, user, a)}

@@ -111,7 +111,7 @@ def compile_world(world: World, prefix: str) -> Graph:
 def _principal_node(ns: Namespace, p: Principal, first_app: str | None) -> NodeDict:
     pid, kind = p.id, p.kind
     sid = ns.id(pid)
-    org = {"orgId": ns.org if p.org is None else f"{ns.org}-{p.org}"}  # a user's own orgId may name another org than its edges do
+    org = {"orgId": ns.org if p.org is None else p.org and f"{ns.org}-{p.org}"}  # a user's own orgId may name another org than its edges do
     if kind == "user":
         props: dict[str, Scalar] = {**org, "email": f"{pid}@{ns.prefix}.example", "fullName": pid, "userId": sid}
         if not p.active:

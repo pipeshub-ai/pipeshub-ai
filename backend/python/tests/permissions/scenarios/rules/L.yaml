@@ -1114,4 +1114,24 @@
   tags: [rules, access-limit, access-limit-matrix, org-isolation]
   comment: Asked under org B (the world's org). u1's orgId names B and its membership edge points to A; u2 the reverse; m belongs to A, n to B, each with a matching orgId. A1, B1 are limited to u1, A2, B2 to u2, AO and BO open to their
     org. Every user holds a user-app link to every app. u2's only node is in A, so it gets nothing in B, though it created B2 and BO admits B's members. u1's own node is in B, so its creator limit admits B1; BO needs the membership edge to B, which u1 lacks.
-
+- id: RULE-L25
+  title: 'An app without an access limit opens through a user-app link only to a user whose own node is of the org: an orgId naming another org, or a blank one, gets nothing'
+  source: 'licence gate design B (accessLimit): the read-side matrix'
+  rule: access-limit
+  world:
+    principals:
+    - {id: u1, org: b}
+    - {id: u2, org: ''}
+    - {id: m}
+    nodes:
+    - {id: U, kind: app, model: APP_LEVEL}
+    - {id: rU, kind: record, connector: U, rule: OPEN, parents: [U], belongs: [U], inherits: [U]}
+    gates: [[u1, U], [u2, U], [m, U]]
+  expect:
+    verdicts:
+      u1: {U: deny, rU: deny}
+      u2: {U: deny, rU: deny}
+      m: {U: admit, rU: admit}
+  tags: [rules, access-limit, access-limit-matrix, org-isolation]
+  comment: Asked under the world's org. U has no access limit, so the gate opens it to whoever holds a user-app link to it. All three users hold one and belong to the world's org by edge, but only m's own node names
+    that org; u1's names another org and u2's is blank. RULE-L23 has limited apps only, so it does not reach the unlimited arm.
