@@ -3,6 +3,7 @@ import contextlib
 import functools
 import json
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from enum import Enum
 from inspect import isawaitable, isclass
 from typing import Any, cast
@@ -907,11 +908,64 @@ class ConnectorRegistry:
             )
         except Exception as e:
             self.logger.error(f"Error syncing registry with database: {e}")
+            await self._forget_install_affected()
             return False
         if failed:
+            await self._forget_install_affected()
             return False
+        await self._report_install_affected(graph_provider)
         self.logger.info("Successfully synced registry with database")
         return True
+
+    async def _report_install_affected(self, graph_provider: IGraphDBProvider) -> None:
+        """Writes ``install_affected`` for the Node licence check, only when every read succeeded: the org list and each
+        org's connectors are read with ``raise_on_error``, because Arango and Neo4j otherwise answer a failed read with
+        no rows, and a partial count could call an affected install unaffected. A failure is logged and removes the
+        last report (``_forget_install_affected``): Node then treats the install as affected."""
+        from app.connectors.core.base.data_processor.permission_sync_gate import (
+            INSTALL_AFFECTED_KEY,
+            install_affected,
+        )
+
+        apps_by_org: list[list[dict[str, Any]]] = []
+
+        async def read(org_id: str) -> None:
+            apps_by_org.append(
+                await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True)
+            )
+
+        try:
+            failed = await for_each_org(
+                graph_provider, "licence_install_affected", read, self.logger, raise_on_error=True
+            )
+            if failed:
+                self.logger.warning("Not reporting whether this install uses licensed features: an org could not be read")
+                await self._forget_install_affected()
+                return
+            facts = install_affected(apps_by_org)
+            facts["checkedAt"] = datetime.now(timezone.utc).isoformat()
+            if await self.container.config_service().set_config(INSTALL_AFFECTED_KEY, facts):
+                return
+            self.logger.warning("Could not report whether this install uses licensed features: the store refused it")
+        except Exception as e:
+            self.logger.warning(f"Could not report whether this install uses licensed features: {type(e).__name__}")
+        await self._forget_install_affected()
+
+    async def _forget_install_affected(self) -> None:
+        """Remove the last ``install_affected`` report when this start could not write a new one: a stored
+        ``affected: false`` would otherwise go on answering for an install nobody counted. Node reads a missing
+        report as affected. A failed delete is logged."""
+        from app.config.configuration_service import delete_config_confirmed
+        from app.connectors.core.base.data_processor.permission_sync_gate import (
+            INSTALL_AFFECTED_KEY,
+        )
+
+        try:
+            if await delete_config_confirmed(self.container.config_service(), INSTALL_AFFECTED_KEY):
+                return
+            self.logger.warning("The last report of licensed-feature use could not be removed")
+        except Exception as e:
+            self.logger.warning(f"The last report of licensed-feature use could not be removed: {type(e).__name__}")
 
     async def _sync_org_with_database(self, graph_provider: IGraphDBProvider, org_id: str) -> None:
         """One org's part of ``sync_with_database``, called under that org."""
@@ -1146,19 +1200,22 @@ class ConnectorRegistry:
                 'createdBy': instance_data.get('createdBy'),
                 'updatedBy': instance_data.get('updatedBy'),
                 'isLocked': instance_data.get('isLocked', False),
+                # Set: only whom the limit admits may open it (see AccessLimit); an admin's list marks it.
+                'accessLimit': instance_data.get('accessLimit'),
                 'ownerDeviceId': instance_data.get('ownerDeviceId'),
                 'ownerDeviceName': instance_data.get('ownerDeviceName'),
             })
 
         return connector_info
 
-    async def _get_all_connector_instances(self, user_id: str, org_id: str) -> list[dict[str, Any]]:
+    async def _get_all_connector_instances(self, user_id: str, org_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
         """
         Get all connector instances from the database.
 
         Returns:
             - All personal connectors created by the user
-            - All team connectors in the organization (regardless of creator)
+            - All team connectors in the organization (regardless of creator),
+              except, for a member, a limited one its limit does not admit them to
         """
         connectors = []
         graph_provider = await await_or_503(self._get_graph_provider())
@@ -1171,6 +1228,7 @@ class ConnectorRegistry:
             team_scope=ConnectorScope.TEAM.value,
             personal_scope=ConnectorScope.PERSONAL.value,
             raise_on_error=True,
+            apply_access_limit=not is_admin,
         ))
 
         for document in documents:
@@ -1391,6 +1449,8 @@ class ConnectorRegistry:
             is_agent_active=is_agent_active,
             allowed_connector_types=list(self._connectors),
             raise_on_error=True,
+            # A member does not see a connector they cannot open under its limit; an admin sees it, marked.
+            apply_access_limit=not is_admin,
         ))
 
         connector_instances = []
@@ -1436,6 +1496,8 @@ class ConnectorRegistry:
         self,
         user_id: str,
         org_id: str,
+        *,
+        is_admin: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Get all active connector instances (isActive = true) with scope-based filtering.
@@ -1443,10 +1505,11 @@ class ConnectorRegistry:
         Args:
             user_id: User ID requesting the instances
             org_id: Organization ID
+            is_admin: An admin sees every limited connector; a member only one its limit admits
         Returns:
             List of active connector instances
         """
-        result = await self._get_all_connector_instances(user_id, org_id)
+        result = await self._get_all_connector_instances(user_id, org_id, is_admin=is_admin)
 
         return [
             instance for instance in result
@@ -1491,6 +1554,8 @@ class ConnectorRegistry:
         self,
         user_id: str,
         org_id: str,
+        *,
+        is_admin: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Get all inactive connector instances (isActive = false) with scope-based filtering.
@@ -1498,10 +1563,11 @@ class ConnectorRegistry:
         Args:
             user_id: User ID requesting the instances
             org_id: Organization ID
+            is_admin: An admin sees every limited connector; a member only one its limit admits
         Returns:
             List of inactive connector instances
         """
-        result = await self._get_all_connector_instances(user_id, org_id)
+        result = await self._get_all_connector_instances(user_id, org_id, is_admin=is_admin)
 
         return [
             instance for instance in result

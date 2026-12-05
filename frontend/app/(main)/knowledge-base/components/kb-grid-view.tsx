@@ -7,6 +7,7 @@ import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { EmptyBadge } from './empty-badge';
 import { KbPaginationFooter } from './kb-pagination';
 import { ItemActionMenu } from './item-action-menu';
+import { useKbItemMenuExtras } from '@/config';
 import {
   getKbItemMenuActions,
   getKbItemStatusIcon,
@@ -90,6 +91,7 @@ function GridCard({
   const [focusWithin, setFocusWithin] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const menuExtras = useKbItemMenuExtras(item);
   const [editValue, setEditValue] = useState('');
   const editInputRef = useRef<HTMLInputElement>(null);
   const [inputWidth, setInputWidth] = useState<number | undefined>(undefined);
@@ -375,8 +377,10 @@ function GridCard({
             onMove,
             onDelete,
             groupPermissions,
+            extraActions: menuExtras.actions,
           })}
         />
+        {menuExtras.node}
       </Flex>
 
       {/* Name: two lines are always reserved, so every card in the grid has the same height */}

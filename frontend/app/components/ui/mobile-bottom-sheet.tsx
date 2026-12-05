@@ -37,6 +37,9 @@ interface MobileBottomSheetProps {
  *   Root panel:    [Title (left-aligned) ···  ×]
  *   Sub-panel:     [← Title (left-aligned) ···  ×]
  */
+/** The layer of the phone sheet's backdrop; its panel is one above. A popover opened from inside the sheet sits above both. */
+export const MOBILE_SHEET_Z_INDEX = 9990;
+
 export function MobileBottomSheet({
   open,
   onOpenChange,
@@ -69,7 +72,7 @@ export function MobileBottomSheet({
               position: 'fixed',
               inset: 0,
               backgroundColor: 'var(--black-a8)',
-              zIndex: 9990,
+              zIndex: MOBILE_SHEET_Z_INDEX,
             }}
           />
         </Theme>
@@ -89,7 +92,7 @@ export function MobileBottomSheet({
               bottom: 0,
               left: '4px',
               right: '4px',
-              zIndex: 9991,
+              zIndex: MOBILE_SHEET_Z_INDEX + 1,
               display: 'flex',
               flexDirection: 'column',
               // Opaque over its dark scrim, as dialogs are: frost there composites to grey (globals.css).

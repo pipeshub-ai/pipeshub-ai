@@ -3,6 +3,7 @@ import sinon from 'sinon'
 import type { DocumentRepository } from '../../../../src/libs/repositories/document'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { END_BUDGET_MS, withWriteWindow, writeWindowHooks, writeWindowMs } from '../../../../src/modules/storage/controllers/storage.write-window'
+import { Logger } from '../../../../src/libs/services/logger.service'
 
 const doc = { _id: 'd1', orgId: 'o1' }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -84,6 +85,34 @@ describe('withWriteWindow', () => {
       await clock.tickAsync(1)
       expect(answered, 'answered once the end budget ran out').to.equal(true)
       expect(await out).to.equal('ok')
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('U5b: an end that finishes after the budget is logged as late, not as a failure; one that fails then is a failure', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    const warn = sinon.stub(Logger.prototype, 'warn')
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      for (const outcome of ['ends', 'fails'] as const) {
+        error.resetHistory()
+        warn.resetHistory()
+        const { repo } = fakeRepo({
+          endWrite: () => new Promise((resolve, reject) => {
+            setTimeout(() => (outcome === 'ends' ? resolve(undefined) : reject(new Error('end down'))), END_BUDGET_MS + 500)
+          }),
+        })
+        writeWindowHooks.repo = () => repo
+        const out = withWriteWindow(doc, async () => 'ok')
+        await clock.tickAsync(END_BUDGET_MS)
+        expect(await out).to.equal('ok')
+        expect(error.called, 'nothing has failed yet').to.equal(false)
+        await clock.tickAsync(END_BUDGET_MS * 2 + 1000)            // both attempts settle
+        const ended = warn.getCalls().filter((c) => c.args[0] === 'A write window ended after the response')
+        const failed = error.getCalls().filter((c) => c.args[0] === 'Could not end a write window')
+        expect([ended.length, failed.length], outcome).to.deep.equal(outcome === 'ends' ? [1, 0] : [0, 1])
+      }
     } finally {
       clock.restore()
     }

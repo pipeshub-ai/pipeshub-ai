@@ -1617,6 +1617,9 @@
       "uploadFailedNamedRetry": "{{name}} konnte nicht angehängt werden. Bitte versuchen Sie es erneut.",
       "unsupportedType": "Nicht unterstützter Dateityp: {{names}}. Unterstützte Typen: {{types}}.",
       "fileTooLarge": "Datei zu groß: {{names}}. Die maximale Größe beträgt {{maxMb}} MB pro Datei.",
+      "filesTooLarge": "Dateien zu groß: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximal {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Höchstens {{max}} Anhänge pro Nachricht.",
       "pasteTruncated": "\n\n[Inhalt gekürzt: der eingefügte Text überschreitet die maximale Anhangsgröße.]",
       "uploading": "Wird hochgeladen…",
@@ -3739,11 +3742,18 @@
       "fileUploadLimit": "Datei-Upload-Limit",
       "fileUploadLimitLabel": "Datei-Upload-Limit",
       "fileUploadLimitDescription": "Maximale Dateigröße für Uploads",
+      "responseLanguage": {
+        "title": "Antwortsprache",
+        "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
+        "default": "An die Frage anpassen (Standard)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Änderungen gelten sofort für alle Datei-Uploads, einschließlich Knowledge Hub und andere Backend-durchgesetzte Uploads",
       "toasts": {
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
+        "languageSaveSuccess": "Antwortsprache gespeichert",
+        "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
@@ -4002,7 +4012,11 @@
         "confirm": "Konnektor entfernen",
         "alreadyRemovingTitle": "Wird bereits entfernt",
         "alreadyRemovingDescription": "Dieser Konnektor wird bereits entfernt.",
-        "successTitle": "Konnektor entfernt",
+        "startedTitle": "{{name}} wird entfernt",
+        "startedDescription": "Die Datensätze werden gelöscht. Bei einem großen Konnektor kann das einige Minuten dauern.",
+        "removedTitle": "{{name}} entfernt",
+        "revertedTitle": "{{name}} konnte nicht entfernt werden",
+        "revertedDescription": "Der Konnektor wurde wiederhergestellt. Versuchen Sie erneut, ihn zu entfernen.",
         "errorTitle": "Konnektor konnte nicht entfernt werden",
         "errorDescription": "Bitte versuchen Sie es erneut. Wenn es weiterhin auftritt, wenden Sie sich an Ihren Administrator."
       },
@@ -4210,6 +4224,10 @@
         "lastSynced": "Zuletzt synchronisiert",
         "syncEnabled": "Synchronisierung aktiviert",
         "removing": "Dieser Konnektor wird entfernt.",
+        "removalStarted": "Gestartet {{time}}",
+        "removalProgress": "Verbleibende Datensätze: {{records}} · gestartet {{time}}",
+        "removalRetrying": "Dauert länger als üblich. Automatischer neuer Versuch um {{time}}.",
+        "removalRetryingSoon": "Dauert länger als üblich. Wird automatisch erneut versucht.",
         "configureFirst": "Schließen Sie die Konfiguration ab, bevor Sie die Synchronisierung aktivieren.",
         "authenticateFirst": "Authentifizieren Sie diesen Konnektor, bevor Sie die Synchronisierung aktivieren.",
         "selected": "{{field}} ausgewählt",
@@ -4241,7 +4259,9 @@
           "queuedTooltip": "Wartet auf einen freien Synchronisierungsplatz. Die Synchronisierung startet automatisch, sobald einer frei wird.",
           "removing": "Entfernen",
           "removingTooltip": "Diese Instanz wird gelöscht."
-        }
+        },
+        "limited": "Eingeschränkt",
+        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen oder seine Inhalte öffnen. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
       },
       "localFsDesktop": {
         "offlineToast": "Öffnen Sie die PipesHub-Desktop-App auf dem Rechner, dem dieser Ordner gehört, um zu synchronisieren.",
@@ -7760,6 +7780,8 @@
     "loadingOptions": "Optionen werden geladen…",
     "refreshingOptions": "Optionen werden aktualisiert…",
     "loadingMore": "Weitere werden geladen…",
+    "loadMore": "Mehr laden",
+    "nothingYet": "Bisher keine Treffer. Es gibt noch mehr zu durchsuchen.",
     "clear": "Filter {{label}} löschen"
   },
   "moveFolder": {
