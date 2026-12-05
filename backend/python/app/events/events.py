@@ -423,6 +423,19 @@ class EventProcessor:
             or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
         )
 
+    @classmethod
+    def _lines_route_refuses(
+        cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None,
+    ) -> bool:
+        """Whether a repository file the lines route reads would be refused on these bytes (an LFS pointer, generated or binary
+        content, over the size limit). A copy of such a file is never an unchanged one: the update reaches the route's own skip."""
+        if not isinstance(content, (bytes, bytearray)):
+            return False
+        if not cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, content, record_type):
+            return False
+        return repository_skip(record_name, event_data.get("filePath"), bytes(content)) is not None
+
     @staticmethod
     def _repository_code_file_as_lines(
         connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
@@ -2749,6 +2762,9 @@ class EventProcessor:
                 is_code=is_code or reads_as_code_file or record_type == RecordTypes.CODE_FILE.value,
                 is_sql=mime_type in (MimeTypes.SQL_TABLE.value, MimeTypes.SQL_VIEW.value)
                 or (dispatch is not None and dispatch.route in (Route.SQL_TABLE, Route.SQL_VIEW)),
+            ) and not self._lines_route_refuses(
+                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
+                code_ext, extension, event_data, file_content, doc.get("recordType"),
             ) and (parser_ok := await self._parser_gate(
                 record, record_id,
                 event_labels=(mime_type, extension, record_name, record_type, event_data.get("filePath")),
