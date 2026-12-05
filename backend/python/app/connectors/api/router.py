@@ -34,6 +34,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 
+from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -228,7 +229,6 @@ from app.edition_services import (
     max_connector_workers,
     sync_executor_enabled,
 )
-from app.edition_services import admit_reindex
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import (
@@ -3303,7 +3303,7 @@ async def reindex_single_record(
             # Only after the provider's access and disabled checks, so a caller
             # without access cannot learn from a 409 that the record exists.
             await require_connector_not_locked_for_record(record_id, graph_provider)
-            await admit_reindex(request, record_id=record_id, depth=depth)
+            await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
 
             event_data = result.get("eventData")
             event_published = False
@@ -3442,7 +3442,7 @@ async def reindex_record_group(
 
         # Publish reindex event (router is responsible for event publishing)
         connector_id = result.get("connectorId")
-        await admit_reindex(request, connector_id=connector_id)
+        await edition_services.admit_reindex(request, connector_id=connector_id)
         connector_name = result.get("connectorName")
         user_key = result.get("userKey")
         depth = result.get("depth", depth)
@@ -3755,7 +3755,7 @@ async def reindex_connector(
                 detail=f"The connector '{instance.get('name', connector_id)}' is currently disabled. Enable it and try again.",
             )
 
-        await admit_reindex(request, connector_id=connector_id)
+        await edition_services.admit_reindex(request, connector_id=connector_id)
 
         connector_type = instance.get("type", "")
         connector_normalized = connector_type.replace(" ", "").lower()

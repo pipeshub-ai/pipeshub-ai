@@ -57,7 +57,7 @@ async def test_a_single_record_is_asked_about_with_its_depth() -> None:
     req = _mock_request(body={"depth": 2})
     kafka = AsyncMock()
     with patch(f"{_ROUTER}.require_connector_not_locked_for_record", new=AsyncMock()), \
-         patch(f"{_ROUTER}.admit_reindex", new=AsyncMock()) as admit:
+         patch("app.edition_services.admit_reindex", new=AsyncMock()) as admit:
         await reindex_single_record("rec-1", req, graph_provider=_single_record_graph(), kafka_service=kafka)
     admit.assert_awaited_once_with(req, record_id="rec-1", depth=2)
     kafka.publish_event.assert_awaited_once()
@@ -67,7 +67,7 @@ async def test_a_single_record_is_asked_about_with_its_depth() -> None:
 async def test_a_refused_single_record_is_not_queued() -> None:
     kafka = AsyncMock()
     with patch(f"{_ROUTER}.require_connector_not_locked_for_record", new=AsyncMock()), \
-         patch(f"{_ROUTER}.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
+         patch("app.edition_services.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
          pytest.raises(HTTPException) as raised:
         await reindex_single_record("rec-1", _mock_request(), graph_provider=_single_record_graph(), kafka_service=kafka)
     assert raised.value.status_code == 409
@@ -79,7 +79,7 @@ async def test_a_record_group_is_asked_about_with_its_connector() -> None:
     req = _mock_request()
     kafka = AsyncMock()
     with patch(f"{_ROUTER}.require_connector_not_locked_for_record_group", new=AsyncMock()), \
-         patch(f"{_ROUTER}.admit_reindex", new=AsyncMock()) as admit:
+         patch("app.edition_services.admit_reindex", new=AsyncMock()) as admit:
         await reindex_record_group("rg-1", req, graph_provider=_record_group_graph(), kafka_service=kafka)
     admit.assert_awaited_once_with(req, connector_id="c1")
     kafka.publish_event.assert_awaited_once()
@@ -89,7 +89,7 @@ async def test_a_record_group_is_asked_about_with_its_connector() -> None:
 async def test_a_refused_record_group_is_not_queued() -> None:
     kafka = AsyncMock()
     with patch(f"{_ROUTER}.require_connector_not_locked_for_record_group", new=AsyncMock()), \
-         patch(f"{_ROUTER}.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
+         patch("app.edition_services.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
          pytest.raises(HTTPException) as raised:
         await reindex_record_group("rg-1", _mock_request(), graph_provider=_record_group_graph(), kafka_service=kafka)
     assert raised.value.status_code == 409
@@ -100,7 +100,7 @@ async def test_a_refused_record_group_is_not_queued() -> None:
 async def test_a_connector_is_asked_about_by_id() -> None:
     req = _connector_request()
     kafka = AsyncMock()
-    with patch(f"{_ROUTER}.admit_reindex", new=AsyncMock()) as admit:
+    with patch("app.edition_services.admit_reindex", new=AsyncMock()) as admit:
         await reindex_connector(connector_id="kb1", request=req, kafka_service=kafka)
     admit.assert_awaited_once_with(req, connector_id="kb1")
     kafka.publish_event.assert_awaited_once()
@@ -109,7 +109,7 @@ async def test_a_connector_is_asked_about_by_id() -> None:
 @pytest.mark.asyncio
 async def test_a_refused_connector_is_not_queued() -> None:
     kafka = AsyncMock()
-    with patch(f"{_ROUTER}.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
+    with patch("app.edition_services.admit_reindex", new=AsyncMock(side_effect=_REFUSED)), \
          pytest.raises(HTTPException) as raised:
         await reindex_connector(connector_id="kb1", request=_connector_request(), kafka_service=kafka)
     assert raised.value.status_code == 409
