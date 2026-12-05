@@ -186,11 +186,11 @@ def test_the_placeholder_terms_treat_only_the_boolean_true_as_a_placeholder(flag
     """The listing's placeholder term on each backend keeps a stub only for the boolean true; with the flag false it keeps every other value, a non-boolean included
     (``= false`` would drop it, which is what the Cypher term used to do)."""
     wanted = (value is True) == flag
-    cypher = cypher_placeholder_filter("r", flag).removeprefix("AND ")
-    aql = aql_placeholder_filter("r", flag).removeprefix("AND ")
+    cypher = cypher_placeholder_filter("r", is_placeholder=flag).removeprefix("AND ")
+    aql = aql_placeholder_filter("r", is_placeholder=flag).removeprefix("AND ")
     assert _kept(cypher, value) is wanted, cypher
     assert _kept(aql, value, aql=True) is wanted, aql
 
 
 def test_no_flag_adds_no_term() -> None:
-    assert cypher_placeholder_filter("r", None) == aql_placeholder_filter("r", None) == ""
+    assert cypher_placeholder_filter("r", is_placeholder=None) == aql_placeholder_filter("r", is_placeholder=None) == ""

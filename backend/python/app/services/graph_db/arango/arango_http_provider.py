@@ -7857,7 +7857,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars["record_group_id"] = record_group_id
 
         # `!= true` (not `== false`) so records predating the field (isPlaceholder absent) are treated as non-placeholders.
-        placeholder_clause = aql_placeholder_filter("record", is_placeholder)
+        placeholder_clause = aql_placeholder_filter("record", is_placeholder=is_placeholder)
 
         # Generate conditions for each collection
         for record_types in collection_to_types.values():

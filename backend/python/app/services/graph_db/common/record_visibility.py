@@ -111,7 +111,7 @@ def cypher_record_visibility_flat(var: str, visibility: RecordVisibility) -> str
     return cypher_record_visibility(var, visibility)
 
 
-def aql_placeholder_filter(var: str, is_placeholder: bool | None) -> str:
+def aql_placeholder_filter(var: str, *, is_placeholder: bool | None) -> str:
     """``AND`` term selecting ``var`` by its placeholder flag: True keeps only stubs, False everything that is not one, None no term.
 
     Only the boolean true is a placeholder: a missing property, a null and any stored value that is not a boolean are not, on every backend."""
@@ -120,7 +120,7 @@ def aql_placeholder_filter(var: str, is_placeholder: bool | None) -> str:
     return f"AND {var}.isPlaceholder {'==' if is_placeholder else '!='} true"
 
 
-def cypher_placeholder_filter(var: str, is_placeholder: bool | None) -> str:
+def cypher_placeholder_filter(var: str, *, is_placeholder: bool | None) -> str:
     """Cypher form of :func:`aql_placeholder_filter`. ``<> true``, not ``= false``: a stored value that is not a boolean is no placeholder."""
     if is_placeholder is None:
         return ""

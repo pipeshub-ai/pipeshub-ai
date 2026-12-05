@@ -6010,7 +6010,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "AND NOT coalesce(r.indexingStatus, '') IN $exclude_statuses" if exclude_statuses else ""
         )
         record_group_clause = "AND r.recordGroupId = $record_group_id" if record_group_id else ""
-        placeholder_clause = cypher_placeholder_filter("r", is_placeholder)
+        placeholder_clause = cypher_placeholder_filter("r", is_placeholder=is_placeholder)
 
         # The records are limited in index order BEFORE their type is read: the type expand and the
         # collect run on one page, not on every record of the connector (3.8M db hits per page at 300k
