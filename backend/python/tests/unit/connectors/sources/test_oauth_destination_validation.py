@@ -18,6 +18,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.web import address_guard
 from app.utils.oauth_config import (
     check_oauth_url_settings,
+    pin_oauth_urls,
     validate_oauth_destinations,
 )
 
@@ -160,6 +161,28 @@ def test_check_oauth_url_settings_runs_the_destination_guard() -> None:
     with pytest.raises(ValueError):
         check_oauth_url_settings("CustomApp", {"instanceUrl": "https://127.0.0.1"})
 
+
+
+@pytest.mark.parametrize("settings", SALESFORCE_BAD)
+def test_a_stored_salesforce_destination_off_salesforce_is_refused_before_each_request(settings: dict) -> None:
+    # pin_oauth_urls runs before every code exchange, refresh and revoke: a value saved before
+    # the save-time check existed must not keep receiving the client secret.
+    with pytest.raises(ValueError):
+        pin_oauth_urls("Salesforce", dict(settings))
+
+
+@pytest.mark.parametrize("settings", SALESFORCE_OK)
+def test_a_stored_salesforce_destination_on_salesforce_still_signs_in(settings: dict) -> None:
+    flow = dict(settings)
+    pin_oauth_urls("Salesforce", flow)
+    assert flow == settings
+
+
+def test_other_connectors_keep_their_stored_destinations_at_request_time() -> None:
+    # The address rule is the token request's session's job; pin adds nothing for them.
+    flow = {"tokenUrl": "https://auth.example.com/oauth/token", "instanceUrl": "https://10.0.0.5"}
+    pin_oauth_urls("CustomApp", flow)
+    assert flow["tokenUrl"] == "https://auth.example.com/oauth/token"
 
 @pytest.mark.asyncio
 async def test_a_toolset_oauth_app_gets_the_destination_guard() -> None:

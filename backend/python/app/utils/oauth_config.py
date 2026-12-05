@@ -449,13 +449,21 @@ def validate_oauth_destinations(connector_type: str, settings: dict[str, Any] | 
     message an admin can act on; the caller turns it into a 400. A personal app is held to
     public addresses on top of this by its caller."""
     settings = settings or {}
-    is_salesforce = (connector_type or "").replace(" ", "").lower() == "salesforce"
     for key in _OAUTH_DESTINATION_URL_KEYS:
         host = _oauth_destination_https_host(key, settings.get(key), _oauth_destination_error)
-        if not host:
-            continue
-        _refuse_unreachable_destination(key, host)
-        if is_salesforce and (
+        if host:
+            _refuse_unreachable_destination(key, host)
+    _check_salesforce_destinations(connector_type, settings)
+
+
+def _check_salesforce_destinations(connector_type: str, settings: dict[str, Any]) -> None:
+    """For the Salesforce connector, refuse a destination URL that is not https on a host
+    Salesforce owns. Other connector types are left alone."""
+    if (connector_type or "").replace(" ", "").lower() != "salesforce":
+        return
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        host = _oauth_destination_https_host(key, settings.get(key), _salesforce_destination_error)
+        if host and (
             not any(host.endswith(f".{domain}") for domain in _SALESFORCE_OAUTH_DESTINATION_DOMAINS)
             or not all(_DNS_LABEL.match(label) for label in host.split("."))
         ):
@@ -473,6 +481,11 @@ def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.pin(flow_config)
+    # Runs before every code exchange, refresh and revoke, so a Salesforce destination saved
+    # before the save-time check (or by a path that skips it) cannot keep receiving the secret.
+    # The address rule needs no repeat here: the token request's session enforces it on the
+    # address it connects to.
+    _check_salesforce_destinations(connector_type, flow_config)
 
 
 def carry_oauth_url_settings(connector_type: str, source: dict[str, Any], flow_config: dict[str, Any]) -> None:
