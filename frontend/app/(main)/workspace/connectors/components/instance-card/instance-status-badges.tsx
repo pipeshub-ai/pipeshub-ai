@@ -216,3 +216,24 @@ export function InstanceLimitedBadge({ instance }: { instance: ConnectorInstance
     </Tooltip>
   );
 }
+
+/** Header badge of an instance being removed: the card's other actions are off until it is gone. */
+export function InstanceRemovingBadge({ describedBy }: { describedBy?: string }) {
+  const { t } = useTranslation();
+  const label = t(SYNC_I18N.deleting, { defaultValue: SYNC_LABEL_DEFAULTS.deleting });
+  return (
+    <Tooltip content={t('workspace.connectors.instanceCard.removing')}>
+      <Badge
+        color="red"
+        variant="soft"
+        size="1"
+        role="status"
+        aria-describedby={describedBy}
+        style={{ flexShrink: 0, minHeight: 24 }}
+      >
+        <MaterialIcon name="delete" size={14} />
+        {label}
+      </Badge>
+    </Tooltip>
+  );
+}
