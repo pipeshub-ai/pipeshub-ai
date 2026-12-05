@@ -393,7 +393,7 @@ export default function LabsPage() {
             fileSizeLimitMb: settings ? bytesToMb(settings.fileUploadMaxSizeBytes) : '',
             featureFlags,
             resets: [],
-            responseLanguage: settings.responseLanguage ?? '',
+            responseLanguage: settings?.responseLanguage ?? '',
           },
           flags,
           settings?.featureFlagOverrides ?? {},

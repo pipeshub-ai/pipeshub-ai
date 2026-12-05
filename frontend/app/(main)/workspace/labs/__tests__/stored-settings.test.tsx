@@ -195,6 +195,8 @@ describe('LabsPage when the stored platform settings cannot be read', () => {
     const [payload, replace] = vi.mocked(LabsApi.saveSettings).mock.calls[0];
     expect(replace).toBe(true);
     expect(payload.fileUploadMaxSizeBytes).toBe(30 * 1024 * 1024);
+    // Every setting the form shows, the response language included (none chosen here).
+    expect(payload.responseLanguage).toBe('');
     await waitFor(() => expect(screen.queryByTestId('stored-settings-replacing')).toBeNull());
     expect(screen.queryByTestId('stored-settings-banner')).toBeNull();
   });
