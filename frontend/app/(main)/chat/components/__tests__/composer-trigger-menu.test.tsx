@@ -149,6 +149,21 @@ describe('a host trigger menu in the composer', () => {
     expect(field().value).toBe('xy #leg #leg');
   });
 
+  it('keeps text typed at a picked token\'s place: only typing on at the end leaves the token to clean up', async () => {
+    host.rows = [{ key: 'a', label: 'Legal review' }];
+    render(<Composer />);
+    type('x #leg');
+    fireEvent.click(await screen.findByRole('option', { name: /Legal review/ }));
+    // `#leg unpicked ` inserted at 2: the caret ends mid-text, not at the end.
+    const el = field();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, 'x #leg unpicked #leg');
+    el.setSelectionRange(16, 16);
+    fireEvent.change(el);
+    // The caret is on no `#` token, so the menu closes, and its cleanup runs.
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    expect(field().value).toBe('x #leg unpicked #leg');
+  });
+
   it('Escape closes the menu and leaves the text when nothing was picked', async () => {
     host.rows = [{ key: 'a', label: 'Legal review' }];
     render(<Composer />);

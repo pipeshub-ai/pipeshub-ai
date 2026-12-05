@@ -39,8 +39,6 @@ interface TypedToken {
   start: number;
   typed: string;
   owner: 'mention' | 'host';
-  /** The draft before the token at the pick; an edit there moves the token, so it is left alone. */
-  before?: string;
 }
 
 interface Box2D {
@@ -143,8 +141,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     const tickedTokensRef = useRef<TypedToken[]>([]);
     // A pick at a new token keeps the earlier one pending too; a pick at the same token replaces it.
     const tick = (token: TypedToken) => {
-      const held = { ...token, before: valueRef.current.slice(0, token.start) };
-      tickedTokensRef.current = [...tickedTokensRef.current.filter((t) => t.start !== token.start || t.owner !== token.owner), held];
+      tickedTokensRef.current = [...tickedTokensRef.current.filter((t) => t.start !== token.start || t.owner !== token.owner), token];
     };
     // After the first change of hint, each new one rises into place (the span is keyed by its text). Set before paint,
     // so the first new hint does not show for a frame without it.
@@ -155,7 +152,14 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     }, [placeholder, hintRises]);
     const valueRef = useRef(value);
     useLayoutEffect(() => {
+      const prev = valueRef.current;
       valueRef.current = value;
+      // Typing on at the end keeps picked tokens pending. Any other edit may have moved or copied their text (the draft
+      // alone cannot tell), so their text stays where it is.
+      if (tickedTokensRef.current.length > 0 && value !== prev) {
+        const atEnd = (innerRef.current?.selectionEnd ?? value.length) === value.length;
+        if (!(atEnd && value.startsWith(prev))) tickedTokensRef.current = [];
+      }
     }, [value]);
     const listId = useId();
     const descriptionId = useId();
@@ -227,7 +231,6 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       const ranges: [number, number][] = [];
       for (const token of closing) {
         const { start, typed } = token;
-        if (token.before !== undefined && draft.slice(0, start) !== token.before) continue;
         if (draft.slice(start, start + typed.length) !== typed) continue;
         let end = start + typed.length;
         if (end < draft.length && !/\s/.test(draft[end] ?? '')) continue;
