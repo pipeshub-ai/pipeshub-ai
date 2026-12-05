@@ -254,6 +254,27 @@ describe('FilterBar Author, fix round 1', () => {
     expect(document.body.textContent).not.toContain('u-gone');
   });
 
+  it('a selected id a listed row names is shown by that name before the filter is opened', () => {
+    const rows = hubResponse(
+      [
+        hubNode({ id: 'r-1', name: 'a.pdf', author: { id: 'u-jason', name: 'Jason Carr' } }),
+        hubNode({ id: 'r-2', name: 'b.pdf', lastModifiedBy: { id: 'u-lee', name: 'Lee Wu' } }),
+      ],
+      { filters: STATUS_OPTIONS.filters },
+    );
+    useKnowledgeBaseStore.setState({
+      allRecordsTableData: rows,
+      allRecordsFilter: { authorIds: ['u-jason', 'u-lee', 'u-gone'] },
+    });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    openSelectedAuthorChip();
+    expect(screen.getAllByText('Jason Carr').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Lee Wu').length).toBeGreaterThan(0);
+    // An id no visible row names keeps the neutral label.
+    expect(screen.getAllByText('Person not in this list').length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toContain('u-jason');
+  });
+
   it('F2: a person picked from the lookup stays named after the lookup moves on', async () => {
     const asked = lookup((q) => (q === 'zed' ? [] : ME_AND_PRIYA));
     renderInTheme(<FilterBar pageViewMode="all-records" />);

@@ -295,6 +295,17 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     useAuthorOptions(authorScope);
   const draftAuthorIds = draft.authorIds;
   const appliedAuthorIds = activeFilter.authorIds;
+  // People the listed rows already name: the reader can see them, so a chosen id is named before the lookup runs.
+  const listedItems = (isCollectionsMode ? tableData : allRecordsTableData)?.items;
+  const listedAuthors = useMemo(() => {
+    const byId: Record<string, KnowledgeHubPerson> = {};
+    for (const item of listedItems ?? []) {
+      for (const person of [item.lastModifiedBy, item.author]) {
+        if (person?.id && person.name?.trim()) byId[person.id] = person;
+      }
+    }
+    return byId;
+  }, [listedItems]);
   const authorOptions = useMemo(() => {
     const label = (person: KnowledgeHubPerson) =>
       person.isCurrentUser ? t('filter.authorYou', { name: person.name }) : (person.name as string);
@@ -304,7 +315,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     // Chosen people stay listed (and named) whatever the current lookup returns.
     for (const id of chosen) {
       seen.add(id);
-      const person = namedAuthors[id];
+      const person = namedAuthors[id] ?? listedAuthors[id];
       options.push(person?.name?.trim()
         ? { value: id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> }
         : { value: id, label: t('filter.authorUnlisted') });
@@ -315,7 +326,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       options.push({ value: person.id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> });
     }
     return options;
-  }, [authorPeople, namedAuthors, draftAuthorIds, appliedAuthorIds, t]);
+  }, [authorPeople, namedAuthors, listedAuthors, draftAuthorIds, appliedAuthorIds, t]);
 
   // A link that names more authors than the filter keeps: say that only the first ones apply.
   useEffect(() => {
