@@ -54,6 +54,11 @@ from connectors.linear.linear_test_utils import (  # type: ignore[import-not-fou
     reap_own_artifacts,
     sweep_stale_linear_artifacts,
 )
+from connectors.linear.linear_sim_world import (  # noqa: F401 - fixtures of the linear_sim suite
+    linear_sim,
+    linear_sim_people,
+    linear_world,
+)
 
 logger = logging.getLogger("linear-conftest")
 

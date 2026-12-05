@@ -36,7 +36,9 @@ MAX_OVER_MEAN = 1.35
 # does not hold, so both stay out of nightly shards and core. slack_sim takes about
 # two hours and runs on dispatch only; box_sim, jira_sim and
 # google_drive_workspace_sim fit no shard either and are dispatch-only too.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim"})
+# linear_sim runs on dispatch only: its simulator answers Linear's host names for
+# the whole stack.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim", "linear_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job

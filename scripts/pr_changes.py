@@ -446,6 +446,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 # jira_sim and google_drive_workspace_sim run on dispatch only, which the rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
+    # The linear_sim files carry only a marker no shard selects (it runs on dispatch), which these rules count as core.
+    "linear": ("core",),
     "github_teams": ("connectors-1",),
     "gmail": ("connectors-3",),
     "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
