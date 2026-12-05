@@ -615,11 +615,10 @@ describe('FileProcessorService - uploadErrorMessage', () => {
 
 describe('FileProcessorService - partial upload content signature check', () => {
   beforeEach(() => {
-    const loggerInstance = Logger.getInstance()
-    sinon.stub(loggerInstance, 'error')
-    sinon.stub(loggerInstance, 'warn')
-    sinon.stub(loggerInstance, 'debug')
-    sinon.stub(loggerInstance, 'info')
+    sinon.stub(Logger.prototype, 'error')
+    sinon.stub(Logger.prototype, 'warn')
+    sinon.stub(Logger.prototype, 'debug')
+    sinon.stub(Logger.prototype, 'info')
   })
 
   afterEach(() => {
@@ -681,9 +680,12 @@ describe('FileProcessorService - partial upload content signature check', () => 
       file('fake.docx', PHP, MIMES.docx!),
       // a matching MIME does not excuse the extension it is stored and served as
       file('real.pdf', Buffer.from('89504e470d0a1a0a0000', 'hex'), 'image/png'),
+      file('shell.png', Buffer.concat([Buffer.from('ffd8ff', 'hex'), PHP]), 'image/jpeg'),
+      // the stored path, not the sent name, sets the type it is served as
+      { ...file('notes.txt', PHP, 'text/plain'), filePath: 'KB/shell.png' },
     ])
     expect(req.body.fileBuffers).to.deep.equal([])
-    expect(req.body.rejectedFiles).to.have.length(6)
+    expect(req.body.rejectedFiles).to.have.length(8)
     for (const r of req.body.rejectedFiles) {
       expect(r.reason).to.equal(FileRejectionReason.UNSUPPORTED_TYPE)
       expect(r.error).to.equal("This file's content doesn't match its type. Upload the original file.")
