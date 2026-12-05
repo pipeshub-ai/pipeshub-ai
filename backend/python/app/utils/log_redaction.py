@@ -18,7 +18,6 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
-from urllib.parse import quote
 
 from app.utils.sensitive_names import is_credential_name, name_words
 from app.utils.url_redaction import (
@@ -339,10 +338,7 @@ def redact_secrets_in_text(text: str) -> str:
 # all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
-# How a URL can hold a value: every character encoded, `quote`'s default, every character RFC 3986
-# lets a path keep, and what httpx's (WHATWG) path encoder keeps. A server can echo any of them.
-_URL_SAFE_CHARS = ("", "/", "!$&'()*+,;=:@/", "!$%&'()*+,;=:@/[\\]^|")
-_PERCENT_ESCAPE = re.compile(r"%[0-9A-F]{2}")
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
 
@@ -381,6 +377,51 @@ def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
     return stretches
 
 
+def _url_decoded(text: str, *, plus_is_space: bool) -> tuple[str, list[int], list[int]]:
+    """``text`` as a URL (or, with ``plus_is_space``, a form) decodes it, one character per byte,
+    and where in ``text`` each byte starts and ends. Every encoder keeps a different set of
+    characters raw and writes hex in either case, so a value is looked for here, not as each
+    encoder would write it."""
+    chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+
+    def plain(stretch: str, at: int) -> None:
+        if plus_is_space:
+            stretch = stretch.replace("+", " ")
+        if stretch.isascii():
+            chars.append(stretch)
+            starts.extend(range(at, at + len(stretch)))
+            ends.extend(range(at + 1, at + len(stretch) + 1))
+            return
+        for offset, char in enumerate(stretch):
+            encoded = char.encode("utf-8", "surrogatepass")
+            chars.append(encoded.decode("latin-1"))
+            starts.extend([at + offset] * len(encoded))
+            ends.extend([at + offset + 1] * len(encoded))
+
+    copied_to = 0
+    for escape in _PERCENT_ESCAPE.finditer(text):
+        plain(text[copied_to:escape.start()], copied_to)
+        chars.append(chr(int(escape.group()[1:], 16)))
+        starts.append(escape.start())
+        ends.append(escape.end())
+        copied_to = escape.end()
+    plain(text[copied_to:], copied_to)
+    return "".join(chars), starts, ends
+
+
+def _covered_when_decoded(values: Iterable[str], text: str) -> list[tuple[int, int]]:
+    """The stretches of ``text`` that hold one of ``values`` URL- or form-encoded, in linear time."""
+    spans: list[tuple[int, int]] = []
+    for plus_is_space in [flag for flag, sign in ((False, "%"), (True, "+")) if sign in text]:
+        decoded, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
+        for value in values:
+            as_bytes = value.encode("utf-8", "surrogatepass").decode("latin-1")
+            spans += [(starts[start], ends[end - 1]) for start, end in _covered_by(as_bytes, decoded)]
+    return spans
+
+
 def _could_be_a_secret(short_value: str) -> bool:
     """Whether a value under 4 characters still means something inside a word: 3 characters with a
     digit (`k9z`). Shorter ones and plain words (`1`, `us`, `key`) are in ordinary text everywhere,
@@ -392,26 +433,26 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
     a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
     (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone. A value is
-    also found as a JSON string holds it (quotes and backslashes escaped) and as a URL holds it
-    (percent-encoded, in either case of hex), and overlapping matches
+    also found as a JSON string holds it (quotes and backslashes escaped) and as a URL or a form
+    holds it (any of its characters percent-encoded, in either case of hex), and overlapping matches
     are masked as one, so no part of either survives. A value under 4 characters is masked where it
     stands alone; if one that could still be a secret is also inside a word, the whole text is
     ``WITHHELD``."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
-    in_urls = {quote(v, safe=safe) for v in found for safe in _URL_SAFE_CHARS}
-    found |= in_urls | {_PERCENT_ESCAPE.sub(lambda m: m.group().lower(), v) for v in in_urls}
     if not text or not found:
         return text
-    spans = sorted(
-        span
-        for v in found
-        for span in (
-            _covered_by(v, text) if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS
-            # An escape such as `\n` in JSON text ends the word before it, though a letter is next.
-            else (m.span(1) for m in re.finditer(rf"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({re.escape(v)})(?![A-Za-z0-9]))", text))
-        )
-    )
+    long_values = [v for v in found if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS]
+    spans = sorted([
+        *(span for v in long_values for span in _covered_by(v, text)),
+        *_covered_when_decoded(long_values, text),
+        # An escape such as `\n` in JSON text ends the word before it, though a letter is next.
+        *(
+            m.span(1)
+            for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS
+            for m in re.finditer(rf"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({re.escape(v)})(?![A-Za-z0-9]))", text)
+        ),
+    ])
     merged: list[list[int]] = []
     for start, end in spans:
         if merged and start <= merged[-1][1]:

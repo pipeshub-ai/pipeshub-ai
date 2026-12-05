@@ -917,19 +917,29 @@ class TestRedactValues:
 
         assert masked == "key [REDACTED] refused"
 
-    @pytest.mark.parametrize("in_url", ["q7Rz2mXv9L%3FpT4w%20KsN3bY", "q7Rz2mXv9L%3fpT4w%20KsN3bY", "q7Rz2mXv9L%3FpT4w+KsN3bY"])
-    def test_a_value_a_url_holds_percent_encoded_is_masked(self, in_url: str) -> None:
+    @pytest.mark.parametrize(("value", "in_url"), [
+        ("q7Rz2mXv9L?pT4w KsN3bY", "q7Rz2mXv9L%3FpT4w%20KsN3bY"),
+        ("q7Rz2mXv9L?pT4w KsN3bY", "q7Rz2mXv9L%3fpT4w%20KsN3bY"),
+        ("q7Rz2mXv9L?pT4w+KsN3bY", "q7Rz2mXv9L%3FpT4w+KsN3bY"),
+        ("q7Rz2mXv9L?pT4w KsN3bY", "q7Rz2mXv9L%3FpT4w+KsN3bY"),  # a form writes a space as `+`
+        ("q7Rz2mXv9L?pT4w+KsN3bY", "q7Rz2mXv9L%3FpT4w%2BKsN3bY"),
+        ("q7Rz2mXv9L/pT4w?KsN3bY", "q7Rz2mXv9L%2fpT4w%3FKsN3bY"),  # hex case mixed within the value
+        ("q7Rz2mXv9L?pT4w[KsN3bY", "q7Rz2mXv9L%3FpT4w[KsN3bY"),
+        ("q7Rz2mXv9L%?pT4wKsN3bY", "q7Rz2mXv9L%%3FpT4wKsN3bY"),
+        ("pässwörd-q7Rz2mXv9L", "p%C3%A4ssw%c3%b6rd-q7Rz2mXv9L"),
+    ])
+    def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
         from app.utils.log_redaction import redact_values
 
-        value = "q7Rz2mXv9L?pT4w KsN3bY" if "%20" in in_url else "q7Rz2mXv9L?pT4w+KsN3bY"
         masked = redact_values(f"no access to https://mcp.example.com/keys/{in_url}/mcp", (value,))
 
         assert masked == "no access to https://mcp.example.com/keys/[REDACTED]/mcp"
 
-    def test_a_repetitive_value_in_a_long_text_takes_linear_time(self) -> None:
+    @pytest.mark.parametrize("repeated", ["Q", "%51"])
+    def test_a_repetitive_value_in_a_long_text_takes_linear_time(self, repeated: str) -> None:
         from app.utils.log_redaction import redact_values
 
-        text = "Q" * 200_000 + " tail"
+        text = repeated * 200_000 + " tail"
 
         def seconds(value_chars: int) -> float:
             started = time.perf_counter()

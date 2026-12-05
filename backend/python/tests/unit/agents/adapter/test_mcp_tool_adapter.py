@@ -992,6 +992,15 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert output.error == "key [REDACTED] has no access to project PA"
 
+    async def test_a_sent_value_over_two_lines_is_masked_before_the_first_line_is_kept(self) -> None:
+        value = "q7Rz2mXv9L\npT4wKsN3bY"
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": value}}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=RuntimeError(f"bad key {value} given")))
+
+        output = await adapter.execute(query="PA")
+
+        assert "q7Rz2m" not in output.error and "bad key [REDACTED] given" in output.error
+
     async def test_the_key_part_of_a_header_value_is_masked(self) -> None:
         server = _server_sent("headers", {"credentials": {"headerName": "X-Api", "headerValue": f"Token {_RAW_KEY}"}})
         adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"bad key {_RAW_KEY}")))

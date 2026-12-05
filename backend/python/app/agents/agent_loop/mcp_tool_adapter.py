@@ -426,7 +426,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             return f"The {server} MCP server did not respond within {seconds:.0f} seconds."
         if isinstance(exc, MCPConnectionError):
             return str(exc)
-        text = redact_urls_in_text(self._masked(first_line(str(exc))))[:_MAX_ERROR_CHARS]
+        # Masked whole, then cut: a sent value can hold a newline, and its first line alone no longer matches.
+        text = redact_urls_in_text(first_line(self._masked(str(exc))))[:_MAX_ERROR_CHARS]
         return f"The MCP tool call failed ({type(exc).__name__}){': ' + text if text else ''}"
 
 
