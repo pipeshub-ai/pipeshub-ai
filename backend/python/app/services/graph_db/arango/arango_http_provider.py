@@ -21312,6 +21312,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "recordGroupType": f"{node_var}.groupType",
             "indexingStatus": f"{node_var}.indexingStatus",
             "reason": f"{node_var}.reason",
+            # Who added a collection file: a failure reason written for them reads differently to anyone else.
+            "uploadedBy": f"{node_var}.uploadedBy",
             # Embedding progress the indexer keeps on a record while it embeds; null otherwise.
             "embedDone": f"{node_var}.embedDone",
             "embedTotal": f"{node_var}.embedTotal",
