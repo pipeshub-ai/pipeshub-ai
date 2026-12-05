@@ -1407,7 +1407,7 @@ class RecordEventHandler(BaseEventService):
             await self._trigger_next_queued_duplicate(record_id, virtual_record_id)
         elif indexing_status == ProgressStatus.FAILED.value:
             # A refusal settled without raising: the next copy gets its own turn and its own admission decision. A
-            # handoff that fails raises, so this delivery is retried, rather than failing copies that were never asked.
+            # handoff that fails leaves the copies QUEUED, not FAILED: with this twin failed, the stranded sweep sends them.
             await self._trigger_next_queued_duplicate(record_id, virtual_record_id, fail_copies_on_error=False)
 
     async def _publish_code_edges_event(
@@ -1701,9 +1701,9 @@ class RecordEventHandler(BaseEventService):
             self.logger.info(f"Successfully triggered indexing for queued duplicate: {next_record_id}")
 
         except Exception as e:
-            if not fail_copies_on_error:
-                raise
             self.logger.warning(f"Failed to trigger next queued duplicate: {str(e)}")
+            if not fail_copies_on_error:
+                return
             try:
                 await self.event_processor.graph_provider.update_queued_duplicates_status(record_id, ProgressStatus.FAILED.value, virtual_record_id)
             except Exception as e:

@@ -4669,8 +4669,8 @@ class TestProcessEventErrors:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("broken", ["find_next_queued_duplicate", "publish"])
-    async def test_a_refused_primary_whose_handoff_fails_is_retried_not_its_copies_failed(self, broken: str) -> None:
-        """Behind a refused (FAILED) primary, a failed handoff raises for a redelivery; the copies stay QUEUED for theirs."""
+    async def test_a_refused_primary_whose_handoff_fails_leaves_its_copies_queued(self, broken: str) -> None:
+        """Behind a refused (FAILED) primary, a failed handoff fails no copy: they stay QUEUED for the stranded sweep."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         gp.get_document = AsyncMock(return_value={
@@ -4685,8 +4685,7 @@ class TestProcessEventErrors:
         with patch.object(handler, "_publish_reindex_event", new_callable=AsyncMock) as publish:
             if broken == "publish":
                 publish.side_effect = RuntimeError("broker down")
-            with pytest.raises(RuntimeError):
-                await handler._release_queued_copies("r1")
+            await handler._release_queued_copies("r1")  # nothing to retry: the delivery is acked
         gp.update_queued_duplicates_status.assert_not_awaited()
 
     @pytest.mark.asyncio
