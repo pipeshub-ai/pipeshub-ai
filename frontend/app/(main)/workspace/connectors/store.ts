@@ -423,9 +423,17 @@ export const useConnectorsStore = create<ConnectorsState>()(
           const blocked = new Set(s.deletedInstanceIds);
           const removing = new Set(s.removingInstanceIds);
           const kept = blocked.size ? connectors.filter((c) => !c._key || !blocked.has(c._key)) : connectors;
-          s.activeConnectors = removing.size
-            ? kept.map((c) => (c._key && removing.has(c._key) ? { ...c, status: CONNECTOR_INSTANCE_STATUS.DELETING } : c))
-            : kept;
+          if (!removing.size) {
+            s.activeConnectors = kept;
+            return;
+          }
+          // A held row the list no longer has stays until its card's own poll sees the removal end and drops it.
+          const listed = new Set(kept.map((c) => c._key));
+          const unlisted = s.activeConnectors.filter((c) => c._key && removing.has(c._key) && !listed.has(c._key));
+          s.activeConnectors = [
+            ...kept.map((c) => (c._key && removing.has(c._key) ? { ...c, status: CONNECTOR_INSTANCE_STATUS.DELETING } : c)),
+            ...unlisted,
+          ];
         }),
 
       setSearchQuery: (query) =>

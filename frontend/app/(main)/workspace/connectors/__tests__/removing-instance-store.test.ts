@@ -32,6 +32,15 @@ describe('an accepted removal survives a stale connector list', () => {
     expect(store().activeConnectors[0].status).toBeNull();
   });
 
+  it('a list without the row keeps it until its own poll sees the removal end', () => {
+    store().setInstanceRemoving('c1', true);
+    store().setActiveConnectors([]);
+    expect(store().activeConnectors.map((c) => [c._key, c.status])).toEqual([['c1', 'DELETING']]);
+    store().removeConnectorInstance('c1');
+    store().setActiveConnectors([]);
+    expect(store().activeConnectors).toEqual([]);
+  });
+
   it('once the connector is gone it is no longer held', () => {
     store().setInstanceRemoving('c1', true);
     store().removeConnectorInstance('c1');
