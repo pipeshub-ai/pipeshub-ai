@@ -3921,11 +3921,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Response language",
+        "description": "Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.",
+        "default": "Match the question (default)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Response language saved",
+        "languageSaveSuccessDescription": "New answers use it from the next message",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"

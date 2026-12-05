@@ -643,8 +643,9 @@ async def _parse_file(
                 },
             )
         except AISettingsUnavailableError:
-            # VLM OCR could not read the org's AI settings to pick its model: an outage, which the indexer retries. As a
-            # 500 the client re-sent the parse and charged its breaker; a 424 is neither, as for a model outage below.
+            # A parser (VLM OCR, CSV, Excel, table enrichment) could not read the org's AI settings to pick its model: an
+            # outage, which the indexer retries. As a 500 the client re-sent the parse and charged its breaker; a 424 is
+            # neither, as for a model outage below.
             logger.warning("Parse deferred: provider=%s, the AI settings could not be read", provider_enum.value)
             return JSONResponse(
                 status_code=status.HTTP_424_FAILED_DEPENDENCY,
