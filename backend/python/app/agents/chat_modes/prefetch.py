@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
     from app.utils.image_admission import ImageAdmission
 
 __all__ = [
@@ -134,6 +135,7 @@ async def prefetch_retrieval(
     can_fetch: bool = True,
     time_range: dict[str, int] | None = None,
     code_vector_scope: str | None = None,
+    admit_ids: "AdmitIds | None" = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -164,6 +166,8 @@ async def prefetch_retrieval(
 
     `time_range` is the turn's dates (``turn_filters``). The prefetch searches inside them and runs no search
     without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
+
+    `admit_ids` is the turn's people scope: the graph context added to the hits names only records it admits.
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -235,6 +239,7 @@ async def prefetch_retrieval(
         user_id=user_id,
         config_service=getattr(blob_store, "config_service", None),
         connection_sources=connection_sources_of(filters),
+        admit_ids=admit_ids,
     ).build(
         search_results,
         virtual_to_record_map,

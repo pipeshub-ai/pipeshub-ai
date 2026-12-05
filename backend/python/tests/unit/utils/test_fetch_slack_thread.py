@@ -1691,3 +1691,76 @@ class TestAConnectedAppsLimit:
         assert [r.get("connector_instance_name") for r in out["records"]] == [named, named]
         assert mock_links.await_args.kwargs["connection_sources"] == limit
         assert mock_text.await_args.args[4] == limit
+
+
+@pytest.mark.asyncio
+class TestThePeopleScopeReachesTheLinks:
+    """The links named beside a thread's records keep to the turn's people; a read with no turn names none."""
+
+    @pytest.mark.parametrize("scope_state", [None, _LIMITED_TURN])
+    async def test_a_thread_read_passes_the_turns_people_on(self, scope_state):
+        links, text, scoped = TestAConnectedAppsLimit._patched()
+        gate = AsyncMock(return_value={"reply"})
+        with links as mock_links, text as mock_text, scoped, \
+                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch.object(fst, "_resolve_thread_record_group", AsyncMock(return_value={
+                    "record_group_id": "trg", "connector_id": "c", "org_id": "org-1",
+                })), \
+                patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
+                patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
+                patch("app.utils.chat_helpers.get_record",
+                      TestAConnectedAppsLimit._blob_read({"reply": {"id": "reply", "source_created_at": 1}})):
+            graph = _allowing(AsyncMock())
+            graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "reply"}])
+            graph.get_record_by_id = AsyncMock(
+                return_value={"id": "reply", "virtual_record_id": "vr-reply", "connector_id": "c"},
+            )
+            graph.get_document = AsyncMock(return_value={"_key": "c", "name": "Eng Slack"})
+            await fst._fetch_thread_records_impl(
+                "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org-1",
+                user_id="u1", scope_state=scope_state,
+            )
+
+        admit = mock_links.await_args.kwargs["admit_ids"]
+        if scope_state is None:
+            assert admit is None
+            assert mock_text.await_args.kwargs["admit_ids"] is None
+            return
+        assert await admit({"reply", "other"}) == {"reply"}
+        gate.assert_awaited_once_with(scope_state, graph, "org-1", {"reply", "other"})
+        scrub = mock_text.await_args.kwargs["admit_ids"]
+        assert await scrub({"reply", "other"}) == {"reply"}
+
+    @pytest.mark.parametrize("scope_state", [None, _LIMITED_TURN])
+    async def test_a_channel_record_read_passes_the_turns_people_on(self, scope_state):
+        records = {
+            "burst": _slack_meta(external_record_id="burst_C1_cd34", id="burst", virtual_record_id="vr-burst"),
+            "r-1": _slack_meta(id="r-1", virtual_record_id="vr-r-1"),
+        }
+        hydrated = {
+            "burst": _hydrated("burst", ("1700000000.000100", True)),
+            "r-1": {"id": "r-1", "source_created_at": 5},
+        }
+        graph = _slack_graph(records, groups={"thread_C1_1700000000.000100": "rg"}, listings={"rg": ["r-1"]})
+        graph.get_document = AsyncMock(return_value={"_key": _CONNECTOR, "name": "Eng Slack"})
+        links, text, scoped = TestAConnectedAppsLimit._patched()
+        gate = AsyncMock(return_value={"r-1"})
+        with links as mock_links, text as mock_text, scoped, \
+                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
+                patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
+                patch("app.utils.chat_helpers.get_record", TestAConnectedAppsLimit._blob_read(hydrated)):
+            await fst._fetch_thread_records_impl(
+                "burst", {}, graph_provider=graph, blob_store=MagicMock(), org_id=_ORG,
+                user_id="u1", scope_state=scope_state,
+            )
+
+        admit = mock_links.await_args.kwargs["admit_ids"]
+        if scope_state is None:
+            assert admit is None
+            assert mock_text.await_args.kwargs["admit_ids"] is None
+            return
+        assert await admit({"r-1", "other"}) == {"r-1"}
+        gate.assert_awaited_once_with(scope_state, graph, _ORG, {"r-1", "other"})
+        scrub = mock_text.await_args.kwargs["admit_ids"]
+        assert await scrub({"r-1", "other"}) == {"r-1"}

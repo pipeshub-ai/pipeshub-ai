@@ -90,9 +90,14 @@ async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | No
     elif scope.checked is None:
         raise PermissionVerificationUnavailableError()
     else:
-        people = SelectionScope(records={str(record): (str(vrid), "") for vrid, record in scope.checked.items()})
+        people = people_scope_of_checked(scope.checked)
     state[TURN_PEOPLE_SCOPE_KEY] = (key, people)
     return people
+
+
+def people_scope_of_checked(checked: Mapping[str, str]) -> SelectionScope:
+    """The people scope of a search's ``Scope.checked`` (virtual record id -> the record that decides it)."""
+    return SelectionScope(records={str(record): (str(vrid), "") for vrid, record in checked.items()})
 
 
 async def ids_by_turn_people(
@@ -112,7 +117,22 @@ async def ids_by_turn_people(
     Raises:
         PermissionVerificationUnavailableError: the scope or the node kinds could not be read.
     """
-    people = await turn_people_scope(state)
+    return await ids_by_people_scope(await turn_people_scope(state), state, graph_provider, org_id, node_ids)
+
+
+async def ids_by_people_scope(
+    people: SelectionScope | None,
+    state: dict[str, Any] | None,
+    graph_provider: IGraphDBProvider,
+    org_id: str,
+    node_ids: Iterable[str],
+) -> set[str] | None:
+    """``ids_by_turn_people`` for a people scope already in hand (a search's own). ``state`` only names the
+    conversation's attachments and may be None. None for no scope (all of ``node_ids``).
+
+    Raises:
+        PermissionVerificationUnavailableError: the node kinds could not be read.
+    """
     if people is None:
         return None
     ids = [i for i in dict.fromkeys(node_ids) if i]
@@ -148,7 +168,9 @@ def admits_record(people: SelectionScope | None, record_id: str | None) -> bool:
 __all__ = [
     "TURN_PEOPLE_SCOPE_KEY",
     "admits_record",
+    "ids_by_people_scope",
     "ids_by_turn_people",
+    "people_scope_of_checked",
     "turn_people_clauses",
     "turn_people_scope",
 ]

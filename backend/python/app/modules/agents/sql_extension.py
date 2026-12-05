@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 __all__ = ["SqlExtension", "default_sql_extension", "get_sql_extension"]
 
@@ -65,18 +66,21 @@ class SqlExtension:
         org_id: str,
         connection_sources: Mapping[str, Iterable[str]] | None,
         blob_store: Callable[[], Awaitable[BlobStorage | None]],
+        admit_ids: AdmitIds | None = None,
     ) -> dict[str, Any]:
         """A SQL table record fetched for the agent, with what it is told about the
         table besides its rows. `blob_store` gives the blob store, for an edition
-        that reads one. Default: the tables its foreign keys link it to."""
+        that reads one. `admit_ids` is the turn's people scope: a table it does not
+        admit is not named. Default: the tables its foreign keys link it to."""
         from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
 
         return await _enrich_sql_table_with_fk_relations(
-            record, graph_provider, user_id, org_id, connection_sources=connection_sources,
+            record, graph_provider, user_id, org_id, connection_sources=connection_sources, admit_ids=admit_ids,
         )
 
     async def concept_context(
         self, record_id: str, graph_provider: IGraphDBProvider, *, org_id: str = "", user_id: str = "",
+        admit_ids: AdmitIds | None = None,
     ) -> str:
         """Text for the model naming the business concepts a SQL table shares with
         tables `user_id` may read, for the SQL tables a search turned up.

@@ -691,12 +691,15 @@ class KnowledgeGraph:
                 view.rows_filtered = True
             view.rows, unnamed_sources = _nameable_rows(state, view.rows)
             limit_sources = connection_sources_of(state.get("filters"))
+            # The turn's people hold for the names in the node's text and the rows' summaries too.
+            people = lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids)  # noqa: E731
             await keep_context_blocks_inside_connection(
                 [(view.current.id if view.current else None, view)], graph_provider,
-                knowledge_user_id_of(state), org_id, limit_sources,
+                knowledge_user_id_of(state), org_id, limit_sources, admit_ids=people,
             )
             await keep_row_summaries_inside_connection(
                 [*view.rows, *view.related], graph_provider, knowledge_user_id_of(state), org_id, limit_sources,
+                admit_ids=people,
             )
         except ListingFailedError as exc:
             logger.warning("navigate listing failed for node_id=%s: %s", node_id, exc)
@@ -870,6 +873,7 @@ class KnowledgeGraph:
         await keep_context_blocks_inside_connection(
             [(m.id, m) for m in result.matches], graph_provider, knowledge_user_id_of(state), org_id,
             connection_sources_of(state.get("filters")),
+            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
         )
 
         # TEMPORARY token-savings experiment (opt-in, disabled by default —

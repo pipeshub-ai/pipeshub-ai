@@ -166,6 +166,30 @@ async def test_the_prefetch_holds_the_turns_people_and_no_dates() -> None:
     assert kwargs["filter_groups"]["people"] == _PEOPLE
 
 
+@pytest.mark.asyncio
+async def test_the_prefetch_is_given_a_check_over_the_turns_state() -> None:
+    """The graph context the prefetch adds is limited by the turn's own state, graph and org."""
+    from app.agents.chat_modes.setup import ChatSetup, start_prefetch
+
+    setup = ChatSetup(chat_state={}, query_info={"query": "q", "filters": {"people": _PEOPLE}},
+                      attachments=MagicMock(), ref_mapper=MagicMock(), blob_store=object())
+    context = SimpleNamespace(tool_state={}, org_id="org-1", user_id="user-1", user_info={"userId": "user-1"})
+    graph = object()
+    started = AsyncMock(return_value=None)
+    gate = AsyncMock(return_value={"r1"})
+    with patch("app.agents.chat_modes.setup.prefetch_retrieval", started), \
+            patch("app.agents.chat_modes.setup.spawn_in_request", side_effect=lambda coro: coro), \
+            patch("app.agents.chat_modes.setup.admission_from_state", return_value=None), \
+            patch("app.agents.chat_modes.setup.ids_by_turn_people", gate):
+        await start_prefetch(  # type: ignore[misc]
+            setup, context, SimpleNamespace(prefetch_retrieval=True), retrieval_service=object(),  # type: ignore[arg-type]
+            graph_provider=graph, is_multimodal_llm=False, log=logging.getLogger("test"),
+        )
+        assert await started.await_args.kwargs["admit_ids"]({"r1", "r2"}) == {"r1"}
+
+    gate.assert_awaited_once_with(context.tool_state, graph, "org-1", {"r1", "r2"})
+
+
 def test_turn_time_range_reads_the_chat_dates() -> None:
     assert turn_time_range("2025-01-01", "2025-03-31", None, None) == _TURN
     assert turn_time_range(None, None, None, None) is None

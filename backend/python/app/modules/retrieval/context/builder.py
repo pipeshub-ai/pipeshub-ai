@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
     from app.modules.retrieval.context.units import Unit
+    from app.utils.chat_helpers import AdmitIds
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -48,10 +49,13 @@ class KnowledgeContextBuilder:
         user_id: str,
         config_service: ConfigurationService | None = None,
         connection_sources: Mapping[str, Iterable[str]] | None = None,
+        admit_ids: AdmitIds | None = None,
     ) -> None:
         """``connection_sources`` is a connected app's limit, which keeps a
-        parent outside it out of the graph context."""
+        parent outside it out of the graph context. ``admit_ids`` is the turn's
+        people scope, which keeps out whatever it does not admit the same way."""
         self._connection_sources = connection_sources
+        self._admit_ids = admit_ids
         self._blob_store = blob_store
         self._graph_provider = graph_provider
         self._org_id = org_id
@@ -94,6 +98,7 @@ class KnowledgeContextBuilder:
             await enrich_virtual_record_id_to_result_with_fk_children(
                 records, self._blob_store, self._org_id, self._graph_provider, ranked,
                 user_id=self._user_id, connection_sources=self._connection_sources,
+                admit_ids=self._admit_ids,
             )
         if ranked and self._graph_provider:
             await enrich_records_with_graph_context(
@@ -106,12 +111,14 @@ class KnowledgeContextBuilder:
                 config_service=self._config_service,
                 user_id=self._user_id,
                 connection_sources=self._connection_sources,
+                admit_ids=self._admit_ids,
             )
             await enrich_records_with_address_links(
                 records, self._graph_provider, self._org_id, user_id=self._user_id,
-                connection_sources=self._connection_sources,
+                connection_sources=self._connection_sources, admit_ids=self._admit_ids,
             )
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
+            admit_ids=self._admit_ids,
         )
         return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records)

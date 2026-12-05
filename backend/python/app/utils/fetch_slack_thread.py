@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 logger = create_logger("fetch_slack_thread")
 
@@ -54,6 +55,17 @@ _THREAD_LOOKUP_CONCURRENCY = 8
 # The Slack connectors end a message's block with this line when it has
 # replies, so those messages are looked up first.
 _REPLY_COUNT_MARKER = "Reply Count:"
+
+
+def _people_admission(
+    scope_state: dict[str, Any] | None, graph_provider: IGraphDBProvider | None, org_id: str,
+) -> AdmitIds | None:
+    """The turn's people scope as a check over ids, for the links named beside a record; None without a turn."""
+    if scope_state is None or graph_provider is None:
+        return None
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+
+    return lambda ids: ids_by_turn_people(scope_state, graph_provider, org_id, ids)
 
 
 def _is_slack_meta(meta: dict[str, Any]) -> bool:
@@ -682,8 +694,12 @@ async def _read_channel_record(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, org_id, user_id=user_id, connection_sources=limit,
+        admit_ids=_people_admission(scope_state, graph_provider, org_id),
     )
-    await keep_record_text_inside_connection(found_records, graph_provider, user_id or "", org_id, limit)
+    await keep_record_text_inside_connection(
+        found_records, graph_provider, user_id or "", org_id, limit,
+        admit_ids=_people_admission(scope_state, graph_provider, org_id),
+    )
 
     if threads:
         messages = max(len(in_record), 1)
@@ -883,8 +899,12 @@ async def _fetch_thread_records_impl(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, effective_org, user_id=user_id, connection_sources=limit,
+        admit_ids=_people_admission(scope_state, graph_provider, effective_org),
     )
-    await keep_record_text_inside_connection(found_records, graph_provider, user_id or "", effective_org, limit)
+    await keep_record_text_inside_connection(
+        found_records, graph_provider, user_id or "", effective_org, limit,
+        admit_ids=_people_admission(scope_state, graph_provider, effective_org),
+    )
 
     logger.info(
         "Fetched Slack thread %s: %d records returned, %d skipped (input record_id=%s)",

@@ -325,6 +325,7 @@ def _hub(items: list[MagicMock]) -> MagicMock:
 RECORD_NODES = {
     DOM_REC: {"id": DOM_REC, "isFile": True, "mimeType": "text/plain"},
     ROB_REC: {"id": ROB_REC, "isFile": True, "mimeType": "text/plain"},
+    "r-rob2": {"id": "r-rob2", "isFile": True, "mimeType": "text/plain"},
     "folder-1": {"id": "folder-1", "isFile": False},
 }
 
@@ -400,6 +401,69 @@ class TestNavigate:
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id=ROB_REC)
         assert (ok, text) == (False, NODE_NOT_FOUND_MESSAGE)
+
+
+class TestNavigateAndLookupTextKeepToThePeople:
+    """The text of an opened record, its rows and a lookup match names no record the turn's people do not admit."""
+
+    _BLOCK = "Record ID: r-dom\n* Status: Open\n* Linked Record ID: r-rob\n* [1] from records/r-rob2; product: Gadget"
+    _SUMMARY = "Status: Open, Linked Record ID: r-rob"
+
+    def _view(self) -> NavigationView:
+        return NavigationView(
+            current=NodeRef(id=DOM_REC, name="Deal", node_type="record", sub_type="TICKET", is_record=True),
+            breadcrumbs=[], related=[], web_url=None, indexing_status=None, connector=None,
+            rows=[NodeRow(id=DOM_REC, name="Deal row", node_type="record", sub_type="TICKET", is_record=True,
+                          has_children=False, detail=None, context_summary=self._SUMMARY)],
+            pagination=None, context_block=self._BLOCK,
+        )
+
+    async def _navigate(self, person: str | None) -> tuple[dict, str]:
+        state = _kg_state(person)
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
+            new=AsyncMock(return_value=self._view()),
+        ):
+            ok, text = await KnowledgeGraph(state=state).navigate(node_id=DOM_REC)
+        assert ok, text
+        return state, text
+
+    async def _lookup(self, person: str | None) -> tuple[dict, str]:
+        from app.agents.actions.knowledge_graph.models import LookupMatch, LookupResult
+
+        state = _kg_state(person)
+        match = LookupMatch(
+            id=DOM_REC, name="Deal", record_type="TICKET", connector_name="Jira", web_url=None,
+            indexing_status=None, identifier_used="DEAL-1", external_id="DEAL-1", context_block=self._BLOCK,
+        )
+        result = LookupResult(matches=[match], ambiguous=False, not_found_identifiers=[])
+        with patch(
+            "app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver.resolve_many",
+            new=AsyncMock(return_value=result),
+        ):
+            ok, text = await KnowledgeGraph(state=state).lookup_record(identifiers=["DEAL-1"])
+        assert ok, text
+        return state, text
+
+    async def test_navigate_drops_the_names_outside_the_people(self) -> None:
+        _, text = await self._navigate(DOMINIC)
+        assert "* Status: Open" in text and "Status: Open" in text
+        assert "r-rob" not in text and "r-rob2" not in text
+
+    async def test_navigate_without_people_is_unchanged_and_asks_nothing(self) -> None:
+        state, text = await self._navigate(None)
+        assert "r-rob" in text and "r-rob2" in text
+        assert state["retrieval_service"].calls == []
+
+    async def test_lookup_drops_the_names_outside_the_people(self) -> None:
+        _, text = await self._lookup(DOMINIC)
+        assert "* Status: Open" in text
+        assert "r-rob" not in text and "r-rob2" not in text
+
+    async def test_lookup_without_people_is_unchanged_and_asks_nothing(self) -> None:
+        state, text = await self._lookup(None)
+        assert "r-rob" in text and "r-rob2" in text
+        assert state["retrieval_service"].calls == []
 
 
 class TestNavigateById:
@@ -546,6 +610,27 @@ class TestSharedGate:
         state["graph_provider"].get_nodes_by_field_in = AsyncMock(side_effect=RuntimeError("graph down"))
         with pytest.raises(PermissionVerificationUnavailableError):
             await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [DOM_REC, ROB_REC])
+
+    async def test_a_scope_in_hand_holds_the_same_ids_as_the_turns(self) -> None:
+        state = _kg_state(DOMINIC)
+        people = turn_people.people_scope_of_checked({"v-dom": DOM_REC})
+        held = await turn_people.ids_by_people_scope(
+            people, None, state["graph_provider"], "org-1", [DOM_REC, ROB_REC, "folder-1", JIRA],
+        )
+        assert held == {DOM_REC, "folder-1", JIRA}
+
+    async def test_no_scope_in_hand_holds_everything_and_asks_nothing(self) -> None:
+        state = _kg_state(None)
+        assert await turn_people.ids_by_people_scope(None, None, state["graph_provider"], "org-1", [ROB_REC]) is None
+        state["graph_provider"].get_nodes_by_field_in.assert_not_awaited()
+
+    async def test_a_scope_in_hand_fails_closed_when_the_node_kinds_cannot_be_read(self) -> None:
+        state = _kg_state(DOMINIC)
+        state["graph_provider"].get_nodes_by_field_in = AsyncMock(side_effect=RuntimeError("graph down"))
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_people_scope(
+                turn_people.people_scope_of_checked({"v-dom": DOM_REC}), None, state["graph_provider"], "org-1", [ROB_REC],
+            )
 
     async def test_ids_outside_scope_names_a_record_not_by_the_people(self) -> None:
         # A turn with people and no other limit: the check is asked, not skipped.

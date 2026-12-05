@@ -378,6 +378,10 @@ async def execute_fetch_record(
         user_id=context.user_id,
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
+        # The turn's people: the links named beside a record keep to them.
+        admit_ids=lambda ids: ids_by_turn_people(
+            context.tool_state, context.graph_provider, context.org_id, ids,
+        ),
         # A continuation reads what the first page left stored; it never starts a parse.
         parse_now=(
             ParseNow(config_service, logger, redis_provider=await optional_redis(config_service, logger))

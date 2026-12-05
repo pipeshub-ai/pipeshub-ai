@@ -651,6 +651,27 @@ def _vary_sources(
     return kept_hits, kept_map, record_rank
 
 
+def _links_admission(
+    filter_groups: dict[str, Any] | None, scope: Scope, graph_provider: Any, org_id: str,  # noqa: ANN401
+) -> Callable[[set[str]], Awaitable[set[str] | None]] | None:
+    """The request's people as a check over the ids a record's links name: the scope the search itself computed,
+    folders, record groups and apps kept. That is ``Scope.accessible`` (the people the request names, read by the
+    user, before any entity or id narrowing) and, when the request carries no people predicate, ``Scope.checked``. None for a request without people; a request with
+    people whose scope holds no check answers none of them (the caller names no link)."""
+    if not (filter_groups or {}).get(PEOPLE_FILTER_KEY):
+        return None
+
+    async def admit(ids: set[str]) -> set[str] | None:
+        from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_people_scope, people_scope_of_checked
+
+        held = scope.accessible if scope.people_filtered else scope.checked
+        if held is None:
+            raise PermissionVerificationUnavailableError()
+        return await ids_by_people_scope(people_scope_of_checked(held), None, graph_provider, org_id, ids)
+
+    return admit
+
+
 def _graph_filters(filter_groups: dict[str, Any] | None) -> dict[str, Any]:
     """``filter_groups`` in the shape ``get_accessible_virtual_record_ids`` expects."""
     filters: dict[str, Any] = {}
@@ -2365,6 +2386,7 @@ class RetrievalService:
                 await describe_search_records(
                     records, self.graph_provider, org_id, user_id=user_id,
                     connection_sources=connection_sources_of(filter_groups),
+                    admit_ids=_links_admission(filter_groups, scope, self.graph_provider, org_id),
                 )
                 await attach_provenance(
                     {"searchResults": search_results, "records": records}, graph_provider=self.graph_provider,

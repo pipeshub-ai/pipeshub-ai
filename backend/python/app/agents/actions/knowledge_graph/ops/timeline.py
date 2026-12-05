@@ -91,6 +91,7 @@ from app.agents.actions.knowledge_graph.ops.search import (
     unresolved_entity_ids,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.actions.util.tool_summaries import bullet_list
 from app.harness.knowledge.caller import caller_user_id_of
 from app.models.source_dates import (
@@ -1102,15 +1103,17 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
 
     config_service = state.get("config_service")
     graph_provider = state.get("graph_provider")
+    org_id = state.get("org_id", "")
     builder = KnowledgeContextBuilder(
         blob_store=BlobStorage(
             logger=state.get("logger", logger), config_service=config_service, graph_provider=graph_provider,
         ),
         graph_provider=graph_provider,
-        org_id=state.get("org_id", ""),
+        org_id=org_id,
         user_id=knowledge_user_id_of(state),
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
+        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
     )
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(

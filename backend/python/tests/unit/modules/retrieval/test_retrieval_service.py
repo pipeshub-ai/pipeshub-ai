@@ -2223,6 +2223,7 @@ class TestSearchWithFilters:
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
         *, passages: int, hit: int | list[int] | dict[int, float] | None, group_index: int | None = None,
+        filter_groups: dict | None = None,
     ) -> dict:
         """A match inside a long thread: the thread is expanded into every passage."""
         from app.models.blocks import GroupType
@@ -2273,6 +2274,7 @@ class TestSearchWithFilters:
                    new=AsyncMock(return_value=[unit])):
             return await retrieval_service.search_with_filters(
                 queries=["q"], user_id="u1", org_id="o1", limit=10, knowledge_search=True,
+                filter_groups=filter_groups,
             )
 
     @pytest.mark.asyncio
@@ -2318,6 +2320,72 @@ class TestSearchWithFilters:
         assert read.call_args.args[0] == {}  # the search's own filter groups
 
     @pytest.mark.asyncio
+    async def test_the_search_apis_links_keep_to_the_requests_people(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        """Under a people filter the links named on a record keep to the scope the search itself computed:
+        a record of the people stays, folders stay, another author's record is left out."""
+        retrieval_service.publications = MagicMock(enabled=AsyncMock(return_value=False))
+        mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
+        mock_graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "other", "isFile": True, "mimeType": "text/plain"},
+            {"id": "folder-1", "isFile": False, "mimeType": "application/vnd.folder"},
+        ])
+        resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
+        described = AsyncMock()
+        with _engine_with(resolve, readable={"vr1": "rec1"}), \
+             patch("app.modules.retrieval.retrieval_service.describe_search_records", new=described):
+            await self._knowledge_search_over_a_thread(
+                retrieval_service, mock_graph_provider, passages=4, hit=2, filter_groups={"people": _PEOPLE},
+            )
+
+        admit = described.await_args.kwargs["admit_ids"]
+        assert await admit({"rec1", "other", "folder-1"}) == {"rec1", "folder-1"}
+
+    @pytest.mark.asyncio
+    async def test_the_search_apis_links_are_unchanged_without_people(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        described = AsyncMock()
+        with patch("app.modules.retrieval.retrieval_service.describe_search_records", new=described):
+            await self._knowledge_search_over_a_thread(retrieval_service, mock_graph_provider, passages=4, hit=2)
+
+        assert described.await_args.kwargs["admit_ids"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_people_scope_that_holds_no_check_names_no_link(self) -> None:
+        from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        admit = _links_admission({"people": _PEOPLE}, Scope(checked=None), MagicMock(), "o1")
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await admit({"rec1"})
+        assert _links_admission({"people": []}, Scope(checked=None), MagicMock(), "o1") is None
+        assert _links_admission(None, Scope(checked=None), MagicMock(), "o1") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("people_filtered", "expected"), [(True, {"vr1": "rec1", "vr2": "rec2"}), (False, {"vr1": "rec1"})])
+    async def test_the_links_check_holds_the_people_scope_not_the_entity_narrowed_one(
+        self, people_filtered: bool, expected: dict[str, str],
+    ) -> None:
+        """``Scope.accessible`` is the people the request names, read by the user; ``Scope.checked`` is that narrowed
+        again by entity and id filters. A link is judged by the first when the request carries people."""
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        scope = Scope(
+            checked={"vr1": "rec1"}, accessible={"vr1": "rec1", "vr2": "rec2"}, people_filtered=people_filtered,
+        )
+        base = "app.agents.actions.knowledge_graph.ops.turn_people"
+        with patch(f"{base}.people_scope_of_checked", return_value="scope") as built, \
+             patch(f"{base}.ids_by_people_scope", new=AsyncMock(return_value={"rec2"})):
+            admit = _links_admission({"people": _PEOPLE}, scope, MagicMock(), "o1")
+            assert await admit({"rec2"}) == {"rec2"}
+
+        assert built.call_args.args[0] == expected
+
+    @pytest.mark.asyncio
     async def test_search_api_records_carry_status_and_links(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock
     ) -> None:
@@ -2326,8 +2394,10 @@ class TestSearchWithFilters:
 
         async def describe(
             records: list, graph: object, org_id: str, *, user_id: str, connection_sources: object = None,
+            admit_ids: object = None,
         ) -> None:
             assert connection_sources is None  # the search carried no connection limit
+            assert admit_ids is None  # and no people
             for record in records:
                 record["statusSummary"] = f"seen by {user_id} in {org_id}"
 
