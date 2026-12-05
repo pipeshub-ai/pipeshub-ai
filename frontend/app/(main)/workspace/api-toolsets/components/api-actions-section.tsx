@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Flex, Grid, Text } from '@radix-ui/themes';
 import { toast } from '@/lib/store/toast-store';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
@@ -41,8 +41,8 @@ export function ApiActionsSection({ manage, searchQuery, filter }: ApiActionsSec
     try {
       const instances = await ApiToolsetsApi.listInstances();
       if (requestId === loadRequestIdRef.current) useApiToolsetsStore.getState().setInstances(instances);
-    } catch {
-      if (requestId === loadRequestIdRef.current) toast.error(t('workspace.apiToolsets.toasts.loadError'));
+    } catch (err: unknown) {
+      if (requestId === loadRequestIdRef.current) toastApiFailure(err, t('workspace.apiToolsets.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) setLoaded(true);
     }
@@ -69,7 +69,7 @@ export function ApiActionsSection({ manage, searchQuery, filter }: ApiActionsSec
       store.setDeleteTarget(null);
       void load();
     } catch (e) {
-      toast.error(getUserFacingErrorMessage(e, t('workspace.apiToolsets.toasts.deleteError')));
+      toastApiFailure(e, t('workspace.apiToolsets.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }

@@ -18,6 +18,13 @@ import {
   integerCheck,
   urlCheck,
 } from '../../../libs/utils/zod-formats';
+import {
+  DATA_RETENTION_BOUNDS,
+  DATA_RETENTION_KEYS,
+  DataRetentionKey,
+  JANITOR_TASK_NAME,
+  isKnownJanitorTask,
+} from '../../../libs/janitor/data-retention';
 
 export const baseStorageSchema = z.object({
   storageType: z.enum([
@@ -252,9 +259,68 @@ export const qdrantConfigSchema = z.object({
   }),
 });
 
+const retentionValue = (key: DataRetentionKey): z.ZodOptional<z.ZodNumber> => {
+  const [low, high] = DATA_RETENTION_BOUNDS[key];
+  return z.number().int().min(low).max(high).optional();
+};
+
+const cleanupSwitch = z
+  .object({ enabled: z.boolean().optional(), dryRun: z.boolean().optional() })
+  .strict()
+  .optional();
+const deleteFraction = z.number().min(0).max(1).optional();
+
+/** The shared `dataRetention` keys; an edition builds its own strict object from this shape plus its keys. */
+export const dataRetentionShape = {
+  fullSyncDelete: z
+    .object({
+      enabled: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      maxDeleteFraction: deleteFraction,
+      minDeletesForValve: z.number().int().min(0).max(1_000_000).optional(),
+      maxDeleteFractionAfterScopeChange: deleteFraction,
+    })
+    .strict()
+    .optional(),
+  indexingOffDeindex: cleanupSwitch,
+  perUserDisconnectDelete: cleanupSwitch,
+  vendorRevoke: z
+    .object({ enabled: z.boolean().optional() })
+    .strict()
+    .optional(),
+  ...(Object.fromEntries(
+    DATA_RETENTION_KEYS.map((key) => [key, retentionValue(key)]),
+  ) as Record<DataRetentionKey, ReturnType<typeof retentionValue>>),
+  tasks: z
+    .record(
+      // A misspelt name would be stored and never read: refused instead.
+      z
+        .string()
+        .regex(JANITOR_TASK_NAME)
+        .refine(isKnownJanitorTask, { message: 'Unknown janitor task' }),
+      z
+        .object({
+          enabled: z.boolean().optional(),
+          dryRun: z.boolean().optional(),
+          includePreexisting: z.boolean().optional(),
+          legacyStubUsers: z.boolean().optional(),
+        })
+        .strict(),
+    )
+    .optional(),
+};
+
+export const dataRetentionSchema = z
+  .object(dataRetentionShape)
+  .strict()
+  .describe(
+    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole (a save without tasks keeps the stored ones)',
+  );
+
 // Platform settings schema (feature flags and upload limits)
 export const platformSettingsSchema = z.object({
   body: z.object({
+    dataRetention: dataRetentionSchema.optional(),
     fileUploadMaxSizeBytes: z
       .number()
       .check(integerCheck())
@@ -283,6 +349,7 @@ export const platformSettingsSchema = z.object({
       .object({
         featureFlags: z.record(z.string(), z.boolean()).optional(),
         fileUploadMaxSizeBytes: z.number().int().positive().optional(),
+        responseLanguage: z.string().trim().max(64).optional(),
       })
       .strict()
       .optional()
@@ -306,6 +373,14 @@ export const platformSettingsSchema = z.object({
       .optional()
       .describe(
         'Durable agent harness rollout; modelFamilies null allows every model family',
+      ),
+    responseLanguage: z
+      .string()
+      .trim()
+      .max(64)
+      .optional()
+      .describe(
+        'Language agents answer in, e.g. "Hindi"; empty clears it, left out keeps the stored value',
       ),
   }),
 });

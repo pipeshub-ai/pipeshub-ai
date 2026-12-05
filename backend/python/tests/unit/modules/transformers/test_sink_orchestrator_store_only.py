@@ -150,7 +150,7 @@ class TestParseNowOfAnIndexedRecord:
         _with_marker_writes(graph, order)
         orch.blob_storage.apply = AsyncMock(side_effect=lambda ctx: order.append("blob"))
         orch.vector_store.apply = AsyncMock(side_effect=lambda ctx: order.append("vectors") or True)
-        graph.provider.batch_update_nodes = AsyncMock(side_effect=lambda *a, **kw: order.append("status") or True)
+        graph.provider.update_node_fields_if = AsyncMock(side_effect=lambda *a, **kw: order.append("status") or True)
 
         await _index(orch, _ctx(PARSE_NOW))
 

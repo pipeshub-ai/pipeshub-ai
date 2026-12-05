@@ -2,14 +2,16 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
-import { Project } from '../../../../src/modules/projects/schema/project.schema'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
-import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { FakeAIBackend, FakeQuery, InMemoryChatStore, oid } from './chat-test-harness'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { invokeRoute, RouteOutcome } from '../helpers/route-invoker'
 import { buildRouters, Env } from '../helpers/conversation-world'
 import { CONVERSATION_ROUTES, ConversationRoute, urlOf } from '../helpers/conversation-routes'
+import { updateAgentFeedback, updateFeedback } from '../../../../src/modules/enterprise_search/controller/es_controller'
+import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 
 /**
  * Nobody reads or changes a conversation that is not theirs, now asked through the routers (guard and handler together).
@@ -237,8 +239,13 @@ describe('es_controller ownership: nobody reads or changes a conversation that i
     const projectId = oid()
     const chat = s.store.session(s.chatId)
     chat?.set({ projectId, projectVisibility: 'private' })
-    sinon.stub(Project, 'findOne').returns({
-      lean: () => Promise.resolve({ orgId: ORG, userId: OWNER, visibility: 'private', members: [{ principalType: 'user', principalId: STRANGER, role: 'viewer' }], aclVersion: 0 }),
+    sinon.stub(getProjectRepository(), 'getLive').resolves({
+      _id: String(projectId),
+      orgId: String(ORG),
+      userId: String(OWNER),
+      visibility: 'private',
+      members: [{ principalType: 'user', principalId: String(STRANGER), role: 'viewer' }],
+      aclVersion: 0,
     } as never)
 
     const hidden = await call(env, 'C5', stranger, s)
@@ -257,6 +264,21 @@ describe('es_controller ownership: nobody reads or changes a conversation that i
     }
     const feedback = s.store.messagesOf(s.chatId)[1]?.feedback as Array<{ feedbackProvider: Types.ObjectId }>
     expect(feedback.map((f) => String(f.feedbackProvider))).to.deep.equal([String(OWNER), String(RECIPIENT)])
+  })
+
+  it("updateFeedback: a recipient rating the owner's answer is answered with the rating it gave, as the owner is", async () => {
+    const s = setup()
+    const given = async (user: typeof owner) => {
+      const out = await call(env, 'C14', user, s, { body: { isHelpful: true, categories: ['excellent_answer'] } })
+      expect(out.status, 'feedback status').to.equal(200)
+      // Who gave it, when and the metrics differ between the two ratings by nature; the rating itself must not.
+      const rest = { ...(out.body as { feedback: Record<string, unknown> }).feedback }
+      for (const key of ['timestamp', 'metrics', 'feedbackProvider']) delete rest[key]
+      return rest
+    }
+    const owners = await given(owner)
+    expect(owners).to.deep.equal({ isHelpful: true, categories: ['excellent_answer'] })
+    expect(await given(recipient)).to.deep.equal(owners)
   })
 
   it(`updateFeedback: sharing a conversation with one person does not let the rest of the org rate it`, async () => {
@@ -301,9 +323,8 @@ describe('es_controller ownership: nobody reads or changes a conversation that i
   it('deleteAgentConversationById: a database failure during the lookup is an error, not a delete', async () => {
     const s = setup()
     const failure = new Error('connection to mongo-0.internal:27017 closed')
-    ;(ChatSession.findOne as unknown as sinon.SinonStub).returns({
-      select: () => ({ lean: () => Promise.reject(failure) }),
-    })
+    // The guard's lookup goes through the conversation repository.
+    sinon.stub(getConversationRepository(), 'findLive').rejects(failure)
 
     const out = await call(env, 'A8', owner, s)
 
@@ -422,3 +443,62 @@ describe('es_controller ownership: nobody reads or changes a conversation that i
   }
 })
 
+
+describe('feedback reloads its conversation by the route\'s kind, whatever the guard granted', () => {
+  afterEach(() => sinon.restore())
+
+  /** The handler alone, with a grant on `sessionId`: as if a guard had let the wrong chat through. */
+  const rate = async (
+    handler: typeof updateFeedback,
+    sessionId: string,
+    messageId: string,
+    agentKey?: string,
+  ): Promise<{ status?: number; error?: { statusCode?: number } }> => {
+    const req = {
+      params: { conversationId: sessionId, messageId, ...(agentKey && { agentKey }) },
+      body: { isHelpful: true },
+      query: {},
+      headers: {},
+      user: { userId: String(OWNER), orgId: String(ORG) },
+      context: { requestId: 'req-feedback-kind' },
+    } as never
+    const caller = { userId: String(OWNER), orgId: String(ORG), teamIds: [] }
+    setConversationContext(req, {
+      caller,
+      grant: { session: { _id: new Types.ObjectId(sessionId), orgId: ORG, userId: OWNER } as never, role: 'owner', via: ['owner'] as never, caller },
+    })
+    let status: number | undefined
+    let error: { statusCode?: number } | undefined
+    const res = { status: (code: number) => ((status = code), res), json: () => res } as never
+    await handler(req, res, ((e?: { statusCode?: number }) => {
+      error = e
+    }) as never)
+    return { status, error }
+  }
+
+  it('rates the chat the chat route names (control)', async () => {
+    const s = setup()
+    expect((await rate(updateFeedback, s.chatId, s.botMessageId)).status).to.equal(200)
+  })
+
+  it('an agent chat through the chat route is not found', async () => {
+    const s = setup()
+    const out = await rate(updateFeedback, s.agentChatId, s.agentBotMessageId)
+    expect(out.error?.statusCode).to.equal(404)
+    expect(s.store.messagesOf(s.agentChatId)[1]?.feedback ?? []).to.deep.equal([])
+  })
+
+  it('a chat through the agent route is not found', async () => {
+    const s = setup()
+    const out = await rate(updateAgentFeedback, s.chatId, s.botMessageId, AGENT_KEY)
+    expect(out.error?.statusCode).to.equal(404)
+    expect(s.store.messagesOf(s.chatId)[1]?.feedback ?? []).to.deep.equal([])
+  })
+
+  it('another agent\'s chat is not found', async () => {
+    const s = setup()
+    const out = await rate(updateAgentFeedback, s.agentChatId, s.agentBotMessageId, 'agent-2')
+    expect(out.error?.statusCode).to.equal(404)
+    expect(s.store.messagesOf(s.agentChatId)[1]?.feedback ?? []).to.deep.equal([])
+  })
+})

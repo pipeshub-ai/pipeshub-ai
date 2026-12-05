@@ -46,6 +46,7 @@ def _transformer(
     tx.get_edge = AsyncMock(return_value=None)
     tx.get_nodes_by_filters = AsyncMock(return_value=[])
     tx.batch_update_nodes = AsyncMock(return_value=True)
+    tx.lock_record_if_present = AsyncMock(return_value=True)
 
     async def in_transaction(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         return await fn(tx, *args, **kwargs)

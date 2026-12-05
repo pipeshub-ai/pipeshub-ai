@@ -324,6 +324,13 @@ class VoyageEmbeddings(BaseModel, Embeddings):
         )
 
 
+def _together_vectors(response: Any) -> list[list[float]]:  # noqa: ANN401 - a dict or the SDK's model
+    """The vectors of one reply. The response decoder answers with a dict, the SDK's own parse with a model."""
+    if not isinstance(response, dict):
+        response = response.model_dump()
+    return [item["embedding"] for item in response["data"]]
+
+
 class TogetherEmbeddings(BaseModel, Embeddings):
 
     client: Any = Field(default=None, exclude=True)  #: :meta private:
@@ -482,10 +489,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
 
         for text in texts:
             response = self.client.create(input=text, **params)
-
-            if not isinstance(response, dict):
-                response = response.model_dump()
-                embeddings.extend([i["embedding"] for i in response["data"]])
+            embeddings.extend(_together_vectors(response))
         return embeddings
 
     def embed_query(self, text: str) -> List[float]:
@@ -501,10 +505,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
         params["model"] = params["model"]
 
         response = self.client.create(input=text, **params)
-
-        if not isinstance(response, dict):
-            response = response.model_dump()
-        return response["data"][0]["embedding"]
+        return _together_vectors(response)[0]
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed a list of document texts using passage model asynchronously.
@@ -521,10 +522,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
 
         for text in texts:
             response = await self.async_client.create(input=text, **params)
-
-            if not isinstance(response, dict):
-                response = response.model_dump()
-                embeddings.extend([i["embedding"] for i in response["data"]])
+            embeddings.extend(_together_vectors(response))
         return embeddings
 
     async def aembed_query(self, text: str) -> list[float]:
@@ -540,10 +538,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
         params["model"] = params["model"]
 
         response = await self.async_client.create(input=text, **params)
-
-        if not isinstance(response, dict):
-            response = response.model_dump()
-        return response["data"][0]["embedding"]
+        return _together_vectors(response)[0]
 
 
 class JinaAPIError(VoyageAPIError):

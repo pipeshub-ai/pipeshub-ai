@@ -28,6 +28,13 @@ VECTORS = Path(__file__).resolve().parents[5] / "contracts/harness/vectors"
 FLOW = json.loads((VECTORS / "flow-settings.json").read_text(encoding="utf-8"))["cases"]
 LABS = json.loads((VECTORS / "labs-stages.json").read_text(encoding="utf-8"))
 SETTINGS = ("HARNESS_FLOW_GUARD", "HARNESS_FLOW_GUARD_LEVEL", "HARNESS_FLOW_GUARD_ABOVE")
+def _knowledge_graph_reader(attribute: str) -> Any:  # noqa: ANN401
+    async def read(config: Any) -> bool:  # noqa: ANN401
+        return getattr(await platform_settings.knowledge_graph_flags(config, org_id="org-1"), attribute)
+
+    return read
+
+
 READERS = {
     "ENABLE_SKILLS": platform_settings.is_skills_enabled,
     "ENABLE_USER_CONTEXT": platform_settings.is_user_context_enabled,
@@ -35,6 +42,9 @@ READERS = {
     "ENABLE_ACTIONS": platform_settings.is_actions_enabled,
     "ENABLE_MCP": mcp_service.is_mcp_enabled,
     "ENABLE_NAMED_ENTITY_EXTRACTION": platform_settings.is_named_entity_extraction_enabled,
+    "KNOWLEDGE_GRAPH_TOOLS": _knowledge_graph_reader("tools"),
+    "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES": _knowledge_graph_reader("people_and_companies"),
+    "KNOWLEDGE_GRAPH_RECORD_QUERY": _knowledge_graph_reader("record_query"),
 }
 
 

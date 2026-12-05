@@ -64,30 +64,26 @@ export const WebSearchApi = {
   },
 
   async getConfig(options?: { suppressErrorToast?: boolean }): Promise<WebSearchConfigData> {
-    try {
-      const { data } = await apiClient.get(BASE_URL, { suppressErrorToast: options?.suppressErrorToast });
-      if (data.status === 'success') {
-        const providers: ConfiguredWebSearchProvider[] = Array.isArray(data.providers)
-          ? data.providers.map((provider: { providerKey: string; provider: string; configuration?: Record<string, unknown>; isDefault?: boolean }) => ({
-            providerKey: provider.providerKey,
-            provider: provider.provider,
-            configuration: provider.configuration || {},
-            isDefault: provider.isDefault || false,
-          }))
-          : [];
+    const { data } = await apiClient.get(BASE_URL, { suppressErrorToast: options?.suppressErrorToast });
+    if (data.status === 'success') {
+      const providers: ConfiguredWebSearchProvider[] = Array.isArray(data.providers)
+        ? data.providers.map((provider: { providerKey: string; provider: string; configuration?: Record<string, unknown>; isDefault?: boolean }) => ({
+          providerKey: provider.providerKey,
+          provider: provider.provider,
+          configuration: provider.configuration || {},
+          isDefault: provider.isDefault || false,
+        }))
+        : [];
 
-        return {
-          providers,
-          // An older server sends no flag: the default provider is what made web search work.
-          configured: typeof data.configured === 'boolean' ? data.configured : providers.some((p) => p.isDefault),
-          settings: normalizeWebSearchSettings(data.settings),
-          inherited: !!data?.inherited || false,
-        };
-      }
-      return { providers: [], inherited: false };
-    } catch {
-      return { providers: [], inherited: false };
+      return {
+        providers,
+        // An older server sends no flag: the default provider is what made web search work.
+        configured: typeof data.configured === 'boolean' ? data.configured : providers.some((p) => p.isDefault),
+        settings: normalizeWebSearchSettings(data.settings),
+        inherited: !!data?.inherited || false,
+      };
     }
+    return { providers: [], inherited: false };
   },
 
   async updateSettings(settings: WebSearchSettings): Promise<WebSearchSettings> {
@@ -109,7 +105,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to add provider');
+    throw new Error(data.message || '');
   },
 
   async updateProvider(providerKey: string, providerData: WebSearchProviderData): Promise<unknown> {
@@ -122,7 +118,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to update provider');
+    throw new Error(data.message || '');
   },
 
   async deleteProvider(providerKey: string): Promise<unknown> {
@@ -130,7 +126,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to delete provider');
+    throw new Error(data.message || '');
   },
 
   async getProviderUsage(provider: string): Promise<WebSearchProviderAgentUsage[]> {
@@ -151,6 +147,6 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to set default provider');
+    throw new Error(data.message || '');
   },
 };

@@ -154,7 +154,8 @@ describe('ES-UI: the setup checklist (admins)', () => {
     await screen.findByTestId('engine-setup-checklist');
     const unknown = row('isolation');
     expect(within(unknown).getByRole('img', { name: "Couldn't be checked" })).toBeTruthy();
-    expect(unknown.textContent).toContain("This isn't a failure");
+    expect(unknown.textContent).toContain("Couldn't be checked right now. Re-check to try again.");
+    expect(unknown.textContent).not.toContain("This isn't a failure");
     expect(within(unknown).queryByRole('button')).toBeNull();
     expect(within(unknown).queryByRole('link')).toBeNull();
   });
@@ -232,6 +233,78 @@ describe('ES-UI: the setup checklist (admins)', () => {
     await screen.findByTestId('engine-setup-checklist');
     expect(screen.queryByTestId('engine-runs-off')).toBeNull();
     expect(screen.queryByTestId('engine-not-installed-claude_code')).toBeNull();
+  });
+
+  it('ES-UI-13: code execution off is not set up: its own line and fix, the checks waiting on it say so, and no row asks for a re-check', async () => {
+    const waits = { state: 'action_needed', reasonCode: 'needs_engine_sandbox' };
+    view = {
+      ...view,
+      setup: setupOf({
+        engine_sandbox: {
+          state: 'action_needed',
+          reasonCode: 'code_execution_off',
+          fix: { kind: 'server_command', value: './install.sh --reconfigure' },
+        },
+        engine_runs: waits,
+        isolation: { ...waits, engines: each('action_needed') },
+        images: { ...waits, engines: each('action_needed') },
+      }),
+    };
+    renderPage();
+    await screen.findByTestId('engine-setup-checklist');
+    const sandbox = row('engine_sandbox');
+    expect(sandbox.getAttribute('data-state')).toBe('action_needed');
+    expect(sandbox.textContent).toContain('Code execution is off on this server, so coding engines have no sandbox.');
+    // The same line sits above an admin's command and anyone else's guide link.
+    expect(sandbox.textContent).toContain('Follow the fix below to turn it on');
+    expect(sandbox.textContent).not.toContain('command below');
+    expect(sandbox.textContent).toContain('./install.sh --reconfigure');
+    for (const id of ['engine_runs', 'isolation', 'images']) {
+      expect(row(id).textContent).toContain('Needs the engine sandbox first.');
+      expect(within(row(id)).queryByRole('button')).toBeNull();
+      expect(within(row(id)).queryByRole('link')).toBeNull();
+    }
+    expect(screen.getByTestId('engine-setup-checklist').textContent).not.toMatch(/Re-check to try again/);
+    expect(screen.getByTestId('engine-setup-count').textContent).toBe('2 of 6 ready');
+  });
+
+  it('ES-UI-14: a server that runs code without the broker says so, not that code execution is off', async () => {
+    view = {
+      ...view,
+      setup: setupOf({
+        engine_sandbox: {
+          state: 'action_needed',
+          reasonCode: 'no_sandbox_broker',
+          fix: { kind: 'doc_link', value: 'https://example.test/guide#turning-the-harness-on' },
+        },
+      }),
+    };
+    renderPage();
+    await screen.findByTestId('engine-setup-checklist');
+    const sandbox = row('engine_sandbox');
+    expect(sandbox.textContent).toContain('This server runs code without the sandbox broker, and coding engines need it.');
+    expect(sandbox.textContent).not.toContain('Code execution is off');
+    expect(within(sandbox).getByRole('link', { name: 'Read the guide' })).toBeTruthy();
+  });
+
+  it('ES-UI-15: an unreachable broker is a passing outage: it names the broker, offers a re-check, and says how engines are first turned on', async () => {
+    const unreachable = { state: 'unknown', reasonCode: 'broker_unreachable' };
+    view = {
+      ...view,
+      setup: setupOf({
+        engine_sandbox: unreachable,
+        isolation: { ...unreachable, engines: each('unknown') },
+      }),
+    };
+    renderPage();
+    await screen.findByTestId('engine-setup-checklist');
+    const sandbox = row('engine_sandbox');
+    expect(sandbox.getAttribute('data-state')).toBe('unknown');
+    expect(sandbox.textContent).toContain("Couldn't reach the sandbox broker. Re-check to try again.");
+    expect(sandbox.textContent).toContain('./install.sh --enable-engines');
+    expect(within(sandbox).queryByRole('button')).toBeNull();
+    expect(row('isolation').textContent).toContain("Couldn't reach the sandbox broker. Re-check to try again.");
+    expect(row('isolation').textContent, 'the install hint once').not.toContain('./install.sh');
   });
 });
 

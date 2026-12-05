@@ -115,6 +115,7 @@ export const IDENTITY_SPEC: Spec = {
   loginCandidates: { pre: true },
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
+  nextOrgId: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },

@@ -102,7 +102,7 @@
     "setupState": {
       "type": "string",
       "enum": ["ok", "action_needed", "unknown"],
-      "description": "ok: the check passes. action_needed: it does not, and `fix` says what to do. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed."
+      "description": "ok: the check passes. action_needed: it does not, and `fix` says what to do, unless another check blocks it (reasonCode needs_engine_sandbox), which carries no fix of its own. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed. A server whose own SANDBOX_MODE gives engines no sandbox is action_needed, not unknown."
     },
     "setupCheck": {
       "type": "object",
@@ -115,6 +115,11 @@
           "description": "engine_sandbox: the sandbox broker reports an engine sandbox here (its engineSandbox). engine_runs: a live worker runs coding engines (executor_engine). isolation: the broker offers a sandbox runtime at each engine's isolation floor (gVisor on production). images: each engine's image is there and its profile signed for this deployment (the broker's enginesUnavailable and enginesUntrusted). models: the org's configured models may reach each engine (the vendor rules). labs: the org's Labs Agent harness switch."
         },
         "state": {"$ref": "#/$defs/setupState"},
+        "reasonCode": {
+          "type": "string",
+          "enum": ["code_execution_off", "no_sandbox_broker", "needs_engine_sandbox", "broker_unreachable"],
+          "description": "Why, where the state alone does not say. code_execution_off (engine_sandbox, action_needed): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox, action_needed): SANDBOX_MODE runs code without the sandbox broker (e2b, local). needs_engine_sandbox (engine_runs, isolation, images; action_needed, no fix): waits on engine_sandbox. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached (no such host, refused, timed out). Absent otherwise, and from a Node older than it."
+        },
         "engines": {
           "type": "array",
           "maxItems": 32,
@@ -133,7 +138,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["kind", "value"],
-          "description": "What to do, present only while the check is action_needed. server_command (an org admin's view and the operator's CLI only): a command to run on the server, such as ./install.sh --enable-engines. app_link: a page of the app. doc_link: a guide. Anyone else gets a doc_link where an admin gets a server_command.",
+          "description": "What to do, present only while the check is action_needed, and absent from one another check blocks (reasonCode needs_engine_sandbox). server_command (an org admin's view and the operator's CLI only): a command to run on the server, such as ./install.sh --enable-engines. app_link: a page of the app. doc_link: a guide. Anyone else gets a doc_link where an admin gets a server_command.",
           "properties": {
             "kind": {"type": "string", "enum": ["server_command", "app_link", "doc_link"]},
             "value": {"type": "string", "minLength": 1, "maxLength": 512}
@@ -176,6 +181,23 @@
           },
           {"id": "images", "state": "unknown", "engines": [{"kind": "opencode", "state": "unknown"}, {"kind": "codex", "state": "unknown"}]},
           {"id": "models", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}]},
+          {"id": "labs", "state": "ok"}
+        ]
+      }
+    },
+    {
+      "engines": [],
+      "orgDefault": null,
+      "choice": "org_default",
+      "setup": {
+        "ready": false,
+        "readyEngines": [],
+        "checks": [
+          {"id": "engine_sandbox", "state": "action_needed", "reasonCode": "code_execution_off", "fix": {"kind": "server_command", "value": "./install.sh --reconfigure"}},
+          {"id": "engine_runs", "state": "action_needed", "reasonCode": "needs_engine_sandbox"},
+          {"id": "isolation", "state": "action_needed", "reasonCode": "needs_engine_sandbox", "engines": [{"kind": "codex", "state": "action_needed"}]},
+          {"id": "images", "state": "action_needed", "reasonCode": "needs_engine_sandbox", "engines": [{"kind": "codex", "state": "action_needed"}]},
+          {"id": "models", "state": "ok", "engines": [{"kind": "codex", "state": "ok"}]},
           {"id": "labs", "state": "ok"}
         ]
       }

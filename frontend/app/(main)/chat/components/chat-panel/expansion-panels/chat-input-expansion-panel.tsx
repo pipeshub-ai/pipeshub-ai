@@ -50,7 +50,8 @@ export function ChatInputExpansionPanel({
     if (!open) return;
 
     function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      // A menu or popover open inside the panel takes this Escape first, and Radix marks it handled.
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
     }
 
     document.addEventListener('keydown', handleEscape);
@@ -62,6 +63,7 @@ export function ChatInputExpansionPanel({
   return (
     <Flex
       id={id}
+      data-chat-expansion-panel
       direction="column"
       gap="2"
       style={{

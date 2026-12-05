@@ -5,6 +5,7 @@ import { captureLogRecords, inRequestContext, LogRecord, newRequestId, recordsOf
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { ConfigService } from '../../../../src/modules/tokens_manager/services/cm.service'
+import { platformAdminCheck } from '../../../../src/config'
 import {
   createHealthRouter,
   healthAudience,
@@ -2151,14 +2152,27 @@ describe('tokens_manager/routes/health.routes', () => {
       ).route
     }
 
-    it('authenticates, checks scope and admin before the handler', () => {
+    it('authenticates, checks scope and the instance-admin guard before the handler', () => {
       const stack = memoryRoute().stack
       expect(stack).to.have.length(4)
       const next = sinon.stub()
       stack[0].handle({}, {}, next)
       expect(mockAuthMiddleware.authenticate.calledOnce).to.be.true
       expect(next.calledOnce).to.be.true
-      expect(stack[2].handle.name).to.equal('userAdminCheck')
+      // The instance figures are for an instance admin: the edition's platformAdminCheck, not any org admin.
+      expect(stack[2].handle).to.equal(platformAdminCheck)
+    })
+
+    it('refuses a caller with no account before the report is read', async () => {
+      const axiosModule = require('axios')
+      const get = sinon.stub(axiosModule, 'get')
+      const next = sinon.stub()
+
+      await memoryRoute().stack[2].handle({ headers: {} }, mockRes(), next)
+
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+      expect(get.called).to.be.false
     })
 
     it('passes the report through and forwards only allowlisted headers', async () => {

@@ -1740,6 +1740,8 @@ class TestProcessMessageWrapperWithGovernor:
         """Redis has already expired them, and it has been failing for the
         whole lease TTL: releasing each one is a doomed round trip, issued by
         every in-flight record in the same instant."""
+        # A lost lease hands the record back (LeaseLost), which publishes it again.
+        governor_consumer.producer = AsyncMock()
         governor_consumer.running = True
         governor_consumer.main_loop = asyncio.get_running_loop()
         manager = AsyncMock()
@@ -1770,6 +1772,8 @@ class TestProcessMessageWrapperWithGovernor:
     async def test_leases_redis_refused_are_still_released(
         self, governor_consumer
     ) -> None:
+        # A lost lease hands the record back (LeaseLost), which publishes it again.
+        governor_consumer.producer = AsyncMock()
         governor_consumer.running = True
         governor_consumer.main_loop = asyncio.get_running_loop()
         manager = AsyncMock()

@@ -250,7 +250,7 @@ class TestOAuthClientAndTokenRefresh:
     async def test_rejected_token_at_setup_is_reported_not_swallowed(self, api, db, checkpoints) -> None:
         api.on("GET", RESOURCES_PATH, json_response({"message": "Unauthorized"}, status=401))
         connector, _ = await make_connector(db, checkpoints)
-        with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+        with pytest.raises(ConnectorInitError, match="expired or been revoked. Reconnect it"):
             await connector.init()
         assert connector.external_client is None
 
@@ -2159,7 +2159,8 @@ class TestBackgroundStartFailure:
         notes = connector._notification_service.sent
         assert len(notes) == 2, "one notice per failed run, not per retry"
         assert notes[0]["title"].endswith("could not start")
-        assert "Couldn't connect to Confluence" in notes[0]["message"]
+        assert "expired or been revoked. Reconnect it" in notes[0]["message"]
+        assert ".." not in notes[0]["message"]
         assert "Unauthorized" not in notes[0]["message"] and "401" not in notes[0]["message"], "no raw response text"
         assert notes[0]["recipient_user_ids"] == ["creator-1"]
         assert [r.value for r in notes[0]["recipient_roles"]] == ["admin"]

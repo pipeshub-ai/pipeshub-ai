@@ -13,6 +13,7 @@ import codecs
 from dataclasses import dataclass
 from enum import Enum
 
+from app.config import file_types
 from app.config.constants.arangodb import ExtensionTypes
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.file_role import (
@@ -28,7 +29,7 @@ from app.utils.user_errors import (
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "plan_code_file"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "has_grammar", "name_skip", "plan_code_file", "plan_reads_as_lines", "repository_skip", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -112,6 +113,7 @@ def plan_code_file(
     content: bytes,
     *,
     repository_file: bool,
+    repository_connector: bool = False,
 ) -> CodeFilePlan:
     """Pick the reader for one file on the code path, or the reason to skip it.
 
@@ -124,9 +126,13 @@ def plan_code_file(
 
     CSV, TSV, JSON and YAML go to the parsers an upload of that type gets, with
     those parsers' own limits and nothing added here.
+
+    *repository_connector* is True for any file of a repository connector, including one its connector files as a plain ``FILE``
+    (a pushed repository): an LFS pointer is a stand-in for the file, not its content, and is refused for those as it is for
+    a ``CODE_FILE``. Nothing else in the plan depends on it.
     """
     path = file_path or record_name
-    if repository_file and len(content) <= _LFS_POINTER_MAX_BYTES \
+    if (repository_file or repository_connector) and len(content) <= _LFS_POINTER_MAX_BYTES \
             and content.startswith(_LFS_POINTER_PREFIX):
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
     if repository_file and (
@@ -151,6 +157,16 @@ def plan_code_file(
         grammar_extension, cfg = grammar
         return CodeFilePlan(CodeFileRoute.CODE, parser=cfg.name, extension=grammar_extension)
 
+    lines = next(
+        ((e, lang) for e in candidates if e and (lang := file_types.CODE_LANGUAGE_BY_EXTENSION.get(e))), None
+    )
+    if lines and repository_file:
+        if size > limit:
+            return _skip(SkipCause.TOO_LARGE, too_large)
+        if _looks_binary(content):
+            return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
+        return CodeFilePlan(CodeFileRoute.CODE, parser=lines[1], extension=lines[0])
+
     ext = next((ext for ext in candidates if ext), "")
     if ext in _DELIMITED:
         return CodeFilePlan(CodeFileRoute.DELIMITED, parser=_DELIMITED[ext])
@@ -160,8 +176,67 @@ def plan_code_file(
         return CodeFilePlan(CodeFileRoute.TEXT)
     if ext in _DATA_WITHOUT_A_PARSER:
         return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
+    return repository_text_skip(content) or CodeFilePlan(CodeFileRoute.TEXT)
+
+
+def name_skip(record_name: str | None, file_path: str | None = None) -> CodeFilePlan | None:
+    """The skip a repository file gets from its name alone (a lock file, a minified bundle, a line-delimited data file), else None."""
+    name = record_name or ""
+    if is_generated_file_name(name) or (file_path and is_generated_file_name(file_path)):
+        return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
+    ext = _extension(name)
+    if ext in _DATA_WITHOUT_A_PARSER:
+        return _skip(SkipCause.NO_PARSER, unsupported_file_type(ext))
+    return None
+
+
+def has_grammar(record_name: str | None, *extensions: str | None) -> bool:
+    """Whether the code route parses this file with a tree-sitter grammar, by its name or any of the extensions given.
+
+    The one question the repository lines route asks about code: a language the registry knows without a grammar (read as line
+    spans, or as text) is not code here, so this does not depend on which languages exist.
+    """
+    candidates = (_extension(record_name), *(_declared_extension(e) for e in extensions))
+    return any(ext and config_for_extension(ext) is not None for ext in candidates)
+
+
+def plan_reads_as_lines(record_name: str | None, *extensions: str | None) -> bool:
+    """Whether the code route reads a repository file of this name as data or text (its lines), not as code.
+
+    It asks the planner itself, so a language with a grammar, one read as line spans, or any the registry adds later is code
+    here exactly when the code route says so.
+    """
+    declared = next((e for e in extensions if e), None)
+    plan = plan_code_file(record_name or "", None, declared, b"x\n", repository_file=True)
+    return plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT)
+
+
+def repository_skip(record_name: str | None, file_path: str | None, content: bytes) -> CodeFilePlan | None:
+    """Every skip a repository file read as lines gets, as the code route gives it: by name, an LFS pointer, generated content,
+    over the size limit, or binary."""
+    if (skip := name_skip(record_name, file_path)) is not None:
+        return skip
+    if len(content) <= _LFS_POINTER_MAX_BYTES and content.startswith(_LFS_POINTER_PREFIX):
+        return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
+    if is_generated_content(content):
+        return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
+    return repository_text_skip(content)
+
+
+def skipped_by_name(record_name: str | None) -> bool:
+    """Whether a repository file is skipped by its name alone."""
+    return name_skip(record_name) is not None
+
+
+def repository_text_skip(content: bytes) -> CodeFilePlan | None:
+    """The skip for a repository file read as text that is over the code size limit or binary, else None.
+
+    The text fallback applies it, and so does a data file (JSON, YAML) a repository indexes as its own lines.
+    """
+    size = len(content)
+    limit = engine.MAX_FILE_SIZE_BYTES
     if size > limit:
-        return _skip(SkipCause.TOO_LARGE, too_large)
+        return _skip(SkipCause.TOO_LARGE, text_file_too_large(size, limit, repository_file=True))
     if _looks_binary(content):
         return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
-    return CodeFilePlan(CodeFileRoute.TEXT)
+    return None

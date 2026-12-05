@@ -181,10 +181,27 @@ def _cleanup_temp_directories(sandbox_root: str, ttl_seconds: int) -> int:
     return removed
 
 
+def _sweep_roots(ttl: int) -> int:
+    """Remove the expired run directories under every executor's sandbox root; returns how many."""
+    from app.sandbox.local_executor import _sandbox_root as local_root
+    total_removed = _cleanup_temp_directories(local_root(), ttl)
+
+    try:
+        from app.sandbox.docker_executor import _sandbox_root as docker_root
+        total_removed += _cleanup_temp_directories(docker_root(), ttl)
+    except ImportError:
+        pass
+
+    # SANDBOX_MODE=broker (the shipped default) keeps each run's output here until it is uploaded (CLEANUP-2).
+    total_removed += _cleanup_temp_directories(roots.sandbox_root(roots.BROKER), ttl)
+    return total_removed
+
+
 async def _cleanup_loop(graph_provider: Any = None, blob_store: Any = None) -> None:
     """Background loop that periodically cleans up sandbox temp dirs and,
     when `graph_provider`/`blob_store` are supplied, reconciles artifacts
-    stuck in `PENDING_RECONCILE`."""
+    stuck in `PENDING_RECONCILE`. The first pass runs at once, so a restarted
+    process clears what the previous one left."""
     interval = _get_interval_seconds()
     ttl = _get_ttl_seconds()
 
@@ -195,22 +212,7 @@ async def _cleanup_loop(graph_provider: Any = None, blob_store: Any = None) -> N
 
     while True:
         try:
-            await asyncio.sleep(interval)
-            total_removed = 0
-
-            # Clean both local and docker sandbox roots
-            from app.sandbox.local_executor import _sandbox_root as local_root
-            total_removed += _cleanup_temp_directories(local_root(), ttl)
-
-            try:
-                from app.sandbox.docker_executor import _sandbox_root as docker_root
-                total_removed += _cleanup_temp_directories(docker_root(), ttl)
-            except ImportError:
-                pass
-
-            # SANDBOX_MODE=broker (the shipped default) keeps each run's output here until it is uploaded (CLEANUP-2).
-            total_removed += _cleanup_temp_directories(roots.sandbox_root(roots.BROKER), ttl)
-
+            total_removed = _sweep_roots(ttl)
             if total_removed > 0:
                 logger.info("Artifact cleanup: removed %d expired directories", total_removed)
 
@@ -219,11 +221,13 @@ async def _cleanup_loop(graph_provider: Any = None, blob_store: Any = None) -> N
                 if reconciled > 0:
                     logger.info("Artifact cleanup: reconciled %d pending artifacts", reconciled)
 
+            await asyncio.sleep(interval)
         except asyncio.CancelledError:
             logger.info("Artifact cleanup task cancelled")
             break
         except Exception:
             logger.exception("Error in artifact cleanup loop")
+            await asyncio.sleep(interval)
 
 
 def start_cleanup_task(graph_provider: Any = None, blob_store: Any = None) -> asyncio.Task:

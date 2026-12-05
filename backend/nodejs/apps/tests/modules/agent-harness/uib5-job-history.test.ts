@@ -351,7 +351,7 @@ describe("UI-B5: job titles, how a job changed, a request's jobs (ADR-UI-01 D5, 
       const service = new RunListService({
         runs: lists,
         seen: new InMemoryConversationSeenMarks(),
-        access: { assertAccess: async () => undefined } as never,
+        access: { assertReader: async () => undefined } as never,
         inputs: {
           open: async <R extends Pick<HarnessRun, 'orgId' | 'runId' | 'input'>>(
             r: R,

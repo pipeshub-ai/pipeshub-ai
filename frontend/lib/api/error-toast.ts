@@ -1,6 +1,16 @@
 import { i18n } from '@/lib/i18n';
 import { isToastActive, toast } from '@/lib/store/toast-store';
 import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
+import {
+  asSentence,
+  describeFailure,
+  errorToastIdOf,
+  isUntoldFailure,
+  markApiErrorToast,
+  markErrorToasted,
+} from './error-description';
+
+export { asSentence };
 
 interface ErrorToastConfig {
   /** Key under `errorToast` in the locale files; `<titleKey>Description` is the sentence under it. */
@@ -24,16 +34,6 @@ const ERROR_TOAST_MAP: Record<ErrorType, ErrorToastConfig | null> = {
   [ErrorType.UNKNOWN_ERROR]: { titleKey: 'somethingWentWrong' },
 };
 
-/**
- * Server messages often arrive as lower-case fragments ("admin access required").
- * Capitalise them and end them with a full stop, unless they already end in
- * sentence punctuation, an ellipsis, a closing bracket or a closing quote.
- */
-export function asSentence(text: string): string {
-  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?…)"'”’»]$/.test(sentence) ? sentence : `${sentence}.`;
-}
-
 export function showErrorToast(error: ProcessedError): void {
   const config = ERROR_TOAST_MAP[error.type];
   if (!config) return;
@@ -53,7 +53,7 @@ export function showErrorToast(error: ProcessedError): void {
   const base = asSentence(getUserFacingErrorMessage(error, i18n.t(`errorToast.${fallbackKey}`)));
   // Quoting the reference is how an admin finds this failure in the logs.
   const description = error.requestId
-    ? `${base} Reference: ${error.requestId}`
+    ? i18n.t('errorToast.withReference', { message: base, requestId: error.requestId })
     : base;
   const title = i18n.t(`errorToast.${titleKey}`);
 
@@ -65,7 +65,11 @@ export function showErrorToast(error: ProcessedError): void {
   const existingId = activeErrorToasts.get(dedupeKey);
   if (existingId) {
     // On screen or still waiting behind an Undo toast: either way, already said.
-    if (isToastActive(existingId)) return;
+    if (isToastActive(existingId)) {
+      markErrorToasted(error, existingId);
+      markApiErrorToast(existingId);
+      return;
+    }
     activeErrorToasts.delete(dedupeKey);
   }
 
@@ -77,4 +81,28 @@ export function showErrorToast(error: ProcessedError): void {
   });
 
   activeErrorToasts.set(dedupeKey, id);
+  markErrorToasted(error, id);
+  markApiErrorToast(id);
+}
+
+/**
+ * A component's own error toast for a failed call. One toast shows at a time,
+ * so a plain `toast.error(title)` would replace the API client's toast and lose
+ * the server's reason. This keeps it:
+ * - the API client's toast for this error is still up: it takes `title` (what
+ *   failed) and keeps the server's reason and reference under it;
+ * - otherwise (a quiet call, an error from our own code, or the API toast has
+ *   already gone): `title` with the server's reason, else `fallback`, and the reference;
+ * - a cancelled request or a sign-out: nothing.
+ * Returns the id of the toast that shows the failure, if one does.
+ */
+export function toastApiFailure(error: unknown, title: string, fallback?: string): string | undefined {
+  if (isUntoldFailure(error)) return undefined;
+  const shownId = errorToastIdOf(error);
+  if (shownId && isToastActive(shownId)) {
+    toast.update(shownId, { title });
+    return shownId;
+  }
+  const description = describeFailure(error, fallback ?? i18n.t('errorToast.somethingWentWrongDescription'));
+  return toast.error(title, { description, showCloseButton: true });
 }

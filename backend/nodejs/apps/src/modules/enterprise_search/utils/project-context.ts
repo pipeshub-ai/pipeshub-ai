@@ -14,7 +14,7 @@ import { ProjectDto } from '../../projects/types/project.interfaces';
 import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
-import { markScopeDenied } from '../../../libs/middlewares/agent-call-recorder';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 

@@ -199,7 +199,7 @@ async def _reuse_in_other_collection(ep: EventProcessor, gp: AsyncMock, doc: dic
     from app.events.dedup import DuplicateMatch
 
     twin = {"_key": "twin", "virtualRecordId": "T", "indexingStatus": "COMPLETED", "md5Checksum": "m", "orgId": "org-1"}
-    gp.get_document.return_value = doc
+    gp.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: dict(twin) if key == "twin" else doc)
     ep._copy_twin_edges = AsyncMock()
     ep._vrid_has_stored_content = AsyncMock(return_value=True)
     return await ep._reuse_finished_duplicate(doc, DuplicateMatch(record=twin, same_collection=False, is_processed=True))

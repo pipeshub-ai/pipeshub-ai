@@ -1,7 +1,8 @@
 /**
  * What a refused send writes on the failed row of a chat with one person. Only `fetch` is faked, so each case runs the
- * real path from the HTTP answer to the row. A row never shows the server's own text, unless it says what to fix or the
- * chat knows its code; text the app wrote stays, and so do the question and the failed mark Try again hangs on.
+ * real path from the HTTP answer to the row. A row shows the server's own text when it reads as a sentence for a
+ * person (E3, D2), never technical text; text the app wrote stays, and so do the question and the failed mark Try
+ * again hangs on.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { installMemoryStorage, jsonResponse, jwtExpiringIn, sseFrame, sseResponse } from '@/lib/api/__tests__/sse-response';
@@ -41,13 +42,12 @@ const { streamMessageForSlot } = await import('../streaming');
 const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { apiClient } = await import('@/lib/api');
 const { ErrorType } = await import('@/lib/api/api-error');
-const { default: i18n } = await import('i18next');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
 const RAW = 'RAW-SERVER-TEXT internal detail';
+const TECHNICAL = "KeyError: 'orgId'";
 const QUESTION = 'What changed?';
-const generic = () => i18n.t('chatStream.errorFallback');
 
 const refusal = (status: number, code: string | undefined, message = RAW) =>
   jsonResponse(status, { error: { ...(code ? { code } : {}), message } });
@@ -92,15 +92,41 @@ describe('the failed row of a refused send', () => {
   it.each([
     ['an existing chat', 'conv-1'],
     ['a new chat', null],
-  ])('in %s, an unknown code reads as the generic line, with the question and the failed row kept', async (_name, convId) => {
-    fetchMock.mockResolvedValueOnce(refusal(409, 'CONVERSATION_CHANGED'));
+  ])("in %s, an unknown code keeps the server's readable reason, with the question and the failed row kept", async (_name, convId) => {
+    fetchMock.mockResolvedValueOnce(refusal(409, 'CONVERSATION_CHANGED', 'This chat changed in another tab. Reload it.'));
     const row = await failedRow(chat(convId));
-    expect(getThreadMessagePlainText(row)).toBe(generic());
+    expect(getThreadMessagePlainText(row)).toBe('This chat changed in another tab. Reload it.');
   });
 
-  it('a 4xx with no code at all is the server talking too', async () => {
-    fetchMock.mockResolvedValueOnce(refusal(400, undefined));
-    expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe(generic());
+  it('E3: a 403 that says why is shown, not the generic line', async () => {
+    fetchMock.mockResolvedValueOnce(refusal(403, 'FORBIDDEN', 'This agent is not shared with you.'));
+    expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe('This agent is not shared with you.');
+  });
+
+  it('E3: a 429 with a quota reason is shown, not the busy line', async () => {
+    const said = 'You have used all 50 agent runs for today. Your quota resets at midnight UTC.';
+    fetchMock.mockResolvedValueOnce(refusal(429, 'QUOTA_EXCEEDED', said));
+    expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe(said);
+  });
+
+  it("E3: a 429 with the rate limiter's stock sentence says the busy line with Retry-After's seconds", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(429, { error: { code: 'TOO_MANY_REQUESTS', message: 'Too many requests. Please try again later.' } }, { 'Retry-After': '20' }),
+    );
+    expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe('PipesHub is busy right now. Please try again in 20 seconds.');
+  });
+
+  it('E3: an unknown harness admission code keeps the server\'s reason', async () => {
+    const said = 'Agent runs are paused for this workspace while billing is updated.';
+    fetchMock.mockResolvedValueOnce(refusal(403, 'HTTP_AGENT_HARNESS_SOMETHING_NEW', said));
+    expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe(said);
+  });
+
+  it('a 4xx whose text is technical reads as a line the app wrote, never the raw text', async () => {
+    fetchMock.mockResolvedValueOnce(refusal(409, 'CONVERSATION_CHANGED', TECHNICAL));
+    const text = getThreadMessagePlainText(await failedRow(chat('conv-1')));
+    expect(text).toBe(CHAT_STREAM_ERROR_MESSAGES.unavailable);
+    expect(text).not.toContain('KeyError');
   });
 
   it('a failed validation keeps its reason, which says what to fix', async () => {
@@ -121,8 +147,8 @@ describe('the failed row of a refused send', () => {
     ['a 401', 401, CHAT_STREAM_ERROR_MESSAGES.sessionExpired],
     ['a 500', 500, CHAT_STREAM_ERROR_MESSAGES.unavailable],
     ['a 429', 429, 'PipesHub is busy right now. Please try again in a few seconds.'],
-  ])('%s keeps the line the app wrote, whatever its code', async (_name, status, text) => {
-    fetchMock.mockResolvedValueOnce(refusal(status, 'SOME_CODE'));
+  ])('%s with technical text keeps the line the app wrote, whatever its code', async (_name, status, text) => {
+    fetchMock.mockResolvedValueOnce(refusal(status, 'SOME_CODE', TECHNICAL));
     expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe(text);
   });
 
@@ -146,11 +172,11 @@ describe('the failed row of a refused send', () => {
     expect(getThreadMessagePlainText(await failedRow(chat('conv-1')))).toBe(said);
   });
 
-  it("a failed answer to a card keeps the server's text out of its toast too", async () => {
+  it("a failed answer to a card keeps the server's technical text out of its toast too", async () => {
     const slotId = chat('conv-1');
-    fetchMock.mockResolvedValueOnce(refusal(409, 'CONVERSATION_CHANGED'));
+    fetchMock.mockResolvedValueOnce(refusal(409, 'CONVERSATION_CHANGED', TECHNICAL));
     await streamMessageForSlot(slotId, QUESTION, request, { resumeAskUserQuestion: true });
-    expect(JSON.stringify(useToastStore.getState().toasts)).not.toContain(RAW);
+    expect(JSON.stringify(useToastStore.getState().toasts)).not.toContain('KeyError');
   });
 });
 

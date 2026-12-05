@@ -98,6 +98,7 @@ class GitLabPersonalProjectsSync(ProjectsSync):
 
 @(
     ConnectorBuilder("GitLab Personal")
+    .as_code_repository()
     .in_group("GitLab")
     .with_description("Sync content from your personal GitLab account")
     .with_categories(["Knowledge Management"])

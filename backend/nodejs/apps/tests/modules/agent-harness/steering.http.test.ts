@@ -123,12 +123,12 @@ describe('ST-1: steering a running task over HTTP', () => {
     expect(queued.body.admission.run.runId).to.equal(run.runId);
   });
 
-  it('the same authorization as a new turn: revoked agent access is 403, another user is 404; nothing is queued', async () => {
+  it('the same authorization as a new turn: revoked agent access and another user are both 404; nothing is queued', async () => {
     const first = await http.post('/agents/agent-1/runs', 'owner', admissionBody());
     const { sessionId, run } = first.body.admission;
     const path = `/agents/agent-1/conversations/${String(sessionId)}/runs`;
     access.resolves(null);
-    expect((await http.post(path, 'owner', admissionBody())).status).to.equal(403);
+    expect((await http.post(path, 'owner', admissionBody())).status).to.equal(404);
     access.callsFake(async (request) => agentDefinition({ agentKey: request.agentKey }));
     expect((await http.post(path, 'colleague', admissionBody())).status).to.equal(404);
     expect(await pendingOf(String(run.runId))).to.equal(undefined);

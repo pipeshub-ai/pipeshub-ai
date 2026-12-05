@@ -171,15 +171,14 @@ describe('AIServiceCommand', () => {
       expect(reqHeaders).not.to.have.property('x-custom')
     })
 
-    it('should retry on failure and succeed on retry', async () => {
+    it('should retry a read on failure and succeed on retry', async () => {
       fetchStub.onFirstCall().rejects(new Error('network error'))
       fetchStub.onSecondCall().resolves(makeFetchResponse(200, { ok: true }))
 
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
+        method: HttpMethod.GET,
         headers: { 'content-type': 'application/json' },
-        body: { prompt: 'retry test' },
       })
 
       const clock = sinon.useFakeTimers()
@@ -190,14 +189,13 @@ describe('AIServiceCommand', () => {
       expect(clock.now).to.equal(600)
     })
 
-    it('should throw after exhausting retries', async () => {
+    it('should throw after exhausting retries of a read', async () => {
       fetchStub.rejects(new Error('ai unavailable'))
 
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
+        method: HttpMethod.GET,
         headers: { 'content-type': 'application/json' },
-        body: { prompt: 'fail' },
       })
 
       const clock = sinon.useFakeTimers()
@@ -211,11 +209,11 @@ describe('AIServiceCommand', () => {
     it('should not retry when maxAttempts is 1', async () => {
       fetchStub.rejects(new Error('ai unavailable'))
 
+      // A read, which would otherwise be retried: only maxAttempts stops it.
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
+        method: HttpMethod.GET,
         headers: {},
-        body: {},
         timeoutMs: 50,
         maxAttempts: 1,
       })
@@ -1018,11 +1016,23 @@ describe('AIServiceCommand', () => {
       expect(fetchStub.calledTwice).to.be.true
     })
 
-    it('still retries a non-stream call after a connection reset', async () => {
+    it('sends a non-stream POST once after a connection reset: the service may have applied it', async () => {
+      const reset = fetchFailed('ECONNRESET')
+      fetchStub.rejects(reset)
+
+      expect((await settle(command().execute())).error).to.equal(reset)
+      expect(fetchStub.calledOnce).to.be.true
+    })
+
+    it('still retries a non-stream read after a connection reset', async () => {
       fetchStub.onFirstCall().rejects(fetchFailed('ECONNRESET'))
       fetchStub.onSecondCall().resolves(makeFetchResponse(200, { ok: true }))
 
-      const result = await command().execute()
+      const result = await new AIServiceCommand({
+        uri: 'http://ai.local/stream',
+        method: HttpMethod.GET,
+        headers: {},
+      }).execute()
 
       expect(result.statusCode).to.equal(200)
       expect(fetchStub.calledTwice).to.be.true

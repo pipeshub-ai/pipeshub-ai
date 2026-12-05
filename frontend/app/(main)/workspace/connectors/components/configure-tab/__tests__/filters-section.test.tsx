@@ -283,6 +283,119 @@ describe('FiltersSection — dynamic options', () => {
     });
   });
 
+  it('follows the cursor past pages that come back empty, instead of saying "No results found"', async () => {
+    getFilterFieldOptions
+      .mockResolvedValueOnce(page([], { hasMore: true, cursor: 'c1' }))
+      .mockResolvedValueOnce(page([], { hasMore: true, cursor: 'c2' }))
+      .mockResolvedValueOnce(page([{ id: 'r9', label: 'acme/far-away' }], { hasMore: false }));
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+
+    expect(await screen.findByText('acme/far-away')).toBeTruthy();
+    expect(getFilterFieldOptions.mock.calls.map((c) => c[2])).toEqual([
+      { limit: 20, page: 1 },
+      { limit: 20, cursor: 'c1' },
+      { limit: 20, cursor: 'c2' },
+    ]);
+  });
+
+  it('stops following a cursor that does not move', async () => {
+    getFilterFieldOptions.mockResolvedValue(page([], { hasMore: true, cursor: 'stuck', message: 'Nothing here.' }));
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+
+    expect(await screen.findByText('Nothing here.')).toBeTruthy();
+    expect(getFilterFieldOptions).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers "Load more" when every page it followed was empty but more remain, and loads them on click', async () => {
+    let calls = 0;
+    getFilterFieldOptions.mockImplementation(async () => {
+      calls += 1;
+      return calls <= 60
+        ? page([], { hasMore: true, cursor: `c${calls}` })
+        : page([{ id: 'far', label: 'acme/far-away' }], { hasMore: false });
+    });
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+
+    const more = await screen.findByRole('button', { name: 'Load more' });
+    expect(more.classList.contains('touch-hit')).toBe(true);
+    expect(screen.getByText('No matches so far. There is more to look through.')).toBeTruthy();
+    expect(getFilterFieldOptions).toHaveBeenCalledTimes(51);
+    fireEvent.click(more);
+    expect(await screen.findByText('acme/far-away')).toBeTruthy();
+    expect(getFilterFieldOptions.mock.calls[51][2]).toEqual({ limit: 20, cursor: 'c51' });
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
+  it('offers "Load more" in the single-choice picker too', async () => {
+    const project: FilterSchemaField = {
+      name: 'project_id', displayName: 'Project', filterType: 'select', optionSourceType: 'dynamic', required: true,
+    };
+    let calls = 0;
+    getFilterFieldOptions.mockImplementation(async () => {
+      calls += 1;
+      return calls <= 51
+        ? page([], { hasMore: true, cursor: `p${calls}` })
+        : page([{ id: 'p9', label: 'Apollo' }], { hasMore: false });
+    });
+    setup({ sync: [project], syncValues: { project_id: { operator: 'is', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select project' }));
+    const more = await screen.findByRole('button', { name: 'Load more' });
+    expect(more.classList.contains('touch-hit')).toBe(true);
+    fireEvent.click(more);
+
+    expect(await screen.findByRole('option', { name: 'Apollo' })).toBeTruthy();
+  });
+
+  it('keeps "Load more" after a short page that still has more, until the last page', async () => {
+    let calls = 0;
+    getFilterFieldOptions.mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 60) return page([], { hasMore: true, cursor: `c${calls}` });
+      if (calls === 61) return page([{ id: 'near', label: 'acme/near' }], { hasMore: true, cursor: 'm2' });
+      return page([{ id: 'far', label: 'acme/far-away' }], { hasMore: false });
+    });
+    setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('acme/near')).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('acme/far-away')).toBeTruthy();
+    expect(getFilterFieldOptions.mock.calls.at(-1)?.[2]).toEqual({ limit: 20, cursor: 'm2' });
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
+  it('keeps "Load more" in the single-choice picker after a short page that still has more', async () => {
+    const project: FilterSchemaField = {
+      name: 'project_id', displayName: 'Project', filterType: 'select', optionSourceType: 'dynamic', required: true,
+    };
+    let calls = 0;
+    getFilterFieldOptions.mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 51) return page([], { hasMore: true, cursor: `p${calls}` });
+      if (calls === 52) return page([{ id: 'p1', label: 'Apollo' }], { hasMore: true, cursor: 'm2' });
+      return page([{ id: 'p2', label: 'Gemini' }], { hasMore: false });
+    });
+    setup({ sync: [project], syncValues: { project_id: { operator: 'is', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select project' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('option', { name: 'Apollo' })).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('option', { name: 'Gemini' })).toBeTruthy();
+    expect(getFilterFieldOptions.mock.calls.at(-1)?.[2]).toEqual({ limit: 20, cursor: 'm2' });
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
   it("shows the server's message when there are no options", async () => {
     getFilterFieldOptions.mockResolvedValue(page([], { message: 'This account has no repositories yet.' }));
     setup({ sync: [repos], syncValues: { repo_ids: { operator: 'in', value: [] } } });
@@ -630,6 +743,28 @@ describe('FiltersSection — single choice from a live list', () => {
     expect(syncValue('space')).toEqual({ operator: 'is', value: [{ id: 's2', label: 'Finance' }], type: 'select' });
   });
 
+  it('keeps "Load more" when only its own row makes the list overflow', async () => {
+    getFilterFieldOptions
+      .mockResolvedValueOnce(page([{ id: 's1', label: 'Design' }], { hasMore: true, cursor: 'next-1' }))
+      .mockResolvedValueOnce(page([{ id: 's2', label: 'Finance' }]));
+    // The rows fit; the rows and the footer do not: a list measured this way overflows only by its footer.
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(260);
+    const box = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
+    try {
+      setup({ sync: [space], syncValues: { space: { operator: 'is', value: [] } } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select space' }));
+      await screen.findByText('Design');
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+      expect(await screen.findByText('Finance')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    } finally {
+      tall.mockRestore();
+      box.mockRestore();
+    }
+  });
+
   it('says the options could not be loaded when the request fails', async () => {
     getFilterFieldOptions.mockRejectedValue(new Error('timeout of 300000ms exceeded'));
     setup({ sync: [space], syncValues: { space: { operator: 'is', value: [] } } });
@@ -639,6 +774,93 @@ describe('FiltersSection — single choice from a live list', () => {
     expect(
       await screen.findByText("We couldn't load the options for this filter. Close this list and open it again to retry."),
     ).toBeTruthy();
+  });
+});
+
+describe('FiltersSection — labels of saved values', () => {
+  const owners: FilterSchemaField = {
+    name: 'owner_ids',
+    displayName: 'Owners',
+    filterType: 'list',
+    operators: ['in', 'not_in'],
+    optionSourceType: 'dynamic',
+  };
+  const lookupsOf = (key: string) =>
+    getFilterFieldOptions.mock.calls.filter(([, k, params]) => k === key && params && 'ids' in params);
+
+  it('looks saved values up once and shows their labels, marking one that names nothing any more', async () => {
+    getFilterFieldOptions.mockResolvedValue(
+      page([{ id: '7', label: 'Ann Lee (ann@acme.test)' }, { id: '101', label: 'Finance / 2026 — ann@acme.test' }], {
+        missing: ['gone@acme.test'],
+      }),
+    );
+    setup({
+      sync: [owners],
+      syncValues: {
+        owner_ids: { operator: 'in', value: ['7', { id: '101', label: 'Finance' }, 'gone@acme.test'] },
+      },
+    });
+
+    // Both the picker and the section's summary show them.
+    await waitFor(() => expect(screen.getAllByText('Ann Lee (ann@acme.test)')).toHaveLength(2));
+    expect(screen.getAllByText('Finance / 2026 — ann@acme.test')).toHaveLength(2);
+    expect(screen.getAllByText('gone@acme.test (not found)')).toHaveLength(2);
+    expect(screen.queryByText('Finance')).toBeNull();
+    expect(lookupsOf('owner_ids')).toEqual([
+      ['conn-1', 'owner_ids', { ids: ['7', '101', 'gone@acme.test'], limit: 20 }],
+    ]);
+    // Display only: what is saved is left as it was.
+    expect(syncValue('owner_ids')).toEqual({
+      operator: 'in',
+      value: ['7', { id: '101', label: 'Finance' }, 'gone@acme.test'],
+    });
+  });
+
+  it('keeps the saved labels when the connector cannot look its values up', async () => {
+    getFilterFieldOptions.mockResolvedValue(page([]));
+    setup({ sync: [owners], syncValues: { owner_ids: { operator: 'in', value: [{ id: '7', label: 'Ann' }] } } });
+
+    await waitFor(() => expect(lookupsOf('owner_ids')).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.getAllByText('Ann')).toHaveLength(2);
+    expect(screen.queryByText(/not found/)).toBeNull();
+  });
+
+  it('keeps the saved labels when the lookup fails', async () => {
+    getFilterFieldOptions.mockRejectedValue(new Error('Network Error'));
+    setup({ sync: [owners], syncValues: { owner_ids: { operator: 'in', value: [{ id: '7', label: 'Ann' }] } } });
+
+    await waitFor(() => expect(lookupsOf('owner_ids')).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.getAllByText('Ann')).toHaveLength(2);
+  });
+
+  it('does not look up a value just picked from the list', async () => {
+    getFilterFieldOptions.mockImplementation(async (_c, _k, params) =>
+      params && 'ids' in params ? page([], { missing: [] }) : page([{ id: '8', label: 'Bo Kim (bo@acme.test)' }]),
+    );
+    setup({ sync: [{ ...owners, required: true }], syncValues: { owner_ids: { operator: 'in', value: [] } } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Owners' }));
+    fireEvent.click(await screen.findByText('Bo Kim (bo@acme.test)'));
+
+    expect(syncValue('owner_ids')).toEqual({
+      operator: 'in',
+      value: [{ id: '8', label: 'Bo Kim (bo@acme.test)' }],
+      type: 'list',
+    });
+    expect(lookupsOf('owner_ids')).toEqual([]);
+  });
+
+  it('shows the current label of a saved single choice', async () => {
+    getFilterFieldOptions.mockResolvedValue(page([{ id: 's1', label: 'Design (renamed)' }], { missing: [] }));
+    setup({
+      sync: [{ name: 'space', displayName: 'Space', filterType: 'select', optionSourceType: 'dynamic', required: true }],
+      syncValues: { space: { operator: 'is', value: [{ id: 's1', label: 'Design' }] } },
+    });
+
+    await waitFor(() => expect(screen.getAllByText(/Design \(renamed\)/).length).toBeGreaterThan(0));
+    expect(screen.queryByText(/^Design$/)).toBeNull();
   });
 });
 

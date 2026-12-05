@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { LABS_SETTINGS_CHANGED } from '../../components/durable-default-notice';
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
@@ -71,8 +72,8 @@ vi.mock('@/lib/store/toast-store', () => ({
     selector({ addToast: vi.fn() }),
 }));
 
-vi.mock('@/app/components/ui/lottie-loader', () => ({
-  LottieLoader: () => <div>loading</div>,
+vi.mock('@/app/(main)/workspace/components/settings-skeletons', () => ({
+  LabsSkeleton: () => <div>loading</div>,
 }));
 
 vi.mock('../../connectors/components/vector-store-actions', () => ({
@@ -81,7 +82,8 @@ vi.mock('../../connectors/components/vector-store-actions', () => ({
 
 vi.mock('../../components', () => ({
   ConfirmationDialog: () => null,
-  SettingsSaveBar: () => null,
+  SettingsSaveBar: ({ visible, onSave }: { visible: boolean; onSave: () => void }) =>
+    visible ? <button onClick={onSave}>save-bar</button> : null,
   SettingsSection: ({
     children,
     title,
@@ -248,5 +250,88 @@ describe('LabsPage flag descriptions', () => {
     expect(screen.getByText(en.workspace.labs.errors.fileSizeMax)).toBeTruthy();
     expect(screen.queryByText('English text from the server')).toBeNull();
     expect(screen.getByText('mcp')).toBeTruthy();
+  });
+});
+
+describe('LabsPage load failures', () => {
+  // What an earlier visit leaves behind: the store outlives the page, here with unsaved edits.
+  function leaveOldDirtyForm() {
+    useLabsStore.setState({
+      form: { fileSizeLimitMb: 5, featureFlags: {} },
+      savedForm: { fileSizeLimitMb: 30, featureFlags: {} },
+      availableFlags: FLAGS,
+      isLoading: false,
+    });
+  }
+
+  it.each(['getSettings', 'getAvailableFlags'] as const)(
+    'offers no form and no save when %s fails, and Retry reloads both',
+    async (failing) => {
+      leaveOldDirtyForm();
+      vi.mocked(LabsApi[failing]).mockRejectedValueOnce({ message: 'boom' });
+      vi.mocked(LabsApi.getSettings).mockClear();
+      vi.mocked(LabsApi.getAvailableFlags).mockClear();
+      renderPage();
+
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        (en.workspace.labs as Record<string, unknown>).loadError ?? 'workspace.labs.loadError',
+      );
+      expect(screen.queryByRole('spinbutton')).toBeNull();
+      expect(screen.queryByRole('switch')).toBeNull();
+      expect(screen.queryByText('save-bar')).toBeNull();
+      expect(LabsApi.saveSettings).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: en.action.tryAgain }));
+
+      expect(((await screen.findByRole('spinbutton')) as HTMLInputElement).value).toBe('30');
+      expect(screen.getByText('Enable MCP Servers')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByText('save-bar')).toBeNull();
+      expect(LabsApi.getSettings).toHaveBeenCalledTimes(2);
+      expect(LabsApi.getAvailableFlags).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('does not offer an earlier visit\'s form while the new load is pending', () => {
+    leaveOldDirtyForm();
+    vi.mocked(LabsApi.getSettings).mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    expect(screen.getByText('loading')).toBeTruthy();
+    expect(screen.queryByText('save-bar')).toBeNull();
+  });
+
+  it('still saves the loaded values after a successful load', async () => {
+    vi.mocked(LabsApi.saveSettings).mockResolvedValue(undefined);
+    renderPage();
+
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '40' } });
+    fireEvent.click(screen.getByText('save-bar'));
+
+    await waitFor(() =>
+      // Only what was changed is sent, with the value this page had loaded.
+      expect(LabsApi.saveSettings).toHaveBeenCalledWith({
+        fileUploadMaxSizeBytes: 40 * 1024 * 1024,
+        expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
+      }),
+    );
+  });
+});
+
+describe('LabsPage reload after a failed load', () => {
+  it('keeps the error until a reload succeeds', async () => {
+    vi.mocked(LabsApi.getSettings).mockRejectedValueOnce({ message: 'boom' });
+    renderPage();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(LabsApi.getSettings).mockReturnValueOnce(new Promise((resolve) => { answer = resolve as (v: unknown) => void; }) as never);
+    act(() => { window.dispatchEvent(new Event(LABS_SETTINGS_CHANGED)); });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('save-bar')).toBeNull();
+
+    await act(async () => answer({ fileUploadMaxSizeBytes: 30 * 1024 * 1024, featureFlags: {} }));
+    expect(await screen.findByRole('spinbutton')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

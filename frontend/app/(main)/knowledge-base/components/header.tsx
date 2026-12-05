@@ -140,8 +140,12 @@ function BreadcrumbItem({
   };
 
   return (
-    <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-      <CrumbIcon crumb={crumb} connector={connector} size={18} />
+    // A long name ends in "…": an ancestor's past 192px, the current one's when the row runs out of room. Icons and
+    // the info button never shrink, so they always show.
+    <Flex align="center" gap="2" style={{ flex: '0 1 auto', minWidth: 0 }}>
+      <Flex style={{ flexShrink: 0 }}>
+        <CrumbIcon crumb={crumb} connector={connector} size={18} />
+      </Flex>
       {isEditing ? (
         <input
           ref={inputRef}
@@ -166,11 +170,14 @@ function BreadcrumbItem({
         <Text
           size="2"
           weight="medium"
+          truncate
+          title={crumb.name}
           onClick={canRename ? startEditing : (isClickable ? onClick : undefined)}
           style={{
             color: isLast ? 'var(--slate-12)' : 'var(--slate-11)',
             cursor: canRename ? 'text' : (isClickable ? 'pointer' : 'default'),
-            whiteSpace: 'nowrap',
+            minWidth: 0,
+            maxWidth: isLast ? undefined : 'calc(var(--space-9) * 3)',
           }}
           onMouseEnter={(e) => {
             if (isClickable) {

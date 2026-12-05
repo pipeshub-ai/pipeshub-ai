@@ -3,6 +3,7 @@ import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
+import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { CONVERSATION_TYPES } from '../../enterprise_search/services/conversation/conversation.types';
 import {
@@ -16,6 +17,7 @@ import {
   listProjectConversationsQuerySchema,
   listProjectsQuerySchema,
   projectIdParamsSchema,
+  purgeDeletedProjectsSchema,
   removeProjectMemberParamsSchema,
   updateProjectSchema,
   upsertProjectMembersSchema,
@@ -30,6 +32,7 @@ import {
   listProjectMembers,
   listProjects,
   pinProject,
+  purgeDeletedProjectsInternal,
   removeProjectMember,
   unarchiveProject,
   unpinProject,
@@ -52,6 +55,14 @@ export function createProjectsRouter(container: Container): Router {
     CONVERSATION_TYPES.ConversationGuards,
   );
   const settings = conversationExtensions().projects.settings(container);
+
+  // Ahead of the /:projectId routes. Purging what was deleted does not depend on the Projects flag.
+  router.post(
+    '/internal/purge',
+    authMiddleware.scopedTokenValidator(TokenScopes.PROJECT_PURGE),
+    ValidationMiddleware.validate(purgeDeletedProjectsSchema),
+    purgeDeletedProjectsInternal,
+  );
 
   // The Projects check follows authenticate on every route: the flag can
   // belong to the signed-in workspace, which is known only once it has run.

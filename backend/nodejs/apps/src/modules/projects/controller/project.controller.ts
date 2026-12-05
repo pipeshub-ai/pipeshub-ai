@@ -1,6 +1,8 @@
-import mongoose from 'mongoose';
 import { Response, NextFunction } from 'express';
-import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
+import {
+  AuthenticatedServiceRequest,
+  AuthenticatedUserRequest,
+} from '../../../libs/middlewares/types';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -23,14 +25,12 @@ import {
 } from '../services/project.service';
 import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
-import { ChatSession } from '../../enterprise_search/schema/chat.session.schema';
-import { IChatSessionDocument } from '../../enterprise_search/types/conversation.interfaces';
-import { asQueryFilter } from '../../../libs/utils/mongo-filter';
 import { resolveCallerTeamIds } from '../utils/team-membership';
 import {
   conversationContextOf,
-  listFilterOf,
+  listScopeOf,
 } from '../../enterprise_search/services/conversation/http/conversation-context';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import {
   conversationExtensions,
   ProjectSettingsExtension,
@@ -100,7 +100,7 @@ export const listProjects =
           scope,
           includeArchived,
           isArchived,
-          visibleConversations: listFilterOf(req),
+          visibleConversations: listScopeOf(req),
         },
         callerTeamIds,
       );
@@ -244,6 +244,34 @@ export const deleteProject =
     }
   };
 
+/** The janitor's purge of the token's organisation's deleted projects past the grace window. */
+export const purgeDeletedProjectsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const body = req.body as {
+      deletedBefore: number;
+      deletedSince: number | null;
+      limit: number;
+      dryRun: boolean;
+    };
+    const result = await ProjectService.purgeDeleted(orgId, {
+      deletedBefore: new Date(body.deletedBefore),
+      deletedSince:
+        body.deletedSince === null ? null : new Date(body.deletedSince),
+      limit: body.limit,
+      dryRun: body.dryRun,
+    });
+    res.status(HTTP_STATUS.OK).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const archiveProject =
   (appConfig: AppConfig): ProjectRouteHandler =>
   async (req, res, next): Promise<void> => {
@@ -383,34 +411,28 @@ export const getProjectConversations =
       };
       const skip = (page - 1) * limit;
 
-      const filter = {
-        $and: [
-          listFilterOf(req),
-          { projectId: new mongoose.Types.ObjectId(projectId) },
-          // A Compare models branch is opened by its id, never listed.
-          { compareOf: { $exists: false } },
-        ],
-      };
-
-      const [conversations, totalCount] = await Promise.all([
-        ChatSession.find(asQueryFilter<IChatSessionDocument>(filter))
-          .sort({ lastActivityAt: -1, _id: -1 })
-          .skip(skip)
-          .limit(limit)
-          .select(lists.select(conversationContextOf(req)))
-          .lean()
-          .exec(),
-        ChatSession.countDocuments(asQueryFilter<IChatSessionDocument>(filter)),
-      ]);
-
       const ctx = conversationContextOf(req);
+      const { rows: conversations, total: totalCount } =
+        await getConversationRepository().listConversations({
+          orgId,
+          userId,
+          scope: listScopeOf(req),
+          archived: 'any',
+          projectFilter: { kind: 'project', id: projectId },
+          sort: { lastActivityAt: -1, _id: -1 },
+          skip,
+          limit,
+          countCap: 0,
+          editionSelect: lists.select(ctx),
+        });
+
       const decorate = await lists.rowDecorator(ctx, conversations);
       res.status(200).json({
         conversations: conversations.map((row) =>
           decorate(
             lists.redactRecipients(
               ctx,
-              String(row.userId) === userId
+              row.userId === userId
                 ? conversationExtensions().views.viewRunFailures(row, userId)
                 : withoutOwnerOnlyFields(row),
             ),
@@ -449,9 +471,10 @@ export const listProjectMembers =
   };
 
 /**
- * True when `teamId` names a team that exists in this org's graph (Python `entity/team/{id}`). Any 4xx is "no such team",
- * as before. An outage is not "Team not found": a 5xx is mapped like every other upstream 5xx (`upstream_5xx`), an answer
- * that is not JSON (a proxy's error page) is a 502, and no answer reaches the error middleware as a 503 / 504.
+ * True when `teamId` names a team that exists in this org's graph (Python `entity/team/{id}`), false only on a 404.
+ * Any other answer is not "Team not found": it is mapped like every upstream answer (`handleBackendError`), so a 403
+ * (a token without `team:read`), a 401 or a 429 (with its Retry-After) keeps its status, a 5xx is a 502
+ * (`upstream_5xx`), a non-JSON 2xx answer (a proxy's page) is a 502, and no answer is a 503 / 504.
  */
 async function teamExists(
   appConfig: AppConfig,
@@ -475,10 +498,9 @@ async function teamExists(
     }
     throw error;
   }
-  if (response.statusCode >= 500) {
-    throw handleBackendError(response, 'check the team');
-  }
-  return response.statusCode === HTTP_STATUS.OK;
+  if (response.statusCode === HTTP_STATUS.OK) return true;
+  if (response.statusCode === HTTP_STATUS.NOT_FOUND) return false;
+  throw handleBackendError(response, 'check the team');
 }
 
 /**

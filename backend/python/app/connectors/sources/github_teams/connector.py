@@ -43,6 +43,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -84,6 +85,7 @@ from app.connectors.sources.github_teams.common.utils import (
 from app.models.entities import Record
 from app.sources.client.github.github import GitHubClient
 from app.sources.external.github.github_async import GitHubAsyncDataSource
+from app.utils.api_call import ApiCallError
 
 from .comments import CommentsHelper
 from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
@@ -105,6 +107,7 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
 
 @(
     ConnectorBuilder("GitHub Teams")
+    .as_code_repository()
     .in_group("Github")
     .with_description("Sync content, issues, pull requests, and code from your GitHub organization")
     .with_categories(["Knowledge Management"])
@@ -361,15 +364,21 @@ class GitHubTeamsConnector(BaseConnector):
                     if wait
                     else "GitHub gave no time to wait; try again in a few minutes, and wait longer if it fails again."
                 )
-                raise ConnectorInitError(
+                message = (
                     "GitHub's API rate limit for this token is used up for now "
                     f"({response.api_message or response.error}), so the credentials could not be checked. "
                     f"This is not a sign they are wrong. {when}"
                 )
-            return False
+                raise ConnectorInitError(message) from ApiCallError(
+                    message, status_code=response.status_code, retry_after_seconds=wait
+                )
+            # Any other status: raised, so an outage (5xx, a timeout) escapes below and anything else answers False.
+            raise ApiCallError(response.error or "GitHub refused the connection test", status_code=response.status_code)
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error("GitHub Teams connection test failed: %s", e, exc_info=True)
             return False
 
@@ -416,6 +425,7 @@ class GitHubTeamsConnector(BaseConnector):
             await self.repos.timestamps.cancel()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitHub Teams sync")
+            await self.runtime.log_rate_budget()
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
@@ -433,6 +443,8 @@ class GitHubTeamsConnector(BaseConnector):
         except Exception as e:
             self.logger.error("Error in GitHub Teams sync: %s", e, exc_info=True)
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """An issue or pull request last updated before the "updated since" window is not
@@ -512,6 +524,7 @@ class GitHubTeamsConnector(BaseConnector):
     async def cleanup(self) -> None:
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
+        self.runtime.flush_refusals()
         await self.repos.timestamps.cancel()
         try:
             await self.repos.git.close()

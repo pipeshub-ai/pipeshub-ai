@@ -15,6 +15,7 @@ import {
 import { AgentDeletionState } from '../../../src/modules/agent-harness/ports/agent-erasures';
 import { MEMORY_ORG, memoryFixture } from './support/memory-store-contract';
 import { sweeperWithAgentErasures } from './support/agent-erasure-sweeper';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 
 /**
  * H5 AE-6..AE-11: the agent-deletion request dies at each point, then the
@@ -76,7 +77,11 @@ async function sweepAt(
 }
 
 describe('H5 AE: an agent delete that dies at any point still erases exactly the deleted agent', () => {
-  afterEach(() => sinon.restore());
+  beforeEach(() => setConversationRepository({ softDeleteByAgent: sinon.stub().resolves(0) } as never));
+  afterEach(() => {
+    sinon.restore();
+    setConversationRepository();
+  });
 
   it('AE-6: died before the query service answered, the agent live: nothing erased, the intent withdrawn later', async () => {
     sinon.stub(AIServiceCommand.prototype, 'execute').returns(never());

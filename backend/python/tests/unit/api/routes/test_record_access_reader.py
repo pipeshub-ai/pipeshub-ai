@@ -15,7 +15,11 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import chatbot
-from app.api.routes.chatbot import RecordAccessRequest, check_viewer_record_access
+from app.api.routes.chatbot import (
+    RecordAccessRequest,
+    check_viewer_record_access,
+    deleted_among,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
@@ -29,14 +33,28 @@ def _request(body: dict) -> MagicMock:
 
 
 class Graph:
-    """A graph that knows who the reader is, what they may open and which records exist."""
+    """A graph that knows who the reader is, what they may open and which records exist. ``elsewhere`` holds
+    another organization's nodes by collection (a record's value is its ``isDeleted``). Like the Neo4j and
+    ArangoDB stores, a lookup by id reads every organization's nodes unless ``scoped`` (as PostgreSQL reads
+    only the bound organization's); ``get_org_apps`` always reads one organization's apps. Every record and
+    group sits in its organization's connector ``conn-<org>``. ``orgless`` holds nodes stored with no usable
+    orgId: (collection, id, owning org, the stored orgId value (None for absent, or ""), isDeleted)."""
 
     def __init__(self, user: dict[str, Any] | None, opens: set[str], records: dict[str, bool] | None = None,
-                 groups: set[str] = frozenset(), apps: set[str] = frozenset()) -> None:
+                 groups: set[str] = frozenset(), apps: set[str] = frozenset(),
+                 elsewhere: dict[str, dict[str, bool]] | None = None, *, scoped: bool = False,
+                 inactive_apps: set[str] = frozenset(),
+                 orgless: list[tuple[str, str, str, str | None, bool]] = (),
+                 stray_apps: set[str] = frozenset()) -> None:
         self.user = user
         self.opens = opens
         self.records = records or {}
         self.groups, self.apps = set(groups), set(apps)
+        self.elsewhere = elsewhere or {}
+        self.scoped = scoped
+        self.inactive_apps = set(inactive_apps)
+        self.orgless = list(orgless)
+        self.stray_apps = set(stray_apps)
         self.user_reads = 0
         self.grant_reads = 0
         self.chunks: list[int] = []
@@ -68,12 +86,43 @@ class Graph:
         finally:
             self.in_flight -= 1
 
+    def _mine(self, collection: str) -> dict[str, bool]:
+        if collection == "records":
+            return self.records
+        pool = self.groups if collection == "recordGroups" else self.apps
+        return dict.fromkeys(pool, False)
+
     async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_k: object) -> list[dict]:
         assert field == "id"
-        if collection == "records":
-            return [{"id": v, "isDeleted": self.records[v]} for v in values if v in self.records]
-        pool = self.groups if collection == "recordGroups" else self.apps
-        return [{"id": v} for v in values if v in pool]
+        rows = []
+        for org, nodes in (("org-1", self._mine(collection)), ("org-2", self.elsewhere.get(collection, {}))):
+            if self.scoped and org != "org-1":
+                continue
+            for v in values:
+                if v in nodes:
+                    row = {"id": v, "orgId": org, "connectorId": f"conn-{org}"}
+                    if collection == "records":
+                        row["isDeleted"] = nodes[v]
+                    rows.append(row)
+        for coll, v, owner, stored, is_deleted in self.orgless:
+            if coll != collection or v not in values or (self.scoped and owner != "org-1"):
+                continue
+            row = {"id": v, **({} if owner == "no connector" else {"connectorId": f"conn-{owner}"}),
+                   **({} if stored is None else {"orgId": stored})}
+            if collection == "records":
+                row["isDeleted"] = is_deleted
+            rows.append(row)
+        return rows
+
+    async def get_org_apps(self, org_id: str, *, active_only: bool = True, app_ids: list[str] | None = None,
+                           **_k: object) -> list[dict]:
+        pool = (self.apps if org_id == "org-1" else set(self.elsewhere.get("apps", {}))) | {f"conn-{org_id}"}
+        rows = [{"_key": a, "id": a, "orgId": org_id} for a in sorted(pool)]
+        if org_id == "org-1":
+            # Linked to the caller by an orgAppRelation edge, yet stamped with another organization's orgId.
+            rows += [{"_key": a, "id": a, "orgId": "org-2"} for a in sorted(self.stray_apps)]
+        return [r for r in rows
+                if (app_ids is None or r["_key"] in app_ids) and not (active_only and r["_key"] in self.inactive_apps)]
 
     async def get_records_by_weburls(self, *_a: object, **_k: object) -> list[dict]:
         return []
@@ -127,6 +176,24 @@ async def test_deleted_ids_are_said_apart_from_the_ones_the_reader_may_not_open(
 
 
 @pytest.mark.asyncio
+async def test_another_orgs_live_record_reads_as_an_id_that_names_nothing() -> None:
+    """The deleted lookup is the reader's org's. Another org's live record, folder or app reads as gone, as an
+    id that names nothing does, so the answer never tells whether an id of another org exists."""
+    graph = Graph(
+        LIVE,
+        opens=set(),
+        records={"mine": False},
+        elsewhere={"records": {"theirs": False, "theirs-deleted": True}, "recordGroups": {"their-folder": False},
+                   "apps": {"their-app": False}},
+    )
+    ids = ["mine", "theirs", "theirs-deleted", "their-folder", "their-app", "nowhere"]
+    out = await check_viewer_record_access(_request({"recordIds": ids}), graph, VIEWER)
+    assert out["accessible"] == []
+    # Only the reader's own live record is one they may not open; everything else answers as "nowhere" does.
+    assert out["deleted"] == ["theirs", "theirs-deleted", "their-folder", "their-app", "nowhere"]
+
+
+@pytest.mark.asyncio
 async def test_a_lookup_of_deleted_records_that_fails_excuses_none() -> None:
     graph = Graph(LIVE, opens=set())
     graph.get_nodes_by_field_in = AsyncMock(side_effect=RuntimeError("down"))  # type: ignore[method-assign]
@@ -172,3 +239,132 @@ async def test_a_grants_read_that_fails_is_a_503() -> None:
     with pytest.raises(HTTPException) as err:
         await check_viewer_record_access(_request({"recordIds": ["r1"]}), graph, VIEWER)
     assert err.value.status_code == 503
+
+
+# Only the caller's organization's nodes are considered: an id that names another organization's record,
+# record group or app is answered exactly as an id that names nothing (and as it would be were that node
+# deleted), whatever the store.
+_OTHER_WORLDS = {
+    "other-org record": {"records": {"x": False}},
+    "other-org deleted record": {"records": {"x": True}},
+    "other-org record group": {"recordGroups": {"x": False}},
+    "other-org app": {"apps": {"x": False}},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elsewhere", list(_OTHER_WORLDS.values()), ids=list(_OTHER_WORLDS))
+@pytest.mark.parametrize("scoped", [False, True], ids=["unscoped store", "scoped store"])
+async def test_another_organizations_node_reads_as_no_node(elsewhere: dict[str, dict[str, bool]], scoped: bool) -> None:
+    there = await check_viewer_record_access(
+        _request({"recordIds": ["x"]}), Graph(LIVE, opens=set(), elsewhere=elsewhere, scoped=scoped), VIEWER,
+    )
+    nowhere = await check_viewer_record_access(_request({"recordIds": ["x"]}), Graph(LIVE, opens=set()), VIEWER)
+    for out in (there, nowhere):
+        out.pop("validUntil")
+    assert there == nowhere
+    assert there["deleted"] == ["x"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True], ids=["unscoped store", "scoped store"])
+async def test_the_answer_is_the_same_with_every_other_organizations_node_removed(scoped: bool) -> None:
+    mine = {"records": {"open": False, "forbidden": False, "deleted": True}, "groups": {"folder"}, "apps": {"kb"}}
+    # Every id also names a node of the other organization, deleted or not, in every collection.
+    ids = ["open", "forbidden", "deleted", "folder", "kb", "gone", "theirs", "theirs-deleted", "their-folder", "their-app"]
+    elsewhere = {
+        "records": {**dict.fromkeys(ids, False), "theirs-deleted": True, "deleted": False},
+        "recordGroups": dict.fromkeys(ids, False),
+        "apps": dict.fromkeys(ids, False),
+    }
+
+    async def ask(other: dict[str, dict[str, bool]]) -> dict[str, Any]:
+        graph = Graph(LIVE, opens={"open"}, records=mine["records"], groups=mine["groups"], apps=mine["apps"],
+                      elsewhere=other, scoped=scoped)
+        out = await check_viewer_record_access(_request({"recordIds": ids}), graph, VIEWER)
+        out.pop("validUntil")
+        return out
+
+    shared, alone = await ask(elsewhere), await ask({})
+    assert shared == alone
+    # The caller's own: a forbidden record, a folder and an app are not excused; a deleted record and the rest are.
+    assert shared["deleted"] == ["deleted", "gone", "theirs", "theirs-deleted", "their-folder", "their-app"]
+
+
+@pytest.mark.asyncio
+async def test_a_same_org_record_is_said_apart_whether_deleted_or_not() -> None:
+    graph = Graph(LIVE, opens=set(), records={"live": False, "deleted": True})
+    out = await check_viewer_record_access(_request({"recordIds": ["live", "deleted"]}), graph, VIEWER)
+    assert out["deleted"] == ["deleted"]
+
+
+@pytest.mark.asyncio
+async def test_a_same_org_app_that_is_switched_off_still_names_a_node() -> None:
+    graph = Graph(LIVE, opens=set(), apps={"kb"}, inactive_apps={"kb"})
+    out = await check_viewer_record_access(_request({"recordIds": ["kb"]}), graph, VIEWER)
+    assert out["deleted"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_app_lookup_that_fails_excuses_none() -> None:
+    graph = Graph(LIVE, opens=set())
+    graph.get_org_apps = AsyncMock(side_effect=RuntimeError("down"))  # type: ignore[method-assign]
+    out = await check_viewer_record_access(_request({"recordIds": ["x"]}), graph, VIEWER)
+    assert out["deleted"] == []
+
+
+# A node stored without an orgId (a group a sync creates from a record carries none; its connector does) is the
+# organization's whose connector it sits in: the caller's is said apart as any of its nodes is, another's is no node.
+_ORGLESS = [
+    ("records", "r-none", None, False), ("records", "r-empty", "", False), ("records", "r-gone", None, True),
+    ("recordGroups", "g-none", None, False), ("recordGroups", "g-empty", "", False),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True], ids=["unscoped store", "scoped store"])
+async def test_the_callers_node_without_an_org_id_is_its_own(scoped: bool) -> None:
+    graph = Graph(LIVE, opens=set(), scoped=scoped, orgless=[(c, i, "org-1", o, d) for c, i, o, d in _ORGLESS])
+    out = await check_viewer_record_access(_request({"recordIds": [i for _, i, _, _ in _ORGLESS]}), graph, VIEWER)
+    # As on a store where every node carries its orgId: the live record and the groups are present, the deleted record deleted.
+    assert out["deleted"] == ["r-gone"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True], ids=["unscoped store", "scoped store"])
+async def test_another_organizations_node_without_an_org_id_reads_as_no_node(scoped: bool) -> None:
+    ids = [i for _, i, _, _ in _ORGLESS]
+    graph = Graph(LIVE, opens=set(), scoped=scoped, orgless=[(c, i, "org-2", o, d) for c, i, o, d in _ORGLESS])
+    there = await check_viewer_record_access(_request({"recordIds": ids}), graph, VIEWER)
+    nowhere = await check_viewer_record_access(_request({"recordIds": ids}), Graph(LIVE, opens=set()), VIEWER)
+    for out in (there, nowhere):
+        out.pop("validUntil")
+    assert there == nowhere
+    assert there["deleted"] == ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("org_id", ["", None], ids=["empty", "missing"])
+async def test_no_organization_excuses_nothing(org_id: str | None) -> None:
+    # Another organization's group stored with orgId "" or none must not make the answer depend on it.
+    graph = Graph(LIVE, opens=set(), orgless=[("recordGroups", "g-empty", "org-2", "", False),
+                                              ("recordGroups", "g-none", "org-2", None, False)])
+    assert await deleted_among(graph, ["g-empty", "g-none", "nothing"], org_id) == set()  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_an_app_stamped_with_another_organization_is_not_the_callers() -> None:
+    # An edge from the caller to an app whose orgId names another organization does not make it the caller's,
+    # nor the nodes stored without an orgId in it.
+    graph = Graph(LIVE, opens=set(), stray_apps={"conn-stray"}, orgless=[("recordGroups", "g-stray", "stray", None, False)])
+    out = await check_viewer_record_access(_request({"recordIds": ["conn-stray", "g-stray"]}), graph, VIEWER)
+    assert out["deleted"] == ["conn-stray", "g-stray"]
+
+
+@pytest.mark.asyncio
+async def test_a_node_without_an_org_id_or_a_connector_of_the_caller_reads_as_gone() -> None:
+    # Pinned: with no orgId, only a connector the caller holds by its orgAppRelation edge makes the node the caller's.
+    graph = Graph(LIVE, opens=set(), orgless=[("recordGroups", "g-noconn", "no connector", None, False),
+                                              ("recordGroups", "g-edgeless", "edgeless", "", False)])
+    out = await check_viewer_record_access(_request({"recordIds": ["g-noconn", "g-edgeless"]}), graph, VIEWER)
+    assert out["deleted"] == ["g-noconn", "g-edgeless"]

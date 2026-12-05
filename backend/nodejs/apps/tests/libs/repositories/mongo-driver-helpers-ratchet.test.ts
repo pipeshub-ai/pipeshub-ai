@@ -1,0 +1,103 @@
+/**
+ * Ratchet for the Mongo driver helpers (libs/repositories/mongo.ts: `toDriverId`, `sessionOf`, ...). They hand out
+ * MongoDB driver values (an ObjectId, a ClientSession), so code that imports them outside libs/repositories still
+ * depends on MongoDB even when it imports no Mongoose. The list of such files may only shrink. The baseline is
+ * mongo-driver-helpers-baseline.json; when a file stops importing them the test fails until it is re-recorded:
+ *
+ *   SEAM_RATCHET_UPDATE=1 npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --require ts-node/register --exit tests/libs/repositories/mongo-driver-helpers-ratchet.test.ts
+ *
+ * A type-only import is not counted: it loads nothing.
+ */
+import { expect } from 'chai';
+import fs from 'fs';
+import path from 'path';
+import ts from 'typescript';
+
+const SRC = path.resolve(__dirname, '../../../src');
+const BASELINE = path.resolve(__dirname, 'mongo-driver-helpers-baseline.json');
+
+const HELPERS = path.join(SRC, 'libs/repositories/mongo');
+
+/** Whether an import in `fileName` names libs/repositories/mongo (a relative path, or through the `@/` alias). */
+const isDriverHelpers = (spec: string, fileName: string): boolean => {
+  if (spec.startsWith('@/')) return path.join(SRC, spec.slice(2)) === HELPERS;
+  if (spec.startsWith('.')) return path.resolve(path.dirname(fileName), spec) === HELPERS;
+  return false;
+};
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, out);
+    else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) out.push(full);
+  }
+  return out;
+}
+
+/** Whether a source file loads the driver helpers (a value import, not only types). */
+export function importsDriverHelpers(text: string, fileName = path.join(SRC, 'modules/x/x.ts')): boolean {
+  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+  let found = false;
+  sf.forEachChild((node) => {
+    if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) return;
+    if (!isDriverHelpers(node.moduleSpecifier.text, fileName)) return;
+    const c = node.importClause;
+    if (!c) return void (found = true); // import '.../mongo' runs the module
+    if (c.isTypeOnly) return;
+    if (c.name) return void (found = true);
+    const b = c.namedBindings;
+    if (b && ts.isNamespaceImport(b)) return void (found = true);
+    if (b && ts.isNamedImports(b) && b.elements.some((e) => !e.isTypeOnly)) found = true;
+  });
+  return found;
+}
+
+export function scan(): string[] {
+  const out: string[] = [];
+  for (const file of walk(SRC).sort()) {
+    const rel = path.relative(SRC, file).split(path.sep).join('/');
+    // The repositories are where the helpers belong.
+    if (/(^|\/)libs\/repositories\//.test(rel)) continue;
+    if (importsDriverHelpers(fs.readFileSync(file, 'utf8'), file)) out.push(rel);
+  }
+  return out;
+}
+
+describe('repository seam ratchet: Mongo driver helpers outside the repositories', function () {
+  this.timeout(60000);
+
+  it('only shrinks against the committed baseline', () => {
+    const now = scan();
+    if (process.env.SEAM_RATCHET_UPDATE === '1') {
+      if (fs.existsSync(BASELINE)) {
+        const base: string[] = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+        const grew = now.filter((f) => !base.includes(f));
+        if (grew.length) throw new Error(`refusing to record growth:\n${grew.join('\n')}`);
+      }
+      fs.writeFileSync(BASELINE, JSON.stringify(now, null, 2) + '\n');
+      return;
+    }
+    const base: string[] = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+    expect(
+      now.filter((f) => !base.includes(f)),
+      'New use of the Mongo driver helpers outside libs/repositories. Call a repository method instead.',
+    ).to.deep.equal([]);
+    expect(
+      base.filter((f) => !now.includes(f)),
+      'Use of the Mongo driver helpers shrank. Lock it in: SEAM_RATCHET_UPDATE=1 (see the header of this file)',
+    ).to.deep.equal([]);
+  });
+
+  it('sees value imports and ignores type-only ones', () => {
+    // written from src/modules/x/x.ts
+    expect(importsDriverHelpers("import { toDriverId } from '../../libs/repositories/mongo';")).to.equal(true);
+    expect(importsDriverHelpers("import { sessionOf } from '@/libs/repositories/mongo';")).to.equal(true);
+    expect(importsDriverHelpers("import * as m from '../../libs/repositories/mongo';")).to.equal(true);
+    expect(importsDriverHelpers("import { type X, toDriverId } from '../../libs/repositories/mongo';")).to.equal(true);
+    expect(importsDriverHelpers("import type { X } from '../../libs/repositories/mongo';")).to.equal(false);
+    expect(importsDriverHelpers("import { type X } from '../../libs/repositories/mongo';")).to.equal(false);
+    expect(importsDriverHelpers("import { a } from '../../libs/repositories/mongo-ish';")).to.equal(false);
+    expect(importsDriverHelpers("import { a } from './mongo';")).to.equal(false);
+    expect(walk(SRC).length).to.be.greaterThan(500);
+  });
+});

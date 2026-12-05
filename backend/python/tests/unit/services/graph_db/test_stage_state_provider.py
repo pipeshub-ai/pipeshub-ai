@@ -346,7 +346,7 @@ class TestStageStatesWithRecords:
 def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, stages_ok: bool = True) -> None:
     """Stub every step of a connector delete but the stage states, which are what is checked."""
     provider.get_document = AsyncMock(return_value={"_key": "c1", "type": "Drive"})
-    provider._collect_connector_entities = AsyncMock(return_value={
+    provider.collect_connector_entities = AsyncMock(return_value={
         "record_keys": [], "record_ids": [], "virtual_record_ids": [], "record_group_keys": [],
         "role_keys": [], "group_keys": [], "all_node_ids": [],
     })

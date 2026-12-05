@@ -162,6 +162,51 @@ describe('default chat slots', () => {
     useChatStore.setState({ activeSlotId: null });
   });
 
+  it("in a chat shared for editing, the viewer's own answers are theirs and the others' are not", async () => {
+    const { useAuthStore } = await import('@/config');
+    const before = useAuthStore.getState().user;
+    useAuthStore.setState({ user: { id: 'editor-a', email: 'editor-a@example.com' } as never });
+    const editing = useChatStore.getState().createSlot('c-write');
+    const rawMessages = [
+      { _id: 'q1', messageType: 'user_query', content: 'owner asks' },
+      { _id: 'a1', messageType: 'bot_response', content: 'owner answer' },
+      { _id: 'q2', messageType: 'user_query', content: 'editor a asks', senderId: 'editor-a' },
+      { _id: 'a2', messageType: 'bot_response', content: 'editor a answer', senderId: 'editor-a' },
+      { _id: 'q3', messageType: 'user_query', content: 'editor b asks', senderId: 'editor-b' },
+      { _id: 'a3', messageType: 'bot_response', content: 'editor b answer', senderId: 'editor-b' },
+    ] as ConversationMessage[];
+    useChatStore.getState().updateSlot(editing, { isOwner: false, accessLevel: 'write', rawMessages });
+    useChatStore.setState({ activeSlotId: editing });
+    const answer = (key: string, over: Partial<MessagePair> = {}) =>
+      renderHook(() =>
+        slots.useResponseExtension({ pair: { ...pair, key, messageId: key, ...over }, question: 'q', isStreaming: false, isLastMessage: true, unanswered: false }),
+      ).result.current;
+    try {
+      // The viewer's own: they answer its approval card and connect its tools; their stop is theirs.
+      const own = answer('a2');
+      expect(own.askedByViewer).toBe(true);
+      expect(own.approvalCardReadOnlyFor).toBeNull();
+      expect(own.stoppedByOther).toBeUndefined();
+      expect(own.toolsConnectReadOnlyFor).toBeUndefined();
+      // The owner's and another editor's are someone else's.
+      for (const key of ['a1', 'a3']) {
+        const theirs = answer(key);
+        expect(theirs.askedByViewer, key).toBe(false);
+        expect(theirs.toolsConnectReadOnlyFor, key).toEqual({ agentName: null });
+        expect(theirs.stoppedByOther, key).toBeDefined();
+      }
+      // A run the viewer follows live, joined after its question was saved, is its asker's: the owner's here.
+      useChatStore.getState().updateSlot(editing, { rawMessages: [...rawMessages, { _id: 'q4', messageType: 'user_query', content: 'owner again' } as ConversationMessage] });
+      expect(answer('live', { messageId: undefined, isStreaming: true }).askedByViewer).toBe(false);
+      // One this tab sent (its question not saved yet in what the tab read) is the viewer's.
+      useChatStore.getState().updateSlot(editing, { rawMessages });
+      expect(answer('live', { messageId: undefined, isStreaming: true }).askedByViewer).toBe(true);
+    } finally {
+      useAuthStore.setState({ user: before });
+      useChatStore.setState({ activeSlotId: null });
+    }
+  });
+
   it('adds nothing around the composer, the list or a row', async () => {
     const send = renderHook(() => slots.useComposerSend({ isAgentChat: false, agentId: null })).result.current;
     expect(send.intercept('hi', undefined, undefined)).toBe(false);
