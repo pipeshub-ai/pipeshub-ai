@@ -43,7 +43,7 @@ async def test_a_record_to_parse_is_asked_about_with_its_record_and_event() -> N
     processor.process_docx_document.assert_called_once()
 
 
-_REFUSAL = "No credits left, so this file was not indexed."
+_REFUSAL = "This file was not admitted for indexing."
 
 
 @pytest.mark.asyncio
