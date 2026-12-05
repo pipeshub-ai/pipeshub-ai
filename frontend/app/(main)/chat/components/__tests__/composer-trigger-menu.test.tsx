@@ -125,6 +125,18 @@ describe('a host trigger menu in the composer', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('drops every token picked from while the menu stayed open, not only the last', async () => {
+    host.rows = [{ key: 'a', label: 'Legal review' }, { key: 'f', label: 'Finance' }];
+    render(<Composer />);
+    type('x #leg');
+    fireEvent.click(await screen.findByRole('option', { name: /Legal review/ }));
+    type('x #leg #fin');
+    fireEvent.click(await screen.findByRole('option', { name: /Finance/ }));
+    expect(host.picked).toEqual(['a', 'f']);
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    await waitFor(() => expect(field().value).toBe('x '));
+  });
+
   it('Escape closes the menu and leaves the text when nothing was picked', async () => {
     host.rows = [{ key: 'a', label: 'Legal review' }];
     render(<Composer />);

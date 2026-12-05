@@ -138,7 +138,11 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     const [caret, setCaret] = useState(0);
     // Ticking scopes the chat; the `@query` ticked from is then not part of the message.
     // Held as it was at the tick: words typed after it, which the query runs on into, are the user's.
-    const tickedTokenRef = useRef<TypedToken | null>(null);
+    const tickedTokensRef = useRef<TypedToken[]>([]);
+    // A pick at a new token keeps the earlier one pending too; a pick at the same token replaces it.
+    const tick = (token: TypedToken) => {
+      tickedTokensRef.current = [...tickedTokensRef.current.filter((t) => t.start !== token.start || t.owner !== token.owner), token];
+    };
     // After the first change of hint, each new one rises into place (the span is keyed by its text). Set before paint,
     // so the first new hint does not show for a frame without it.
     const [hintRises, setHintRises] = useState(false);
@@ -212,22 +216,29 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
 
     // However the menu the tick came from closes (Escape, a click elsewhere, no more matches, the other menu opening), its typed text goes.
     useEffect(() => {
-      const token = tickedTokenRef.current;
-      if (!token || (token.owner === 'host' ? triggerOpen : menuOpen)) return;
-      tickedTokenRef.current = null;
-      const text = valueRef.current;
-      const typed = token.typed;
-      if (text.slice(token.start, token.start + typed.length) !== typed) return;
-      let end = token.start + typed.length;
-      if (end < text.length && !/\s/.test(text[end] ?? '')) return;
-      // Take one following space with it, so no double space is left behind.
-      if ((token.start === 0 || /\s/.test(text[token.start - 1] ?? '')) && text[end] === ' ') end += 1;
-      onChange(text.slice(0, token.start) + text.slice(end));
+      const closing = tickedTokensRef.current.filter((t) => !(t.owner === 'host' ? triggerOpen : menuOpen));
+      if (closing.length === 0) return;
+      tickedTokensRef.current = tickedTokensRef.current.filter((t) => !closing.includes(t));
+      let text = valueRef.current;
+      const field = innerRef.current;
+      let next = field?.selectionStart ?? text.length;
+      let changed = false;
+      // Last first, so an earlier token's position still holds.
+      for (const token of [...closing].sort((a, b) => b.start - a.start)) {
+        const typed = token.typed;
+        if (text.slice(token.start, token.start + typed.length) !== typed) continue;
+        let end = token.start + typed.length;
+        if (end < text.length && !/\s/.test(text[end] ?? '')) continue;
+        // Take one following space with it, so no double space is left behind.
+        if ((token.start === 0 || /\s/.test(text[token.start - 1] ?? '')) && text[end] === ' ') end += 1;
+        text = text.slice(0, token.start) + text.slice(end);
+        next = next > token.start ? Math.max(token.start, next - (end - token.start)) : next;
+        changed = true;
+      }
+      if (!changed) return;
+      onChange(text);
       setDismissed(null);
       setTriggerDismissed(null);
-      const field = innerRef.current;
-      const position = field?.selectionStart ?? text.length;
-      const next = position > token.start ? Math.max(token.start, position - (end - token.start)) : position;
       setCaret(next);
       if (field && document.activeElement === field) {
         requestAnimationFrame(() => field.setSelectionRange(next, next));
@@ -491,7 +502,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
               onSelectionChange={
                 onSelectionChange
                   ? (next) => {
-                      if (active) tickedTokenRef.current = { start: active.start, typed: `@${active.query}`, owner: 'mention' };
+                      if (active) tick({ start: active.start, typed: `@${active.query}`, owner: 'mention' });
                       onSelectionChange(next);
                     }
                   : undefined
@@ -502,7 +513,7 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
                   : (picked) => {
                       // The host's rows; the text the menu ran on goes when the menu closes.
                       if (picked.kind !== 'item' || !triggerMenu) return;
-                      tickedTokenRef.current = { start: triggerMenu.start, typed: triggerMenu.typed, owner: 'host' };
+                      tick({ start: triggerMenu.start, typed: triggerMenu.typed, owner: 'host' });
                       triggerMenu.onPick(picked.item);
                     }
               }
