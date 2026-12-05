@@ -194,3 +194,30 @@ async def test_a_code_repository_file_is_scanned_for_credentials_once(monkeypatc
     world.processor.process_code_document = MagicMock(side_effect=world._parse)
     await world.run(_event(world, "GITHUB", mime="text/plain", ext="py", name="a.py", buffer=b"x = 1\n", event_type="newRecord"))
     assert len(calls) == 1, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("buf", ["str", "bytes"])
+@pytest.mark.parametrize("name", ["package-lock.json", "dist/lib.min.js", "a.map", "Cargo.lock", "events.ndjson"])
+async def test_a_file_empty_after_the_strip_is_marked_empty_whatever_its_name(
+    monkeypatch: pytest.MonkeyPatch, name: str, buf: str,
+) -> None:
+    """Nothing is read of an empty file, so a generated or no-parser name does not turn it into a skip with another reason."""
+    from app.config.constants.arangodb import ProgressStatus
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    monkeypatch.delenv("USE_PARSING_SERVICE", raising=False)
+    base = name.rsplit("/", 1)[-1]
+    ext = base.rsplit(".", 1)[-1]
+    world = _repo_world("GITHUB", "CODE_FILE", mime="text/plain", ext=ext, name=base)
+    world.state.update({"contentRev": "older", "indexingStatus": "NOT_STARTED"})
+    world.ep._redact_code_secrets = AsyncMock(side_effect=lambda _d, _n, c, **_k: c)
+    world.ep.mark_record_status = AsyncMock()
+    world.ep._drop_the_previous_vectors_of_an_emptied_record = AsyncMock()
+    world.processor._drop_code_blocks = AsyncMock()
+    reached: list[str] = []
+    _record_skips(world, reached)
+    buffer = " \n " if buf == "str" else b""
+    await world.run(_event(world, "GITHUB", mime="text/plain", ext=ext, name=base, buffer=buffer, event_type="newRecord", filePath=name))
+    assert reached == []
+    world.ep.mark_record_status.assert_awaited_with(world.ep.mark_record_status.await_args.args[0], ProgressStatus.EMPTY)

@@ -454,15 +454,20 @@ class EventProcessor:
         strips it, and a code repository's file redacted of its credentials first (``_redact_code_secrets``, without its
         writes). Only bytes already in memory are read: a spooled file is not judged here. The lines route judges by
         ``repository_skip``, the code route by ``plan_code_file``, as each does when it reads the file."""
-        if isinstance(content, str):
-            content = content.strip().encode("utf-8")
-        if not isinstance(content, (bytes, bytearray)):
+        if not isinstance(content, (str, bytes, bytearray)):
             return PreDedupJudgement()
-        raw = bytes(content)
+        if isinstance(content, str) and not (
+            reads_as_code_file or route is Route.CODE or reads_as_source_text(connector, route, record_name)
+        ):
+            return PreDedupJudgement()  # no route that judges a file reads this one: nothing is encoded for it
+        raw = content.strip().encode("utf-8") if isinstance(content, str) else bytes(content)
+        if not raw:
+            return PreDedupJudgement()  # empty (after the strip): the event marks it empty, as the lines route reads nothing of it
         redacted, result = raw, None
         if scans_for_secrets:
             redacted, result = await asyncio.to_thread(redact_secrets_bytes, raw)
-        judgement = PreDedupJudgement(raw=raw, redacted=redacted, result=result)
+        # The copies are kept only for the redaction that follows, which reuses them; a file that is not redacted keeps none.
+        judgement = PreDedupJudgement(raw=raw, redacted=redacted, result=result) if scans_for_secrets else PreDedupJudgement()
         file_path = event_data.get("filePath")
         if cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, redacted, record_type):
             skip = repository_skip(record_name, file_path, redacted)
@@ -3313,6 +3318,7 @@ class EventProcessor:
                 # Once, ahead of both pipelines: blocks, embeddings, LLM
                 # extraction and read_code all derive from these bytes.
                 file_content = await self._redact_code_secrets(doc, record_name, file_content, scanned=judged)
+                judged.raw = judged.redacted = judged.result = None  # used: the copies are not held through the parse
 
             route = dispatch.route if dispatch is not None else None
             if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
