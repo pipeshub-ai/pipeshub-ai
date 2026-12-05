@@ -326,12 +326,10 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         gate.release()
         raise too_late()
     clean = False
-    not_loaded: LibreOfficeLoadUnconfirmedError | None = None
     try:
+        profile = _Profile.get()
         async with asyncio.timeout_at(end):
-            converted = await convert_with_libreoffice(
-                content, "ppt", "pptx", probe=False, profile_dir=_Profile.get(),
-            )
+            converted = await convert_with_libreoffice(content, "ppt", "pptx", probe=False, profile_dir=profile)
         clean = True
     except LibreOfficeNotInstalledError as exc:
         clean = True
@@ -342,8 +340,11 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         _log_phase("convert", record_id, started, len(content), outcome="unreadable")
         raise PresentationAttachmentError(400, legacy_unreadable(file_name)) from exc
     except LibreOfficeLoadUnconfirmedError as exc:
-        clean = True
-        not_loaded = exc
+        # Still holding the gate: the probe reads this profile, which no other conversion may use meanwhile.
+        refused, clean = await _not_loaded(
+            file_name, profile=profile, end=end, record_id=record_id, started=started, size=len(content),
+        )
+        raise refused from exc
     except TimeoutError as exc:
         _log_phase("convert", record_id, started, len(content), outcome="timed_out")
         raise PresentationAttachmentError(422, too_slow(file_name)) from exc
@@ -358,29 +359,38 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         if not clean:
             _Profile.drop()
         gate.release()
-    if not_loaded is not None:
-        refused = await _not_loaded(file_name, end=end, record_id=record_id, started=started, size=len(content))
-        raise refused from not_loaded
     _log_phase("convert", record_id, started, len(content), outcome="ok", converted_bytes=len(converted))
     return converted
 
 
 async def _not_loaded(
-    file_name: str, *, end: float, record_id: str, started: float, size: int,
-) -> PresentationAttachmentError:
-    """LibreOffice did not load the deck, which a broken Impress filter or a profile I/O error also causes: the deck
-    is blamed only once a known-good .ppt converts here. The probe's answer is cached for the process, so only the
-    first such deck waits for it, and one still running at *end* goes on to answer the next deck."""
+    file_name: str, *, profile: Path, end: float, record_id: str, started: float, size: int,
+) -> tuple[PresentationAttachmentError, bool]:
+    """The answer to a deck LibreOffice did not load, and whether *profile* is fit to keep.
+
+    A broken Impress filter or an I/O error in the kept profile also reads as a load failure, so the deck is blamed
+    only once a known-good .ppt converts here, through that same profile. The install's half of the probe is cached
+    for the process, and one still running at *end* goes on to answer the next deck; the profile's half is this
+    deck's own, and a profile it fails, or cuts short at *end*, is dropped."""
+    keep = True
     try:
         async with asyncio.timeout_at(end):
-            deck_at_fault = await known_good_file_converts("ppt", "pptx")
-        outcome = "unreadable" if deck_at_fault else "probe_failed"
+            if not await known_good_file_converts("ppt", "pptx"):
+                outcome = "probe_failed"
+            else:
+                # A run on the profile cut short may leave it locked.
+                keep = False
+                keep = await known_good_file_converts("ppt", "pptx", profile_dir=profile)
+                outcome = "unreadable" if keep else "profile_failed"
     except TimeoutError:
-        deck_at_fault, outcome = False, "probe_timed_out"
+        outcome = "probe_timed_out"
+    except asyncio.CancelledError:
+        _log_phase("convert", record_id, started, size, outcome="cancelled")
+        raise
     _log_phase("convert", record_id, started, size, outcome=outcome)
-    if deck_at_fault:
-        return PresentationAttachmentError(400, legacy_unreadable(file_name))
-    return PresentationAttachmentError(503, unavailable(file_name))
+    if outcome == "unreadable":
+        return PresentationAttachmentError(400, legacy_unreadable(file_name)), keep
+    return PresentationAttachmentError(503, unavailable(file_name)), keep
 
 
 async def read_presentation(
