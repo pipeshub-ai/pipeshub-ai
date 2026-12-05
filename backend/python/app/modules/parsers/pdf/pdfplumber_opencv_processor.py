@@ -192,8 +192,12 @@ def _table_row_blocks(
     parent_index: int,
     citation: CitationMetadata,
     row_digests: Sequence[Optional[str]] = (),
+    row_citations: Sequence[Optional[CitationMetadata]] = (),
 ) -> list[Block]:
-    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``, with the row's digest when it has one."""
+    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``, with the row's digest when it has one.
+
+    ``row_citations[i]`` is row i's own box; a row without one cites the whole table (``citation``).
+    """
     out: list[Block] = []
     for i, row_text in enumerate(row_texts):
         if not row_text:
@@ -210,7 +214,7 @@ def _table_row_blocks(
                     "row_natural_language_text": row_text,
                     "row_number": i + 1,
                 }, row_digests, i),
-                citation_metadata=citation,
+                citation_metadata=(row_citations[i] if i < len(row_citations) else None) or citation,
             )
         )
     return out
@@ -351,6 +355,24 @@ class PDFPlumberOpenCVProcessor:
             bounding_boxes=points,
         )
 
+    def _row_citations(
+        self, region: LayoutRegion, page_data: ParsedPageData, header_rows: int
+    ) -> list[Optional[CitationMetadata]]:
+        """A citation per data row (grid row ``header_rows + i``): the table's width, the row's height.
+
+        Empty when the region has no row spans that line up with its grid; a row whose
+        span falls outside the table gets None. Either way that row cites the whole table.
+        """
+        spans = region.table_row_spans
+        if not spans or not region.table_grid or len(spans) != len(region.table_grid):
+            return []
+        x0, y0, x1, y1 = region.bbox
+        out: list[Optional[CitationMetadata]] = []
+        for top, bottom in spans[header_rows:]:
+            top, bottom = max(top, y0), min(bottom, y1)
+            out.append(self._make_citation((x0, top, x1, bottom), page_data) if top < bottom else None)
+        return out
+
     def _build_text_block(
         self,
         region: LayoutRegion,
@@ -431,6 +453,7 @@ class PDFPlumberOpenCVProcessor:
                 _plain_row_texts, len(data_rows), raw_headers, data_rows
             )
             row_digests: list[Optional[str]] = []
+            header_rows = 1
         else:
             if enrichment is None:
                 # The pre-pass and this walk are meant to visit the same table
@@ -450,6 +473,7 @@ class PDFPlumberOpenCVProcessor:
             column_headers = enrichment.headers
             table_rows_text = enrichment.descriptions
             row_digests = enrichment.row_digests
+            header_rows = enrichment.header_row_count
 
         num_rows = len(grid)
         num_cols = len(grid[0]) if grid else 0
@@ -476,8 +500,10 @@ class PDFPlumberOpenCVProcessor:
             citation_metadata=citation,
         )
 
+        row_citations = self._row_citations(region, page_data, header_rows)
         row_blocks = await _run_sized(
-            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests
+            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests,
+            row_citations,
         )
         row_indices = [b.index for b in row_blocks]
         blocks.extend(row_blocks)
