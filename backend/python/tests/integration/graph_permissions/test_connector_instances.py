@@ -443,6 +443,8 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_never_by
 
     for stranger in (q, r):      # q's edge into org A is not a node of org A
         assert await listed(stranger) == set(), stranger
+        team_keys = getattr(provider, "_get_user_accessible_team_app_keys", None) or provider._get_user_accessible_team_app_ids
+        assert not set(await team_keys(stranger, org)), stranger
         assert not ((await provider.get_entity_access_context(stranger, org)) or {}).get("apps"), stranger
         assert not await provider.get_accessible_virtual_record_ids(stranger, org, raise_on_error=True), stranger
         for key in ("pMine", "qMine", "company", "theirs"):

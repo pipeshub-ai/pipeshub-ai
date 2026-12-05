@@ -68,6 +68,16 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json")
         self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
+        checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
+        self.assertIn("node_unit", checks)
+        self.assertFalse(checks & {"frontend", "node_build"})
+
+    def test_the_surface_snapshot_runs_the_node_tests_that_read_it(self) -> None:
+        checks = runs("backend/db/surface.snapshot.txt")
+        self.assertIn("node_unit", checks)
+        self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)

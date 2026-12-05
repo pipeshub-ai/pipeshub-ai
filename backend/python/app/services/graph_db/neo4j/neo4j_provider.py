@@ -21925,9 +21925,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                         AND kh_t.connectorId = kh_link.connectorId
                                         AND NOT coalesce(kh_t.isDeleted, false) THEN kh_t.id END) AS kh_own
             UNWIND CASE WHEN size(kh_badges) = 0 THEN [null] ELSE kh_badges END AS kh_badge
+            // The connector is tested in the collect, as for kh_own: as a WHERE on the match, the planner could seek the
+            // connector's RecordGroup(connectorId) index and test each node for an edge from the badge.
             OPTIONAL MATCH (kh_badge)-[:PERMISSION]->(kh_lg:Record|RecordGroup)
-            WHERE kh_lg.connectorId = kh_link.connectorId AND NOT coalesce(kh_lg.isDeleted, false)
-            WITH kh_link, kh_own, collect(DISTINCT kh_lg.id) AS kh_via
+            WITH kh_link, kh_own,
+                 collect(DISTINCT CASE WHEN kh_lg.connectorId = kh_link.connectorId
+                                        AND NOT coalesce(kh_lg.isDeleted, false) THEN kh_lg.id END) AS kh_via
             RETURN collect(CASE WHEN kh_link IS NULL THEN null
                                 ELSE {{connectorId: kh_link.connectorId, ids: kh_own + kh_via}} END) AS linkedSets
         }}
