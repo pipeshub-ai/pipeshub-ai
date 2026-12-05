@@ -41,7 +41,7 @@ from helper.blob_store import BlobStoreProbe
 from helper.clients.conversations_client import ConversationsClient
 from helper.pipeshub_client import PipeshubClient
 from helper.second_user import NO_ACCESS_STATUSES, SecondUser, create_second_user, delete_second_user
-from helper.stored_uploads import StoredUploads
+from helper.stored_uploads import StoredUploads, post_by_deadline
 from openapi_schema_validator import assert_response_matches_openapi_operation
 
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -51,7 +51,8 @@ CELL_SENTINEL = "TANGERINE-8820"
 UPLOAD_PATH = "/api/v1/conversations/attachments/upload"
 # A small upload that is not a deck must still answer this fast while a large deck is being read.
 OTHER_UPLOAD_BOUND_S = 20.0
-LARGE_DECK_TIMEOUT_S = 120
+# A wall-clock bound on the large deck's upload, reply included; teardown waits for it, so nothing outlives the test.
+LARGE_DECK_DEADLINE_S = 120
 
 
 def _deck(slides: int = 3, pictures: int = 0) -> bytes:
@@ -151,9 +152,7 @@ class TestChatPresentationUpload:
         self.client = pipeshub_client
         self.conversations = conversations_client
         self.timeout = pipeshub_client.timeout_seconds
-        # The wait covers a background deck upload's own request timeout, so it has answered or given up
-        # before its upload is looked for, even when the test failed before waiting for it.
-        self.stored = StoredUploads(self._delete, join_timeout_s=max(self.timeout, LARGE_DECK_TIMEOUT_S) + 30)
+        self.stored = StoredUploads(self._delete)
         yield
         self.stored.close()
 
@@ -241,11 +240,13 @@ class TestChatPresentationUpload:
     def test_another_user_s_upload_is_not_held_up_while_a_large_deck_is_read(self, second_user: SecondUser) -> None:
         large = _deck(slides=60, pictures=30)
         assert len(large) <= 25 * 1024 * 1024
+        auth = {k: v for k, v in self.client.auth_headers.items() if k.lower() != "content-type"}
         deck = self.stored.start(
-            lambda: self.conversations.post(
-                "/attachments/upload", files=[("files", ("large.pptx", io.BytesIO(large), PPTX))],
-                timeout=max(self.timeout, LARGE_DECK_TIMEOUT_S),
+            lambda deadline: post_by_deadline(
+                f"{self.client.base_url}{UPLOAD_PATH}", deadline=deadline, headers=auth,
+                files=[("files", ("large.pptx", io.BytesIO(large), PPTX))],
             ),
+            within_s=max(self.timeout, LARGE_DECK_DEADLINE_S),
         )
         time.sleep(1.0)
         started = time.monotonic()
@@ -255,7 +256,7 @@ class TestChatPresentationUpload:
         )
         took = time.monotonic() - started
         self.stored.add(other, owner=second_user)
-        large_resp = deck.wait(timeout=180)
+        large_resp = deck.wait()
         assert other.status_code == 200, other.text[:500]
         assert took < OTHER_UPLOAD_BOUND_S, f"a CSV upload took {took:.1f}s while a deck was read"
         assert large_resp is not None, f"the deck upload did not answer: {deck.error!r}"
