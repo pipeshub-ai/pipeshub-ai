@@ -8,8 +8,8 @@
 -- The org purge, in the connectors service, deletes both with the org's other keys (org_purge.org_keyed_directories), so the connectors
 -- role writes both prefixes.
 -- Reads by connectors and query need nothing new: they read every key but the Node API's own. kv neither reads nor writes either.
--- This replaces platform.kv_may with platform_0019's definition (platform_0018's plus the licensed-feature report) plus those four
--- grants; nothing else changes.
+-- This replaces platform.kv_may with platform_0020's definition (platform_0018's plus the licence report and the connector licence
+-- states) plus those four grants; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -32,7 +32,7 @@ SELECT CASE current_user
       OR p_key IN ('/services/agentHarness/repositoryCache', '/services/harness/revokedReleaseKeys')
       OR pg_catalog.starts_with(p_key, '/services/janitor/')
       OR pg_catalog.starts_with(p_key, '/services/indexing/pointsRepair/')
-      OR p_key = '/services/licence/affected'
+      OR p_key IN ('/services/licence/affected', '/services/licence/connectors')
       OR pg_catalog.starts_with(p_key, '/services/recordIndex/catalog/') OR pg_catalog.starts_with(p_key, '/services/recordIndex/backfill/')
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END

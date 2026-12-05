@@ -1122,6 +1122,9 @@ KV_MATRIX = [
     ("connectors", "/services/licence/affected", True, True),                            # the licensed-feature report (platform_0019)
     ("connectors", "/services/licence/permissionSync", True, False), ("connectors", "/services/licence/affectedx", True, False),
     ("query", "/services/licence/affected", True, False), ("indexing", "/services/licence/affected", False, False),
+    ("connectors", "/services/licence/connectors", True, True),                          # the connector licence states (platform_0020)
+    ("connectors", "/services/licence/connectorsx", True, False),
+    ("query", "/services/licence/connectors", True, False), ("indexing", "/services/licence/connectors", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],
@@ -1151,7 +1154,7 @@ KV_MATRIX = [
                                                                  "/services/agentHarness/workerCredential", "/services/agentHarness/roleCredentials/scrape",
                                                                  "/services/agentHarness/components/egressProxy", "/services/agentHarness/approvals",
                                                                  "/services/controlPlane/credentials/o1/i1/u1", "/services/controlPlane/bindings/o1/b1")],
-    # the record index (platform_0020): the catalog is written by connectors and read by query and indexing; the backfill
+    # the record index (platform_0021): the catalog is written by connectors and read by query and indexing; the backfill
     # checkpoints are indexing's; kv touches neither
     ("connectors", "/services/recordIndex/catalog/o1/jira-1", True, True), ("query", "/services/recordIndex/catalog/o1/jira-1", True, False),
     ("indexing", "/services/recordIndex/catalog/o1/jira-1", True, False), ("indexing", "/services/recordIndex/backfill/o1/jira-1", True, True),
@@ -1447,11 +1450,11 @@ def test_platform_0014_turns_enforce_on_for_an_upgraded_install_unless_the_opera
     assert r.returncode == 0 and mode() is False and "WARNING key-value access by prefix is in shadow mode" in r.stdout, r.stdout
 
 
-def test_platform_0020_downgrades_to_the_matrix_of_platform_0019_and_upgrades_again(kv_db):
+def test_platform_0021_downgrades_to_the_matrix_of_platform_0020_and_upgrades_again(kv_db):
     cluster, name = kv_db
     url = cluster.url(name, MIGRATE)
     page, checkpoint = "/services/recordIndex/catalog/o1/jira-1/00000", "/services/recordIndex/backfill/o1/jira-1"
-    assert run_migrate(url, "downgrade", "platform_0019", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    assert run_migrate(url, "downgrade", "platform_0020", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     _set_mode(cluster, name, True)
     with _as(cluster, name, "connectors") as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -1466,10 +1469,12 @@ def test_platform_0020_downgrades_to_the_matrix_of_platform_0019_and_upgrades_ag
         c.rollback()
         c.execute(UPSERT, ("/services/indexing/pointsRepair/o1",))
         c.rollback()
-    with _as(cluster, name, "connectors") as c:                                  # platform_0017's and 0019's
+    with _as(cluster, name, "connectors") as c:                                  # platform_0017's, 0019's and 0020's
         c.execute(UPSERT, ("/services/janitor/heartbeat/state",))
         c.rollback()
         c.execute(UPSERT, ("/services/licence/affected",))
+        c.rollback()
+        c.execute(UPSERT, ("/services/licence/connectors",))
         c.rollback()
     _set_mode(cluster, name, False)
     assert run_migrate(url).returncode == 0

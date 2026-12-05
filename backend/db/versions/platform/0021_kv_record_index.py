@@ -5,8 +5,8 @@ from pathlib import Path
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_0020"
-down_revision = "platform_0019"
+revision = "platform_0021"
+down_revision = "platform_0020"
 branch_labels = None
 depends_on = None
 older_code_compatible = (
@@ -27,6 +27,6 @@ def upgrade():
 
 
 def downgrade():
-    """Restore platform.kv_may as platform_0019 defined it, read from that revision's own file."""
+    """Restore platform.kv_may as platform_0020 defined it, read from that revision's own file."""
     cursor = op.get_bind().connection.cursor()
-    cursor.execute(_function("0019_kv_licence_affected.sql", r"CREATE OR REPLACE FUNCTION platform\.kv_may\(p_key text, p_write boolean\).*?\$\$;"))
+    cursor.execute(_function("0020_kv_licence_connectors.sql", r"CREATE OR REPLACE FUNCTION platform\.kv_may\(p_key text, p_write boolean\).*?\$\$;"))

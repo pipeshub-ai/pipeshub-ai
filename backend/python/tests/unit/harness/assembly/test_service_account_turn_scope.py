@@ -121,3 +121,19 @@ async def test_an_unbound_service_account_agent_gets_no_project_collection_back(
     as the creator; chat_stream passes the same flag."""
     kwargs = await _resolve_kwargs(agent_doc(knowledge=[TEAM, COLLECTION], **fields))
     assert kwargs["admit_project_collections"] is admitted
+
+
+@pytest.mark.asyncio
+async def test_a_connector_limited_to_its_creator_is_not_searched_by_a_service_account_agent() -> None:
+    """Every caller runs the agent: a connector limited to its creator stays out of a harness turn as it does out of
+    chat_stream, even though the agent's pin lists it."""
+    limited = {"connectorId": "limited-c", "type": "JIRA", "name": "Limited Jira"}
+    org_wide = {"connectorId": "org-c", "type": "JIRA", "name": "Open-to-org Jira"}
+    instances = [
+        *INSTANCES,
+        {"_key": "limited-c", "scope": "team", "type": "JIRA", "accessLimit": "CREATOR"},
+        {"_key": "org-c", "scope": "team", "type": "JIRA", "accessLimit": "ORG"},
+    ]
+    with patch(f"{__name__}.INSTANCES", instances):
+        searched = await _searched(agent_doc(isServiceAccount=True, knowledge=[TEAM, limited, org_wide]))
+    assert searched == ["team-c", "org-c"]
