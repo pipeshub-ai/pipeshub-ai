@@ -302,7 +302,7 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRecordId' = p_external_id
         LIMIT 100;
 
-  # The user with one userId (index nodes_user_userid).
+  # The user with one userId whose own orgId is the org (index nodes_user_userid; graph_0031): another org's user is not found.
   - name: graph.user_by_user_id
     class: read
     scope: org
@@ -315,7 +315,7 @@ functions:
     custom_plan: true
     body: |
       RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
-        WHERE n.org_id = v_org AND n.coll = 'users' AND n.doc->>'userId' = p_user_id
+        WHERE n.org_id = v_org AND n.coll = 'users' AND n.doc->>'userId' = p_user_id AND n.doc->>'orgId' = v_org
         LIMIT 1;
 
   # The records of the org that hold any of the given virtual record ids (index nodes_record_vrid), whose own orgId is the org; up to 5000.
@@ -878,7 +878,7 @@ functions:
             AND n.doc->>'pendingVirtualRecordId' = k.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')
             AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)) m
         LIMIT 1000;
-# ---- the duplicate copies that owe a stage, by due time (graph_0031) --------------------------------------------------------------------
+# ---- the duplicate copies that owe a stage, by due time (graph_0032) --------------------------------------------------------------------
 # One page of the org's records that owe p_stage's enrichment and are due at or before p_due, in (due, id) order after (p_after_due, p_after_id), by the
 # stage's partial index (nodes_record_classify_owed_due, nodes_record_entities_owed_due), keyed by the jsonb value (numbers order numerically; a due time
 # that is not a number sorts after every number, so it is never due). Row-level security keeps the due bound and the keyset (not leakproof) out of a

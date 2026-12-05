@@ -1119,6 +1119,12 @@ KV_MATRIX = [
     ("connectors", "/services/indexing/pointsRepair/o1", True, True), ("kv", "/services/indexing/pointsRepair/o1", False, False),
     ("indexing", "/services/janitor/orgPurge/requested/o1", True, False), ("indexing", "/services/janitor/orgPurge/results/o1", False, False),
     ("indexing", "/services/indexing/pointsRepairx", False, False),
+    ("connectors", "/services/licence/affected", True, True),                            # the licensed-feature report (platform_0019)
+    ("connectors", "/services/licence/permissionSync", True, False), ("connectors", "/services/licence/affectedx", True, False),
+    ("query", "/services/licence/affected", True, False), ("indexing", "/services/licence/affected", False, False),
+    ("connectors", "/services/licence/connectors", True, True),                          # the connector licence states (platform_0020)
+    ("connectors", "/services/licence/connectorsx", True, False),
+    ("query", "/services/licence/connectors", True, False), ("indexing", "/services/licence/connectors", False, False),
     *[("indexing", k, False, False) for k in ("/services/connectors/c1/config", "/services/connectors/c1/configx/metadataSchemas",
                                               "/services/oauth/jira", "/services/toolsets/i1/u1", "/services/mcp/credentials/i1/u1",
                                               "/services/api-toolsets/credentials/i1/u1", "/services/webSearch", "/services/smtp")],
