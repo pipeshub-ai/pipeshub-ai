@@ -59,6 +59,23 @@ describe('Remove user dialog', () => {
     expect(screen.getByText(/shared with others are not erased\. They move to an admin/)).toBeTruthy();
   });
 
+  it('offers to delete their data instead of handing it over, unticked by default', async () => {
+    const onConfirm = vi.fn();
+    orgIs({ shortName: 'Acme' });
+    render(
+      <Theme>
+        <RemoveUserDialog target={ADA} isLoading={false} onClose={() => {}} onConfirm={onConfirm} />
+      </Theme>,
+    );
+    await screen.findByText('Remove ada@example.com from Acme?');
+    expect(screen.getByText(/Anything shared with others still moves to an admin/)).toBeTruthy();
+    const box = screen.getByRole('checkbox', { name: /Also delete their data/ });
+    expect(box.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(onConfirm).toHaveBeenCalledWith('Acme', true);
+  });
+
   it('CMDUI3 W4: the success toast names the org exactly as the dialog did', async () => {
     const onConfirm = vi.fn();
     orgIs({ shortName: 'Acme' });
@@ -69,7 +86,7 @@ describe('Remove user dialog', () => {
     );
     await screen.findByText('Remove ada@example.com from Acme?');
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(onConfirm).toHaveBeenCalledWith('Acme');
+    expect(onConfirm).toHaveBeenCalledWith('Acme', false);
     const toast = removedUserDescription(i18n.t.bind(i18n), ADA, onConfirm.mock.calls[0][0]);
     expect(toast).toBe('Ada Lovelace was removed from Acme');
     expect(toast).not.toMatch(/workspace/);

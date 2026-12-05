@@ -1421,6 +1421,8 @@ class S3CompatibleBaseConnector(BaseConnector):
             self._creator = user
         return self._creator
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A bucket not listed to the end was not seen in full, so nothing is unlinked after this sync."""
         return FullSyncCoverage(complete=not self._skipped_part_of_a_bucket)

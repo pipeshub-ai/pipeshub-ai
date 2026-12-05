@@ -11,8 +11,9 @@ export interface ScheduledConnectorRecord {
   ownerUserId?: string | null;
   isActive: boolean;
   sync: ConnectorSyncBlock;
-  /** Only when asked for by id: no such connector, or its settings could not be read. */
+  /** Only when asked for by id: no such connector, it is being deleted, or its settings could not be read. */
   missing?: boolean;
+  deleting?: boolean;
   unreadable?: boolean;
 }
 

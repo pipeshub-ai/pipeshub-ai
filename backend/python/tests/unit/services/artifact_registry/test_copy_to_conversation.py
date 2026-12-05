@@ -189,3 +189,39 @@ class TestCopyToConversation:
         with pytest.raises(ArtifactNotFoundError):
             await service.resolve(actor=_actor(), ref=copy.artifact_id)
         assert await service.get_content(actor=_actor(), artifact_id=source.artifact_id) == b"v1 text"
+
+    async def test_a_failed_copy_is_trashed_with_a_timestamp_the_purge_selects_on(self, world) -> None:
+        graph, _, service = world
+        source = await _make(service, b"v1", b"v2")
+
+        with patch.object(service, "add_version", side_effect=RuntimeError("storage down")), \
+                pytest.raises(RuntimeError):
+            await service.copy_to_conversation(
+                actor=_actor(), artifact_id=source.artifact_id, up_to_version=2, conversation_id=FORK,
+            )
+
+        (partial,) = [d for k, d in graph.nodes["records"].items() if k != source.artifact_id and d.get("isDeleted")]
+        assert partial["reason"] == "ARTIFACT_COPY_FAILED"
+        assert partial["deleteSource"] == "SYSTEM"
+        assert isinstance(partial["deletedAtTimestamp"], int) and partial["deletedAtTimestamp"] > 0
+        assert "deleteBatchId" not in partial
+        assert await service.list_for_conversation(actor=_actor(), conversation_id=FORK) == []
+
+    async def test_a_discarded_copy_is_not_served_by_id_but_is_removed_with_its_chat(self, world) -> None:
+        graph, _, service = world
+        source = await _make(service, b"v1", b"v2")
+        with patch.object(service, "add_version", side_effect=RuntimeError("storage down")), \
+                pytest.raises(RuntimeError):
+            await service.copy_to_conversation(
+                actor=_actor(), artifact_id=source.artifact_id, up_to_version=2, conversation_id=FORK,
+            )
+        (partial_id,) = [k for k, d in graph.nodes["records"].items() if d.get("isDeleted")]
+
+        with pytest.raises(ArtifactNotFoundError):
+            await service.resolve(actor=_actor(), ref=partial_id)
+        with pytest.raises(ArtifactNotFoundError):
+            await service.get_content(actor=_actor(), artifact_id=partial_id)
+
+        result = await service.delete_for_conversation(actor=_actor(), conversation_id=FORK)
+        assert result.deleted == 1
+        assert partial_id not in graph.nodes["records"]

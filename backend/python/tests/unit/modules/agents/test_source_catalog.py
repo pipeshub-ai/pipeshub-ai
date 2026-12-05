@@ -346,6 +346,16 @@ class TestCanonicalKnowledgeBlock:
         assert "knowledgegraph__find_records_by_entity(entity_id=...)" in rendered
         assert "`knowledgegraph__search(query=..., entity_ids=[...])`" in rendered
 
+    def test_entities_paragraph_names_find_records_when_it_is_the_listing_tool(self) -> None:
+        """With record query on, find_records_by_entity is never granted, so the paragraph must not promise it."""
+        catalog = _catalog_from_knowledge([_make_app_entry("Confluence", "confluence", CONF_ID)])
+        rendered = catalog.render(tool_names=[
+            "knowledgegraph__search", "knowledgegraph__search_entities", "knowledgegraph__find_records",
+        ])
+        assert "find_records_by_entity" not in rendered
+        assert '`knowledgegraph__find_records(where=[{"entity": {"type": entityType, "id": entityId}}])`' in rendered
+        assert "`knowledgegraph__search(query=..., entity_ids=[...])`" in rendered
+
     def test_entities_paragraph_is_stable_when_find_records_unlocks(self) -> None:
         catalog = _catalog_from_knowledge([_make_app_entry("Confluence", "confluence", CONF_ID)])
         before = catalog.render(tool_names=["knowledgegraph__search", "knowledgegraph__search_entities"])

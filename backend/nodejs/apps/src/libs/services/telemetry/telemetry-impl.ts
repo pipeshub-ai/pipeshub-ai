@@ -31,3 +31,4 @@ export {
   signInMethod,
   type AuthAttemptMethod,
 } from './modules/auth-metrics';
+export { janitorMetrics } from './modules/janitor-metrics';

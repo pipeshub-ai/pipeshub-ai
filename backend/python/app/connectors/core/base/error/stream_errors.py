@@ -498,9 +498,20 @@ def connection_failure(exc: BaseException | None, *, connector: str | None = Non
     return mapped if mapped.status_code in _CONNECTION_STATUSES else None
 
 
+def _outage(exc: BaseException | None) -> HTTPException | None:
+    mapped = connection_failure(exc)
+    return mapped if mapped is not None and mapped.status_code in _OUTAGE_STATUSES else None
+
+
+def is_source_outage(error: BaseException) -> bool:
+    """The source is rate limiting us, down, unreachable or timed out: a failure that says nothing about the credentials.
+
+    A connection test re-raises such an error instead of answering False ("verify your credentials").
+    """
+    return _outage(error) is not None
+
+
 def outage_status_for(error: BaseException) -> HTTPException | None:
     """A connector's own words raised from an outage: its text, the outage's status and headers."""
-    mapped = connection_failure(error.__cause__)
-    if mapped is None or mapped.status_code not in _OUTAGE_STATUSES:
-        return None
-    return HTTPException(mapped.status_code, str(error), headers=mapped.headers)
+    mapped = _outage(error.__cause__)
+    return None if mapped is None else HTTPException(mapped.status_code, str(error), headers=mapped.headers)

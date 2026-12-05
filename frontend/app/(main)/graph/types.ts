@@ -13,6 +13,9 @@ export interface GraphNode {
   recordId?: string;
   file?: string;
   line?: number;
+  /** Owner-qualified, with a kind prefix: `method:Emitter.fire`. */
+  qualifiedName?: string;
+  endLine?: number;
 }
 
 export interface GraphEdge {
@@ -47,13 +50,15 @@ export interface ExpandRequest {
   limit?: number;
   /** `page.nextCursor` of the previous answer, with every other field unchanged. */
   cursor?: string;
+  /** On the first page, count each anchor's visible edges (up to 1,000) into `anchors[].total`. */
+  count?: boolean;
 }
 
 export interface ExpandResponse {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** `total` is exact only when `page.truncated` is false. */
-  anchors: { id: NodeId; total: number }[];
+  /** `total` is exact when `page.truncated` is false, or on a counted read when `atLeast` is false. */
+  anchors: { id: NodeId; total: number; atLeast?: boolean }[];
   page: { truncated: boolean; incomplete: boolean; nextCursor?: string };
   graphStatus: GraphStatus;
 }
@@ -103,6 +108,9 @@ export interface SearchMatch {
   start_line?: number;
 }
 
+/** Search hits; ``truncated`` when the server had more matches than it returned (past the page or its row cap). */
+export type SearchMatches = SearchMatch[] & { truncated?: boolean };
+
 export interface SearchRequest {
   repo: string;
   pattern: string;
@@ -113,3 +121,29 @@ export interface SearchRequest {
 export const MAX_EXPAND_ANCHORS = 20;
 export const MAX_EXPAND_LIMIT = 100;
 export const MAX_REVALIDATE_IDS = 5000;
+
+/** POST /api/v1/graph/path: how one symbol reaches another. */
+export interface PathRequest {
+  source: GraphSource;
+  fromId: NodeId;
+  toId: NodeId;
+  includeTests?: boolean;
+  maxDepth?: number;
+}
+
+export interface PathResponse {
+  found: boolean;
+  /** The path runs from `toId` to `fromId`: the first does not reach the second. */
+  reversed?: boolean;
+  /** Not found, and the search stopped at its cap: none within what was searched, not proof there is none. */
+  limited?: boolean;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+/** Lines of a file (POST /api/v1/code-graph/read with a line range), and the link to them in the repository. */
+export interface CodeLines {
+  startLine: number;
+  code: string;
+  webUrl?: string;
+}

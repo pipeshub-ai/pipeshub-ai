@@ -23,6 +23,7 @@ import { toastApiFailure } from '@/lib/api/error-toast';
 import { ArtifactsApi } from './api';
 import { createArtifactShareAdapter } from './share-adapter';
 import { useArtifactsStore, DEFAULT_PAGE_SIZE } from './store';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { parseArtifactsParams, serializeArtifactsParams } from './url-params';
 import type { ArtifactListItem, ArtifactsSortField } from './types';
 import { ArtifactsHeader } from './components/header';
@@ -369,6 +370,9 @@ function ArtifactsPageContent() {
     setSort(field, nextOrder);
   }, [setSort, sortBy, sortOrder]);
 
+  // Stays a moment after it closes, so the preview slides out.
+  const { value: shownPreviewItem, open: previewOpen } = useLingeringValue(previewItem);
+
   return (
     <Flex direction="column" style={{ height: '100%', minHeight: 0 }}>
       <ArtifactsHeader
@@ -402,7 +406,8 @@ function ArtifactsPageContent() {
         items={items}
         viewMode={viewMode}
         ownership={ownership}
-        isLoading={isLoading}
+        // Until the URL's filters are in, nothing has been requested; do not flash the empty state.
+        isLoading={isLoading || !isHydrated}
         error={error}
         errorHint={loadReason}
         hasActiveFilters={hasActiveFilters}
@@ -420,22 +425,22 @@ function ArtifactsPageContent() {
         pagination={{ page, limit, totalCount, totalPages }}
         onPageChange={setPage}
       />
-      {previewItem && (
+      {shownPreviewItem && (
         <FilePreviewSidebar
-          open
+          open={previewOpen}
           source="artifacts"
           hideFileDetails
           showDownload
           onDownload={() => {
-            void handleDownload(previewItem, previewVersion);
+            void handleDownload(shownPreviewItem, previewVersion);
           }}
           file={{
-            id: previewItem.artifactId,
-            name: previewItem.name,
+            id: shownPreviewItem.artifactId,
+            name: shownPreviewItem.name,
             url: previewUrl || '',
-            type: previewType || previewItem.mimeType || 'application/octet-stream',
-            sourceType: effectiveMimeType(previewItem.name, previewItem.mimeType),
-            size: previewItem.sizeInBytes ?? undefined,
+            type: previewType || shownPreviewItem.mimeType || 'application/octet-stream',
+            sourceType: effectiveMimeType(shownPreviewItem.name, shownPreviewItem.mimeType),
+            size: shownPreviewItem.sizeInBytes ?? undefined,
             blob: previewBlob,
             version: previewVersion,
           }}

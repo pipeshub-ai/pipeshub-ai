@@ -1,19 +1,24 @@
 """`to_thread_settled`: a cancelled caller waits for its thread, and the thread's outcome is always read,
 so a failure after the cancel never logs "Task exception was never retrieved".
 
+`to_thread_timed_from_start`: the timeout counts from when a thread starts the call, not from the submit.
+
 Thread ordering uses `threading.Event`; no test depends on the clock.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import gc
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import pytest
 
-from app.utils.threaded import to_thread_settled
+from app.utils.threaded import to_thread_settled, to_thread_timed_from_start
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -155,3 +160,154 @@ async def test_a_twice_cancelled_caller_whose_thread_then_fails_leaves_nothing_u
     await _collected()
 
     assert loop_errors == []
+
+
+# -- to_thread_timed_from_start ------------------------------------------------------------------------------------
+
+_BUDGET = 0.2
+_caller_value: contextvars.ContextVar[str] = contextvars.ContextVar("caller_value", default="unset")
+
+
+@pytest.fixture
+async def busy_pool() -> AsyncIterator[threading.Event]:
+    """The loop's default executor is one thread, held until the returned event is set: later calls queue behind it."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    asyncio.get_running_loop().set_default_executor(pool)
+    free = threading.Event()
+    pool.submit(free.wait, _WAIT)
+    yield free
+    free.set()
+    pool.shutdown(wait=False, cancel_futures=True)
+
+
+async def _drained() -> None:
+    """Every job queued before this one has run (or was dropped)."""
+    await asyncio.to_thread(lambda: None)
+
+
+async def test_the_timed_call_returns_its_result_and_raises_its_error() -> None:
+    def fails() -> None:
+        raise ValueError("bad block")
+
+    assert await to_thread_timed_from_start(lambda: 7, _BUDGET) == 7
+    with pytest.raises(ValueError, match="bad block"):
+        await to_thread_timed_from_start(fails, _BUDGET)
+
+
+async def test_the_timed_call_sees_the_callers_context() -> None:
+    _caller_value.set("org-1")
+    assert await to_thread_timed_from_start(_caller_value.get, _BUDGET) == "org-1"
+
+
+async def test_a_call_that_ends_within_its_budget_is_not_cut_short() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def split() -> bool:
+        started.set()
+        return release.wait(_WAIT)
+
+    call = asyncio.ensure_future(to_thread_timed_from_start(split, 30))
+    assert await asyncio.to_thread(started.wait, _WAIT)
+    release.set()
+
+    assert await call is True
+
+
+async def test_the_budget_starts_when_the_thread_starts_not_when_the_loop_hears_of_it() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def split() -> str:
+        started.set()
+        release.wait(_WAIT)
+        return "split"
+
+    call = asyncio.ensure_future(to_thread_timed_from_start(split, _BUDGET))
+    await asyncio.sleep(0)  # the call reaches its thread
+    assert started.wait(_WAIT)
+    time.sleep(_BUDGET * 3)  # the loop is blocked: the thread's start is posted but not yet heard, past the whole budget
+    release.set()
+
+    with pytest.raises(TimeoutError):
+        await call
+
+
+async def test_time_queued_for_a_thread_is_not_counted(busy_pool: threading.Event) -> None:
+    call = asyncio.ensure_future(to_thread_timed_from_start(lambda: "split", _BUDGET))
+    done, _ = await asyncio.wait({call}, timeout=_BUDGET * 3)
+    assert not done  # queued past its budget, and not timed out
+
+    busy_pool.set()
+    assert await call == "split"
+
+
+async def test_run_time_is_counted_after_queueing(busy_pool: threading.Event) -> None:
+    release = threading.Event()
+    call = asyncio.ensure_future(to_thread_timed_from_start(lambda: release.wait(_WAIT), _BUDGET))
+    await asyncio.wait({call}, timeout=_BUDGET * 3)
+    busy_pool.set()
+    try:
+        done, _ = await asyncio.wait({call}, timeout=_WAIT)
+        assert done and isinstance(call.exception(), TimeoutError)  # its own timeout, before the release
+    finally:
+        release.set()
+
+
+async def test_a_call_that_runs_too_long_times_out_and_its_thread_runs_on() -> None:
+    release, finished = threading.Event(), threading.Event()
+
+    def stuck() -> None:
+        release.wait(_WAIT)
+        finished.set()
+
+    with pytest.raises(TimeoutError):
+        await to_thread_timed_from_start(stuck, _BUDGET)
+    assert not finished.is_set()
+
+    release.set()
+    assert await asyncio.to_thread(finished.wait, _WAIT)
+
+
+async def test_a_call_cancelled_while_queued_never_runs(busy_pool: threading.Event) -> None:
+    ran = threading.Event()
+    call = asyncio.ensure_future(to_thread_timed_from_start(ran.set, 60))
+    await asyncio.sleep(0)  # submitted: to_thread submits in the task's first step
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    busy_pool.set()
+    await _drained()
+    assert not ran.is_set()
+
+
+async def test_a_call_cancelled_as_its_thread_starts_reports_nothing(
+    busy_pool: threading.Event, loop_errors: list[str]
+) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def work() -> None:
+        started.set()
+        release.wait(_WAIT)
+
+    call = asyncio.ensure_future(to_thread_timed_from_start(work, 60))
+    await asyncio.sleep(0)
+    call.cancel()  # its step is queued before the thread's start callback ...
+    busy_pool.set()
+    assert started.wait(_WAIT)  # ... which the thread posts while this blocks the loop
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await _collected()
+    release.set()
+
+    assert loop_errors == []
+
+
+async def test_the_callers_deadline_still_ends_a_queued_call(busy_pool: threading.Event) -> None:
+    ran = threading.Event()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(_BUDGET):
+            await to_thread_timed_from_start(ran.set, 60)
+
+    busy_pool.set()
+    await _drained()
+    assert not ran.is_set()

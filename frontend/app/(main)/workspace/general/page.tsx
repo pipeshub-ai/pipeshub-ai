@@ -1,5 +1,6 @@
 'use client';
 
+import { GeneralSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useRef, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -25,7 +26,6 @@ import type { GeneralFormData } from './store';
 import { OrgApi, type OrgResponse } from './api';
 import { useOrg, useOrgLogo } from './use-org';
 import { useDataCollection, DataCollectionSection } from './data-collection';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { orgConfirmationName } from '@/lib/org-deletion';
 import { DeleteOrgSection, GeneralSettingsExtras } from '@/config';
@@ -354,13 +354,7 @@ export default function GeneralPage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: '100%', width: '100%' }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <GeneralSkeleton />
     );
   }
 

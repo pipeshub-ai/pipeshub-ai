@@ -84,6 +84,7 @@ describe('a handler behind authenticate answers 401 only for the caller\'s own b
     sinon.stub(orgRepo, 'getOrgRepository').returns({
       getLive: async (o: string) => (o === ORG ? { _id: ORG, registeredName: 'Acme Ltd', shortName: 'Acme', accountType: 'business', isDeleted: false } : null),
       liveSummary: async () => ({ count: liveOrgs, oldestId: liveOrgs > 0 ? ORG : null }),
+      isActive: async (o: string) => o === ORG,
     } as never);
     sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
     setSlackUserLinkRepository({ listForOrg: async () => [] } as never);

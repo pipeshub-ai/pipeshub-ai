@@ -157,7 +157,7 @@ function TeamConnectorsPageContent() {
 
   // The personal page writes the same store field, so the team list is applied on every mount too.
   useEffect(() => {
-    if (teamList) setActiveConnectors(filterConnectorsForScope(teamList.connectors ?? [], 'team'));
+    if (teamList) setActiveConnectors(filterConnectorsForScope(teamList.connectors ?? [], 'team'), 'team');
   }, [teamList, setActiveConnectors]);
 
   const [isRegistryLoading, setIsRegistryLoading] = useState(true);
@@ -257,7 +257,7 @@ function TeamConnectorsPageContent() {
   const refreshConnectorsListsQuiet = useCallback(async () => {
     const { registry, active, activeResponse, failure } = await fetchFilteredConnectorLists('team');
     if (registry) setRegistryConnectors(registry);
-    if (active) setActiveConnectors(active);
+    if (active) setActiveConnectors(active, 'team');
     // The page re-applies the cached list on mount, so the cache must hold this newer answer.
     if (activeResponse) writeSwrKey(ACTIVE_TEAM_CONNECTORS_KEY, activeResponse);
     if (failure !== undefined) throw failure;

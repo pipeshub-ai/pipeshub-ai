@@ -17,6 +17,7 @@ import pytest
 
 from app.services.llm_gateway import gateway as gateway_module
 from app.services.llm_gateway import wire
+from app.services.llm_gateway.fleet_breaker import FleetBreaker
 from app.services.llm_gateway.gateway import (
     LLMGateway,
     ProviderUnavailableError,
@@ -42,6 +43,13 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     log: list[float] = []
 
     async def record(seconds: float) -> None:
+        task = asyncio.current_task()
+        if task is not None and task.get_name() == "llm_trial_lease":
+            # A trial's lease renews every TRIAL_LEASE_RENEW_S of a clock only the test moves, so no renewal falls due during a call:
+            # the task waits until the trial ends it. Returning at once made it renew in a loop that never gave the event loop back
+            # (the fake Redis answers without yielding), so the test ran until pytest-timeout's alarm broke into that loop, and an
+            # alarm landing inside a Redis call left its reply to be read by the next one.
+            await asyncio.get_running_loop().create_future()
         log.append(seconds)
 
     monkeypatch.setattr(gateway_module.asyncio, "sleep", record)
@@ -150,7 +158,15 @@ async def test_failed_sends_are_counted_across_the_attempts(fleet, sim_clock, sl
 
 
 @pytest.mark.parametrize("trial_reply", [503, (429, None), (429, 5.0)])
-async def test_a_half_open_trial_is_not_repeated(fleet, sim_clock, slept, trial_reply) -> None:
+async def test_a_half_open_trial_is_not_repeated(fleet, sim_clock, slept, trial_reply, monkeypatch: pytest.MonkeyPatch) -> None:
+    renewals: list[str] = []
+    renew = FleetBreaker.renew
+
+    async def counted_renew(self: FleetBreaker, pk: str, cls: str, token: str) -> bool:
+        renewals.append(token)
+        return await renew(self, pk, cls, token)
+
+    monkeypatch.setattr(FleetBreaker, "renew", counted_renew)
     gateway = LLMGateway(8, retry_budget=RetryBudget())
     model = Model()
     for i in range(5):
@@ -164,6 +180,8 @@ async def test_a_half_open_trial_is_not_repeated(fleet, sim_clock, slept, trial_
     with llm_job("carrier", allowance=20), pytest.raises(ProviderUnavailableError):
         await gateway.invoke(model, "DOC:carrier", provider=PROVIDER)
     assert model.requests == 6, f"the trial must be one request, saw {model.requests - 5}"
+    # The simulated clock does not move during the trial, so its lease never falls due: a renewal here is the lease task looping.
+    assert renewals == [], f"the trial's lease was renewed {len(renewals)} times while the clock stood still"
     # Report (not a gate): does a throttled trial make the carrier sleep before the breaker refuses it?
     print(f"trial={trial_reply} slept={slept}")
 

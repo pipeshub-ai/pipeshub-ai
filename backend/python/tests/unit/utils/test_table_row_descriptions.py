@@ -1192,14 +1192,19 @@ async def test_rows_that_fall_back_do_not_fail_the_record(caplog: pytest.LogCapt
 
 
 @pytest.mark.asyncio
-async def test_a_table_whose_summary_and_first_call_both_fail_still_fails_the_record() -> None:
+async def test_a_table_whose_answers_never_parse_is_indexed_as_plain_text() -> None:
+    """A model that answers with nothing usable gets the same answer on a retry: the record is
+    indexed with each row's plain-text fallback instead of failing three times."""
     from unittest.mock import MagicMock
 
     container, _group = _record_with_table(60)
     model = FakeTableModel(lambda _k, _i, _n: "malformed")
 
-    with pytest.raises(RuntimeError, match="All 1 tables failed"):
-        await table_enrichment.enhance_tables_with_llm(container, MagicMock(), LOG, llm=model)
+    stats = await table_enrichment.enhance_tables_with_llm(container, MagicMock(), LOG, llm=model)
+
+    assert stats.attempted == stats.failed == 1
+    rows = [b for b in container.blocks if b.data and "cells" in b.data and b.data.get("row_natural_language_text")]
+    assert rows
 
 
 @pytest.mark.asyncio

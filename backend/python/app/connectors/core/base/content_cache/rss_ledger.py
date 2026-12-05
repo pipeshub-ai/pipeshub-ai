@@ -8,7 +8,6 @@ update, so a crashed process never holds memory for good.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import uuid
@@ -17,6 +16,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from app.connectors.core.base.content_cache.owner import start_ticks_of
+
+try:
+    import fcntl
+except ImportError:  # Windows: there is no /proc either, so no row is ever live and the ledger holds nobody
+    fcntl = None
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -47,7 +51,8 @@ class RssLedger:
         """The live rows, with the file locked; whatever the caller leaves in the list is written back."""
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
             raw = b""
             while chunk := os.read(fd, 65536):
                 raw += chunk

@@ -10,6 +10,7 @@ Covers:
 """
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +18,7 @@ import pytest
 
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.gitlab.users import UsersSync, _filter_op_val
+from tests.support.log_capture import assert_not_logged_mock
 
 from .conftest import make_mock_connector, paged_res, failed_res
 
@@ -706,6 +708,83 @@ class TestSyncUsersFromProjectsGroups:
         # Should not raise
         await users._sync_users_from_projects_groups(dict_member)
         c.logger.warning.assert_called()
+
+    async def test_the_listed_email_is_kept_when_the_profile_has_none(self) -> None:
+        """An enterprise user listed with ``email`` (an Owner token on GitLab.com) whose profile, read
+        with a non-admin token, has none becomes a user under the listed address (#7158)."""
+        c = make_mock_connector()
+        c._gitlab_user_id = None
+        c.creator_email = None
+        profile = SimpleNamespace(id=7, username="priya", name="Priya", public_email="")
+        listed = SimpleNamespace(id=7, username="priya", name="Priya", email="priya@acme.com")
+        users = UsersSync(c)
+        c.data_entities_processor.on_new_app_users = AsyncMock()
+        c.data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
+
+        await users._sync_users_from_projects_groups({7: profile}, {7: listed})
+
+        (app_user,) = c.data_entities_processor.on_new_app_users.call_args[0][0]
+        assert app_user.email == "priya@acme.com"
+        assert app_user.source_user_id == "7"
+        c.data_entities_processor.migrate_group_to_user_by_external_id.assert_awaited_once_with(
+            group_external_id="7", user_email="priya@acme.com", connector_id=c.connector_id,
+        )
+
+    async def test_the_profile_email_comes_before_the_listed_one(self) -> None:
+        c = make_mock_connector()
+        c._gitlab_user_id = None
+        c.creator_email = None
+        profile = SimpleNamespace(id=8, username="sam", name="Sam", public_email="", email="sam@corp.example")
+        listed = SimpleNamespace(id=8, username="sam", name="Sam", email="sam@other.example")
+        users = UsersSync(c)
+        c.data_entities_processor.on_new_app_users = AsyncMock()
+        c.data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
+
+        await users._sync_users_from_projects_groups({8: profile}, {8: listed})
+
+        (app_user,) = c.data_entities_processor.on_new_app_users.call_args[0][0]
+        assert app_user.email == "sam@corp.example"
+
+    async def test_skipped_members_are_counted_in_a_warning(self) -> None:
+        """Members GitLab shows no email for are skipped, and a warning with the counts says so."""
+        c = make_mock_connector()
+        c._gitlab_user_id = None
+        c.creator_email = None
+        c._is_admin = False
+        hidden = SimpleNamespace(id=5, username="noemail", name="No Email", public_email="")
+        shown = SimpleNamespace(id=6, username="pub", name="Pub", public_email="pub@example.com")
+        users = UsersSync(c)
+        c.data_entities_processor.on_new_app_users = AsyncMock()
+        c.data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
+
+        await users._sync_users_from_projects_groups({5: hidden, 6: shown}, {5: hidden, 6: shown})
+
+        (app_user,) = c.data_entities_processor.on_new_app_users.call_args[0][0]
+        assert app_user.email == "pub@example.com"
+        warnings = [
+            call for call in c.logger.log.call_args_list
+            if call.args[:2] == (logging.WARNING, "gitlab.users.skipped_without_email")
+        ]
+        assert len(warnings) == 1
+        fields = warnings[0].kwargs["extra"]
+        assert (fields["skipped"], fields["members"], fields["admin_token"]) == (1, 2, False)
+        assert_not_logged_mock(c.logger, "pub@example.com")
+
+    async def test_no_warning_when_every_member_has_an_email(self) -> None:
+        c = make_mock_connector()
+        c._gitlab_user_id = None
+        c.creator_email = None
+        member = SimpleNamespace(id=9, username="pub", name="Pub", public_email="pub@example.com")
+        users = UsersSync(c)
+        c.data_entities_processor.on_new_app_users = AsyncMock()
+        c.data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
+
+        await users._sync_users_from_projects_groups({9: member}, {9: member})
+
+        assert not [
+            call for call in c.logger.log.call_args_list
+            if call.args[1:2] == ("gitlab.users.skipped_without_email",)
+        ]
 
 
 class TestSignedOutDuringUserSync:

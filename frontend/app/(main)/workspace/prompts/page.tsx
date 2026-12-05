@@ -1,5 +1,6 @@
 'use client';
 
+import { PromptsSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -19,7 +20,6 @@ import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { PromptsApi } from './api';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ============================================================
@@ -186,6 +186,7 @@ export default function PromptsPage() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   // Current editor state
@@ -212,23 +213,29 @@ export default function PromptsPage() {
   }, [isProfileInitialized, isAdmin, router]);
 
   // ── Load on mount ──────────────────────────────────────────
+  const load = useCallback(async () => {
+    setLoadError(false);
+    setIsLoading(true);
+    try {
+      const prompts = await PromptsApi.getSystemPrompts();
+      setCustomPrompt(prompts.customSystemPrompt);
+      setCustomPromptWebSearch(prompts.customSystemPromptWebSearch);
+      setCustomPromptAgent(prompts.customSystemPromptAgent);
+      setSavedPrompt(prompts.customSystemPrompt);
+      setSavedPromptWebSearch(prompts.customSystemPromptWebSearch);
+      setSavedPromptAgent(prompts.customSystemPromptAgent);
+    } catch {
+      // Editors stay hidden so a save cannot overwrite prompts that were never read.
+      setLoadError(true);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isProfileInitialized || isAdmin !== true) return;
-    const load = async () => {
-      try {
-        const prompts = await PromptsApi.getSystemPrompts();
-        setCustomPrompt(prompts.customSystemPrompt);
-        setCustomPromptWebSearch(prompts.customSystemPromptWebSearch);
-        setCustomPromptAgent(prompts.customSystemPromptAgent);
-        setSavedPrompt(prompts.customSystemPrompt);
-        setSavedPromptWebSearch(prompts.customSystemPromptWebSearch);
-        setSavedPromptAgent(prompts.customSystemPromptAgent);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    load();
-  }, [isProfileInitialized, isAdmin]);
+    void load();
+  }, [isProfileInitialized, isAdmin, load]);
 
   // ── Handlers ───────────────────────────────────────────────
   // "Reset to Default" means removing the org override entirely — an empty
@@ -295,8 +302,19 @@ export default function PromptsPage() {
   // ── Loading state ──────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
+      <PromptsSkeleton />
+    );
+  }
+
+  if (loadError) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.prompts.loadError.title')}
+        </Text>
+        <Button variant="outline" color="gray" size="2" onClick={() => void load()}>
+          {t('action.tryAgain')}
+        </Button>
       </Flex>
     );
   }

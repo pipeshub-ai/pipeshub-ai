@@ -2904,6 +2904,77 @@
     },
     {
       "schemaVersion": 1,
+      "ref": "mcp:pipeshub/todoist@c.84e5b19ffe80",
+      "kind": "mcp",
+      "publisher": "pipeshub",
+      "name": "todoist",
+      "version": "c.84e5b19ffe80",
+      "orgId": null,
+      "provenance": "release",
+      "source": {
+        "type": "release"
+      },
+      "display": {
+        "name": "Todoist",
+        "description": "Tasks and projects in Todoist.",
+        "icon": "/icons/connectors/todoist.svg",
+        "categories": [
+          "tasks",
+          "productivity"
+        ],
+        "hidden": false
+      },
+      "riskClass": "write-external",
+      "configSchema": {
+        "transport": "streamable_http",
+        "defaultAuthMode": "oauth",
+        "supportedAuthModes": [
+          "oauth"
+        ],
+        "command": null,
+        "args": [],
+        "requiredEnv": [],
+        "optionalEnv": [],
+        "defaultUrl": "https://ai.todoist.net/mcp",
+        "urlEditable": false,
+        "requireOauthClient": false,
+        "authorizationUrl": "https://todoist.com/oauth/authorize",
+        "tokenUrl": "https://todoist.com/oauth/access_token",
+        "defaultScopes": [],
+        "authorizationParams": {},
+        "clientSecretPrefix": null,
+        "supportsDcr": true,
+        "documentationUrl": "https://github.com/Doist/todoist-mcp",
+        "authHint": null,
+        "category": "projects",
+        "capabilities": [
+          "Find tasks",
+          "Create and update tasks",
+          "Manage projects"
+        ],
+        "readOnly": false,
+        "replacedBy": null
+      },
+      "credentialRequirements": [
+        {
+          "mode": "oauth",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": "todoist"
+        }
+      ],
+      "descriptors": {
+        "kind": "tool",
+        "items": []
+      },
+      "descriptorSetDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "deprecated": false,
+      "createdAt": 0
+    },
+    {
+      "schemaVersion": 1,
       "ref": "mcp:pipeshub/trello@c.046703794071",
       "kind": "mcp",
       "publisher": "pipeshub",

@@ -61,6 +61,8 @@ interface ShareSidebarProps {
   headerContent?: React.ReactNode;
   /** Typed into the people search each time the sidebar opens. */
   initialSearch?: string;
+  /** Extra class on the drawer, for a caller that opens it over a layer of its own. */
+  layerClassName?: string;
 }
 
 export function ShareSidebar({
@@ -70,6 +72,7 @@ export function ShareSidebar({
   onShareSuccess,
   headerContent,
   initialSearch,
+  layerClassName,
 }: ShareSidebarProps) {
   const isMobile = useIsMobile();
   const { t } = useTranslation();
@@ -483,6 +486,7 @@ export function ShareSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Content
+        className={layerClassName ? `side-panel-slide ${layerClassName}` : 'side-panel-slide'}
         // The drawer opens from its page, not from a trigger of its own: it gives focus back to what had it then.
         onOpenAutoFocus={() => {
           openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -513,7 +517,6 @@ export function ShareSidebar({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight var(--motion-surface) var(--motion-ease)',
         }}
       >
         <VisuallyHidden>

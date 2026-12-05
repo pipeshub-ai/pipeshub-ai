@@ -902,3 +902,17 @@ class TestKnowledgeBaseUploads:
         header = text.split("\n", 1)[0]
         assert "placed by a date its content states" in header
         assert "one dated only by its upload time has no source date" in header
+
+
+class TestCodeVectorScope:
+    """The timeline search is the semantic search of a period-summary turn (it replaces the prefetch), so it keeps the turn's ``codeVectorScope``."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("scope", "expected"), [("summary", {"code_vector_scope": "summary"}), (None, {})])
+    async def test_every_search_of_a_timeline_carries_the_flag_only_when_set(self, scope, expected) -> None:
+        corpus = _Corpus(_THREE_MONTHS)
+        state = _state(corpus, **({"code_vector_scope": scope} if scope else {}))
+        await _run(corpus, state, start="2026-03-01", end="2026-05-31")
+        assert len(corpus.calls) > 1
+        for call in corpus.calls:
+            assert {k: v for k, v in call.items() if k == "code_vector_scope"} == expected

@@ -80,7 +80,9 @@ class Graph:
         self.context_reads += 1
         return None if self.down else self.contexts.get(record_id)
 
-    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None) -> Any:  # noqa: ANN401
+    async def get_user_kb_permission(
+        self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None,
+    ) -> Any:  # noqa: ANN401
         if self.down:
             self._fail()
         return self.roles.get((kb_id, user_id))

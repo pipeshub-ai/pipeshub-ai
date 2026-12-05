@@ -1390,13 +1390,25 @@ def card_turn(ctx: Ctx, features: list[str], decision: str) -> list[Line]:
             ok = effects == 0 and status in ("completed", "failed", "cancelled", "ended") and (bool(cards) or ctx.path == "classic")
             out.append((f, ok, f"{head}; nothing sent: {effects == 0}"))
         elif f == "approval.org_rule":
-            ok = (bool(cards) and "org" in rule) or (ctx.path == "classic" and effects == 0)
-            out.append((f, ok, f"{head}; the card's rule {rule or 'none'}"))
+            ok = (bool(cards) and names_seeded_rule(cards[0])) or (ctx.path == "classic" and effects == 0)
+            out.append((f, ok, f"{head}; the card's rule {rule or 'none'} (want {RULE_LAYER}/tool)"))
         elif f == "approval.allow":
             ok = bool(cards) and effects == 1 and t.last == "RUN_FINISHED" and say in sh.answer(t.frames) and child_ok
             detail = f"{head}; {child_detail}; written once {effects == 1}, answered after it {say in sh.answer(t.frames)}"
             out.append((f, ok, detail))
     return out
+
+
+# Where the stack's admin rule lives: seed_config.py writes create_ticket's Ask into the operator's approvals document.
+# Org approval policy is an edition's (edition_config.org_approval_rules; owner, 2026-11-19), so a card on this tree
+# names the deployment's rule; an edition that seeds an org rule sets this to "org".
+RULE_LAYER = "deployment"
+
+
+def names_seeded_rule(card: Json) -> bool:
+    """The card says the admin's tool rule asks (``rule: tool``) and whose it is, not the tool kind's default."""
+    reason = card.get("reason") or {}
+    return reason.get("layer") == RULE_LAYER and reason.get("rule") == "tool"
 
 
 def rule_of(card: Json) -> str:
@@ -3232,7 +3244,7 @@ def hub_servers(ctx: Ctx, features: list[str]) -> Iterator[Json]:
             answered = admin.authenticate(stdio, {"apiToken": secret})
             if answered.status >= 300:
                 raise StackError(f"the STDIO server's secret -> {answered.status}: {str(answered.body)[:300]}")
-            out["approved"] = admin.approve(stdio, ["env_digest"])
+            out["approved"] = admin.usable(stdio, ["env_digest"])
             out.update(stdio=stdio, secret=secret)
         if "mcp.oauth" in features:
             name = f"oa{ctx.marker}"
@@ -3247,7 +3259,7 @@ def hub_servers(ctx: Ctx, features: list[str]) -> Iterator[Json]:
             admin.oauth_connect(oauth)
             if ctx.api is not ctx.stack.api:
                 admin.oauth_connect(oauth, api=ctx.api)
-            admin.approve(oauth, ["whoami"])
+            admin.usable(oauth, ["whoami"])
             out["oauth"] = oauth
         if ctx.agent is not None:
             stored = (ctx.stack.api.ok("GET", f"/api/v1/agents/{ctx.agent}") or {}).get("agent") or {}
@@ -3301,13 +3313,17 @@ def _hub_turn(ctx: Ctx, features: list[str], hub: Json) -> list[Line]:
             # Today's loop cannot hold a call for a person (X-CLASSIC): the server's tool, which declares no effect and
             # so asks, is found and its call is refused with the reason, never run unasked.
             answered = hub["stdio"].tools["env_digest"] in seen and "needs someone to approve it" in seen
-        approved = bool(((hub.get("approved") or {}).get("approved") or {}).get("approvedBy"))
+        # An edition that approves MCP tools: the admin's approval is recorded. This build approves none: a connected
+        # server's discovered tools are usable at once (app/harness/mcp_hub/tool_admission.py), so nothing waits on one.
+        asked = hub.get("approved") is not None
+        approved = not asked or bool(((hub.get("approved") or {}).get("approved") or {}).get("approvedBy"))
         runners = subprocess.run(["docker", "ps", "-q", "--filter", "label=pipeshub.role=mcp-runner", "--filter",
                                   f"label=orgId={ctx.stack.org_id}"], capture_output=True, text=True, timeout=30)
         ran = bool(runners.stdout.strip())
         leaked = hub["secret"] in seen
         out.append(("mcp.hub", finished and child_ok and answered and approved and ran and not leaked,
-                    f"{head}; the manifest approved by the admin {approved}; "
+                    f"{head}; "
+                    + (f"the manifest approved by the admin {approved}; " if asked else "no approval on this build; ")
                     + (f"the tool found and its call refused for approval (today's loop) {answered}"
                        if ctx.harness and not digests else
                        f"the STDIO server answered, holding a stand-in for its secret, not the secret {answered}")
@@ -3493,8 +3509,13 @@ def engine_setting(stack: Any, org: str | None, choice: str) -> Iterator[None]:
 
 
 # The service shape: a saved agent that runs as a service account (principal agent_service), made for the run as the
-# seeded loop agent is (its knowledge, the org's MCP server by its named tools, its skill), removed after.
+# seeded loop agent is (the org's MCP server by its named tools, its skill), removed after. An agent anyone in the org
+# runs takes a collection only when an admin binds it to a service account (#5873, #4175), which then searches as that
+# account: so the run makes one, shares the Team handbook with it (the travel policy the knowledge turn reads) and
+# binds the agent to it. The Admin-only notes stay off an agent everyone in the org can run.
 SERVICE_AGENT: dict[str, str] = {}
+SERVICE_ACCOUNTS = "/api/v1/service-accounts"
+SERVICE_KNOWLEDGE = ("kbTeam",)
 
 
 @contextmanager
@@ -3503,13 +3524,22 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
         return
     loop = (stack.api.ok("GET", f"/api/v1/agents/{stack.seed['agentLoop']}") or {}).get("agent") or {}
-    made = stack.api.ok("POST", "/api/v1/agents/create", {
-        "name": f"Journeys service agent {secrets.token_hex(3)}", "description": "Runs as the org's service account.",
-        "systemPrompt": "You are a workplace productivity assistant.", "shareWithOrg": True, "isServiceAccount": True})
-    key = str(((made or {}).get("agent") or made or {}).get("_key") or "")
+    tag = secrets.token_hex(3)
+    account = str((stack.api.ok("POST", SERVICE_ACCOUNTS, {
+        "slug": f"journeys-{tag}", "fullName": f"Journeys service account {tag}",
+        "description": "The journeys' service agent searches as it."}) or {}).get("id") or "")
+    key = ""
     try:
+        collections = [stack.seed[kb] for kb in SERVICE_KNOWLEDGE]
+        for kb_id in collections:
+            share_collection(stack, kb_id, account)
+        made = stack.api.ok("POST", "/api/v1/agents/create", {
+            "name": f"Journeys service agent {tag}", "description": "Runs as the org's service account.",
+            "systemPrompt": "You are a workplace productivity assistant.", "shareWithOrg": True, "isServiceAccount": True,
+            "serviceAccountUserId": account})
+        key = str(((made or {}).get("agent") or made or {}).get("_key") or "")
         stack.api.ok("PUT", f"/api/v1/agents/{key}", {
-            "knowledge": [{"connectorId": k.get("connectorId")} for k in loop.get("knowledge") or [] if k.get("connectorId")],
+            "knowledge": [{"connectorId": kb_id} for kb_id in collections],
             "mcpServers": [{"instanceId": m.get("instanceId"), "name": m.get("name"),
                             "tools": [{"name": t.get("name"), "fullName": t.get("fullName")} for t in m.get("tools") or []]}
                            for m in loop.get("mcpServers") or []],
@@ -3528,8 +3558,43 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
     finally:
         SERVICE_AGENT.clear()
-        if key:
-            stack.api.request("DELETE", f"/api/v1/agents/{key}")
+        try:
+            if key:
+                cleaned(stack, f"/api/v1/agents/{key}", "the service agent")
+        finally:
+            # A failed agent delete must not leave the run's service account in the test organization.
+            if account:
+                cleaned(stack, f"{SERVICE_ACCOUNTS}/{account}", "the service account")
+
+
+def cleaned(stack: Any, path: str, what: str) -> bool:
+    """Deletes what a run made, and says so when it stays: ``Api.request`` answers an HTTP error instead of raising,
+    and a cleanup raises nothing of its own, so the run's real failure is never hidden behind it and its report is
+    still written. A transport failure (a read that timed out, a connection refused through ``Http``'s retries) is an
+    ``OSError`` and is reported the same way. Gone already is cleaned (404)."""
+    try:
+        answer = stack.api.request("DELETE", path)
+    except OSError as error:
+        print(f"journeys: cleanup left {what} behind: DELETE {path} -> {type(error).__name__}: {error}", file=sys.stderr)
+        return False
+    if answer.status < 300 or answer.status == 404:
+        return True
+    print(f"journeys: cleanup left {what} behind: DELETE {path} -> {answer.status}", file=sys.stderr)
+    return False
+
+
+def share_collection(stack: Any, kb_id: str, user_id: str, wait_s: float = 60) -> None:
+    """A collection shared with a new account once the graph has it: the user-created event is asynchronous, so a share
+    right after the create is refused for a moment (as seed_human.share)."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        answer = stack.api.request("POST", f"/api/v1/knowledgeBase/{kb_id}/permissions",
+                                   {"userIds": [user_id], "role": "READER"})
+        if answer.status < 300:
+            return
+        if answer.status != 400 or time.monotonic() > deadline:
+            raise StackError(f"sharing collection {kb_id} with the service account -> {answer.status}: {answer.body}")
+        time.sleep(2)
 
 
 # --- the run ---------------------------------------------------------------------------------------------------------

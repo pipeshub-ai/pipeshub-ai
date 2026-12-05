@@ -21,6 +21,8 @@ import type {
   ConnectorStatsResponse,
   LocalSyncStatus,
 } from './types';
+import { CONNECTOR_INSTANCE_STATUS } from './constants';
+import { filterConnectorsForScope } from './utils/filter-connectors-by-scope';
 import { mergeConfigWithSchema, initializeFormData } from './utils/config-merge';
 import { evaluateConditionalDisplay } from './utils/conditional-display';
 import { authSchemaForInstance } from './utils/auth-schema-for-instance';
@@ -139,6 +141,8 @@ interface ConnectorsState {
   catalogRefreshToken: number;
   /** IDs of instances we've optimistically removed; filtered out of list updates until the backend stops returning them. */
   deletedInstanceIds: string[];
+  /** IDs whose removal the server accepted: a list read before it still says otherwise, so they stay DELETING. */
+  removingInstanceIds: string[];
 
   /** OAuth registration list for the open panel (OAuth auth type); avoids duplicate list fetches. */
   oauthAppsList: ConnectorOAuthAppListRow[];
@@ -161,7 +165,8 @@ interface ConnectorsState {
 
   // ── Actions ───────────────────────────────────────────────────
   setRegistryConnectors: (connectors: Connector[]) => void;
-  setActiveConnectors: (connectors: Connector[]) => void;
+  /** `scope`: the catalog this list is for; a held removal of that scope the list omits is kept. */
+  setActiveConnectors: (connectors: Connector[], scope?: ConnectorScope) => void;
   setSearchQuery: (query: string) => void;
   setTeamFilterTab: (tab: TeamFilterTab) => void;
   setPersonalFilterTab: (tab: PersonalFilterTab) => void;
@@ -236,6 +241,8 @@ interface ConnectorsState {
   removeConnectorInstanceCaches: (connectorId: string) => void;
   /** Remove an instance from active list + instance list + clear selection/panel. */
   removeConnectorInstance: (connectorId: string) => void;
+  /** The server accepted its removal (or the removal ended with `status`, when given): DELETING until then. */
+  setInstanceRemoving: (connectorId: string, removing: boolean, status?: string | null) => void;
   setLocalSyncStatus: (connectorId: string, status: LocalSyncStatus) => void;
   clearLocalSyncStatus: (connectorId: string) => void;
   setSyncTogglePending: (connectorId: string, direction: SyncToggleDirection) => void;
@@ -345,6 +352,7 @@ const initialState = {
   newlyConfiguredConnectorId: null as string | null,
   catalogRefreshToken: 0,
   deletedInstanceIds: [] as string[],
+  removingInstanceIds: [] as string[],
 
   oauthAppsList: [] as ConnectorOAuthAppListRow[],
   oauthAppsListPhase: 'idle' as OAuthAppsListPhase,
@@ -412,12 +420,27 @@ export const useConnectorsStore = create<ConnectorsState>()(
             : connectors;
         }),
 
-      setActiveConnectors: (connectors) =>
+      setActiveConnectors: (connectors, scope) =>
         set((s) => {
           const blocked = new Set(s.deletedInstanceIds);
-          s.activeConnectors = blocked.size
-            ? connectors.filter((c) => !c._key || !blocked.has(c._key))
-            : connectors;
+          const removing = new Set(s.removingInstanceIds);
+          const kept = blocked.size ? connectors.filter((c) => !c._key || !blocked.has(c._key)) : connectors;
+          if (!removing.size) {
+            s.activeConnectors = kept;
+            return;
+          }
+          // A held row of this catalog the list no longer has stays until its card's own poll sees the removal end.
+          const listed = new Set(kept.map((c) => c._key));
+          const unlisted = scope
+            ? filterConnectorsForScope(
+                s.activeConnectors.filter((c) => c._key && removing.has(c._key) && !listed.has(c._key)),
+                scope,
+              )
+            : [];
+          s.activeConnectors = [
+            ...kept.map((c) => (c._key && removing.has(c._key) ? { ...c, status: CONNECTOR_INSTANCE_STATUS.DELETING } : c)),
+            ...unlisted.map((c) => ({ ...c, status: CONNECTOR_INSTANCE_STATUS.DELETING })),
+          ];
         }),
 
       setSearchQuery: (query) =>
@@ -855,10 +878,14 @@ export const useConnectorsStore = create<ConnectorsState>()(
           s.instanceStats[connectorId] = stats;
         }),
 
-      upsertConnectorInstance: (updated) =>
+      upsertConnectorInstance: (updatedRow) =>
         set((s) => {
-          const id = updated._key;
+          const id = updatedRow._key;
           if (!id) return;
+          // A row read before an accepted removal must not undo DELETING (see setInstanceRemoving).
+          const updated = s.removingInstanceIds.includes(id)
+            ? { ...updatedRow, status: CONNECTOR_INSTANCE_STATUS.DELETING }
+            : updatedRow;
 
           const mergeRow = <T extends Connector>(row: T): T => ({ ...row, ...updated } as T);
 
@@ -887,9 +914,21 @@ export const useConnectorsStore = create<ConnectorsState>()(
           delete s.syncTogglePending[connectorId];
         }),
 
+      setInstanceRemoving: (connectorId, removing, status) => {
+        set((s) => {
+          s.removingInstanceIds = s.removingInstanceIds.filter((id) => id !== connectorId);
+          if (removing) s.removingInstanceIds.push(connectorId);
+        });
+        _get().upsertConnectorInstance({
+          _key: connectorId,
+          status: removing ? CONNECTOR_INSTANCE_STATUS.DELETING : (status ?? null),
+        } as Connector);
+      },
+
       removeConnectorInstance: (connectorId) =>
         set((s) => {
           if (!connectorId) return;
+          s.removingInstanceIds = s.removingInstanceIds.filter((id) => id !== connectorId);
           s.activeConnectors = s.activeConnectors.filter((c) => c._key !== connectorId);
           s.instances = s.instances.filter((i) => i._key !== connectorId);
           s.registryConnectors = s.registryConnectors.filter((c) => c._key !== connectorId);

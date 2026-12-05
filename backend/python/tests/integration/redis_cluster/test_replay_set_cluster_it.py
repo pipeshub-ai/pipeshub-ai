@@ -43,3 +43,26 @@ async def test_replay_set_on_a_real_cluster(redis_cluster_available) -> None:
             await client.delete(replay_set.hash_key(record_id))
             await client.delete(replay_set.order_key(record_id))
         await client.aclose()
+
+
+async def test_forget_records_on_a_real_cluster(redis_cluster_available) -> None:
+    """A delete drops both keys of every listed record, whichever master holds them, across pipeline chunks."""
+    client = get_redis_provider(redis_cluster_available, mode="cluster").create_client(ClientOptions(decode_responses=True))
+    tag = uuid.uuid4().hex[:8]
+    gone = [f"rec-{tag}-{n}" for n in range(replay_set.FORGET_CHUNK * 2 + 7)]
+    kept = f"rec-{tag}-kept"
+    try:
+        for record_id in [*gone, kept]:
+            await replay_set.record_delivery(client, record_id, event_id="evt-1", delivery_id=None, flags="",
+                                             completed_at_ms=1_000)
+
+        assert await replay_set.forget_records(client, gone) == 2 * len(gone)
+
+        for record_id in gone:
+            assert await client.exists(replay_set.hash_key(record_id), replay_set.order_key(record_id)) == 0
+        assert await client.exists(replay_set.hash_key(kept), replay_set.order_key(kept)) == 2
+        assert await replay_set.forget_records(client, gone) == 0  # a redelivered delete
+    finally:
+        for record_id in [*gone, kept]:
+            await client.delete(replay_set.hash_key(record_id), replay_set.order_key(record_id))
+        await client.aclose()
