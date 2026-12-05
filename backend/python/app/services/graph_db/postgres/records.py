@@ -167,7 +167,7 @@ def _plain_upload(org: str, status: str, connector_id: str, _bound: float, _cloc
             (org, status, connector_id, after_id, take))
 
 
-# The statements of ``records_waiting_split``, for the inputs it refuses: the same rows in the same order (see the function in graph_0032).
+# The statements of ``records_waiting_split``, for the inputs it refuses: the same rows in the same order (see the function in graph_0033).
 _WAITING_SPLIT_PLAIN = {"due": _plain_due, "deferral": _plain_deferral, "upload": _plain_upload}
 
 
@@ -488,7 +488,7 @@ class RecordsMixin(PgBase):
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in UNSUPPORTED_PAGE_FIELDS}} for r in rows]
 
     async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict[str, Any]]:
-        """Pages of the vetted read of graph_0031 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
+        """Pages of the vetted read of graph_0032 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
         several calls, each after the last key of the one before. Arguments the function refuses (a connector id or a cursor longer than 200 characters) take the
         plain statement, which reads the same rows in the same order, with the status and connector in its ORDER BY as the function has them (without them
         the planner sorts every waiting record of the org under row-level security). A failure raises: an empty page reads as "nothing left"."""
@@ -528,7 +528,7 @@ class RecordsMixin(PgBase):
         return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
 
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
-        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0032 hold only numeric ones); no marker."""
+        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0033 hold only numeric ones); no marker."""
         if not rows:
             return 0
         org = current_org_id()
@@ -552,7 +552,7 @@ class RecordsMixin(PgBase):
     async def get_waiting_split_page(
         self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
     ) -> list[dict[str, Any]]:
-        """Pages of the vetted read of graph_0032 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
+        """Pages of the vetted read of graph_0033 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
         several calls. A failure raises: an empty page reads as "nothing left"."""
         if kind not in WAITING_SPLIT_KINDS:
             raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")

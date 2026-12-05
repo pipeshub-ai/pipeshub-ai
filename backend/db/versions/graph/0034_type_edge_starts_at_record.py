@@ -1,8 +1,8 @@
 """graph: an isOfType edge starts at a record (a CHECK, NOT VALID: it refuses the rows written from now on and scans none of the rows already there)"""
 from alembic import op
 
-revision = "graph_0033"
-down_revision = "graph_0032"
+revision = "graph_0034"
+down_revision = "graph_0033"
 branch_labels = None
 depends_on = None
 older_code_compatible = "refuses only an isOfType edge that does not start at a record, which no release writes (the record listings probe these edges by from_coll = 'records')"
