@@ -116,16 +116,17 @@ def _portal_emails(source) -> set[str]:
             if u.get("UserType") in PORTAL_TYPES}
 
 
-def _internal_only_links(source, docs: set[str]) -> set[tuple[str, str]]:
-    """(document, record) pairs whose link hides the file from external users (Visibility InternalUsers)."""
-    out: set[tuple[str, str]] = set()
+def _internal_only_docs(source, docs: set[str]) -> set[str]:
+    """The documents with a link that hides them from external users (Visibility InternalUsers). Such a link
+    can be to an account (a record group here) or to an e-mail (its file is filed under the e-mail's task)."""
+    out: set[str] = set()
     ids = sorted(docs)
     for i in range(0, len(ids), 100):
         quoted = ",".join(f"'{d}'" for d in ids[i:i + 100])
-        for row in source.soql("SELECT ContentDocumentId, LinkedEntityId, Visibility FROM ContentDocumentLink "
+        for row in source.soql("SELECT ContentDocumentId, Visibility FROM ContentDocumentLink "
                                f"WHERE ContentDocumentId IN ({quoted})"):
             if row.get("Visibility") == "InternalUsers":
-                out.add((row["ContentDocumentId"], row["LinkedEntityId"]))
+                out.add(row["ContentDocumentId"])
     return out
 
 
@@ -168,10 +169,10 @@ async def _person_diff(source, graph_provider, connector_id: str, email: str, us
             out["DENIED"].append(f"FILE {doc}")
     leaked_docs = got_docs - want_docs
     if leaked_docs and email in _portal_emails(source):
-        hidden = _internal_only_links(source, leaked_docs)
+        hidden = _internal_only_docs(source, leaked_docs)
         for doc in sorted(leaked_docs):
             # A link marked InternalUsers still lends its record's external readers the file.
-            if any((doc, parent) in hidden for parent in copies.get(doc, set()) & got):
+            if doc in hidden:
                 explained[FILE_LINK_VISIBILITY_IGNORED] += 1
             else:
                 out["LEAK"].append(f"FILE {doc}")
@@ -229,10 +230,6 @@ class TestSalesforceGeneratedOrgAccess:
         assert not any(problems.values()), {k: v[:10] for k, v in problems.items() if v}
 
     @pytest.mark.order(3)
-    @pytest.mark.xfail(strict=True, reason=(
-        "Known connector behaviour: each FILE copy gets only its own record's readers, so a person Salesforce "
-        "shows the file to (its owner, a share, a reader of another linked record) cannot read it in PipesHub "
-        "(salesforce/connector.py, _sync_files: one record per ContentDocumentLink)."))
     async def test_tc_sf_acc_02b_files_follow_salesforce_file_sharing(self, salesforce_connector):
         assert not _explained[FILE_COPY_PARENT_ONLY], dict(_explained)
 
@@ -292,6 +289,7 @@ class TestSalesforceGeneratedOrgAccess:
     async def test_tc_sf_acc_04_full_resync_after_a_burst_of_changes(
             self, people, salesforce_source, salesforce_connector, salesforce_users, pipeshub_client,
             graph_provider, org_id):
+        await wait_for_sync_completion(pipeshub_client, graph_provider, salesforce_connector, timeout=SYNC_TIMEOUT_SEC)
         changes = salesforce_source.sim._call("POST", "/_sim/salesforce/clock/advance", {"epochs": 1, "seconds": 60})
         logger.info("changes applied: %s", changes)
         pipeshub_client.resync_connector(salesforce_connector, full_sync=True, connector_name="Salesforce")

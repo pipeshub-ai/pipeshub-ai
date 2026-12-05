@@ -11,6 +11,8 @@ Two sources, chosen from the environment:
 
 import logging
 import os
+import re
+import time
 import uuid
 from typing import Any, AsyncIterator, Iterator
 
@@ -34,9 +36,42 @@ from helper.graph_provider import GraphProviderProtocol  # type: ignore[import-n
 from helper.graph_provider_utils import wait_for_sync_completion  # type: ignore[import-not-found]
 from helper.oauth_token_helper import authenticate_connector_with_refresh_token  # type: ignore[import-not-found]
 from helper.source_credentials import source_unavailable  # type: ignore[import-not-found]
-from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
+from pipeshub_client import PipeshubClient, PipeshubClientError  # type: ignore[import-not-found]
 
 logger = logging.getLogger("salesforce-conftest")
+
+
+_BUSY = re.compile(r"HTTP (429|502|503) ")
+
+
+class _RetryingClient:
+    """The session's PipesHub client, retrying an answer of 429, 502 or 503: a shared PipesHub (one admin
+    login for several suites) answers 429 to bursts, and a busy one 502/503."""
+
+    def __init__(self, inner: PipeshubClient) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._inner, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            for attempt in range(6):
+                try:
+                    return attr(*args, **kwargs)
+                except PipeshubClientError as e:
+                    if attempt == 5 or not _BUSY.search(str(e)):
+                        raise
+                    logger.info("PipesHub busy (%s); retrying %s", str(e)[:60], name)
+                    time.sleep(5 * (attempt + 1))
+        return call
+
+
+@pytest.fixture(scope="session")
+def pipeshub_client(pipeshub_client: PipeshubClient) -> PipeshubClient:
+    """Overrides the root fixture for the Salesforce suites: the same client, retrying busy answers."""
+    return _RetryingClient(pipeshub_client)  # type: ignore[return-value]
 
 
 class SalesforceSource:

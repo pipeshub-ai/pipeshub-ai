@@ -419,9 +419,10 @@ jobs:
       # pipeshub-it.my.salesforce.com, the instance URL the simulator hands out, and pipeshub-ai trusts the run's CA
       # through SSL_CERT_FILE (integration/docker-compose.integration.salesforce-sim.yml). That replaces the
       # container's trust store, so the suite stays off shard 3, where sharepoint_sim sets its own. CONNSIM_SALESFORCE_REF
-      # is connectors-simulator's main with connsim/sources/salesforce, the behaviours a live org showed and
-      # generated orgs (the access suite's `perm` org).
-      CONNSIM_SALESFORCE_REF: 9c6fbf015b9cfd18981062d6523b7a77f0829add
+      # is a connectors-simulator commit with connsim/sources/salesforce, the behaviours a live org showed, generated
+      # orgs (the access suite's `perm` org) and SOQL faults on composite subrequests (sim/it-salesforce, until it
+      # merges).
+      CONNSIM_SALESFORCE_REF: 25e89946002665b71a1513208cd3b3c3b35b20ed
       SALESFORCE_SIM_IMAGE: pipeshub/connectors-simulator:salesforce-it
       NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
       # The servicenow_sim suite runs against the ServiceNow simulator on shard 4. It needs no secrets: the

@@ -40,9 +40,9 @@ guest, inactive, frozen and re-created users.
 |---|---|
 | TC-SF-ACC-01 | records in scope: nothing MISSING, STALE or DUPLICATE |
 | TC-SF-ACC-02[kind] | one case per kind of person (19): admin (View+Modify All), View All Data, View All Opportunities permission set, re-created user (same e-mail, new id), inactive, deep role chain, no role, frozen, territory member, manager, three reps, partner, customer and high-volume portal users, Chatter Free, site guest, no Salesforce account |
-| TC-SF-ACC-02b | files follow Salesforce's file sharing (owner, shares, any linked record): strict xfail, the connector gives each file copy only its record's readers |
-| TC-SF-ACC-02c | no file on an `InternalUsers` link reaches a portal user |
-| TC-SF-ACC-02d | archived tasks (closed, older than a year: only `queryAll` returns them) are synced |
+| TC-SF-ACC-02b | files follow Salesforce's file sharing (owner, shares, any linked record) as far as the connector models it: no person is denied a file they may read |
+| TC-SF-ACC-02c | no file on an `InternalUsers` link reaches a portal user. Strict xfail: the connector never reads `ContentDocumentLink.Visibility` |
+| TC-SF-ACC-02d | archived tasks (closed, older than a year: only `queryAll` returns them) are synced. Strict xfail: tasks are read with `/query` |
 | TC-SF-ACC-03 | created-date sync filter: only records created in the window, for everyone; cleared, all back |
 | TC-SF-ACC-04 | a burst of changes (`clock/advance`: creates, edits, deletes, undeletes, shares, owner transfers, moved deals, group changes, deactivations, freezes), then a full resync: parity again |
 
@@ -50,8 +50,9 @@ guest, inactive, frozen and re-created users.
 
 | Id | Guards |
 |---|---|
-| TC-SF-ID-01 | with an inactive placeholder User beside a person's login (same e-mail, same org), their per-record access lands on the login. Strict xfail: `_sync_permissions` keys `email_to_user_id` by e-mail over every matching node and the last one wins |
-| TC-SF-ID-02 | two connectors' first syncs at the same time leave one User node per new person. Non-strict xfail: `batch_upsert_app_users` looks up by e-mail, then creates, with no uniqueness on (orgId, email) |
+| TC-SF-ID-01 | with an inactive placeholder User beside a person's login (same e-mail, same org), their per-record access lands on the login. Strict xfail: `_sync_permissions_edges` keys `email_to_user_id` by e-mail over every matching node and the last one wins |
+| TC-SF-ID-02 | three connectors' first syncs started together leave one User node per new person. Non-strict xfail: whether their user syncs overlap depends on timing (on a busy PipesHub they queue) |
+| TC-SF-ID-03 | two writers of one new person as a connector writes it (`batch_upsert_app_users`), the second looking before the first commits, leave one User node. Strict xfail: look up by e-mail, then create, with no uniqueness on (orgId, email) |
 
 ## Failures and indexing (`salesforce_sim_failure_test.py`)
 

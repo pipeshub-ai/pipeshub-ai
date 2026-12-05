@@ -9,8 +9,10 @@ login stays on one node; the others are inactive placeholders.
 
   TC-SF-ID-01  with an inactive placeholder beside a person's login (same e-mail, same org), the person's
                per-record access still lands on their login (KNOWN BUG: it lands on the newest node)
-  TC-SF-ID-02  two connectors syncing the same new people at the same time leave one User node per e-mail
-               (KNOWN BUG: the look-up-then-create races)
+  TC-SF-ID-02  three connectors syncing the same new people at the same time leave one User node per e-mail
+               (the race below, through the product; whether their user syncs overlap depends on timing)
+  TC-SF-ID-03  two transactions writing the same new person as a connector does (batch_upsert_app_users), the
+               second one reading before the first commits, leave one User node (KNOWN BUG: two)
 """
 
 import asyncio
@@ -40,7 +42,8 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
 ]
 
-RACE_PEOPLE = 40
+RACE_PEOPLE = 100
+RACE_CONNECTORS = 3
 
 
 def _neo4j_only(graph_provider) -> None:
@@ -95,7 +98,7 @@ class TestSalesforceIdentity:
 
     @pytest.mark.order(1)
     @pytest.mark.xfail(strict=True, reason=(
-        "KNOWN BUG: salesforce/connector.py _sync_permissions builds email_to_user_id from every User node with "
+        "KNOWN BUG: salesforce/connector.py _sync_permissions_edges builds email_to_user_id from every User node with "
         "the e-mail (dict comprehension, the last node wins), so the per-record PERMISSION edges go to an inactive "
         "placeholder instead of the person's login, who then reads only products."))
     async def test_tc_sf_id_01_access_lands_on_the_login(self, placeholder, salesforce_source, salesforce_connector,
@@ -124,7 +127,7 @@ class TestSalesforceIdentity:
         salesforce_source.load(org)
         connectors: list[str] = []
         try:
-            for _ in range(2):
+            for _ in range(RACE_CONNECTORS):
                 connectors.append(await add_salesforce_connector(salesforce_source, pipeshub_client,
                                                                  tmp_path_factory.mktemp("salesforce-race")))
             for connector_id in connectors:  # back to back: both first syncs list the same new people
@@ -141,3 +144,42 @@ class TestSalesforceIdentity:
             for connector_id in connectors:
                 await remove_salesforce_connector(salesforce_source, pipeshub_client, graph_provider, connector_id)
             await _cypher(graph_provider, "MATCH (u:User) WHERE u.email IN $emails DETACH DELETE u", emails=people)
+
+    @pytest.mark.order(3)
+    @pytest.mark.xfail(strict=True, reason=(
+        "KNOWN BUG: Neo4jProvider.batch_upsert_app_users looks the person up by e-mail and creates a User node "
+        "when none is found, and nothing makes (orgId, email) unique for User nodes, so a second writer that "
+        "looked before the first committed creates a second node for the same person in the same org."))
+    async def test_tc_sf_id_03_concurrent_writes_of_one_new_person(self, salesforce_source, salesforce_connector,
+                                                                   graph_provider, org_id):
+        from app.config.constants.arangodb import Connectors  # noqa: PLC0415 - backend on sys.path (conftest)
+        from app.models.entities import AppUser  # noqa: PLC0415
+
+        mail = f"race{uuid.uuid4().hex[:6]}@{DOMAIN}"
+
+        def person() -> AppUser:
+            return AppUser(app_name=Connectors.SALESFORCE, connector_id=salesforce_connector, org_id=org_id,
+                           source_user_id="005RACE", email=mail, full_name="Race Person")
+        first = await graph_provider.begin_transaction([], ["users"], explicit=True)
+        second = await graph_provider.begin_transaction([], ["users"], explicit=True)
+        try:
+            await graph_provider.batch_upsert_app_users([person()], transaction=first, org_id=org_id)
+            # The second writer looks the person up while the first has not committed (it then waits for the
+            # first's lock on the org node, to add its own membership edge).
+            late = asyncio.create_task(
+                graph_provider.batch_upsert_app_users([person()], transaction=second, org_id=org_id))
+            await asyncio.sleep(2)
+            await graph_provider.commit_transaction(first)
+            await asyncio.wait_for(late, timeout=60)
+            await graph_provider.commit_transaction(second)
+            rows = await _cypher(graph_provider, "MATCH (u:User) WHERE u.email = $e AND u.orgId = $o "
+                                                 "RETURN count(u) AS n", e=mail, o=org_id)
+            logger.info("User nodes for one person written twice at once: %d", rows[0]["n"])
+            assert rows[0]["n"] == 1, rows[0]["n"]
+        finally:
+            for tx in (first, second):
+                try:
+                    await graph_provider.rollback_transaction(tx)
+                except Exception:  # noqa: BLE001 - already committed
+                    pass
+            await _cypher(graph_provider, "MATCH (u:User {email: $e}) DETACH DELETE u", e=mail)
