@@ -49829,6 +49829,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.`, `..`, only dots, or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only dots or whitespace.`)
             - The parent is already 20 levels deep
               (`Folders can be nested at most 20 levels deep. ...`)
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
@@ -50021,6 +50022,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.`, `..`, only dots, or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only dots or whitespace.`)
             - The parent is already 20 levels deep
               (`Folders can be nested at most 20 levels deep. ...`)
             - `kbId` or `folderId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
@@ -50172,6 +50174,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.`, `..`, only dots, or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only dots or whitespace.`)
             - `kbId` or `folderId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 

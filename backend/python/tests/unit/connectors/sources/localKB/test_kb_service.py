@@ -32,8 +32,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.sources.localKB.handlers.kb_service import (
     FOLDER_DEPTH_LIMIT_REASON,
+    UPLOAD_PATH_SEGMENT_REASON,
     KnowledgeBaseService,
     folder_levels_in_path,
+    upload_path_has_invalid_segment,
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, SourcePerson
@@ -3768,6 +3770,53 @@ class TestFolderDepthLimit:
 
         assert result["code"] == 400
         assert result["reason"] == FOLDER_DEPTH_LIMIT_REASON
+
+
+# ===========================================================================
+# Upload path segments ('.'/'..' are not folder names)
+# ===========================================================================
+
+
+class TestUploadPathSegments:
+    @pytest.mark.parametrize("path", [
+        "../../t.txt", "../t.txt", "a/../b.txt", "./t.txt", "a/./b.txt",
+        "a//b.txt", ".", "..", "/leading.txt",
+    ])
+    def test_invalid_segment_detected(self, path):
+        assert upload_path_has_invalid_segment(path) is True
+
+    @pytest.mark.parametrize("path", [
+        "", "report.pdf", "docs/report.pdf", "a/b/c.txt",
+        "..txt", ".env", "a/..keep/b.txt", "v1.2/data.csv",
+    ])
+    def test_legitimate_path_allowed(self, path):
+        assert upload_path_has_invalid_segment(path) is False
+
+    @pytest.mark.asyncio
+    async def test_upload_with_dotdot_segment_is_rejected(self, service):
+        service.graph_provider._validate_upload_context = AsyncMock(return_value={"valid": True})
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1", [{"filePath": "../../t.txt"}], parent_folder_id=None
+        )
+
+        assert result["code"] == 400
+        assert result["reason"] == UPLOAD_PATH_SEGMENT_REASON
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_rejected_if_any_file_has_a_bad_segment(self, service):
+        service.graph_provider._validate_upload_context = AsyncMock(return_value={"valid": True})
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1",
+            [{"filePath": "docs/ok.txt"}, {"filePath": "docs/../evil.txt"}],
+            parent_folder_id=None,
+        )
+
+        assert result["code"] == 400
+        assert result["reason"] == UPLOAD_PATH_SEGMENT_REASON
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
 
 
 # ===========================================================================

@@ -159,6 +159,10 @@ FOLDER_DEPTH_LIMIT_REASON = (
     f"Folders can be nested at most {KB_MAX_FOLDER_DEPTH} levels deep. "
     "Move this content higher up, or flatten some of the folders."
 )
+UPLOAD_PATH_SEGMENT_REASON = (
+    'An upload path cannot contain "." or ".." as a folder: each would create a '
+    "folder with that literal name. Remove those segments from the path and retry."
+)
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
@@ -261,6 +265,22 @@ def folder_levels_in_path(file_path: str) -> int:
     """Folder levels a relative upload path adds: 'a/b/c.txt' -> 2."""
     parts = [part for part in (file_path or "").split("/") if part]
     return max(len(parts) - 1, 0)
+
+
+def upload_path_has_invalid_segment(file_path: str) -> bool:
+    """Whether a relative upload path has a segment that would mint a bogus folder.
+
+    Each "/"-joined segment of an upload path becomes a folder (the last becomes
+    the file), so a ".", ".." or empty segment would create a real folder named
+    ".", ".." or one with an empty name. A segment like "..txt" or ".env" is a
+    legitimate name and is left alone; only the exact "."/".." components and
+    empty segments are rejected. An empty path (a file uploaded to the root) has
+    no folder segments and is fine.
+    """
+    raw = file_path or ""
+    if not raw:
+        return False
+    return any(segment in ("", ".", "..") for segment in raw.split("/"))
 
 
 def restored_name(name: str, attempt: int, *, is_file: bool) -> str:
@@ -3845,6 +3865,9 @@ class KnowledgeBaseService:
                 return self._validation_failure(validation, "upload these files")
             if (deleting := await self._refuse_if_deleting(kb_id)):
                 return deleting
+
+            if any(upload_path_has_invalid_segment(f.get("filePath", "")) for f in files):
+                return {"success": False, "code": 400, "reason": UPLOAD_PATH_SEGMENT_REASON}
 
             added_levels = max((folder_levels_in_path(f.get("filePath", "")) for f in files), default=0)
             if await self._exceeds_folder_depth(parent_folder_id, added_levels):

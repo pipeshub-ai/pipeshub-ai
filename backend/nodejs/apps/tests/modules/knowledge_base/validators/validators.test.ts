@@ -17,6 +17,7 @@ import {
   kbPermissionSchema,
   updateFolderSchema,
   FOLDER_NAME_SEPARATOR_MESSAGE,
+  FOLDER_NAME_DOT_MESSAGE,
   deleteFolderSchema,
   getPermissionsSchema,
   updatePermissionsSchema,
@@ -508,6 +509,54 @@ describe('knowledge_base/validators/validators', () => {
         query: {},
       });
       expect(result.success).to.be.true;
+    });
+  });
+
+  describe('folder names are not "." or ".."', () => {
+    const validKbId = '550e8400-e29b-41d4-a716-446655440000';
+
+    for (const folderName of ['.', '..', '...', '   ', ' . ', ' .. ']) {
+      it(`refuses to create a folder named ${JSON.stringify(folderName)}`, () => {
+        const result = createFolderSchema.safeParse({
+          body: { folderName },
+          params: { kbId: validKbId },
+          query: {},
+        });
+        expect(result.success).to.be.false;
+        expect(result.error!.issues[0]!.message).to.equal(FOLDER_NAME_DOT_MESSAGE);
+      });
+
+      it(`refuses to rename a folder to ${JSON.stringify(folderName)}`, () => {
+        const result = updateFolderSchema.safeParse({
+          body: { folderName },
+          params: { kbId: 'kb-1', folderId: '123e4567-e89b-12d3-a456-426614174000' },
+        });
+        expect(result.success).to.be.false;
+        expect(result.error!.issues[0]!.message).to.equal(FOLDER_NAME_DOT_MESSAGE);
+      });
+    }
+
+    for (const folderName of ['.env', '..keep', 'v1.2', '.a', 'a.']) {
+      it(`still accepts the real name ${JSON.stringify(folderName)}`, () => {
+        const result = createFolderSchema.safeParse({
+          body: { folderName },
+          params: { kbId: validKbId },
+          query: {},
+        });
+        expect(result.success).to.be.true;
+      });
+    }
+
+    it('still rejects "/" and "\\" with the separator message', () => {
+      for (const folderName of ['a/b', 'a\\b']) {
+        const result = createFolderSchema.safeParse({
+          body: { folderName },
+          params: { kbId: validKbId },
+          query: {},
+        });
+        expect(result.success).to.be.false;
+        expect(result.error!.issues[0]!.message).to.equal(FOLDER_NAME_SEPARATOR_MESSAGE);
+      }
     });
   });
 

@@ -325,6 +325,9 @@ export const deleteKBSchema = z.object({
 export const FOLDER_NAME_SEPARATOR_MESSAGE =
   'Folder names cannot contain "/" or "\\".';
 
+export const FOLDER_NAME_DOT_MESSAGE =
+  'Folder names cannot be ".", ".." or only dots or whitespace.';
+
 // Folder uploads read a file's path as folder names joined by "/" (Windows
 // clients send "\\"), so a name holding a separator reads as two folders.
 const folderNameSchema = z
@@ -333,6 +336,16 @@ const folderNameSchema = z
   .max(255)
   .refine((name) => !/[\\/]/.test(name), {
     message: FOLDER_NAME_SEPARATOR_MESSAGE,
+  })
+  // "." and ".." are path components, not names: a folder literally named "."
+  // or ".." pollutes the tree (breadcrumbs read "..") and misleads export/sync
+  // tools. A name that trims to empty or is only dots is the same bogus case.
+  // A real name that merely starts with a dot (".env", "..keep") is left alone.
+  .refine((name) => {
+    const trimmed = name.trim();
+    return trimmed.length > 0 && !/^\.+$/.test(trimmed);
+  }, {
+    message: FOLDER_NAME_DOT_MESSAGE,
   });
 
 export const createFolderSchema = z.object({
