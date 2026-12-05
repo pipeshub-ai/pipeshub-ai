@@ -14529,6 +14529,34 @@ describe('Enterprise Search Controller', () => {
         expect(resolveChatAttachmentMimeType({ mimetype: '', originalname: 'notes.MD' })).to.equal('text/markdown')
       })
 
+      it('should refuse a disallowed extension whatever the declared type claims', () => {
+        // A supported header must not smuggle in an .exe (the type is decided by the extension).
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'x.exe' })).to.equal(null)
+        expect(
+          resolveChatAttachmentMimeType({ mimetype: 'application/x-msdownload', originalname: 'x.exe' }),
+        ).to.equal(null)
+      })
+
+      it('should refuse a supported declared type inconsistent with the extension', () => {
+        // Name says .xlsx, header says PDF: the two disagree, so refuse.
+        expect(
+          resolveChatAttachmentMimeType({ mimetype: 'application/pdf', originalname: 'x.xlsx' }),
+        ).to.equal(null)
+      })
+
+      it('should accept a file whose extension agrees with the declared or a generic type', () => {
+        expect(resolveChatAttachmentMimeType({ mimetype: 'application/pdf', originalname: 'x.pdf' })).to.equal(
+          'application/pdf',
+        )
+        expect(
+          resolveChatAttachmentMimeType({ mimetype: 'application/octet-stream', originalname: 'x.xlsx' }),
+        ).to.equal('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        // image/jpg and image/jpeg are the same type with two spellings.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/jpg', originalname: 'photo.jpg' })).to.equal(
+          'image/jpeg',
+        )
+      })
+
       it('should not resolve an extension that names an inherited object key', () => {
         for (const name of ['file.constructor', 'file.toString', 'file.__proto__', 'file.hasOwnProperty']) {
           expect(

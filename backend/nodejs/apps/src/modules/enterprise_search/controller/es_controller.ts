@@ -1084,27 +1084,44 @@ const GENERIC_UPLOAD_MIMETYPES = new Set([
   'application/binary',
 ]);
 
+/** `image/jpg` and `image/jpeg` are the same type with two spellings. */
+const canonicalChatMime = (mime: string): string =>
+  mime === 'image/jpg' ? 'image/jpeg' : mime;
+
 /**
- * The supported attachment type for an upload, or null. A generic or missing
- * content type falls back to the file extension, so `curl -F files=@x.xlsx`
- * is not refused for a type the error message says is supported.
+ * The supported attachment type for an upload, or null. The type is decided by
+ * the file extension, not the client's Content-Type: a declared type is honoured
+ * only when the extension maps to a supported type consistent with it, so a
+ * `run.exe` sent as `text/plain` is not stored as text. An unknown or disallowed
+ * extension is refused whatever the header claims. A generic or missing declared
+ * type (curl, SDKs, some browsers) falls back to the extension, so
+ * `curl -F files=@x.xlsx` is not refused for a type the error says is supported.
  */
 export const resolveChatAttachmentMimeType = (
   file: Pick<Express.Multer.File, 'mimetype' | 'originalname'>,
 ): string | null => {
   const declared = (file.mimetype || '').trim().toLowerCase();
-  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
-  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
   const name = file.originalname || '';
   const dot = name.lastIndexOf('.');
-  if (dot < 0) return null;
-  const extension = name.slice(dot + 1).toLowerCase();
+  const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
   // Own keys only: a file named "x.constructor" would otherwise resolve to Object.
-  return Object.prototype.hasOwnProperty.call(
-    CHAT_ATTACHMENT_MIME_BY_EXTENSION,
-    extension,
-  )
-    ? (CHAT_ATTACHMENT_MIME_BY_EXTENSION[extension] ?? null)
+  const fromExtension =
+    extension &&
+    Object.prototype.hasOwnProperty.call(
+      CHAT_ATTACHMENT_MIME_BY_EXTENSION,
+      extension,
+    )
+      ? (CHAT_ATTACHMENT_MIME_BY_EXTENSION[extension] ?? null)
+      : null;
+  // A generic or missing type is the client saying "I don't know": trust the
+  // extension.
+  if (GENERIC_UPLOAD_MIMETYPES.has(declared)) return fromExtension;
+  // A declared type is honoured only when the extension agrees with it. An
+  // unknown or disallowed extension is refused outright, so a supported
+  // Content-Type cannot smuggle in a disallowed file (e.g. `x.exe` as text).
+  if (!fromExtension) return null;
+  return canonicalChatMime(declared) === canonicalChatMime(fromExtension)
+    ? fromExtension
     : null;
 };
 

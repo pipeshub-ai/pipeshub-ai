@@ -28,6 +28,7 @@ from app.modules.agents.service.builders import (
     _assert_mcp_servers_exist,
     _assert_no_personal_mcp_servers,
     _assert_no_personal_toolsets,
+    _assert_knowledge_sources_exist,
     _assert_service_account_knowledge,
     _assert_toolsets_visible,
     _attach_mcp_servers_to_new_agent,
@@ -248,6 +249,9 @@ class AgentService:
                 bound=bool(service_account_binding),
                 licensed=lambda: permission_sync_licensed(self._config),
             )
+        else:
+            # A service agent's sources are checked above; every other agent's are checked here.
+            await _assert_knowledge_sources_exist(knowledge_sources, graph_provider, org_key)
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
             service_account=is_service_account and get_agent_caller_policy().service_agents_keep_their_own_access(),
@@ -715,6 +719,11 @@ class AgentService:
                 error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
                 raise _toolset_attachments_unreadable() from e
         _assert_no_personal_toolsets(attached_toolsets, shared_with_org=final_shared, service_account=final_service_account)
+        if "knowledge" in body and not final_service_account:
+            # A service agent's sources are checked below; every other agent's are checked here.
+            await _assert_knowledge_sources_exist(
+                _parse_knowledge_sources(body.get("knowledge", [])), graph_provider, org_key,
+            )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
             await _assert_service_account_knowledge(
                 _parse_knowledge_sources(body.get("knowledge")) if "knowledge" in body
