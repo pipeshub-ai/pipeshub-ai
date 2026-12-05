@@ -74,6 +74,17 @@ def _selection(
     }
 
 
+async def web_search_switched_off(config_service: Any, *, use_cache: bool = True) -> bool:
+    """True when an admin switched web search off (providers stay stored). An unreadable store is not "off"."""
+    try:
+        stored = await config_service.get_config(
+            config_node_constants.WEB_SEARCH.value, default={}, use_cache=use_cache,
+        )
+    except Exception:
+        return False
+    return isinstance(stored, dict) and stored.get("enabled") is False
+
+
 async def resolve_web_search(
     config_service: "ConfigurationService",
     logger: Logger,

@@ -24,6 +24,11 @@ export function useWebSearchConfigured(): boolean | null {
   return typeof configured === 'boolean' ? configured : null;
 }
 
+/** The org switch is off. An agent chat loses web search then, whatever providers its agent has. */
+export function useWebSearchOrgOff(): boolean {
+  return useWebSearchConfig()?.enabled === false;
+}
+
 /** An admin switched web search off while a default provider is still stored; with none stored it is simply not set up. */
 export function useWebSearchSwitchedOff(): boolean {
   const config = useWebSearchConfig();
