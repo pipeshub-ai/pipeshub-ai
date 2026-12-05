@@ -66,7 +66,8 @@ What the review found, and what it changes:
      the score depends on the reader: 1.83 for GPT-4o-mini, 39.63 for Qwen3.5-35B-A3B, 82.32 for DeepSeek-V4-Flash.
      The authors conclude that "difficult transitions can be resolved from sufficient raw evidence": the gap is
      retrieving the right evidence and the reader's strength, not how memory is stored.
-   - Conclusion: no published number tells us to add embeddings. Our own paraphrase rate in real use must decide.
+   - Conclusion: no published number tells us to add embeddings. Our own paraphrase misses, labelled in real use,
+     must decide.
 4. **Add-only with supersession, never LLM delete.**
    - An independent audit of mem0's old UPDATE/DELETE path (the same October 2026 study, its Table 1) found that
      forcing add-only raised LoCoMo from 67.36 to 69.42. mem0 later went add-only for its own reasons.
@@ -131,18 +132,19 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - `memory.search_served` gains `pinnedMiss`: the lookup found a memory admission had ranked out. Both rank the same
     BM25, so this counts lexical matches outside the admitted 20: it checks D2 (after D2 it should be near zero), and
     it cannot see a paraphrase, because a memory that shares no word with the query scores 0 and is never returned.
-  - `restatedUnserved`: the person said again a fact memory already held, and admission had not served that memory
-    in this run. Two places see it, and both log the count only:
-    - at `propose`, D3's `memoryKey` match, on `memory.proposed` beside `duplicateOf`;
-    - in the after-turn pass, a fact it skips because it matches its "known" list, which now names the known memory
-      it matched (`memory.extracted`).
-
-    This is the miss neither the pin nor a lexical lookup can see, and the production half of the measure D8 waits
-    on. It undercounts: it sees only the misses a person notices and repeats.
-  - The recall suite gains a *paraphrase slice* (at least 40 cases whose request shares no content word with the
-    memory that answers it) and an *absent slice* (at least 40 cases where nothing stored answers). Lexical recall
-    scores 0 on the first by construction; the slices exist to measure what D8 would add and what it would wrongly
-    recall. This is the offline half.
+  - `memory.search_served` gains `empty`: the lookup returned nothing. The model looked and lexical search found
+    nothing. That is where a paraphrase miss shows up, but so does a fact that was never stored. No content-free
+    signal can tell the two apart: deciding that a stored memory answers a request with no shared word is itself
+    the semantic match D8 would build. Rejected: counting restated facts. Both places that see a restatement (D3's
+    `memoryKey` and the after-turn pass's known-list skip) match exact normalised keys, so they never see a
+    paraphrase; they count only lexical-reach misses, which `pinnedMiss` already counts.
+  - **Labelled empty lookups, the production half of the measure D8 waits on.** In the reference deployment,
+    people who opt in see their own empty lookups (the query only) and mark whether a memory they had answered it.
+    Each person labels only their own, so no one reads another person's memory.
+  - The recall suite gains a *paraphrase slice* (at least 40 cases whose request and answering memory share no
+    `memoryTerms` token, the tokens BM25 actually scores) and an *absent slice* (at least 40 cases where nothing
+    stored answers). The lexical baseline on both is measured, not assumed. The slices measure what D8 would add and
+    what it would wrongly recall. This is the offline half.
 - Rejected: LoCoMo or LongMemEval as our gate. Their top scores no longer separate systems, plain RAG matches them,
   and neither tests settlement, review or poisoning.
 
@@ -224,8 +226,8 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 ### D7. Each answer shows the memories it was given (MEM-05g)
 
-- **A "Memories given to the assistant" disclosure on the answer** lists the memories pinned into the run and any `recall_memories`
-  found. The run journals these as `x.pipeshub.memory.recalled`; it gains the found ids.
+- **A "Memories given to the assistant" disclosure on the answer** lists the memories pinned into the run and any
+  `recall_memories` found. The run journals these as `x.pipeshub.memory.recalled`; it gains the found ids.
   - Each row offers Edit, "Don't use this again" and Delete.
 - **"Don't use this again"** sets `recall: false`: kept and listed, never pinned or found. ChatGPT's suppress-without-
   delete is the model. Turning it back on is a toggle on the Memories page.
@@ -235,20 +237,23 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 ### D8. Semantic recall when the measured gap says so (MEM-05h, conditional)
 
 - **Trigger, pre-registered:** both of these, in the reference deployment, over a 30-day window:
-  - *The gap is real in use:* `restatedUnserved` occurs in more than 2% of runs that served memory, over at least 500
-    such runs. One run in fifty where a person repeats what memory already held is a visible failure.
-  - *Dense retrieval closes it:* in the eval harness, a prototype of the shape below recalls at least 30 points more
-    than lexical on D1's paraphrase slice, and wrongly recalls on no more than 10% of the absent slice.
+  - *Paraphrase misses are real in use:* at least 500 lookups, and of at least 50 labelled empty lookups, at least
+    one in five had a stored memory that answered it.
+  - *Dense retrieval closes them:* in the eval harness, a prototype of the shape below recalls at least 30 points
+    more than the measured lexical baseline on D1's paraphrase slice, and wrongly recalls on no more than 10% of the
+    absent slice.
 - `pinnedMiss` is not part of the trigger: it measures lexical reach, which D2 fixes.
 - **Shape when tripped:** its own ADR, drafted now so the trigger is real.
   - Memory content is embedded with the org's configured embedding model.
   - Vectors are stored through `IVectorDBService` in a per-org memory collection, on all four stores.
   - Candidates are the union of lexical and dense top-k, fused by RRF, then optionally a cross-encoder reranks to the
     20.
-  - The dense query carries the reader's predicate (owner, conversation, `agentKey`) as a filter applied before
-    top-k, so other people's vectors cannot crowd the reader's memories out of the candidates.
-  - The owner filter and current-version check apply again after retrieval, MemLeak's hard gate. The pre-filter is
-    for recall; this check is for access.
+  - The reader's predicate is `recallableFor`, the one admission uses: owner for `user` memories; owner and
+    conversation for `session`; `agentKey` alone for `agent`, whoever wrote it. The dense query applies it as a
+    filter before top-k, so memories the reader may not receive cannot crowd out the ones they may.
+  - After retrieval the fused set is checked again with the same predicate and the current-version check:
+    MemLeak's hard gate, with the scope-aware predicate instead of bare owner equality, which would drop the
+    `agent` memories D2 serves. The pre-filter is for recall; this check is for access.
   - Erasure deletes the vectors with the memory. A change of embedding model re-embeds.
 - Rejected now: building it on vendor benchmark numbers that plain retrieval matches.
 
@@ -278,7 +283,9 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 - **Bi-temporal "as of" queries and change propagation:** given every relevant session, a capable reader resolves
   most cascades (82.32 for DeepSeek-V4-Flash) and a weak one does not (1.83 for GPT-4o-mini). The study's authors
   leave explicit state maintenance as future work for weaker readers. Supersession keeps the replaced memory and its
-  timestamps, so the reader has the evidence. Revisit if D1's dependent-update cases go wrong.
+  timestamps for audit, but recall never serves a superseded memory, so the reader does not get that evidence today.
+  If D1's dependent-update cases go wrong, the design to test first is serving a correction with its history ("was
+  X until …"), not bi-temporal queries.
 - **Query from more than the current message (gap 6):** worth testing, not deciding.
   - D1 adds follow-up cases to the recall suite with the query built from the last two user messages.
   - It ships only if they pass without lowering the 40-of-40 lexical cases.
@@ -346,6 +353,7 @@ Where the evidence is weak:
 - There is no independent 2026 comparison of BM25, dense and hybrid retrieval on one benchmark.
 - MemLeak is small and synthetic.
 - MEME cascade scores swing with the reader model: 1.83 to 82.32 on the same oracle evidence.
-- `restatedUnserved` undercounts recall misses, and the 2% trigger is a judgement, not a measured threshold.
+- No content-free production signal separates a paraphrase miss from a fact never stored; D8's production half
+  rests on people labelling their own empty lookups, and its one-in-five bar is a judgement.
 - The AEPD and CNIL documents were read through summaries, and the Writer sycophancy papers through press coverage.
 - Microsoft's own pages disagree on whether Purview retention covers Copilot memory.
