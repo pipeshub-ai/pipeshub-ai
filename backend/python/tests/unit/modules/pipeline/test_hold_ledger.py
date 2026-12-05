@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -368,7 +369,7 @@ async def test_a_large_keyspace_with_no_match_does_not_time_the_scan_out(fleet: 
     bounded: list[int] = []
     real_wait_for = asyncio.wait_for
 
-    async def counted_wait_for(aw, timeout):  # noqa: ANN001, ANN202
+    async def counted_wait_for(aw: Any, timeout: float) -> Any:
         if getattr(aw, "__qualname__", "").endswith("counted_scan"):
             bounded.append(timeout)
         return await real_wait_for(aw, timeout)
