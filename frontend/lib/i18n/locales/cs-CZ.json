@@ -1005,6 +1005,7 @@
     "clearSearch": "Vymazat hledání",
     "rowActions": {
       "open": "Otevřít",
+      "details": "Details",
       "preview": "Náhled",
       "goToParent": "Přejít na nadřazenou složku",
       "goToNamed": "Přejít do {{name}}",
@@ -1277,6 +1278,14 @@
     "failedToLoad": "Nepodařilo se načíst",
     "generatingTitle": "Vytváření chatu…",
     "newChat": "Nový chat",
+    "temporaryChat": "Dočasný chat",
+    "temporaryChatToggleAria": "Zahájit dočasný nebo inkognito chat",
+    "temporaryChatTooltip": "Zahájit dočasný chat. Neukládá se do historie ani vyhledávání.",
+    "temporaryChatClose": "Zavřít dočasný chat",
+    "temporaryChatDeleted": "Dočasný chat byl smazán",
+    "temporaryChatNoticeSaved": "Neobjeví se v historii ani ve vyhledávání a nelze jej sdílet, připnout ani rozvětvit.",
+    "temporaryChatNoticeDeleted": "Smaže se po zavření, nejpozději po 24 hodinách. Obnovení stránky ho zachová.",
+    "temporaryChatPlaceholder": "Zeptejte se na cokoli. Tento chat se neuloží",
     "startChat": "Zahájit chat",
     "backToAgents": "Všichni agenti",
     "agentSidebarLabel": "Agent",
@@ -1306,6 +1315,7 @@
     "sidebarRunning": "Pracuje se na pozadí",
     "sidebarRunningOpen": "Pracuje se",
     "pinFailed": "Chat se nepodařilo připnout",
+    "answerInProgressSidebar": "Počkejte, až odpověď dokončí, nebo nejprve stiskněte Zastavit.",
     "unpinFailed": "Chat se nepodařilo odepnout",
     "export": {
       "menuItem": "Exportovat",
@@ -2757,6 +2767,15 @@
           "alerts": "Nastavení upozornění a export protokolů pro kontroly souladu"
         }
       },
+      "agentActivity": {
+        "heading": "Aktivita agentů je k dispozici v edici Enterprise",
+        "message": "Podívejte se na každé volání, které agenti a integrace provedou s přístupovými tokeny vašeho pracovního prostoru.",
+        "benefits": {
+          "everyCall": "Každé volání s osobou, tokenem, cestou nebo nástrojem MCP, stavem a dobou trvání",
+          "filters": "Filtrování podle typu tokenu a stavu a odhalení volání odmítnutých kvůli chybějícímu rozsahu",
+          "retention": "Úspěšná čtení seskupená po minutách a záznamy uchovávané 30 dní"
+        }
+      },
       "usage": {
         "heading": "Využití a fakturace jsou k dispozici v edici Enterprise",
         "message": "Sledujte a řiďte útratu za AI. Sledujte ji podle uživatele, agenta, konektoru a modelu, určete, kolik může každý uživatel utratit, a spravujte kredity a faktury.",
@@ -2890,6 +2909,10 @@
           "auditLogs": {
             "name": "Protokoly auditu",
             "description": "Sledujte každou akci podle aktéra, času, IP adresy a výsledku. Filtrování, upozornění a export."
+          },
+          "agentActivity": {
+            "name": "Aktivita agentů",
+            "description": "Podívejte se na volání, která agenti provádějí s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny."
           },
           "usage": {
             "name": "Využití a fakturace",
@@ -4174,8 +4197,11 @@
       "refreshAllInstances": "Obnovit vše",
       "refreshInstance": "Obnovit údaje instance",
       "saveConfig": "Uložit konfiguraci",
-      "continueToConfiguration": "Pokračovat ke konfiguraci →",
+      "continueToConfiguration": "Pokračovat ke konfiguraci",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Dokončete přihlášení u svého poskytovatele…",
+      "oauthNotConfirmed": "Přihlášení se nepodařilo potvrdit. Pokud jste okno zavřeli, zkuste to znovu výběrem možnosti Přihlásit se. Pokud jste přihlášení dokončili, zavřete tento panel a znovu jej otevřete a zkontrolujte, zda se zobrazuje Připojeno.",
+      "oauthTimedOut": "Přihlášení vypršelo po 5 minutách. Zkuste to znovu výběrem možnosti Přihlásit se.",
       "authRequiredBeforeConfig": "Před nastavením synchronizace a filtrů dokončete autorizaci OAuth",
       "backToCredentials": "Zpět k přihlašovacím údajům",
       "backFromConfigure": "Zpět",
@@ -4597,7 +4623,9 @@
         "title": "Filtry indexování a synchronizace",
         "description": "Filtry indexování platí vždy – podle potřeby přepněte logické hodnoty nebo upravte hodnoty. U filtrů synchronizace přidávejte jen to, co potřebujete; filtry seznamů a dat používají operátor a hodnotu a filtr synchronizace můžete vymazat, pokud dané omezení nechcete.",
         "syncTitle": "Filtry synchronizace",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtry indexování",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Přidat filtr",
         "incomplete": "Aby se zde zobrazil souhrn, doplňte u každého filtru níže operátor a hodnotu.",
         "empty": "Zatím žádné filtry. Pomocí \"Přidat filtr\" vyberte jeden z podporovaných filtrů.",
@@ -4636,6 +4664,7 @@
         "noResults": "Nebyly nalezeny žádné výsledky",
         "loadingMore": "Načítání dalších…",
         "optionsLoadFailed": "Možnosti tohoto filtru se nepodařilo načíst. Zavřete tento seznam a znovu jej otevřete, abyste to zkusili znovu.",
+        "savedValueNotFound": "{{value}} (nenalezeno)",
         "folderPaths": {
           "help": "Cesty začínají na nejvyšší úrovni. * odpovídá libovolným znakům v rámci jednoho názvu složky, ** libovolnému počtu složek, ? jednomu znaku. Zahrnuje se vše uvnitř odpovídající složky. Vzor, který nic nenajde, se zobrazí na kartě konektoru.",
           "examples": {
@@ -5841,6 +5870,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Uložené prompty se nepodařilo načíst"
+      },
       "label": "Systémový prompt",
       "labelDescription": "Definujte chování a osobnost asistenta AI",
       "title": "Vlastní systémový prompt",
@@ -6663,29 +6695,6 @@
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
       }
-    },
-    "agentActivity": {
-      "title": "Aktivita agentů",
-      "subtitle": "Volání v tomto pracovním prostoru provedená s osobními přístupovými tokeny, tokeny aplikací OAuth a servisními tokeny, od nejnovějších. Úspěšná čtení jsou seskupena po minutách. Volání z přihlášeného panelu se nezaznamenávají a záznamy se uchovávají 30 dní.",
-      "filterKind": "Typ tokenu",
-      "filterStatus": "Stav",
-      "allKinds": "Všechny typy tokenů",
-      "allStatuses": "Všechny stavy",
-      "kindPat": "Osobní přístupový token",
-      "kindOauth": "Aplikace OAuth",
-      "kindDelegated": "Servisní token",
-      "columnUser": "Uživatel",
-      "columnToken": "Token",
-      "columnRequest": "Požadavek",
-      "columnStatus": "Stav",
-      "columnTime": "Čas",
-      "scopeDenied": "Chybí oprávnění",
-      "rolledUp": "Volání: {{calls}}",
-      "loadMore": "Načíst další",
-      "retry": "Zkusit znovu",
-      "loadError": "Aktivitu agentů se nepodařilo načíst.",
-      "emptyTitle": "Zatím žádná volání",
-      "emptyDescription": "Zde se zobrazí volání provedená s přístupovými tokeny."
     }
   },
   "filePreview": {
@@ -7259,6 +7268,7 @@
     "chatLabelNoName": "Verze agenta {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Váš prohlížeč nepovolil celou obrazovku.",
     "sections": {
       "documentSummary": "Shrnutí",
       "documentFields": "Dokument",
@@ -7504,6 +7514,9 @@
       "confirmPasswordPlaceholder": "Potvrďte své heslo",
       "passwordHint": "Alespoň 8 znaků: malé písmeno, velké písmeno, číslice, symbol.",
       "continueButton": "Pokračovat",
+      "telemetryNotice": "PipesHub Community Edition je zdarma. Výměnou za to při vytvoření tohoto pracovního prostoru obdržíme vaše jméno a e-mail spolu s údaji o používání a náš tým vám může posílat e-maily o PipesHub. Od těchto e-mailů se můžete kdykoli bezplatně odhlásit.",
+      "telemetryOptOut": "Neposílejte mi e-maily",
+      "telemetryLearnMore": "Další informace",
       "savingToast": "Ukládání údajů...",
       "savingToastDescription": "Bude to trvat několik sekund",
       "successToast": "Účet byl úspěšně vytvořen!",
@@ -7584,7 +7597,9 @@
       "showPassword": "Zobrazit heslo",
       "hidePassword": "Skrýt heslo",
       "accountDisabled": "Váš účet byl deaktivován.",
-      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát"
+      "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Přihlášení odesláno do PipesHub",
@@ -7951,6 +7966,8 @@
     "loadingOptions": "Načítání možností…",
     "refreshingOptions": "Obnovování možností…",
     "loadingMore": "Načítání dalších…",
+    "loadMore": "Načíst další",
+    "nothingYet": "Zatím žádné shody. Zbývá prohledat další položky.",
     "clear": "Vymazat filtr {{label}}"
   },
   "moveFolder": {
@@ -8145,27 +8162,26 @@
       "unexpected": "Něco se pokazilo.",
       "ambiguous": "Více repozitářů má tento název. Vyberte repozitář ve vyhledávacím poli.",
       "full": "Toto zobrazení je plné. Otevřením uzlu začněte nové.",
-      "revoked": "Položka, kterou jste si prohlíželi, již není dostupná."
+      "revoked": "Položka, kterou jste si prohlíželi, již není dostupná.",
+      "partial": "Některé skupiny vazeb se nepodařilo načíst. Zkuste to znovu."
     },
     "title": "Graf kódu",
     "ui": {
       "back": "Zpět",
       "forward": "Vpřed",
       "fit": "Přizpůsobit zobrazení",
-      "showTable": "Zobrazit jako tabulku",
+      "showTable": "Zobrazit jako seznam",
       "showGraph": "Zobrazit jako graf",
       "direction": {
         "any": "Obojí",
-        "inbound": "Volající",
-        "outbound": "Volaní"
+        "inbound": "Používá ho",
+        "outbound": "Používá"
       },
       "includeTests": "Zahrnout testy",
-      "showMore": "Zobrazit více",
-      "expand": "Rozbalit",
-      "open": "Otevřít",
+      "expand": "Zobrazit jeho vazby",
+      "open": "Vycentrovat sem",
       "nothingSelected": "Vyberte uzel, abyste viděli jeho podrobnosti.",
       "details": "Podrobnosti",
-      "links": "Vazby: {{n}}",
       "table": {
         "caption": "Uzly v tomto zobrazení",
         "name": "Název",
@@ -8173,13 +8189,12 @@
         "file": "Soubor",
         "actions": "Akce",
         "moreRows": "Zobrazit další řádky",
-        "callersShown": "Zobrazení volající",
-        "calleesShown": "Zobrazení volaní",
-        "focus": "Střed"
+        "focus": "Střed",
+        "relationship": "Vztah"
       },
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
-      "legendInferred": "Čárkované čáry jsou vazby odvozené podle názvu.",
+      "legendInferred": "Přerušovaná čára: odvozená vazba",
       "disabled": "Graf kódu není povolen.",
       "search": {
         "repo": "Repozitář",
@@ -8189,6 +8204,7 @@
         "results": "Výsledky hledání",
         "noRepos": "Žádné repozitáře kódu, které můžete číst.",
         "noMatches": "Žádné shody.",
+        "noneShown": "Mezi prvními prohledanými shodami není žádná, kterou můžete otevřít. Napište víc z názvu a hledání zúžíte.",
         "chooseFirst": "Nejprve vyberte repozitář",
         "minChars": "Zadejte alespoň 2 znaky.",
         "more": "Zobrazují se první shody. Zadejte více, abyste hledání zúžili."
@@ -8200,20 +8216,27 @@
       "loading": "Načítá se…",
       "legend": {
         "functions": "Funkce a metody",
-        "classes": "Třídy a rozhraní",
-        "focus": "Střed tohoto zobrazení"
+        "classes": "Třídy a rozhraní"
       },
-      "openHint": "Otevřít: udělá z toho střed nového zobrazení.",
-      "expandHint": "Rozbalit: zobrazí sousedy zde a zachová to, co je na obrazovce.",
+      "openHint": "Vycentrovat sem: udělá z této položky střed nového zobrazení.",
+      "expandHint": "Zobrazí jeho vazby zde a ponechá to, co už je na obrazovce.",
       "announce": {
         "opened": "Zobrazeno položek: {{n}}.",
         "added": "Přidáno položek: {{n}}."
       },
-      "canvasHint": "Obrázek grafu není čtečkám obrazovky k dispozici. Tlačítkem „Zobrazit jako tabulku“ si můžete přečíst a používat každý uzel.",
+      "canvasHint": "Obrázek grafu není čtečkám obrazovky k dispozici. Tlačítkem „Zobrazit jako seznam“ si můžete přečíst a používat každý uzel.",
       "selectionGone": "Vybraná položka již není dostupná.",
       "viewGraph": "Zobrazit graf",
       "viewGraphOf": "Zobrazit graf {{repo}}",
-      "fillerNode": "{{kind}} v {{file}}"
+      "fillerNode": "{{kind}} v {{file}}",
+      "topLevelNode": "{{file}} · nejvyšší úroveň",
+      "line": "řádek {{n}}",
+      "relationships": "Vztahy",
+      "relationshipsHint": "Kliknutím na jeden zobrazíte jen tyto vazby.",
+      "familiesLabel": "Zobrazené vazby",
+      "moreRow": "Zobrazit další",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "Obrázek ukazuje jen část tohoto zobrazení. Tabulka uvádí vše.",
     "crowded": "Toto zobrazení se zaplňuje. Zúžte ho filtry.",
@@ -8221,7 +8244,107 @@
       "testsOff": "Testovací soubory jsou skryté. Je-li položka v testovacím kódu, zapněte „Zahrnout testy“."
     },
     "nothingNew": "U tohoto uzlu není co dalšího zobrazit.",
-    "tableOnly": "Zobrazuje se jen tabulka, aby vše zůstalo plynulé."
+    "tableOnly": "Zobrazuje se jen tabulka, aby vše zůstalo plynulé.",
+    "edge": {
+      "title": "Vazba",
+      "found": "Zjištěno",
+      "where": "Kde",
+      "inferredNote": "Odvozené vazby se párují podle typu nebo názvu, ne podle vyřešeného odkazu. Obvykle jsou správné; pro jistotu zkontrolujte kód."
+    },
+    "confidence": {
+      "EXTRACTED": "Přečteno z kódu",
+      "INFERRED": "Odvozeno z typů nebo názvů",
+      "none": "Ze struktury souboru"
+    },
+    "family": {
+      "calls": "Volání",
+      "types": "Dědičnost",
+      "imports": "Importy",
+      "members": "Členové"
+    },
+    "group": {
+      "in": {
+        "calls": "Volá ho",
+        "types": "Podtypy a přepsání",
+        "imports": "Importuje ho",
+        "members": "Patří do"
+      },
+      "out": {
+        "calls": "Volá",
+        "types": "Rozšiřuje, implementuje, přepisuje",
+        "imports": "Importuje",
+        "members": "Členové"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "volá",
+        "in": "volán z"
+      },
+      "INDIRECT_CALL": {
+        "out": "volá nepřímo",
+        "in": "volán nepřímo z"
+      },
+      "INHERITS": {
+        "out": "rozšiřuje",
+        "in": "rozšířen v"
+      },
+      "IMPLEMENTS": {
+        "out": "implementuje",
+        "in": "implementován v"
+      },
+      "OVERRIDES": {
+        "out": "přepisuje",
+        "in": "přepsán v"
+      },
+      "IMPORTS": {
+        "out": "importuje",
+        "in": "importován v"
+      },
+      "IMPORTS_FROM": {
+        "out": "importuje z",
+        "in": "importován v"
+      },
+      "EXPORTS": {
+        "out": "exportuje",
+        "in": "exportován v"
+      },
+      "RE_EXPORTS": {
+        "out": "znovu exportuje",
+        "in": "znovu exportován v"
+      },
+      "METHOD": {
+        "out": "má metodu",
+        "in": "metoda třídy"
+      },
+      "DEFINES": {
+        "out": "definuje",
+        "in": "definován v"
+      },
+      "CONTAINS": {
+        "out": "obsahuje",
+        "in": "uvnitř"
+      }
+    },
+    "code": {
+      "title": "Kód",
+      "loading": "Načítání kódu…",
+      "failed": "Kód se nepodařilo načíst.",
+      "open": "Otevřít v repozitáři",
+      "atLine": "Kód na řádku {{n}}"
+    },
+    "path": {
+      "start": "Najít propojení",
+      "startHint": "Najít, jak se tento symbol dostane k jinému.",
+      "picking": "Hledá se propojení {{name}}. Vyhledejte druhý symbol nahoře nebo ho vyberte v grafu.",
+      "cancel": "Zrušit",
+      "toHere": "Najít cestu sem",
+      "title": "Jak se {{from}} dostane k {{to}}",
+      "reversed": "{{to}} se k {{from}} nedostane, proto tato cesta vede opačně.",
+      "none": "V kódu, který vidíte, tyto dva nespojuje žádná cesta do 6 kroků.",
+      "limited": "Hledání skončilo dřív, než prošlo všechna propojení, a v prověřené části cestu nenašlo. Oba symboly mohou být propojeny i dál.",
+      "back": "Zpět na graf"
+    }
   },
   "accessNotice": {
     "permissions_updating": "Některé zdroje aktualizují oprávnění, takže několik minut může chybět část výsledků.",

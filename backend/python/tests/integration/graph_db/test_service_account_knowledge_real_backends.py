@@ -39,9 +39,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 ARANGO_DB = "service_account_knowledge_it"
 APPS = CollectionNames.APPS.value
 ORGS = CollectionNames.ORGS.value
+USERS = CollectionNames.USERS.value
 AGENTS = CollectionNames.AGENT_INSTANCES.value
 KNOWLEDGE = CollectionNames.AGENT_KNOWLEDGE.value
 logger = logging.getLogger("service-account-knowledge-it")
+
+
+async def _licensed() -> bool:
+    return True
 
 
 async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
@@ -81,6 +86,12 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                 }], collection=CollectionNames.ORG_APP_RELATION.value)
 
         with for_org(org, job="test"):
+            # The agent's creator and the user who lists it are users of the org: an agent
+            # belongs to its creator's org, and the listing is a user's.
+            await graph.batch_upsert_nodes([{
+                "_key": u, "userId": u, "orgId": org, "email": f"{u}@example.com", "isActive": True,
+                "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+            } for u in (creator, f"user-{run}")], USERS)
             # An agent whose knowledge names one of its org's apps and one of another org's.
             await graph.batch_upsert_nodes([{
                 "_key": agent_key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p",
@@ -124,21 +135,21 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
         knowledge = [{"connectorId": app_key, "type": app_type} for app_key, app_type, *_ in apps.values()]
         with for_org(org, job="test"):
             own = await fetch_user_connector_instances(graph, creator, org, logger)
-            unbound = await service_account_knowledge(graph, knowledge, creator, org, logger, bound=False)
-            bound = await service_account_knowledge(graph, knowledge, creator, org, logger, bound=True)
+            unbound = await service_account_knowledge(graph, knowledge, creator, org, logger, bound=False, licensed=True)
+            bound = await service_account_knowledge(graph, knowledge, creator, org, logger, bound=True, licensed=True)
             # Saving: a personal source is refused, a collection too unless bound, the org's connectors pass.
             with pytest.raises(InvalidRequestError, match=f"Personal sources \\(Name {key['drive_mine']}\\)"):
-                await _assert_service_account_knowledge([key["drive_team"], key["drive_mine"]], graph, org, creator, bound=True)
+                await _assert_service_account_knowledge([key["drive_team"], key["drive_mine"]], graph, org, creator, bound=True, licensed=_licensed)
             # Someone else's source is not named.
             with pytest.raises(InvalidRequestError, match=r"Personal sources \(one that someone else owns\)"):
-                await _assert_service_account_knowledge([key["drive_colleague"]], graph, org, creator, bound=True)
+                await _assert_service_account_knowledge([key["drive_colleague"]], graph, org, creator, bound=True, licensed=_licensed)
             with pytest.raises(InvalidRequestError, match="Collections"):
-                await _assert_service_account_knowledge([key["collection"]], graph, org, creator, bound=False)
-            await _assert_service_account_knowledge([key["pg_team"], key["drive_team"], key["collection"]], graph, org, creator, bound=True)
+                await _assert_service_account_knowledge([key["collection"]], graph, org, creator, bound=False, licensed=_licensed)
+            await _assert_service_account_knowledge([key["pg_team"], key["drive_team"], key["collection"]], graph, org, creator, bound=True, licensed=_licensed)
             # Another organisation's connector, or an id that names nothing, is refused.
             for foreign in (key["other_org"], f"missing-{run}"):
                 with pytest.raises(InvalidRequestError, match="not found in your organization"):
-                    await _assert_service_account_knowledge([key["drive_team"], foreign], graph, org, creator, bound=True)
+                    await _assert_service_account_knowledge([key["drive_team"], foreign], graph, org, creator, bound=True, licensed=_licensed)
         # The creator reads their own sources when they run an agent themselves...
         assert {key["pg_mine"], key["drive_mine"]} <= {d.get("_key") or d.get("id") for d in own}
         # ...but an agent the whole org runs on their identity does not, nor a team connector limited to them.
@@ -154,6 +165,7 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                 await graph.delete_nodes_and_edges([s[0] for s in apps.values() if s[3] == o], APPS)
                 if o == org:
                     await graph.delete_nodes_and_edges([agent_key], AGENTS)
+                    await graph.delete_nodes_and_edges([creator, f"user-{run}"], USERS)
                     await graph.delete_nodes([f"k-{name}-{run}" for name in linked], KNOWLEDGE)
                 await graph.delete_nodes([o], ORGS)
 

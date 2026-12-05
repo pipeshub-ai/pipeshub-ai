@@ -10,7 +10,6 @@ import pytest
 
 from app.core import org_context
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
-from app.services.permissions.explain import ExplainService
 
 from .test_access import APP, World, rec
 from .test_grants import failing
@@ -115,10 +114,11 @@ async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its
         assert {r["_key"] for r in mine} & ours == reached and {r["_key"] for r in page} & ours == reached, user_id
 
 
-async def test_a_limited_team_connector_follows_the_membership_edge_not_the_users_own_org_id(w: World) -> None:
-    """Membership comes from the edge to the connector's own org, and a limited connector is listed only under its own org (RULE-L23/L24 on
-    ArangoDB and Neo4j): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse. A connector of the other org is never
-    listed here, whoever created it."""
+async def test_a_limited_team_connector_is_listed_only_for_the_users_own_row_in_this_org(w: World) -> None:
+    """A user counts for an org only through their own row there, whose orgId names it, as on ArangoDB and Neo4j (RULE-L23/L24):
+    ``u1``'s row sits in this org's partition but its orgId names another org, so it gets nothing here, though it created ``byU1``
+    and holds the membership edge to this org. ``u2``'s own row is this org's: its creator limit admits ``byU2``, and ``orgWide``
+    needs the membership edge to this org, which ``u2`` lacks. A connector of the other org is never listed here, whoever created it."""
     await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "orgId": "elsewhere"}, {"_key": "u2", "userId": "uid-u2", "orgId": w.org})
     await w.nodes("organizations", {"_key": "elsewhere"})
     await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
@@ -135,7 +135,7 @@ async def test_a_limited_team_connector_follows_the_membership_edge_not_the_user
     async def keys(user_id: str) -> list[str]:
         rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
         return [r["_key"] for r in rows]
-    assert await keys("uid-u1") == ["byU1", "orgWide"]
+    assert await keys("uid-u1") == []
     assert await keys("uid-u2") == ["byU2"]
 
 
@@ -143,8 +143,9 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
     """``GET /connectors/active``, ``/inactive`` (``get_user_connector_instances``) and ``/``, ``/configured``, ``/agents/active``,
     ``/user-access/mine`` (``get_filtered_connector_instances``) for a member: a limited connector only when it is of the request's org and its
     limit admits them (CREATOR its creator, ORG a member by the edge to that org, any other value nobody), as the team list weighs it; an
-    unlimited one as before. With the limit not applied (an admin) every one is listed. ``eve``'s own orgId is this org but her membership edge
-    is to another; ``uone`` is the reverse (RULE-L23/L24)."""
+    unlimited one as before. The limit is judged on the user's own row in this org only (its orgId names it). With the limit not applied (an
+    admin) every one is listed. ``eve``'s own orgId is this org but her membership edge is to another; ``uone`` is the reverse, so no limit
+    admits either of them (RULE-L23/L24)."""
     await w.nodes("organizations", {"_key": "elsewhere"})
     users = {"ann": w.org, "bob": w.org, "eve": w.org, "uone": "elsewhere"}
     await w.nodes("users", *({"_key": n, "userId": f"uid-{n}", "orgId": org} for n, org in users.items()))
@@ -166,7 +167,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
 
     team = {"open", "byAnn", "orgWide", "cleared", "junk", "foreign"}
     expected = {"ann": {"open", "byAnn", "orgWide", "cleared", "annPersonal"}, "bob": {"open", "orgWide", "cleared"},
-                "eve": {"open", "cleared"}, "uone": {"open", "orgWide", "cleared"}}
+                "eve": {"open", "cleared"}, "uone": {"open", "cleared"}}
     for user, names in expected.items():
         assert await listed(user, limited=True) == (names, names), user
         everything = team | ({"annPersonal"} if user == "ann" else set())
@@ -174,21 +175,6 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
     # the team list with the limit applied too, as /user-access/mine asks it for a member: still only what the limit admits
     rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, "uid-bob", scope="team", is_admin=True, apply_access_limit=True)
     assert {r["_key"] for r in rows} == {"open", "orgWide", "cleared"}
-
-
-async def test_explain_finds_a_person_through_the_membership_edge_or_their_own_org_id(w: World) -> None:
-    """The person lookup of the explain service (RULE-L23 on ArangoDB and Neo4j, where the whole explanation runs; this store has no stamp graph
-    to explain from): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse, ``n`` has neither though its user
-    node is stored in this org. ``u1`` and ``u2`` are found, ``n`` and an unknown key are not."""
-    await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "email": "u1@x.com", "orgId": "elsewhere"},
-                  {"_key": "u2", "userId": "uid-u2", "email": "u2@x.com", "orgId": w.org},
-                  {"_key": "n", "userId": "uid-n", "email": "n@x.com", "orgId": "elsewhere"})
-    await w.nodes("organizations", {"_key": "elsewhere"})
-    await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
-    await w.edge("belongsTo", ("users", "u2"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
-    await w.edge("belongsTo", ("users", "n"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
-    service = ExplainService(w.p)
-    assert [await service._in_org(w.org, k) for k in ("u1", "u2", "n", "nobody")] == [True, True, False, False]
 
 
 async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(pg_provider, pg_db, org_ctx) -> None:

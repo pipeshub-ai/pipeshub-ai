@@ -5,7 +5,8 @@ store's answers.
 * entity search: every app it returns is one the oracle's gate admits (R4), a limited app (``accessLimit`` set) is returned
   exactly when the gate admits it, and every record group it returns belongs to one of the apps it returns;
 * team list: a limited team connector is listed exactly when it is of the request's org and its limit admits the viewer
-  (``oracle._limit_admits``, membership read from the edge to the app's own org); one of another org is never listed;
+  (``oracle._limit_admits``, membership read from the edge to the app's own org) and the viewer's own node is in that org
+  (``oracle.user_in_org``); one of another org is never listed;
 * connectors page lists (``list_findings``): with the limit applied, a member is listed every unlimited app of the org and a limited
   one exactly when its limit admits them; with it not applied (an admin), every app of the org.
 
@@ -56,7 +57,7 @@ async def reach_findings(world: World, graph: Graph, ns: Namespace, entity: Enti
                   for g in sorted((ctx or {}).get("record_group_ids", [])) if groups.get(g) not in apps]
         if team is not None:
             listed = set(await team(user)) & _limited_anywhere(store)
-            admits = {a for a in limited if oracle._limit_admits(store, user, a)}
+            admits = {a for a in limited if oracle._limit_admits(store, user, a)} if oracle.user_in_org(store, user, ns.org) else set()
             found += [f"leak team {viewer}: limited app {ns.local(a)}" for a in sorted(listed - admits)]
             found += [f"gap team {viewer}: limited app {ns.local(a)}" for a in sorted(admits - listed)]
     return found
@@ -76,7 +77,9 @@ async def list_findings(world: World, graph: Graph, ns: Namespace, listed: ListF
     found: list[str] = []
     for viewer in world.users():
         user = ns.id(viewer)
-        admits = {a for a in apps if a not in limited or oracle._limit_admits(store, user, a)}
+        # a limit is judged on the viewer's own node in this org only (oracle.user_in_org), as the reach findings above
+        own = oracle.user_in_org(store, user, ns.org)
+        admits = {a for a in apps if a not in limited or (own and oracle._limit_admits(store, user, a))}
         for query, got in (await listed(user, True)).items():
             found += [f"leak {query} {viewer}: app {ns.local(a)}" for a in sorted(got - admits)]
             found += [f"gap {query} {viewer}: app {ns.local(a)}" for a in sorted(admits - got)]

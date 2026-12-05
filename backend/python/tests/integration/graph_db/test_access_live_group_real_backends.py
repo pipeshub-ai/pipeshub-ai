@@ -243,7 +243,7 @@ async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_tem
     u, live, gone = w.sid("u"), "own-live", "own-gone"
     kbs, _, _ = await g.list_user_knowledge_bases(u, w.org, 0, 100)
     got = {
-        "kb role": {h: await g.get_user_kb_permission(w.sid(f"k-{h}"), u) for h in (live, gone)},
+        "kb role": {h: await g.get_user_kb_permission(w.sid(f"k-{h}"), u, org_id=w.org) for h in (live, gone)},
         "kbs listed": {w.plain(k["id"]) for k in kbs},
         "templates": {w.plain(t.get("_key") or t.get("id")) for t in await g.get_all_agent_templates(u)},
         "template": {h: await g.get_template(w.sid(f"t-{h}"), u) is not None for h in (live, gone)},

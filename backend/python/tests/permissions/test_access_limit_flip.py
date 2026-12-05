@@ -2,7 +2,9 @@
 and never dropped (the worst case: an invalidation lost or still settling), on Neo4j and ArangoDB. After each flip, with no
 wait: the access check equals the oracle on every viewer x node pair, the search access list names no record of a limited connector the oracle
 denies, and entity search and the team list reach the limited connector exactly as its limit says. A tightening is seen at
-once because the gate is read live; the cache keeps only what a connector holds, never who passes its gate.
+once because the gate is read live; the cache keeps only what a connector holds, never who passes its gate. The limited steps
+read A's connector-level entry, first written at step 1: so the first null -> CREATOR runs with only the record-level entry warm,
+and the later ones (CREATOR -> ORG, and null -> CREATOR again) with the connector-level entry warm too.
 (PostgreSQL: ``graph_db/postgres/test_access_limit_flip_pg.py``.) Needs the throwaway stores of
 `tests/integration/graph_permissions/docker-compose.yml`."""
 
@@ -113,8 +115,10 @@ async def test_flipping_the_limit_is_seen_at_once_with_the_search_cache_warm(gra
                 world = at_step(base, limit, model)
                 graph = layer.shape(compile_world(world, prefix))
                 found += [f"{layer.name} step {i} ({limit}): {b}" for b in await step_findings(provider, world, graph, ns, team)]
-            if layer.name == "neo4j":
-                assert redis.strings or redis.hashes, "the search cache was never filled: the flip did not run against it"
+                if layer.name == "neo4j" and model == "APP_LEVEL":
+                    # A limited step reads A's connector-level entry: it is warm, and stays so for every later step.
+                    assert any(":capp:" in k and k.endswith(ns.id("A")) for k in [*redis.strings, *redis.hashes]), \
+                        f"step {i}: A's connector-level search cache entry was never written"
             assert not found, "\n".join(found[:40])
         finally:
             provider.accessible_records_cache = kept

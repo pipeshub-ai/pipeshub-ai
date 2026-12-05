@@ -30,6 +30,7 @@ flowchart LR
 | `validation.middleware.ts` | `ValidationMiddleware.validate(schema, options)`: array guard, then the zod parse |
 | `request.context.ts` | `requestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
 | `auth.middleware.ts`, `require-scopes.middleware.ts`, `require-session-auth.middleware.ts` | Authentication, OAuth scope checks, in-person-only routes |
+| `agent-call-hooks.ts` | `recordAgentCall` (called by `authenticate` after it accepts a bearer token; records nothing unless `setAgentCallRecorder` installed a recorder), `markScopeDenied` / `wasScopeDenied`; `eraseAgentCallsForUser` (the user purge; erases nothing unless `setAgentCallEraser` installed an eraser) |
 | `rate-limit.middleware.ts`, `email-rate-limit.middleware.ts` | IP and per-address rate limits |
 | `operator-key-guard.middleware.ts` | Refuses query parameter names that could act as MongoDB operators |
 | `xss-sanitization.middleware.ts`, `no-framing.middleware.ts` | Input sanitising and anti-framing headers |

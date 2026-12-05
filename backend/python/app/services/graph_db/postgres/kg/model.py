@@ -135,7 +135,7 @@ class Snapshot:
         if doc is None:
             return None
         a = app_id_of(k, doc)
-        return self.sk.get(("apps", a)) if a and ("apps", a) in self.nodes else None      # the key of an app that is gone stays; a record of it has no app
+        return self.sk.get(("apps", a)) if a and ("apps", a) in self.nodes else None      # the key of an app that is gone stays while a row names it (kg.gone); a record of it has no app
 
 
 @dataclass

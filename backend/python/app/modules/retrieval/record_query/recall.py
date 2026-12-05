@@ -40,6 +40,7 @@ from app.modules.retrieval.record_query.model import (
 )
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
+from app.modules.retrieval.selection_scope import candidate_filters
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -173,7 +174,7 @@ async def reconcile(
     timeout = deadline_seconds + _SERVER_GRACE_SECONDS
     found = await graph.get_record_query_candidates(
         context.org_id, connector_ids=result.connector_ids, pushdown=pushed, scan_cap=len(outside),
-        timeout_seconds=timeout, within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+        timeout_seconds=timeout, within=candidate_filters(context.row_scopes),
     )
     kept = [k.id for k in found.keys]
     admitted = await admitted_node_ids(graph, context, kept)
