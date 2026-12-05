@@ -75,11 +75,14 @@ def process_identity() -> str:
 def leader_owner_identity() -> str:
     """The owner name for a leader lease: stable across a restart of this process, so a lease that a
     killed process left behind is taken back at once instead of after its TTL. With several workers in
-    one container the stable name would be shared, so each worker gets its own (and waits out the TTL)."""
+    one container the stable name would be shared, so each worker gets its own (and waits out the TTL).
+    The host name leads even when CONNECTOR_SYNC_EXECUTOR_ID is set, so hosts that share that id never
+    share a lease."""
     # Deferred: edition_services imports this module.
     from app.edition_services import max_connector_workers
 
-    return process_identity() if max_connector_workers() > 1 else executor_identity()
+    identity = process_identity() if max_connector_workers() > 1 else executor_identity()
+    return f"{os.getenv('HOSTNAME') or socket.gethostname()}:{identity}"
 
 
 # What an unreadable replica count stands for: more than one, so nothing destructive assumes it is alone.

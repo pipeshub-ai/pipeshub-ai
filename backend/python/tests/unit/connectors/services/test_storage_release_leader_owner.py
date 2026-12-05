@@ -51,9 +51,19 @@ async def test_a_restarted_process_takes_back_its_own_lease_and_another_host_wai
 
 def test_with_several_workers_in_one_container_each_owner_is_its_own(monkeypatch) -> None:
     monkeypatch.setenv("HOSTNAME", "host-a")
+    monkeypatch.delenv("CONNECTOR_SYNC_EXECUTOR_ID", raising=False)
     with patch("app.edition_services.max_connector_workers", return_value=2):
-        assert leader_owner_identity() == sync_coordinator.process_identity()
-    assert leader_owner_identity() == sync_coordinator.executor_identity()
+        assert leader_owner_identity() == f"host-a:{sync_coordinator.process_identity()}"
+    assert leader_owner_identity() == f"host-a:{sync_coordinator.executor_identity()}"
+
+
+def test_hosts_that_share_an_explicit_executor_id_do_not_share_a_lease(monkeypatch) -> None:
+    monkeypatch.setenv("CONNECTOR_SYNC_EXECUTOR_ID", "exec")
+    monkeypatch.setenv("HOSTNAME", "host-a")
+    on_a = leader_owner_identity()
+    monkeypatch.setenv("HOSTNAME", "host-b")
+
+    assert leader_owner_identity() != on_a
 
 
 @pytest.mark.asyncio
