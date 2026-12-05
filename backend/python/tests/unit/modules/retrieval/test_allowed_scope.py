@@ -132,7 +132,8 @@ def _names(tree: ast.AST, ctx: type) -> set[str]:
 def test_scope_carries_every_field_the_search_reads() -> None:
     """Every value the scope computation sets that the rest of the search reads is handed over through ``Scope``."""
     scope_src = ast.parse(textwrap.dedent(inspect.getsource(RetrievalService.allowed_scope.__wrapped__)))
-    search_src = ast.parse(textwrap.dedent(inspect.getsource(RetrievalService.search_with_filters.__wrapped__)))
+    # The search body runs once per narrowing chunk (``search_with_filters`` only drives the chunks).
+    search_src = ast.parse(textwrap.dedent(inspect.getsource(RetrievalService._search_with_filters_once)))
     set_by_scope = _names(scope_src, ast.Store)
     params = {a.arg for a in ast.walk(search_src) if isinstance(a, ast.arg)}
     read_by_search = _names(search_src, ast.Load)
@@ -144,7 +145,10 @@ def test_scope_carries_every_field_the_search_reads() -> None:
         if isinstance(t, ast.Name) and "scope." in ast.unparse(node.value)
     }
     # Names each side uses for its own locals, never passed across.
-    own_locals = {"exc", "response", "notices", "resolved", "early_response", "message", "status", "scope", "key"}
+    # ``scope_request`` is rebuilt from the same ``filter_groups`` for the edition's narrowing, not handed over.
+    own_locals = {
+        "exc", "response", "notices", "resolved", "early_response", "message", "status", "scope", "key", "scope_request",
+    }
     needed = (set_by_scope & read_by_search) - params - own_locals
     assert len(needed) >= 12, sorted(needed)  # the check sees the hand-over at all
     missing = needed - from_scope
