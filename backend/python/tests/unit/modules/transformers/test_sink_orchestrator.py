@@ -939,6 +939,148 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
         assert remembered == []
 
     @pytest.mark.asyncio
+    async def test_a_cancel_during_the_completed_write_still_saves_the_metadata_and_the_entry(self) -> None:
+        """The COMPLETED write lands although the run is cancelled, and a redelivery of a COMPLETED record does not
+        index it again: what the completion owes the record is written before the cancel goes on."""
+        import asyncio
+
+        order: list[str] = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+        orch = self._orchestrator(order)
+
+        async def completed_write(*_a: object, **_k: object) -> bool:
+            started.set()
+            await release.wait()
+            order.append("completed")
+            return True
+
+        async def remember(record_id: str, completed_at_ms: int) -> None:
+            order.append("remember")
+
+        orch.graph_provider.update_node_fields_if = AsyncMock(side_effect=completed_write)
+        self._bind(remember)
+        run = asyncio.create_task(orch.index(_make_ctx("rec-9")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+        finally:
+            release.set()
+
+        assert order == ["identity", "completed", "metadata", "remember"]
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_whose_completion_writes_fail_still_ends_as_a_cancel(self) -> None:
+        import asyncio
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        orch = self._orchestrator([])
+        orch._save_reconciliation_metadata = AsyncMock(side_effect=RuntimeError("blob store down"))
+
+        async def completed_write(*_a: object, **_k: object) -> bool:
+            started.set()
+            await release.wait()
+            return True
+
+        orch.graph_provider.update_node_fields_if = AsyncMock(side_effect=completed_write)
+        run = asyncio.create_task(orch.index(_make_ctx("rec-9")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+        finally:
+            release.set()
+        orch._save_reconciliation_metadata.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_stalled_completion_write_does_not_hold_a_single_cancel(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """One cancel only: the completion writes made while it is handled start their own deadline."""
+        import asyncio
+
+        from app.modules.transformers import sink_orchestrator
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.2)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        never = asyncio.Event()
+        orch = self._orchestrator([])
+
+        async def completed_write(*_a: object, **_k: object) -> bool:
+            started.set()
+            await release.wait()
+            return True
+
+        async def stalled_metadata(*_a: object, **_k: object) -> None:
+            await never.wait()
+
+        orch.graph_provider.update_node_fields_if = AsyncMock(side_effect=completed_write)
+        orch._save_reconciliation_metadata = AsyncMock(side_effect=stalled_metadata)
+        run = asyncio.create_task(orch.index(_make_ctx("rec-9")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            release.set()
+            done, _ = await asyncio.wait({run}, timeout=5)
+            assert run in done, "a stalled metadata save held the cancel past its deadline"
+            assert run.cancelled()
+        finally:
+            never.set()
+            release.set()
+            if not run.done():
+                run.cancel()
+                await asyncio.wait({run}, timeout=5)
+        orch._save_reconciliation_metadata.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_during_a_slow_indexed_notification_still_saves_the_metadata_and_the_entry(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """COMPLETED has committed; the notification after it outlasts the cancel's deadline and is given up on."""
+        import asyncio
+
+        from app.modules.transformers import sink_orchestrator
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.2)
+        order: list[str] = []
+        notifying = asyncio.Event()
+        never = asyncio.Event()
+        orch = self._orchestrator(order)
+
+        async def slow_notify(**_k: object) -> None:
+            notifying.set()
+            await never.wait()
+
+        async def remember(record_id: str, completed_at_ms: int) -> None:
+            order.append("remember")
+
+        monkeypatch.setattr(sink_orchestrator, "notify_record_indexed", slow_notify)
+        self._bind(remember)
+        run = asyncio.create_task(orch.index(_make_ctx("rec-9")))
+        try:
+            await asyncio.wait_for(notifying.wait(), 5)
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+        finally:
+            never.set()
+
+        assert order == ["identity", "completed", "metadata", "remember"]
+
+    @pytest.mark.asyncio
     async def test_no_delivery_bound_writes_nothing(self) -> None:
         await self._orchestrator([]).index(_make_ctx())
 
@@ -1263,3 +1405,151 @@ class TestRecordTrashedWhileIndexed:
         orch.graph_provider.update_node_fields_if.return_value = False
 
         assert await orch._update_indexing_status(_trashed_ctx()) is False
+
+
+class TestStoreWritesOutlastACancel:
+    """Store writes run in tasks of their own, so a cancelled run waits for a write the store already holds."""
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_waits_for_the_blob_write_it_interrupts(self) -> None:
+        import asyncio
+        import contextlib
+
+        order: list[str] = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blob_write(_ctx: object) -> None:
+            started.set()
+            await release.wait()
+            order.append("written")
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.blob_storage.apply = AsyncMock(side_effect=blob_write)
+        ctx = _make_ctx()
+        ctx.settings = {"sink_only": True}
+        run = asyncio.create_task(orch.index(ctx))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert not run.done()
+            release.set()
+
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 5)
+            order.append("cancel seen")
+        finally:
+            release.set()
+            if not run.done():
+                run.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run
+
+        assert order == ["written", "cancel seen"]
+        orch.graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_outlasts_the_deadline_is_cancelled_and_the_cancel_goes_on(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A write that keeps trickling would hold a shutdown for ever: past the deadline it is stopped, not left
+        running behind the undo, and the line says which write without anything it carried."""
+        import asyncio
+        import contextlib
+        import logging
+
+        from app.modules.transformers import sink_orchestrator
+        from app.utils.logger import log_record_fields
+        from tests.support.log_capture import assert_text_free
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+        caplog.set_level(logging.WARNING, logger="app.modules.transformers.sink_orchestrator")
+        started = asyncio.Event()
+        write_cancelled = asyncio.Event()
+
+        async def trickling_write(payload: str) -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                write_cancelled.set()
+                raise
+
+        run = asyncio.create_task(sink_orchestrator._landed(trickling_write("secret-board-minutes")))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            run.cancel()
+            done, _ = await asyncio.wait({run}, timeout=5)
+            assert run in done and run.cancelled()
+            await asyncio.wait_for(write_cancelled.wait(), 5)
+        finally:
+            if not run.done():
+                run.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run
+
+        [line] = [r for r in caplog.records if r.getMessage() == "sink.store_write"]
+        assert line.levelno == logging.WARNING
+        fields = log_record_fields(line)
+        assert fields["outcome"] == "outlasted_cancel"
+        assert fields["handed_to_undo"] is False
+        assert "trickling_write" in str(fields["write"])
+        assert_text_free(caplog.records, "secret-board-minutes")
+
+    @pytest.mark.asyncio
+    async def test_a_write_past_the_deadline_goes_on_to_the_caller_that_undoes_the_run(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancelling it would not stop a store that already holds it; the caller undoes again once it lands."""
+        import asyncio
+        import contextlib
+
+        from app.modules.transformers import sink_orchestrator
+
+        monkeypatch.setattr(sink_orchestrator, "_LANDED_DEADLINE_S", 0.05)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_write() -> str:
+            started.set()
+            await release.wait()
+            return "landed"
+
+        with sink_orchestrator.collecting_late_writes() as late:
+            run = asyncio.create_task(sink_orchestrator._landed(slow_write()))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                run.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(run, 5)
+                [write] = late
+                assert not write.done()
+                release.set()
+                assert await asyncio.wait_for(write, 5) == "landed"
+            finally:
+                release.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await run
+        assert sink_orchestrator._late_writes.get() is None
+
+    @pytest.mark.asyncio
+    async def test_a_finished_swap_ends_in_the_run_that_began_it(self) -> None:
+        from app.modules.indexing import keep_old_copy
+
+        orch = _make_orchestrator(graph_doc={"indexingStatus": "IN_PROGRESS"})
+        orch.swap = MagicMock()
+        orch.swap.commit = AsyncMock(return_value=True)
+        orch.swap.finish = AsyncMock(side_effect=lambda *_a, **_k: keep_old_copy.end_swap())
+        ctx = _make_ctx()
+        ctx.record.virtual_record_id = "vr-new"
+        ctx.settings = {"sink_only": True}
+        keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-001", "org-1", "vr-old", "vr-new"))
+        try:
+            await orch.index(ctx)
+
+            orch.swap.finish.assert_awaited_once()
+            assert keep_old_copy.current_swap() is None
+        finally:
+            keep_old_copy.end_swap()

@@ -15,6 +15,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CONNECTOR_CAP,
     install_affected,
 )
+from tests.support.log_capture import assert_not_logged_mock
 from tests.unit.connectors.core.test_connector_registry import (
     _make_graph_provider,
     _make_registry,
@@ -161,6 +162,6 @@ async def test_a_failed_report_logs_the_error_class_not_its_text() -> None:
     set_config.side_effect = RuntimeError("driver detail")
     registry.container.config_service.return_value.delete_config.side_effect = RuntimeError("driver detail")
     assert await registry.sync_with_database() is True
-    logged = [str(call) for call in registry.logger.warning.call_args_list]
-    assert any("RuntimeError" in line for line in logged)
-    assert not any("driver detail" in line for line in logged)
+    registry.logger.warning.assert_any_call("Could not report whether this install uses licensed features: RuntimeError")
+    registry.logger.warning.assert_any_call("The last report of licensed-feature use could not be removed: RuntimeError")
+    assert_not_logged_mock(registry.logger, "driver detail")
