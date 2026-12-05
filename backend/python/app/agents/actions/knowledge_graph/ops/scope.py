@@ -261,6 +261,39 @@ def derive_scope(state: "ChatState") -> KnowledgeScope:
     return KnowledgeScope(app_ids=tuple(app_ids), kb_ids=tuple(kb_ids))
 
 
+async def chat_attachment_ids(
+    state: "Mapping[str, object]",
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    node_ids: Sequence[str],
+) -> set[str]:
+    """Of ``node_ids``, the files attached to this conversation, in this turn
+    or an earlier one, that are real chat uploads of this org. They are part
+    of the question, not of the sources, so no limit of the turn holds them."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.utils.attachment_utils import is_chat_attachment
+
+    earlier = [
+        attachment
+        for turn in state.get("previous_conversations") or [] if isinstance(turn, dict)
+        for attachment in turn.get("attachments") or []
+    ]
+    attached = {
+        attachment.get("recordId")
+        for attachment in [*(state.get("attachments") or []), *earlier]
+        if isinstance(attachment, dict)
+    } & set(node_ids)
+    if not attached:
+        return set()
+    # The client names an attachment's recordId: only a real chat upload of
+    # this org passes the scope as an attachment.
+    rows = await graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", sorted(attached),
+        return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
+    )
+    return {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
+
+
 async def ids_within_scope(
     state: "ChatState",
     graph_provider: "IGraphDBProvider",
@@ -277,12 +310,10 @@ async def ids_within_scope(
     turn or an earlier one, is always readable: it is part of the question,
     not of the sources.
     """
-    from app.config.constants.arangodb import CollectionNames
     from app.modules.retrieval.selection_scope import (
         SelectionScope,
         resolve_request_scopes,
     )
-    from app.utils.attachment_utils import is_chat_attachment
 
     filters = state.get("filters") or {}
     ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
@@ -290,24 +321,7 @@ async def ids_within_scope(
     scoped = _has_selection(filters) or picked is not None or any(key in filters for key in ALLOWED_FILTER_KEYS)
     if not scoped or not ids:
         return set(ids)
-    earlier = [
-        attachment
-        for turn in state.get("previous_conversations") or [] if isinstance(turn, dict)
-        for attachment in turn.get("attachments") or []
-    ]
-    attached = {
-        attachment.get("recordId")
-        for attachment in [*(state.get("attachments") or []), *earlier]
-        if isinstance(attachment, dict)
-    } & set(ids)
-    if attached:
-        # The client names an attachment's recordId: only a real chat upload of
-        # this org passes the scope as an attachment.
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", sorted(attached),
-            return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
-        )
-        attached = {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
+    attached = await chat_attachment_ids(state, graph_provider, org_id, ids)
     _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
     if picked is not None:
         scopes = [*scopes, SelectionScope(app_ids=picked)]

@@ -14,7 +14,10 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
-from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    chat_attachment_ids,
+    ids_outside_scope,
+)
 from app.agents.actions.knowledge_graph.ops.turn_people import (
     admits_record,
     turn_people_scope,
@@ -229,7 +232,12 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
     people = await turn_people_scope(context.tool_state)
     if people is None:
         return outside
-    return [*outside, *(rid for rid in record_ids if rid not in outside and not admits_record(people, rid))]
+    unmatched = [rid for rid in record_ids if rid not in outside and not admits_record(people, rid)]
+    if unmatched:
+        # A file attached to this conversation is part of the question: the turn's people never hold it.
+        attached = await chat_attachment_ids(context.tool_state or {}, context.graph_provider, context.org_id, unmatched)
+        unmatched = [rid for rid in unmatched if rid not in attached]
+    return [*outside, *unmatched]
 
 
 async def _ids_outside_place_scope(context: "AgentContext", state: dict, record_ids: list[str]) -> list[str]:

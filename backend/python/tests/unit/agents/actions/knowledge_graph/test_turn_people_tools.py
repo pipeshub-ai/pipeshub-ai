@@ -202,7 +202,9 @@ class TestSearchEntities:
 
 
 class TestFetchRecord:
-    async def _run(self, person: str | None) -> tuple[Any, AsyncMock, dict]:
+    async def _run(
+        self, person: str | None, *, attached: list[str] = (), uploads: list[str] = (),
+    ) -> tuple[Any, AsyncMock, dict]:
         fake_tool = MagicMock()
 
         async def _read(record_ids: list[str], reason: str) -> dict:
@@ -211,10 +213,17 @@ class TestFetchRecord:
         fake_tool.coroutine = AsyncMock(side_effect=_read)
         tool_state = {
             "org_id": "org-1", "user_id": "user-1", "filters": {"kb": [], **({"people": _people(person)} if person else {})},
-            "retrieval_service": FakeRecordFilter(),
+            "retrieval_service": FakeRecordFilter(), "attachments": [{"recordId": r} for r in attached],
         }
+        graph = AsyncMock()
+        # ``uploads`` are the ids the graph holds as this org's chat uploads.
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _coll, _field, ids, **_: [
+            {"id": r, "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"}
+            if r in uploads else {"id": r, "orgId": "org-1", "origin": "CONNECTOR", "connectorId": JIRA}
+            for r in ids
+        ])
         context = SimpleNamespace(
-            model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=AsyncMock(),
+            model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=graph,
             full_records_fetched=set(), tool_state=tool_state, is_multimodal_llm=False, context_length=128_000,
             query="", retrieval_service=None,
         )
@@ -243,6 +252,21 @@ class TestFetchRecord:
         output, read, _ = await self._run(NOBODY)
         read.assert_not_awaited()
         assert "content of" not in str(output.data) + str(output.error)
+
+    async def test_a_file_attached_to_the_conversation_is_read_whoever_wrote_it(self) -> None:
+        output, read, _ = await self._run(DOMINIC, attached=[ROB_REC], uploads=[ROB_REC])
+        assert read.await_args.kwargs["record_ids"] == [DOM_REC, ROB_REC]
+        assert f"content of {ROB_REC}" in str(output.data)
+
+    async def test_the_same_id_not_attached_is_refused(self) -> None:
+        output, read, _ = await self._run(DOMINIC, attached=["other-file"], uploads=[ROB_REC, "other-file"])
+        assert read.await_args.kwargs["record_ids"] == [DOM_REC]
+        assert f"content of {ROB_REC}" not in str(output.data)
+
+    async def test_an_attachment_naming_a_record_that_is_no_chat_upload_is_refused(self) -> None:
+        output, read, _ = await self._run(DOMINIC, attached=[ROB_REC])
+        assert read.await_args.kwargs["record_ids"] == [DOM_REC]
+        assert f"content of {ROB_REC}" not in str(output.data)
 
     async def test_a_turn_without_people_is_unchanged_and_asks_nothing(self) -> None:
         output, read, state = await self._run(None)
