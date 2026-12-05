@@ -142,7 +142,8 @@ async def publish_connector_states(
     last: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Writes ``connector_states`` when it changed since ``last``, and returns what is published. Only after every org
-    was read: a partial list would tell members their results are complete. A failure is logged and keeps ``last``."""
+    was read: a partial list would tell members their results are complete. A failed read keeps ``last``; a failed write
+    returns None, so the next pass writes again."""
     apps_by_org: dict[str, list[dict[str, Any]]] = {}
 
     async def read(org_id: str) -> None:
@@ -152,10 +153,11 @@ async def publish_connector_states(
         if await for_each_org(graph_provider, "licence_connector_states", read, logger, raise_on_error=True):
             return last
         states = connector_states(apps_by_org)
-        # set_config answers False on a store failure rather than raising; keep `last` so the next pass writes again.
+        # set_config answers False on a store failure rather than raising, and the write may have landed anyway: forget
+        # what was published, so the next pass writes whatever the graph holds then, even if that equals `last`.
         if states != last and not await config_service.set_config(LICENCE_CONNECTORS_KEY, states):
             logger.warning("The connector states for the licence notices could not be stored; retrying next pass")
-            return last
+            return None
         return states
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="licence_connector_states")

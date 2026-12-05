@@ -272,14 +272,27 @@ async def test_unchanged_states_are_not_written_again() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_store_write_keeps_the_last_states_so_the_next_pass_writes_again() -> None:
+async def test_a_failed_store_write_forgets_the_last_states_so_the_next_pass_writes_again() -> None:
     gp, config = _graph([_named("a")]), AsyncMock()
     config.set_config = AsyncMock(side_effect=[False, True])
-    last = {"connectors": []}
-    assert await licence_lift.publish_connector_states(config, gp, _LOG, last) is last
-    published = await licence_lift.publish_connector_states(config, gp, _LOG, last)
-    assert published != last
+    assert await licence_lift.publish_connector_states(config, gp, _LOG, {"connectors": []}) is None
+    published = await licence_lift.publish_connector_states(config, gp, _LOG, None)
+    assert published is not None
     assert config.set_config.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_after_a_failed_write_the_graph_going_back_to_the_last_states_is_written_again() -> None:
+    # The failed write may have landed: the store can hold the new states while the graph is back to the old ones.
+    gp, config = _graph([_named("a")]), AsyncMock()
+    config.set_config = AsyncMock(return_value=True)
+    last = await licence_lift.publish_connector_states(config, gp, _LOG, None)
+    config.set_config = AsyncMock(side_effect=[False, True])
+    gp.get_org_apps = AsyncMock(return_value=[_named("a"), _named("b")])
+    after_failure = await licence_lift.publish_connector_states(config, gp, _LOG, last)
+    gp.get_org_apps = AsyncMock(return_value=[_named("a")])
+    assert await licence_lift.publish_connector_states(config, gp, _LOG, after_failure) == last
+    assert config.set_config.await_args_list[-1].args == (licence_lift.LICENCE_CONNECTORS_KEY, last)
 
 
 @pytest.mark.asyncio
