@@ -380,17 +380,29 @@ describe('ServiceTokenService', () => {
 
         await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
 
-        expect(tokens.revokeDelegatedTokensForActor.calledOnceWithExactly(accountId)).to.equal(true);
+        expect(tokens.revokeDelegatedTokensForActor.calledWithExactly(accountId)).to.equal(true);
       });
 
-      it('revokes them when a limit is swapped for one that is not wider', async () => {
+      it('revokes them before and after the write, and saves nothing when the first revocation fails', async () => {
         const { service, tokens } = makeService();
         tokens.listAccessTokensForUser.resolves(listed(limit));
         tokens.setAccessTokenKnowledgeLimit.resolves(saved(other));
 
         await service.updateKnowledgeLimit(orgId, accountId, 't1', other);
 
-        expect(tokens.revokeDelegatedTokensForActor.calledOnce).to.equal(true);
+        expect(tokens.revokeDelegatedTokensForActor.calledTwice).to.equal(true);
+        expect(tokens.revokeDelegatedTokensForActor.firstCall.calledBefore(tokens.setAccessTokenKnowledgeLimit.firstCall)).to.equal(true);
+        expect(tokens.revokeDelegatedTokensForActor.secondCall.calledAfter(tokens.setAccessTokenKnowledgeLimit.firstCall)).to.equal(true);
+
+        tokens.setAccessTokenKnowledgeLimit.resetHistory();
+        tokens.revokeDelegatedTokensForActor.rejects(new Error('store unavailable'));
+        try {
+          await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
+          expect.fail('expected the failed revocation to fail the change');
+        } catch (error) {
+          expect((error as Error).message).to.equal('store unavailable');
+        }
+        expect(tokens.setAccessTokenKnowledgeLimit.called).to.equal(false);
       });
 
       // Every change revokes: a comparison with the limit read before the
@@ -404,7 +416,7 @@ describe('ServiceTokenService', () => {
         await service.updateKnowledgeLimit(orgId, accountId, 't1', wider);
         await service.updateKnowledgeLimit(orgId, accountId, 't1', null);
 
-        expect(tokens.revokeDelegatedTokensForActor.calledTwice).to.equal(true);
+        expect(tokens.revokeDelegatedTokensForActor.callCount).to.equal(4);
       });
 
       it('revokes them on a retry that saves the limit already stored', async () => {
@@ -414,7 +426,7 @@ describe('ServiceTokenService', () => {
 
         await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
 
-        expect(tokens.revokeDelegatedTokensForActor.calledOnceWithExactly(accountId)).to.equal(true);
+        expect(tokens.revokeDelegatedTokensForActor.calledTwice).to.equal(true);
       });
 
       it('revokes nothing when the token is not found', async () => {

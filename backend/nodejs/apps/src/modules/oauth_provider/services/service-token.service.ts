@@ -481,6 +481,10 @@ export class ServiceTokenService {
       await assertLimitAllowed(account.id, knowledgeLimit);
     }
 
+    // Revoked before the write as well as after it (see below): a revocation
+    // that fails here leaves the old limit in place, so the error the
+    // administrator gets is true.
+    await this.revokeDelegatedTokensForServiceAccount(orgId, account.id);
     const t = await this.oauthTokenService.setAccessTokenKnowledgeLimit(
       tokenId,
       clientId,
