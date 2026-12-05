@@ -314,14 +314,26 @@ def _quiet_builder_warnings() -> Iterator[None]:
         logging.disable(before)
 
 
+def ledger_owners() -> set[int]:
+    """The budgets that hold a reservation now (the process-wide ledger's keys)."""
+    from app.modules.code_graph import build_budget
+    with build_budget._LEDGER_LOCK:
+        return set(build_budget._LEDGER)
+
+
+def drop_reservations_added_since(before: set[int]) -> None:
+    """Remove the reservations that were not there at ``before``. Only those: one that was there and has been released since (a budget's
+    finalizer, or the test itself) stays released, and one made by something else meanwhile is left alone."""
+    from app.modules.code_graph import build_budget
+    with build_budget._LEDGER_LOCK:
+        for owner in set(build_budget._LEDGER) - before:
+            build_budget._LEDGER.pop(owner, None)
+
+
 @pytest.fixture(autouse=True)
 def _budget_ledger_is_restored() -> Iterator[None]:
     """A build budget's reservation lives in a process-wide ledger; a test that admits one and does not release it must not leave it for the
     next test (a budget caught in a reference cycle is released only when the collector runs)."""
-    from app.modules.code_graph import build_budget
-    with build_budget._LEDGER_LOCK:
-        before = dict(build_budget._LEDGER)
+    before = ledger_owners()
     yield
-    with build_budget._LEDGER_LOCK:
-        build_budget._LEDGER.clear()
-        build_budget._LEDGER.update(before)
+    drop_reservations_added_since(before)
