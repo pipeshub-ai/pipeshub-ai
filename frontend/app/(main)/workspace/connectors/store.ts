@@ -22,6 +22,7 @@ import type {
   LocalSyncStatus,
 } from './types';
 import { CONNECTOR_INSTANCE_STATUS } from './constants';
+import { filterConnectorsForScope } from './utils/filter-connectors-by-scope';
 import { mergeConfigWithSchema, initializeFormData } from './utils/config-merge';
 import { evaluateConditionalDisplay } from './utils/conditional-display';
 import { authSchemaForInstance } from './utils/auth-schema-for-instance';
@@ -164,7 +165,8 @@ interface ConnectorsState {
 
   // ── Actions ───────────────────────────────────────────────────
   setRegistryConnectors: (connectors: Connector[]) => void;
-  setActiveConnectors: (connectors: Connector[]) => void;
+  /** `scope`: the catalog this list is for; a held removal of that scope the list omits is kept. */
+  setActiveConnectors: (connectors: Connector[], scope?: ConnectorScope) => void;
   setSearchQuery: (query: string) => void;
   setTeamFilterTab: (tab: TeamFilterTab) => void;
   setPersonalFilterTab: (tab: PersonalFilterTab) => void;
@@ -418,7 +420,7 @@ export const useConnectorsStore = create<ConnectorsState>()(
             : connectors;
         }),
 
-      setActiveConnectors: (connectors) =>
+      setActiveConnectors: (connectors, scope) =>
         set((s) => {
           const blocked = new Set(s.deletedInstanceIds);
           const removing = new Set(s.removingInstanceIds);
@@ -427,12 +429,17 @@ export const useConnectorsStore = create<ConnectorsState>()(
             s.activeConnectors = kept;
             return;
           }
-          // A held row the list no longer has stays until its card's own poll sees the removal end and drops it.
+          // A held row of this catalog the list no longer has stays until its card's own poll sees the removal end.
           const listed = new Set(kept.map((c) => c._key));
-          const unlisted = s.activeConnectors.filter((c) => c._key && removing.has(c._key) && !listed.has(c._key));
+          const unlisted = scope
+            ? filterConnectorsForScope(
+                s.activeConnectors.filter((c) => c._key && removing.has(c._key) && !listed.has(c._key)),
+                scope,
+              )
+            : [];
           s.activeConnectors = [
             ...kept.map((c) => (c._key && removing.has(c._key) ? { ...c, status: CONNECTOR_INSTANCE_STATUS.DELETING } : c)),
-            ...unlisted,
+            ...unlisted.map((c) => ({ ...c, status: CONNECTOR_INSTANCE_STATUS.DELETING })),
           ];
         }),
 

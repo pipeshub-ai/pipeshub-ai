@@ -34,11 +34,23 @@ describe('an accepted removal survives a stale connector list', () => {
 
   it('a list without the row keeps it until its own poll sees the removal end', () => {
     store().setInstanceRemoving('c1', true);
-    store().setActiveConnectors([]);
+    store().setActiveConnectors([], 'team');
     expect(store().activeConnectors.map((c) => [c._key, c.status])).toEqual([['c1', 'DELETING']]);
     store().removeConnectorInstance('c1');
-    store().setActiveConnectors([]);
+    store().setActiveConnectors([], 'team');
     expect(store().activeConnectors).toEqual([]);
+  });
+
+  it('a held row is kept only in its own catalog', () => {
+    const personal = makeInstance({ _key: 'personal-1', scope: 'personal', status: null });
+    const team = makeInstance({ _key: 'team-1', scope: 'team', status: null });
+    useConnectorsStore.setState({ activeConnectors: [personal], instances: [personal] });
+    store().setInstanceRemoving('personal-1', true);
+    store().setActiveConnectors([team], 'team');
+    expect(store().activeConnectors.map((c) => c._key)).toEqual(['team-1']);
+    useConnectorsStore.setState({ activeConnectors: [personal] });
+    store().setActiveConnectors([], 'personal');
+    expect(store().activeConnectors.map((c) => [c._key, c.status])).toEqual([['personal-1', 'DELETING']]);
   });
 
   it('once the connector is gone it is no longer held', () => {
