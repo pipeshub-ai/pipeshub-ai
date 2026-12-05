@@ -1,4 +1,8 @@
-"""Live Zendesk fixtures: one read-only source snapshot and one PipesHub sync."""
+"""Live Zendesk fixtures: one read-only source snapshot and one PipesHub sync.
+
+The ``zendesk_sim`` suite syncs from the Zendesk simulator instead; its fixtures are in ``sim_world.py``
+(ZENDESK_SIM_ITS.md).
+"""
 
 from __future__ import annotations
 
@@ -17,6 +21,11 @@ from ai_models_setup import SeededAIModel
 from connectors.zendesk.constants import (
     ZENDESK_TEST_ARTICLE_ID,
     ZENDESK_TEST_TICKET_ID,
+)
+from connectors.zendesk.sim_world import (  # noqa: F401 - fixtures of the zendesk_sim suite
+    zendesk_sim,
+    zendesk_sim_people,
+    zendesk_world,
 )
 from helper.clients.ai_models_client import AIModelsClient
 from helper.graph_provider import GraphProviderProtocol

@@ -1,0 +1,60 @@
+# Zendesk simulator for the zendesk_sim suite (integration-tests/connectors/zendesk/zendesk_sim_*_test.py). An
+# override, used after the stack's own file:
+#
+#   deployment/docker-compose/integration/zendesk-sim/make-certs.sh "$ZENDESK_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.zendesk-sim.yml up -d
+#
+# The connector builds every URL from the account's subdomain (https://acme.zendesk.com) and follows attachment
+# redirects to Zendesk's CDN host; nothing in the product moves them. So zendesk-tls takes those names as network
+# aliases and answers them with a certificate from a CA made for the run, and pipeshub-ai trusts that CA through
+# SSL_CERT_FILE (httpx and OpenSSL, so aiohttp, both read it). zendesk-sim tells the hosts apart by Host. The test
+# process drives the simulator's control API on the published port (integration-tests/connectors/zendesk_sim.env).
+#
+# It sets the same trust setting as the SharePoint, Google, GitHub and Box overrides with a CA of its own, so it
+# cannot share a stack with them. Only the account acme.zendesk.com goes to the simulator: the live zendesk suite's
+# own subdomain still reaches Zendesk. Never stop or recreate zendesk-tls while a connector syncs: without the alias
+# the name resolves to Zendesk again.
+services:
+  zendesk-sim:
+    image: ${ZENDESK_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["zendesk"]
+    environment:
+      CONNSIM_SOURCES: zendesk
+      # The account lives in one process's memory.
+      CONNSIM_WORKERS: "1"
+    volumes:
+      - zendesk_sim_data:/data
+    # 8115, the simulator's own port: 8101-8103, 8106, 8107, 8109, 8110, 8112 and 8118-8123 are the other simulators'.
+    ports:
+      - "127.0.0.1:8115:80"
+    mem_limit: 512m
+
+  zendesk-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      zendesk-sim:
+        condition: service_healthy
+    volumes:
+      - ./zendesk-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${ZENDESK_SIM_TLS_DIR:?run zendesk-sim/make-certs.sh and set ZENDESK_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${ZENDESK_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    networks:
+      default:
+        aliases:
+          - acme.zendesk.com
+          - p18.zdusercontent.com
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/ca-bundle.pem
+    volumes:
+      - ${ZENDESK_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/ca-bundle.pem:ro
+    depends_on:
+      zendesk-tls:
+        condition: service_started
+
+volumes:
+  zendesk_sim_data:
