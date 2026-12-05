@@ -196,7 +196,7 @@ async def test_a_large_repository_data_file_parsed_in_a_worker_is_still_marked_c
 ) -> None:
     seen: list[tuple] = []
 
-    async def submit(fn, *args, **_kw):  # noqa: ANN001, ANN202
+    async def submit(fn, *args, **_kw):
         seen.append(args)
         return fn(*args)
 
@@ -218,7 +218,7 @@ async def test_a_plain_text_document_not_from_a_repository_stays_prose(harness: 
 
 async def test_a_file_its_reader_rejected_is_read_as_prose_not_as_source_lines(harness: Harness) -> None:
     """The text fallback of a rejected document (JSON, HTML, MSG) is not a repository's lines."""
-    async def plain(*_a: object, **_kw: object):  # noqa: ANN202
+    async def plain(*_a: object, **_kw: object):
         for event in DONE:
             yield MagicMock(event=event)
 

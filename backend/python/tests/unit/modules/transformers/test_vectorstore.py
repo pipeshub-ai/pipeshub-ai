@@ -779,7 +779,7 @@ class TestProcessDocumentChunksBatching:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("provider", [None, "openai"], ids=["local", "remote"])
     @pytest.mark.parametrize("copies", [1, 40], ids=["planned_inline", "planned_in_a_thread"])
-    async def test_a_point_repeated_in_a_block_is_embedded_once(self, provider, copies):
+    async def test_a_point_repeated_in_a_block_is_embedded_once(self, provider, copies) -> None:
         """The same sentence twice in a block is one point id; the store keeps one copy, so one is embedded."""
         from langchain_core.documents import Document
 

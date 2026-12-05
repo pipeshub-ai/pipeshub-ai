@@ -658,7 +658,7 @@ _INLINE_PLAN_MAX_DOCUMENTS = 64
 
 
 def _plan_batches(
-    documents: list[Document], by_tokens: bool, max_documents: int, max_chars: int
+    documents: list[Document], *, by_tokens: bool, max_documents: int, max_chars: int
 ) -> list[tuple[int, list[Document]]]:
     """The embedding batches of *documents*, each point once. CPU work (an id per document, tokens): run it in a thread.
 
@@ -3423,11 +3423,16 @@ class VectorStore(Transformer):
             )
             return len(batch)
 
-        plan_args = (langchain_document_chunks, not use_local_sequential and self._batches_by_tokens(), max_documents, max_chars)
+        plan_kwargs = {
+            "by_tokens": not use_local_sequential and self._batches_by_tokens(),
+            "max_documents": max_documents,
+            "max_chars": max_chars,
+        }
         # A few documents (a summary, a residue) are planned inline: a _RECORD_CPU slot can be held by another record's chunking for seconds.
         batches = (
-            _plan_batches(*plan_args) if len(langchain_document_chunks) < _INLINE_PLAN_MAX_DOCUMENTS
-            else await to_thread_in(_RECORD_CPU, _plan_batches, *plan_args)
+            _plan_batches(langchain_document_chunks, **plan_kwargs)
+            if len(langchain_document_chunks) < _INLINE_PLAN_MAX_DOCUMENTS
+            else await to_thread_in(_RECORD_CPU, _plan_batches, langchain_document_chunks, **plan_kwargs)
         )
         self.logger.debug(f"Embedding {sum(len(batch) for _, batch in batches)} document chunks")
 
