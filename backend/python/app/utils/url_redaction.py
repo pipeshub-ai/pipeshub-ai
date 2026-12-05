@@ -1,6 +1,7 @@
 """Keep credentials in URLs out of logs and error messages."""
 
 import re
+from bisect import bisect_left
 from urllib.parse import (
     parse_qsl,
     unquote,
@@ -119,24 +120,33 @@ def is_sensitive_query_key(key: str) -> bool:
 
 
 _URL_AUTHORITY_END = frozenset("/?#\\")
-_PAIR_START = frozenset("?&;#")
-_IPV6_LITERAL = re.compile(r"\[[0-9a-f:.%]*\]", re.IGNORECASE)  # its colons are not a user:password
+_PAIR_SEPARATORS = re.compile(r"[?&;#]")
+_IPV6_LITERAL = re.compile(r"\[[^\]/?#\s]*\]")  # its colons (and zone id) are not a user:password
+_AT = re.compile(r"@|%(?:25)*40", re.IGNORECASE)  # a raw or percent-encoded `@`, as `_ANY_AT` reads it
 _SCHEME_SEPARATOR = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
 
 
 def _userinfo_at_beyond(rest: str, authority_len: int) -> bool:
     """Whether the text after the authority holds an ``@`` that a lenient parser reads as the end of
-    the user info (rule 2 of ``redact_url``)."""
-    for at in range(len(rest) - 1, authority_len - 1, -1):
-        if rest[at] != "@":
-            continue
-        prefix = rest[:at]
-        pair_start = max(prefix.rfind(c) for c in _PAIR_START)
-        in_path = "?" not in prefix and "#" not in prefix
-        if not in_path and "=" in prefix[pair_start + 2 :]:
-            continue  # `?email=a@b.com`: the `@` is inside a value
-        if in_path and ":" not in _IPV6_LITERAL.sub("", prefix):
-            continue  # `medium.com/@alice`: a name in the path, not a credential
+    the user info (rule 2 of ``redact_url``). Linear: the facts about the text before each ``@`` are
+    taken once, and each ``@`` is checked with a binary search."""
+    masked = _IPV6_LITERAL.sub(lambda m: " " * len(m.group()), rest)  # same length, no IPv6 colons
+    first_colon = masked.find(":")
+    authority_has_colon = 0 <= first_colon < authority_len
+    first_query = min((i for i in (rest.find("?"), rest.find("#")) if i != -1), default=len(rest))
+    separators = [m.start() for m in _PAIR_SEPARATORS.finditer(rest)]
+    equals = [m.start() for m in re.finditer("=", rest)]
+    for at in _AT.finditer(rest, authority_len):
+        i = at.start()
+        if i < first_query:  # in the path
+            if first_colon == -1 or first_colon > i:
+                continue  # `medium.com/@alice`: a name in the path, not a credential
+            return True
+        if not authority_has_colon:
+            sep = separators[bisect_left(separators, i) - 1]
+            nxt = bisect_left(equals, sep + 2)
+            if nxt < len(equals) and equals[nxt] < i:
+                continue  # `?email=a@b.com`: the `@` is inside a value
         return True
     return False
 
@@ -151,10 +161,12 @@ def redact_url(url: str) -> str:
 
     1. Authority: the text after ``scheme://`` up to the first ``/ ? # \\``. Its host is what
        follows its last ``@``; the user info before it is dropped.
-    2. If a later ``@`` could end the user info (the text before it is not a path with no ``:`` outside an IPv6 literal, and
-       the ``@`` is not inside a ``name=value`` query pair), the readings disagree about the host:
-       show ``<redacted-url>``. So are ``user:pw/x@host``, ``token?x@host``, ``host:8080/a@b`` and
-       ``a@b.com:80/x@host``, but ``medium.com/@alice`` and ``?email=a@b.com`` are kept.
+    2. If a later ``@`` (raw, or percent-encoded as ``%40``) could end the user info, the readings
+       disagree about the host: show ``<redacted-url>``. It is not user info only when it is
+       a path ``@name`` with no ``:`` before it (outside an IPv6 literal), or it is inside a
+       ``name=value`` query pair and the authority has no ``:``. So ``user:pw/x@host``, ``token?x@host``,
+       ``host:8080/a@b``, ``user:1234?email=a@host`` and ``a@b.com:80/x@host`` are redacted, and
+       ``medium.com/@alice`` and ``host/p?email=a@b.com`` are kept.
     3. A port that is not a number, a ``%`` in the host, or an authority that ``urlparse`` reads
        differently (a ``\\``): show ``<redacted-url>``.
     4. Otherwise show the scheme, the host and port both readings agree on, and the path.

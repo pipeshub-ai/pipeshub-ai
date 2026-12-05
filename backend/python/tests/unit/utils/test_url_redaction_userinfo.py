@@ -41,6 +41,15 @@ DISAGREE = [
     "https://user:1234/x@host.example./v1",
     "https://admin:1/secret@postgres/db",
     "https://host.example:8080/a@b",
+    "https://user:1234?email=a@host.example/v1",
+    "https://user:8080?ssl=true@db.internal/app",
+    "https://user:1234?x=@host.example/v1",
+    "https://user:65536?x=1@host.example/v1",
+    "https://user:1234?x%40host.example/v1",
+    "https://user:1234/x%40host.example/v1",
+    "https://user:1234/x%2540host.example/v1",
+    "https://host.example:8080?email=a@b.com",
+    "https://[fe80::1%25eth0]/x:y@host.example",
     "http://user:/=tok3n%23@localhost/v1",
     "http://user:/tok3n=@intranet/v1",
     "http://user:/&tok3n=%40@10.0.0.5/v1",
@@ -72,9 +81,13 @@ SHOWN = {
     "https://a.com/x@y.com/p": "https://a.com/x@y.com/p",
     "https://[fe80::1]/@alice/a@b": "https://[fe80::1]/@alice/a@b",
     "https://host/p?email=a@b.com": "https://host/p",
+    "https://host/p?email=a%40b.com": "https://host/p",
+    "https://host/a%40b": "https://host/a%40b",
+    "https://[fe80::1%25eth0]/@alice": "https://[fe80::1%25eth0]/@alice",
+    "https://[fe80::1%25eth0]/@alice/a@b": "https://[fe80::1%25eth0]/@alice/a@b",
     "https://host/x?redirect=https://a@b": "https://host/x",
 }
-SECRETS = ("hunter2", "tok3n", "us%2F", "sk-secret-token", "123456", "1234", "admin", "alice", "my_db", "postgres")
+SECRETS = ("1234", "8080", "65536", "hunter2", "tok3n", "us%2F", "sk-secret-token", "123456", "1234", "admin", "alice", "my_db", "postgres")
 
 
 @pytest.mark.parametrize("url", [*DISAGREE, *NOT_A_HOST])
@@ -139,3 +152,24 @@ def test_trimming_trailing_punctuation_does_work_linear_in_the_input(
     assert work[small] >= small, work  # the loop is what examines the run
     assert work[small] <= small + 4 and work[large] <= large + 4, work
     assert work[large] <= 4 * work[small] + 8, work
+
+
+@pytest.mark.parametrize("url_head", ["http://h/", "http://h/?x=1"])
+def test_a_run_of_at_signs_does_work_linear_in_the_input(url_head: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counts binary searches (one per ``@`` inside a query pair), not seconds."""
+    calls = 0
+    real = url_redaction.bisect_left
+
+    def counting(*args: object) -> int:
+        nonlocal calls
+        calls += 1
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(url_redaction, "bisect_left", counting)
+    work = {}
+    for n in (1_000, 4_000):
+        calls = 0
+        redact_url(url_head + "@" * n)
+        work[n] = calls
+    assert work[4_000] <= 4 * work[1_000] + 8, work
+    assert work[1_000] <= 3 * 1_000, work
