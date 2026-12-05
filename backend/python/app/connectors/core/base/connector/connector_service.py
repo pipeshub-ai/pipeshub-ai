@@ -920,14 +920,32 @@ class BaseConnector(ABC):
         account (the id their user sync stores as sourceUserId) and the ``listing`` that sync
         built. The link is removed when the listing shows the authenticator PRESENT and made
         otherwise. A personal connector's account is its user's own, so it needs no listing.
-        Never aborts the sync."""
-        if not email or not source_user_id:
+        The id says whether this sync identified the account. Without one (the identity read failed
+        or gave nothing) the authenticator's own link is left as it is. With one but no email (the
+        account hides it), the account is identified but cannot be linked by email, so the link to
+        whatever account came before is removed: it alone passes the connector gate with that
+        account's grants. A write that fails rolls back in its transaction and leaves the previous
+        link. Never aborts the sync."""
+        if not source_user_id:
             self.logger.warning(
-                "Connector %s: the authenticated source account's email or id could not be read "
-                "(email=%s, id=%s); the user who authenticated it will only see what their own "
-                "email is granted",
-                self.connector_id, email, source_user_id,
+                "Connector %s: could not read which source account it is authenticated as; the link from the "
+                "user who authenticated it is left as it is", self.connector_id,
             )
+        elif not email:
+            self.logger.warning(
+                "Connector %s: the source account %s it is authenticated as shows no email; the user who "
+                "authenticated it will only see what their own email is granted",
+                self.connector_id, source_user_id,
+            )
+            if self.created_by:
+                try:
+                    await self.data_entities_processor.unlink_authenticator(self.connector_id)
+                except Exception as e:
+                    self.logger.warning(
+                        "Could not remove the link from the user who authenticated connector %s: %s",
+                        self.connector_id, e,
+                    )
+        # Still asked with no email: a listing that shows the authenticator records them listed.
         result = await self._link_authenticator(
             email, source_user_id, presence=await self._authenticator_presence(listing), listing=listing,
         )
