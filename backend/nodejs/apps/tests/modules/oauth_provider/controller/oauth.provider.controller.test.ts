@@ -877,6 +877,7 @@ describe('OAuthProviderController', () => {
       expect(mockOAuthAppService.getAppByClientId.called).to.be.false
       expect(mockRes.status.calledWith(400)).to.be.true
       expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
     })
   })
 
@@ -986,6 +987,7 @@ describe('OAuthProviderController', () => {
       expect(mockOAuthTokenService.revokeToken.called).to.be.false
       expect(mockRes.status.calledWith(401)).to.be.true
       expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_client')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate', 'Basic realm="pipeshub"')).to.be.true
     })
 
     it('refuses a body client_id that differs from the Basic header', async () => {
@@ -999,6 +1001,7 @@ describe('OAuthProviderController', () => {
       expect(mockOAuthTokenService.revokeToken.called).to.be.false
       expect(mockRes.status.calledWith(400)).to.be.true
       expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
     })
   })
 
@@ -1055,6 +1058,7 @@ describe('OAuthProviderController', () => {
       await controller.introspect(req, mockRes, mockNext)
       expect(mockOAuthTokenService.introspectToken.called).to.be.false
       expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate', 'Basic realm="pipeshub"')).to.be.true
     })
 
     it('refuses a request with no client_id in the body or the header', async () => {
@@ -1076,6 +1080,7 @@ describe('OAuthProviderController', () => {
       expect(mockOAuthAppService.verifyClientCredentials.called).to.be.false
       expect(mockRes.status.calledWith(400)).to.be.true
       expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
     })
   })
 

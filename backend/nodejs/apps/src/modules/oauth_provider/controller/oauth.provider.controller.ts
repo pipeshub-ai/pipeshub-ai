@@ -537,13 +537,7 @@ export class OAuthProviderController {
       }
     } catch (error) {
       // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
-      // Not on a 503: a metadata host that could not answer refused no credentials.
-      if (
-        error instanceof InvalidClientError &&
-        !(error instanceof ClientMetadataUnavailableError) &&
-        req.headers.authorization?.startsWith('Basic ')
-      )
-        res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
+      this.challengeBasic(req, res, error);
       this.answerFailure(res, error);
     }
   }
@@ -638,6 +632,7 @@ export class OAuthProviderController {
         error instanceof InvalidClientError ||
         error instanceof InvalidRequestError
       ) {
+        this.challengeBasic(req, res, error);
         this.answerRefusal(res, error);
         return;
       }
@@ -687,6 +682,7 @@ export class OAuthProviderController {
         error instanceof InvalidClientError ||
         error instanceof InvalidRequestError
       ) {
+        this.challengeBasic(req, res, error);
         this.answerRefusal(res, error);
         return;
       }
@@ -1148,6 +1144,16 @@ export class OAuthProviderController {
 
   private logRefusal(error: BaseError): void {
     logOAuthRefusal(this.logger, oauthErrorCode(error));
+  }
+
+  /** RFC 6749 §5.2: a client that failed client_secret_basic gets a Basic challenge. Not on a 503: a metadata host that could not answer refused no credentials. */
+  private challengeBasic(req: Request, res: Response, error: unknown): void {
+    if (
+      error instanceof InvalidClientError &&
+      !(error instanceof ClientMetadataUnavailableError) &&
+      req.headers?.authorization?.startsWith('Basic ')
+    )
+      res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
   }
 
   private answerRefusal(res: Response, error: BaseError): void {

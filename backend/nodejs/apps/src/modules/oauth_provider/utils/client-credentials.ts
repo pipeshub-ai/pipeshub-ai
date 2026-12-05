@@ -23,7 +23,10 @@ export const clientCredentials = (req: Request): ClientCredentials => {
     client_id?: string;
     client_secret?: string;
   };
-  const fromBody = { clientId: body.client_id, clientSecret: body.client_secret };
+  const fromBody = {
+    clientId: body.client_id,
+    clientSecret: body.client_secret,
+  };
   const header = req.headers?.authorization;
   if (!header?.startsWith('Basic ')) return fromBody;
 
@@ -42,7 +45,10 @@ export const clientCredentials = (req: Request): ClientCredentials => {
   const clientSecret = formDecode(decoded.substring(colonIndex + 1));
 
   // The header is not schema-checked: refuse what the body schema refuses, before any store read.
-  if (CONTROL_CHARACTER.test(clientId) || CONTROL_CHARACTER.test(clientSecret)) {
+  if (
+    CONTROL_CHARACTER.test(clientId) ||
+    CONTROL_CHARACTER.test(clientSecret)
+  ) {
     throw new InvalidClientError(
       'Client credentials must not contain control characters',
     );
