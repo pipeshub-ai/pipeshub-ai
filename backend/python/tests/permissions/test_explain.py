@@ -121,9 +121,9 @@ async def test_the_verdict_equals_check_access_and_the_code_maps_from_the_oracle
                         len(compile_world(world, ns.prefix)["nodes"]):
                     continue  # the store cannot hold a node of this world (an unknown rule on Arango)
                 nodes = targets(world)
-                # Explain answers about people of the asking org only (a membership edge to it, or their own orgId names it); anyone
-                # else is not found.
-                members = {p.id for p in world.principals if p.kind == "user" and (p.org_member or p.org is None)}
+                # Explain answers about people whose own orgId names the asking org; a membership edge alone, a foreign or a blank
+                # orgId is not found (ExplainService._in_org).
+                members = {p.id for p in world.principals if p.kind == "user" and p.org is None}
                 for viewer in world.users():
                     truth = oracle.explain(world, viewer, nodes)
                     admitted = await layer.admitted(world, viewer, nodes)
