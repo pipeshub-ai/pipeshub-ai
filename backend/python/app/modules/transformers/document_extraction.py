@@ -758,6 +758,7 @@ class DocumentExtraction(Transformer):
 
         Raises:
             LLMNotConfiguredError: no model is set up for the indexing role.
+            AISettingsUnavailableError: the AI settings could not be read; the caller waits instead of failing.
             LLMUnavailableError: the provider is down; the caller waits instead of failing.
             ExtractionLLMError: neither the structured call nor the fallback
                 summary produced anything.
@@ -955,8 +956,8 @@ class DocumentExtraction(Transformer):
         *summary_block* (``find_code_summary_block``) supplies the repo-relative path and
         the language, neither of which is on the ``Record`` the pipeline builds.
 
-        Raises like ``_classify_blocks``: ``LLMNotConfiguredError``, ``LLMUnavailableError``,
-        or ``ExtractionLLMError`` when neither the structured call nor the fallback answered.
+        Raises like ``_classify_blocks``: ``LLMNotConfiguredError``, ``AISettingsUnavailableError``,
+        ``LLMUnavailableError``, or ``ExtractionLLMError`` when neither the structured call nor the fallback answered.
         """
         # A local, not an attribute: one instance classifies documents of different orgs at once.
         llm, config = await get_llm_for_role(

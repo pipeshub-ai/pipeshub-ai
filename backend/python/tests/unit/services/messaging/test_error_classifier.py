@@ -1399,11 +1399,11 @@ class TestAModelOutageUnderTheProcessorCatchAllIsTransient:
         assert MessageErrorClassifier.classify_by_exception(self._wrap(limited)) == MessageErrorType.TRANSIENT
 
     def test_the_base_outage_type_is_transient(self) -> None:
-        """vlm_ocr_strategy wraps "Failed to get multimodal LLM" over require_placement's LLMUnavailableError."""
+        """The processor's catch-all wraps require_placement's LLMUnavailableError (an unreadable placement rule)."""
         from app.utils.llm import PLACEMENT_UNREADABLE, LLMUnavailableError
 
         unreadable = raised_from(
-            DocumentProcessingError("Failed to get multimodal LLM"), LLMUnavailableError(PLACEMENT_UNREADABLE)
+            DocumentProcessingError("Failed to process document"), LLMUnavailableError(PLACEMENT_UNREADABLE)
         )
         assert MessageErrorClassifier.classify_by_exception(unreadable) == MessageErrorType.TRANSIENT
 

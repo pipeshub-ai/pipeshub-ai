@@ -19,7 +19,7 @@ delete require.cache[CONTROLLER_PATH]
 const { handleMCPRequest } = require(CONTROLLER_PATH) as typeof import('../../../../src/modules/mcp/controller/mcp.controller')
 import { CODE_GRAPH_INSTRUCTIONS, CODE_GRAPH_TOOL_NAMES } from '../../../../src/modules/mcp/code-graph.tools'
 import { McpToolCatalog } from '../../../../src/modules/mcp/tool-catalog'
-import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-recorder'
+import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-hooks'
 import path from 'path'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'

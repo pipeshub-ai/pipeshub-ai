@@ -208,6 +208,7 @@ def _graph(ticket: TicketRecord) -> MagicMock:
         dict(docs[collection]) if key == ticket.id and collection in docs else None
     ))
     graph.batch_update_nodes = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
     return graph
 

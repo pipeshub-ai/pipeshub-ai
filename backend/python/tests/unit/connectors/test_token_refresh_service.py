@@ -50,6 +50,8 @@ def mock_graph_provider() -> MagicMock:
     """Mock IGraphDBProvider with async update_node."""
     provider = MagicMock()
     provider.update_node = AsyncMock(return_value=True)
+    # A live connector: a refresh is not saved for a deleted or deleting one (test_token_refresh_connector_gone.py).
+    provider.get_document = AsyncMock(return_value={"_key": "conn-123"})
     return provider
 
 

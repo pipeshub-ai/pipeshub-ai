@@ -93,7 +93,7 @@ def config() -> FakeConfigStore:
 def graph() -> MagicMock:
     g = MagicMock()
     g.update_node = AsyncMock(return_value=True)
-    g.get_document = AsyncMock(return_value=None)
+    g.get_document = AsyncMock(return_value={"isActive": True})
     g.get_edges_to_node = AsyncMock(return_value=[])
     g.get_all_orgs = AsyncMock(return_value=[])
     g.get_nodes_by_filters = AsyncMock(return_value=[])

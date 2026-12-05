@@ -112,7 +112,7 @@ async def test_a_merge_request_streams_comments_file_changes_and_commits(harness
     assert [b["data"] for b in blocks["blocks"]] == ["Fix login bug"]
 
 
-async def test_a_merge_request_fetches_only_the_files_gitlab_gives_no_diff_for(harness, gitlab, db) -> None:
+async def test_a_merge_request_fetches_no_file_contents_even_without_a_diff(harness, gitlab, db) -> None:
     build_acme(gitlab)
     diffed = [{"new_path": path, "old_path": path, "diff": "@@ -1 +1 @@\n-old\n+new", "new_file": False,
                "deleted_file": False, "too_large": False} for path in ("README.md", "src/app.py", "src/util/helpers.py")]
@@ -127,7 +127,7 @@ async def test_a_merge_request_fetches_only_the_files_gitlab_gives_no_diff_for(h
     streamed = gitlab.requests[seen_before:]
     file_fetches = [r.path for r in streamed if "/repository/files/" in r.path]
     mr_fetches = [r for r in streamed if r.method == "GET" and r.path == f"/api/v4/projects/{WEB}/merge_requests/1"]
-    assert file_fetches == [f"/api/v4/projects/{WEB}/repository/files/.gitignore"]
+    assert file_fetches == []
     # Without raw diffs GitLab empties every patch over 10% of its hard limit
     # on a multi-file merge request, which would leave those files diff-less.
     changes_calls = [r for r in streamed if r.path.endswith("/merge_requests/1/changes")]
@@ -135,8 +135,8 @@ async def test_a_merge_request_fetches_only_the_files_gitlab_gives_no_diff_for(h
     assert len(mr_fetches) == 1
     groups = {g["name"]: g["data"] for g in blocks["block_groups"]}
     assert "print('app')" not in groups["block for file src/app.py"]
-    assert "*.pyc" in groups["block for file .gitignore"]
-    assert groups["block for file .gitignore"].endswith("[TRUNCATED] Diff")
+    assert "*.pyc" not in groups["block for file .gitignore"]
+    assert groups["block for file .gitignore"].endswith("Diff content\n\n(no textual diff available)\n\n[TRUNCATED] Diff")
 
 
 async def test_reindex_refreshes_changed_issues_and_requeues_everything_else(harness, gitlab, db) -> None:

@@ -297,6 +297,35 @@ async def test_a_hybrid_search_fuses_the_legs_and_a_condition_on_a_point_column_
     assert [h.id for h in only] == [pid(A, 5)]                                                         # the extra condition is applied to the lexical rows
 
 
+async def test_code_vector_scope_summary_leaves_a_code_files_unit_points_out_of_the_dense_and_the_lexical_leg(store) -> None:
+    """``codeVectorScope: summary``: a condition on ``metadata.blockType`` (not a column) narrows both legs. A code file's unit, class and
+    residue points carry no ``blockType``; its summary and every other record's points do."""
+    from app.services.vector_db.code_scope import summary_only_for_code
+
+    def kind(n: int, vrid: str, block_type: str | None) -> VectorPoint:
+        p = lexical(A, n, (7,))
+        meta = {**p.payload["metadata"], "virtualRecordId": vrid, **({"blockType": block_type} if block_type else {})}
+        return dataclasses.replace(p, payload={**p.payload, "metadata": meta})
+
+    await store.upsert_points("records", [kind(1, "code", None), kind(2, "code", None), kind(3, "code", "record_summary"),
+                                          kind(4, "doc", "text"), kind(5, "tbl", "sql_table")])
+    org_only = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A)])
+    narrowed = summary_only_for_code(org_only, "summary")
+    want = {pid(A, n) for n in (3, 4, 5)}
+    [dense_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed, limit=10)])
+    [lexical_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
+    [both] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
+    assert {h.id for h in dense_hits} == {h.id for h in lexical_hits} == {h.id for h in both} == want
+    # the default filter is the one it always was: every point
+    plain = summary_only_for_code(org_only, "units")      # the original filter: "units" returns its input as it is
+    [every] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=plain, limit=10)])
+    assert {h.id for h in every} == {pid(A, n) for n in range(1, 6)}
+    # still its own org, and still its membership
+    [other] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, limit=10, filter=summary_only_for_code(
+        FilterExpression(must=[FieldCondition(key="metadata.orgId", value=B)]), "summary"))])
+    assert other == []
+
+
 async def test_a_selective_condition_finds_its_matches_behind_many_better_scored_rows_and_flags_a_cut_off(store) -> None:
     await store.upsert_points("records", [lexical(A, n, (7, 8)) for n in range(10, 40)] + [lexical(A, 99, (7,))])      # 30 better scored points the filter drops
     block = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.blockId", value="b99")])

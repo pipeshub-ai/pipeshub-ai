@@ -56,6 +56,10 @@ CALLS = {   # name -> (arguments of one call, the table, a count query for one o
     "kg.w_counts_add": (([5], [1], [7], [3], [False], [None], [None], [2]), "kg.counts"),
     "kg.w_counts_delete": (([1],), "kg.counts"),
     "kg.w_analyze_request": ((5,), "kg.analyze_requests"),
+    "kg.w_node_keys_delete": (([3], ["needle"]), "kg.node_keys"),
+    "kg.w_projection_delete": ((5,), "kg.projection_state"),
+    "kg.w_classes_delete": (([7],), "kg.scope_classes"),
+    "kg.w_class_literals_delete": (([5], [7]), "kg.class_literals"),
 }
 CASTS = {   # the arguments psycopg cannot type from a list of Nones, or that are not what it sends
     "kg.w_counts_add": ["%s::bigint[]", "%s::smallint[]", "%s::bigint[]", "%s::smallint[]", "%s::boolean[]", "%s::text[]", "%s::text[]", "%s::bigint[]"],
@@ -148,7 +152,9 @@ def test_a_set_writes_the_session_org_and_leaves_the_other_orgs_row_as_it_was(pd
 
 
 @pytest.mark.parametrize("name, seed", [("kg.w_records_delete", "kg.w_records_upsert"), ("kg.w_links_delete", "kg.w_links_set"), ("kg.w_grants_delete", "kg.w_grants_set"),
-                                        ("kg.w_closure_delete", "kg.w_closure_set"), ("kg.w_scopes_delete", "kg.w_scopes_set")])
+                                        ("kg.w_closure_delete", "kg.w_closure_set"), ("kg.w_scopes_delete", "kg.w_scopes_set"),
+                                        ("kg.w_node_keys_delete", "kg.w_nodes_upsert"), ("kg.w_projection_delete", "kg.w_projection_set"),
+                                        ("kg.w_classes_delete", "kg.w_classes_set"), ("kg.w_class_literals_delete", "kg.w_class_literals_set")])
 def test_a_delete_with_the_keys_of_another_orgs_rows_deletes_nothing_of_theirs(pdb, name, seed):
     args, table = CALLS[name]
     with conn(pdb) as c:
@@ -228,6 +234,10 @@ BAD = {
     "kg.w_closure_set": [([1], [2], [0], [""]), ([1], [2], [None], ["self"])],
     "kg.w_closure_delete": [([1], [2], [None]), ([1], [2], [0, 1])],
     "kg.w_changes_delete": [([None],), (None,), ([1] * 5001,)],
+    "kg.w_node_keys_delete": [([0], ["x"]), ([3], [""]), ([3, 3], ["x"]), ([None], ["x"]), (None, ["x"]), ([3] * 5001, ["x"] * 5001)],
+    "kg.w_projection_delete": [(None,), (-1,)],
+    "kg.w_classes_delete": [([None],), (None,), ([1] * 5001,)],
+    "kg.w_class_literals_delete": [([1, 2], [7]), ([None], [7]), (None, [7])],
     "kg.w_app_cross_set": [([None],), (None,), ([-1],), ([1] * 5001,)],
     "kg.w_classes_set": [([7], [1], [None], [None], [b"x"]), ([7, 8], [1], [None], ['[]'], [b"x"])],
     "kg.w_class_literals_set": [([5], [7, 8]), ([None], [7])],

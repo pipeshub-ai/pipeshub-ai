@@ -19,7 +19,7 @@ import { behindGuard, guardedProject, realGuards } from '../helpers/guarded-chat
  * history: legacy and durable sessions, chat and agent, go through it. Any
  * reader who is not the owner (a `sharedWith` recipient, a project member)
  * is checked. Since main #5698 an answer that used a record its reader cannot
- * read is hidden whole: a citation C-6 withheld leaves the answer unconfirmed,
+ * read is hidden whole: a citation C-6 refused hides it as no access (one it could not verify, as unconfirmed),
  * so the reader sees the hidden marker, never the answer or the record.
  */
 
@@ -94,6 +94,8 @@ function request(userId: Types.ObjectId, params: Record<string, string>): never 
 }
 
 const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' }
+/** The check ran and refused a cited record: the reason says so, never "couldn't confirm". */
+const NO_ACCESS = { redacted: true, reason: 'no_access' }
 
 /** The owner can read every record of their own answers: the record-access check admits everything it is asked. */
 const ownerReadsAll = (ai: FakeAIBackend): void => {
@@ -161,7 +163,7 @@ describe('es_controller: a shared reader of a conversation sees only the citatio
         const log = recording()
         const out = await read(kind.handler(new SharedCitationService(records, log.logger)), request(RECIPIENT, kind.params(s)))
         expect(records.queries).to.deep.equal([{ authorization: `Bearer ${String(RECIPIENT)}`, sources: [indexed('rec-open'), indexed('rec-closed')] }])
-        expect(out.answerHidden).to.deep.equal(UNCONFIRMED)
+        expect(out.answerHidden).to.deep.equal(NO_ACCESS)
         expect(out.citations).to.deep.equal([])
         for (const leak of [...leaksOf('rec-closed'), s.closedCitationId]) expect(out.body, leak).to.not.include(leak)
         expect(out.body, 'the answer text is hidden with it').to.not.include('Q3 sales were 4M')
@@ -186,7 +188,7 @@ describe('es_controller: a shared reader of a conversation sees only the citatio
         expect(records.queries).to.deep.equal([
           { authorization: `Bearer ${String(RECIPIENT)}`, sources: [live('f-copy'), live('f-none'), live('f-legacy')] },
         ])
-        // f-none has no readable indexed copy, so the answer that cited it is hidden.
+        // f-none has no readable indexed copy, so the answer that cited it is hidden: nothing verifies it, so unconfirmed.
         expect(out.answerHidden).to.deep.equal(UNCONFIRMED)
         expect(out.citations).to.deep.equal([])
         for (const leak of [...leaksOf('f-none'), 'TEMP-f-none']) expect(out.body, leak).to.not.include(leak)
@@ -239,7 +241,7 @@ describe('es_controller: a shared reader of a conversation sees only the citatio
         .conversation.messages
       // Only the collaborator's answer is checked, with the owner's credential: Bob's record is hidden, and his answer with it.
       expect(records.queries).to.deep.equal([{ authorization: `Bearer ${String(OWNER)}`, sources: [indexed('rec-bob-only')] }])
-      expect(messages[3]!.answerHidden).to.deep.equal(UNCONFIRMED)
+      expect(messages[3]!.answerHidden).to.deep.equal(NO_ACCESS)
       expect(messages[3]!.citations).to.deep.equal([])
       for (const leak of leaksOf('rec-bob-only')) expect(JSON.stringify(res.jsonBody), leak).to.not.include(leak)
       // The owner's own answer keeps every citation.

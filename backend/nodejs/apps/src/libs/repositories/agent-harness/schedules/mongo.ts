@@ -884,6 +884,11 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
     });
   }
 
+  /** Its schedules' window counters expire on their own (`expiresAt`). */
+  async purgeAgent(orgId: string, agentKey: string): Promise<number> {
+    return this.remove({ orgId, agentKey }, []);
+  }
+
   async eraseAgent(orgId: string, agentKey: string): Promise<number> {
     return this.disable({ orgId, agentKey }, 'agent_deleted');
   }

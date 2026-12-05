@@ -156,7 +156,7 @@ function PersonalConnectorsPageContent() {
         );
       }
       if (activeRes.status === 'fulfilled') {
-        setActiveConnectors(filterConnectorsForScope(activeRes.value.connectors, 'personal'));
+        setActiveConnectors(filterConnectorsForScope(activeRes.value.connectors, 'personal'), 'personal');
       }
       // Only lists that both loaded can show a connector type is in neither.
       if (registryRes.status === 'fulfilled' && activeRes.status === 'fulfilled') {
@@ -324,7 +324,7 @@ function PersonalConnectorsPageContent() {
   const refreshConnectorsListsQuiet = useCallback(async () => {
     const { registry, active, failure } = await fetchFilteredConnectorLists('personal');
     if (registry) setRegistryConnectors(registry);
-    if (active) setActiveConnectors(active);
+    if (active) setActiveConnectors(active, 'personal');
     if (failure !== undefined) throw failure;
   }, [setRegistryConnectors, setActiveConnectors]);
 

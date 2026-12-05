@@ -1,10 +1,10 @@
 'use client';
 
+import { ListTableSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Flex, Heading, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KnowledgeLimitSummary } from '@/app/components/knowledge-limit';
 import { EntityEmptyState, ConfirmationDialog } from '../../components';
@@ -188,8 +188,8 @@ function PersonalAccessTokensPageContent() {
 
       <Flex direction="column" style={{ flex: 1, minHeight: 0, width: '100%' }}>
         {isLoading && (
-          <Flex align="center" justify="center" style={{ flex: 1, padding: 'var(--space-6)' }}>
-            <LottieLoader variant="loader" size={48} showLabel />
+          <Flex direction="column" style={{ paddingTop: 'var(--space-2)', paddingBottom: 'var(--space-4)' }}>
+            <ListTableSkeleton flex={[2, 2, 1, 1, 1]} actionsWidth={72} rows={8} />
           </Flex>
         )}
 

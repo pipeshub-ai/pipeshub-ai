@@ -3,6 +3,9 @@ import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import {
+  CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+  CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_ATTACHMENT_MIME_TO_CANONICAL,
   CONTENT_SHA256,
   INDEXABLE_EXTENSIONS,
   REGISTRY_VERSION,
@@ -16,6 +19,7 @@ import {
 // Extensions the registry has added to the upload table since the snapshot in the fixture.
 const ADDED_SINCE_MAIN: Record<string, string> = {
   cfg: 'text/x-cfg',
+  markdown: 'text/markdown',
   docm: 'application/vnd.ms-word.document.macroEnabled.12',
   dotx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
@@ -72,6 +76,9 @@ describe('storage mimetypes', () => {
 
   it('carries the hash of its own tables, so a hand edit of the generated file fails', () => {
     const tables = {
+      CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+      CHAT_ATTACHMENT_MAX_BYTES,
+      CHAT_ATTACHMENT_MIME_TO_CANONICAL,
       INDEXABLE_EXTENSIONS: [...INDEXABLE_EXTENSIONS],
       REGISTRY_VERSION,
       UPLOAD_EXTENSION_TO_MIME,

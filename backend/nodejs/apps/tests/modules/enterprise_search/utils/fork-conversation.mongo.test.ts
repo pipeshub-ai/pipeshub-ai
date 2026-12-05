@@ -8,6 +8,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
@@ -95,7 +96,7 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     const session = await mongoose.startSession()
     try {
       return await session.withTransaction(() =>
-        copySessionUpToMessage(source, messageId, String(owner), String(orgId), fields, session),
+        copySessionUpToMessage(source, messageId, String(owner), String(orgId), fields, new MongoTx(session)),
       ) as Awaited<ReturnType<typeof copySessionUpToMessage>>
     } finally {
       await session.endSession()

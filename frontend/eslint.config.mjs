@@ -1,5 +1,6 @@
 import nextCoreWebVitals from 'eslint-config-next/core-web-vitals';
 import nextTypescript from 'eslint-config-next/typescript';
+import apiErrors from './eslint-rules/api-errors.mjs';
 
 const eslintConfig = [
   ...nextCoreWebVitals,
@@ -37,6 +38,19 @@ const eslintConfig = [
       'react-hooks/immutability': 'warn',
       'react-hooks/purity': 'warn',
       'react-hooks/use-memo': 'warn',
+    },
+  },
+  {
+    // apiClient rejects with a ProcessedError (a plain object) and has already toasted the
+    // server's reason; one toast shows at a time. These keep that reason on screen.
+    // Rules and the allowed forms: eslint-rules/api-errors.mjs.
+    files: ['app/**/*.{ts,tsx}'],
+    ignores: ['**/__tests__/**', '**/*.test.{ts,tsx}'],
+    plugins: { 'api-errors': apiErrors },
+    rules: {
+      'api-errors/no-error-message-fallback': 'error',
+      'api-errors/no-axios-error-shape': 'error',
+      'api-errors/no-toast-without-error': 'error',
     },
   },
   {

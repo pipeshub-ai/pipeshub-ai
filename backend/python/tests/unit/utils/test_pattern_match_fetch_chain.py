@@ -204,10 +204,11 @@ async def test_grep_hit_on_shared_mail_shows_the_viewers_gmail_link() -> None:
     assert mail["webUrl"].endswith("{user.email}#all/m1"), "the graph's own record must stay a template"
 
 
-async def test_grep_hits_without_a_placeholder_skip_the_user_lookup() -> None:
+async def test_grep_hits_without_a_placeholder_add_no_user_lookup_of_their_own() -> None:
     graph = _graph_provider(_graph_record("id"))
     graph.get_user_by_user_id = AsyncMock(side_effect=graph.get_user_by_user_id)
 
     await _merge(graph)
 
-    graph.get_user_by_user_id.assert_not_awaited()
+    # The caller is resolved once for the access check; filling links needs no second lookup.
+    assert graph.get_user_by_user_id.await_count <= 1

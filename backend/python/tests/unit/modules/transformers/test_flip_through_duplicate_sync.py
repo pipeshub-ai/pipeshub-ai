@@ -63,7 +63,7 @@ async def test_the_dedup_decision_hands_a_flip_back_instead_of_logging_it() -> N
         "_key": "dup-1", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
         "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED",
     }]
-    doc = {"_key": "r1", "connectorName": "GOOGLE_DRIVE", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
+    doc = {"_key": "r1", "orgId": "org-1", "connectorName": "GOOGLE_DRIVE", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
     with pytest.raises(PrecisionFlip):
         await ep._check_duplicate_by_md5(b"x", doc)
 

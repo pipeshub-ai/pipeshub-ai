@@ -850,7 +850,7 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual([
-      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.',
+      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.',
     ]);
   });
 
@@ -862,6 +862,20 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual(['File too large: huge.pdf. Maximum size is 5 MB per file.']);
+  });
+
+  it('names every file over its limit in one toast when files pass different limits', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    const deck = new File(['PK'], 'big.ppt', { type: 'application/vnd.ms-powerpoint' });
+    Object.defineProperty(deck, 'size', { value: 26 * 1024 * 1024 });
+
+    pick(pdf('huge.pdf', 6 * 1024 * 1024), deck, pdf('small.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(toastTitles()).toEqual([
+      'Files too large: huge.pdf (maximum 5 MB); big.ppt (maximum 25 MB).',
+    ]);
   });
 
   it('keeps at most ten attachments and says so', () => {
@@ -1039,7 +1053,7 @@ describe('ChatInput — attachments', () => {
     expect(screen.getByText('Upload your file')).toBeTruthy();
     expect(screen.getByText('Up to 10 files per message')).toBeTruthy();
     expect(
-      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.'),
+      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.'),
     ).toBeTruthy();
   });
 
@@ -1086,6 +1100,21 @@ function holdQuestionCard(slotId: string, messageId = 'msg-7'): void {
     ],
   });
 }
+
+describe('ChatInput — temporary chat', () => {
+  const edge = () => (document.querySelector('[data-composer-card]') as HTMLElement).style.border;
+
+  it('draws the box with a dashed orange edge only while the chat is temporary', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot(null);
+    store.setActiveSlot(slotId);
+    renderInput();
+    expect(edge()).not.toContain('dashed');
+
+    act(() => store.setTemporaryChat(slotId, true));
+    expect(edge()).toContain('dashed');
+  });
+});
 
 describe('ChatInput — regenerate and edit a previous message', () => {
   function openActiveConversation(): string {

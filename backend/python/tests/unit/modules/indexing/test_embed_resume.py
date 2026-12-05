@@ -225,8 +225,7 @@ class TestTheMarkerEndsWithTheIndexedWrite:
             begin_attempt(EmbedAttempt(delivery_id="e1", rev="r", vrid="v"))
         with patch("app.modules.transformers.sink_orchestrator.notify_record_indexed", AsyncMock()):
             await orch._update_indexing_status(_make_ctx())
-        (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
-        return row
+        return orch.graph_provider.update_node_fields_if.await_args.args[2]
 
     async def test_completed_clears_every_field_in_the_same_write(self) -> None:
         # Kills: a stale marker after COMPLETED.

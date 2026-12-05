@@ -77,6 +77,12 @@ describe('collection item menu locks', () => {
     expect(byLabel(actions, 'action.delete')?.permissionLocked).toBe(false);
   });
 
+  it('lists actions an edition adds just before Delete', () => {
+    const extra = { icon: 'sell', label: 'extra', onClick: noop };
+    const labels = (getKbItemMenuActions(hubNode({ nodeType: 'record' }), t, { ...handlers, extraActions: [extra] }).filter(Boolean) as MenuAction[]).map((a) => a.label);
+    expect(labels.indexOf('extra')).toBe(labels.indexOf('action.delete') - 1);
+  });
+
   it('locks nothing when every permission is on, or none is given', () => {
     for (const actions of [actionsOf(folder, { canEdit: true, canDelete: true, canManageSync: true }), actionsOf(folder)]) {
       expect(actions.some((a) => a.permissionLocked)).toBe(false);

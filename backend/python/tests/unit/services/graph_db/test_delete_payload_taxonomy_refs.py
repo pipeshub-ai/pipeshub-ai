@@ -230,6 +230,7 @@ class TestArangoPurge:
         provider._delete_nodes_by_keys = AsyncMock(
             return_value=(sum(1 for row in due_rows if row["due"]), 0)
         )
+        provider.edge_neighbors = AsyncMock(return_value={})
         return provider
 
     @pytest.mark.asyncio

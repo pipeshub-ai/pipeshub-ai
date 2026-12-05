@@ -144,6 +144,9 @@ export const tokenSchema = z.object({
     // RFC 6749: client_id is required but can also come from Authorization header
     client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
+    // RFC 7523 section 2.2: private_key_jwt client authentication.
+    client_assertion_type: z.string().max(128).optional(),
+    client_assertion: credential().min(1).max(8192).optional(),
     refresh_token: credential().optional(),
     scope: z.string().optional(),
     // RFC 7636: code_verifier must match the pattern [A-Za-z0-9-._~]{43,128}
@@ -240,7 +243,7 @@ export const revokeSchema = z.object({
   body: z.object({
     token: credential().min(1),
     token_type_hint: z.enum(['access_token', 'refresh_token']).optional(),
-    // Absent for the agent flow, whose tokens are their own credential.
+    // Absent for the agent flow, whose tokens are their own credential, and for client_secret_basic.
     client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
   }),
@@ -250,7 +253,8 @@ export const introspectSchema = z.object({
   body: z.object({
     token: credential().min(1),
     token_type_hint: z.enum(['access_token', 'refresh_token']).optional(),
-    client_id: credential().min(1),
+    // Absent for client_secret_basic, which sends it in the Authorization header.
+    client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
   }),
 });

@@ -22,7 +22,7 @@ def _provider() -> Neo4jProvider:
         ):
             setattr(p, name, AsyncMock())
     p.get_document = AsyncMock(return_value={"type": "Jira"})
-    p._collect_connector_entities = AsyncMock(return_value={
+    p.collect_connector_entities = AsyncMock(return_value={
         "record_keys": [], "record_group_keys": [], "role_keys": [], "group_keys": [],
         "virtual_record_ids": [],
     })
@@ -36,7 +36,7 @@ def _provider() -> Neo4jProvider:
     p._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
     p._delete_type_docs_matching_record_keys = AsyncMock(return_value=0)
     p._sweep_orphan_type_docs_for_org = AsyncMock(return_value=0)
-    p._delete_unlinked_taxonomy_nodes = AsyncMock(return_value=0)
+    p.delete_unlinked_taxonomy_nodes = AsyncMock(return_value=0)
     p._delete_nodes_by_keys.side_effect = lambda *a, **k: (1, 0)
     p._delete_nodes_by_connector_id = AsyncMock(return_value=(0, True))
     p._delete_stage_states_by_connector_id = AsyncMock(return_value=(0, True))
@@ -59,7 +59,7 @@ async def test_connector_delete_does_not_open_an_explicit_transaction() -> None:
 @pytest.mark.asyncio
 async def test_failed_batch_keeps_the_app_node() -> None:
     p = _provider()
-    p._collect_connector_entities.return_value["role_keys"] = ["r1"]
+    p.collect_connector_entities.return_value["role_keys"] = ["r1"]
     p._delete_nodes_by_keys.side_effect = lambda _tx, keys, coll, **_: (0, 1) if keys == ["r1"] else (1, 0)
 
     result = await p._delete_connector_instance("c1", "org")
@@ -74,7 +74,7 @@ async def test_a_retry_reports_the_ids_an_earlier_attempt_already_deleted() -> N
     """An attempt that failed after its record-group batches committed leaves fewer groups to
     collect; the stash still holds them, so the vector cleanup strips every one."""
     p = _provider()
-    p._collect_connector_entities.return_value.update(record_group_keys=["g2"], virtual_record_ids=["v2"])
+    p.collect_connector_entities.return_value.update(record_group_keys=["g2"], virtual_record_ids=["v2"])
     p._stash_connector_delete_handles.side_effect = None
     p._stash_connector_delete_handles.return_value = (["g1", "g2"], ["v1", "v2"])
 
@@ -171,7 +171,7 @@ async def test_a_second_deleter_that_found_the_nodes_gone_succeeds() -> None:
     """A rival (the finisher, an owner's retry) removed every node first: nothing remains, so this delete is done."""
     p = _provider()
     _real_rule(p)
-    p._collect_connector_entities.return_value.update(record_keys=["r1"], record_group_keys=["g1"])
+    p.collect_connector_entities.return_value.update(record_keys=["r1"], record_group_keys=["g1"])
     p._delete_nodes_by_keys.side_effect = lambda *a, **k: (0, 0)
     p.get_existing_keys = AsyncMock(return_value=set())
 
@@ -186,7 +186,7 @@ async def test_a_second_deleter_that_found_the_nodes_gone_succeeds() -> None:
 async def test_a_node_that_remains_fails_the_delete_and_keeps_the_app() -> None:
     p = _provider()
     _real_rule(p)
-    p._collect_connector_entities.return_value.update(record_keys=["r1", "r2"])
+    p.collect_connector_entities.return_value.update(record_keys=["r1", "r2"])
     p._delete_nodes_by_keys.side_effect = lambda *a, **k: (1, 0)
     p.get_existing_keys = AsyncMock(side_effect=lambda coll, keys, tx=None: {"r2"} if coll == "records" else set())
 

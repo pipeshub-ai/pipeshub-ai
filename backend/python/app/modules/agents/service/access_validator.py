@@ -99,7 +99,7 @@ class AccessValidator:
             for source_id in ids:
                 if source_id in reachable:
                     continue
-                if await graph.get_user_kb_permission(source_id, actor.user_key) is None:
+                if await graph.get_user_kb_permission(source_id, actor.user_key, org_id=actor.org_id) is None:
                     bad.append(source_id)
             return bad
         except Exception:

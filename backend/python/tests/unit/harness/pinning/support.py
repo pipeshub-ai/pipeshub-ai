@@ -107,7 +107,10 @@ NO_RULES: Final[JsonValue] = None
 # The Labs stages of the assembly world (``w.Services``): skills off, the rest at their release defaults.
 PINNED_STAGES: Final = {
     flag: PLATFORM_FLAG_DEFAULTS[flag] and flag != "ENABLE_SKILLS"
-    for flag in ("ENABLE_SKILLS", "ENABLE_USER_CONTEXT", "ENABLE_KNOWLEDGE_PUBLICATIONS", "ENABLE_NAMED_ENTITY_EXTRACTION")
+    for flag in (
+        "ENABLE_SKILLS", "ENABLE_USER_CONTEXT", "ENABLE_KNOWLEDGE_PUBLICATIONS", "ENABLE_NAMED_ENTITY_EXTRACTION",
+        "KNOWLEDGE_GRAPH_TOOLS", "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES", "KNOWLEDGE_GRAPH_RECORD_QUERY",
+    )
 }
 
 

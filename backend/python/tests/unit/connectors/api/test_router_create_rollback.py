@@ -207,6 +207,8 @@ def graph() -> Graph:
 def _registry(graph: Graph) -> ConnectorRegistry:
     container = MagicMock()
     container.logger = MagicMock(return_value=LOG)
+    # No licence key reads as licensed, so a personal create takes no cap lock.
+    container.config_service.return_value.get_config = AsyncMock(return_value=None)
     registry = ConnectorRegistry(container)
     registry._graph_provider = graph  # type: ignore[assignment]
     registry._connectors["Drive"] = {"appGroup": "Google Workspace", "supportedAuthTypes": ["OAUTH", "NONE"], "config": {}}
@@ -332,8 +334,8 @@ async def test_a_config_save_that_fails_removes_the_connector_and_keeps_the_app_
     assert not [key for key in kv.store if _is_connector_config(key)]
     assert _rollback_lines(caplog) == []
     assert SECRET not in caplog.text
-    _refused(await _create(config, graph), 409)  # the same app name again, as the answer says
-    await _retry_succeeds(config, graph, _body(LINK_ONLY, oauthConfigId=app["_id"]))
+    await _retry_succeeds(config, graph)  # the same app name and client again: the kept app is reused
+    assert [a["_id"] for a in kv.saved(APPS_PATH)] == [app["_id"]]
 
 
 async def test_a_connector_that_links_the_new_app_before_the_rollback_keeps_a_working_link(
