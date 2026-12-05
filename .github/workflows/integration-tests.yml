@@ -61,6 +61,8 @@ on:
             - mcp
             - zammad
             - zammad_sim
+            - onedrive_sim
+            - outlook_sim
             - demo
             - ai_agents
             - resilience
@@ -439,6 +441,15 @@ jobs:
       CONNSIM_ZAMMAD_REF: 8dac96d3a89c5fe85f56224e93151fb357dc4378
       ZAMMAD_SIM_IMAGE: pipeshub/connectors-simulator:zammad-it
       NEEDS_ZAMMAD_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad_sim')) && 'true' || 'false' }}
+      # The onedrive_sim and outlook_sim suites run against the connectors-simulator's Microsoft Graph source on dispatch
+      # only (their measured time fits no shard). They reuse the SharePoint simulator's TLS front and certificates:
+      # integration/docker-compose.integration.graph-sim.yml is an override of the SharePoint override that runs the
+      # `graph` source behind the same front, so a run has one or the other, never both, and no suite that needs the
+      # real Microsoft 365. CONNSIM_GRAPH_REF is a connectors-simulator commit with the Graph source
+      # (sim/it-onedrive-outlook: sim/pinned-people plus a fix to OneDrive moves).
+      CONNSIM_GRAPH_REF: 1d939c3330d57419ad4cd4a9857733265d90e4d6
+      GRAPH_SIM_IMAGE: pipeshub/connectors-simulator:graph-it
+      NEEDS_GRAPH_SIM: ${{ (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'onedrive_sim' || github.event.inputs.connectors == 'outlook_sim')) && 'true' || 'false' }}
       SHAREPOINT_TEST_SITE_NAMES: ${{ secrets.SHAREPOINT_TEST_SITE_NAMES }}
       SHAREPOINT_TEST_EXPECTED_USER_EMAILS: ${{ secrets.SHAREPOINT_TEST_EXPECTED_USER_EMAILS }}
       SHAREPOINT_TEST_TENANT_ID: ${{ secrets.SHAREPOINT_TEST_TENANT_ID }}
@@ -731,6 +742,28 @@ jobs:
           echo "SHAREPOINT_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.sharepoint-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/sharepoint_sim.env >> "$GITHUB_ENV"
 
+      - name: Check out the Microsoft Graph simulator
+        if: env.NEEDS_GRAPH_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_GRAPH_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-graph
+          persist-credentials: false
+
+      # The simulator generates its organisation (preset small); each test resets it. The SharePoint simulator's
+      # make-certs.sh makes a CA for this run only (its key is deleted, both certificates expire in two days), and the
+      # graph-sim override puts the Graph source behind that file's TLS front.
+      - name: Use the Microsoft Graph simulator
+        if: env.NEEDS_GRAPH_SIM == 'true'
+        run: |
+          docker build -q -t "$GRAPH_SIM_IMAGE" connectors-simulator-graph
+          deployment/docker-compose/"$IT_COMPOSE"/sharepoint-sim/make-certs.sh "$RUNNER_TEMP/sharepoint-sim-tls"
+          echo "SHAREPOINT_SIM_TLS_DIR=$RUNNER_TEMP/sharepoint-sim-tls" >> "$GITHUB_ENV"
+          echo "SHAREPOINT_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.sharepoint-sim.yml -f $IT_COMPOSE/docker-compose.integration.graph-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/graph_sim.env >> "$GITHUB_ENV"
+
       - name: Check out the Local FS desktop agent
         if: env.NEEDS_LOCAL_FS_SIM == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1009,7 +1042,7 @@ jobs:
             connectors-3) MARKERS="$CONN_SHARD_3" ;;
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not demo and not ai_agents" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not demo and not ai_agents" ;;
             demo)         MARKERS="demo" ;;
             ai_agents)    MARKERS="ai_agents" ;;
             *)            echo "Unknown shard '$SHARD'"; exit 1 ;;
@@ -1215,7 +1248,7 @@ jobs:
             connectors-3) MARKERS="$CONN_SHARD_3" ;;
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not demo and not ai_agents" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not demo and not ai_agents" ;;
             demo)         MARKERS="demo" ;;
             ai_agents)    MARKERS="ai_agents" ;;
             *)            echo "Unknown shard '$SHARD'"; exit 1 ;;
