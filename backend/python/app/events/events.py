@@ -1469,6 +1469,14 @@ class EventProcessor:
             event_type=event_type,
         )
 
+    async def admit_paid_work(self, doc: dict[str, Any], event_type: str) -> None:
+        """Called once a record is known to need parsing, before anything is written for the attempt.
+
+        The outcomes that need no parsing (the same bytes again, a duplicate, an empty or
+        metadata-only file) have returned by then. An override raises to stop the record
+        here; this one admits every record.
+        """
+
     async def mark_record_status(
         self,
         doc: dict[str, Any],
@@ -2894,6 +2902,8 @@ class EventProcessor:
                     mime_type, extension, record_name, record_type, pipeline=self._pipeline_label(),
                     file_path=event_data.get("filePath"), connector_name=connector or doc.get("connectorName"),
                 ))
+
+            await self.admit_paid_work(doc, event_type)
 
             # Fail fast, before writing IN_PROGRESS, if the parsing service's
             # circuit breaker is already open. This is an in-memory check (no
