@@ -1498,7 +1498,7 @@ def _shape(
     stamp = ProvenanceStamp.for_tools(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
-        late_rule=lambda name: late_rule(registry, name, deferred_ids, lazy),
+        late_rule=lambda name: late_rule(registry, name, lazy),
         log=log, review=review,
     )
     port = RegistryToolPort(
@@ -1959,15 +1959,13 @@ def late_effect(
     return dataclasses.replace(effect, tool_id=f"{PLATFORM}@dynamic/{name}")
 
 
-def late_rule(
-    registry: ToolRegistry, name: str, deferred: Mapping[str, str] | None = None, lazy: LazyMcpServers | None = None,
-) -> ProvenanceRule | None:
-    """The provenance rule of a tool ``late_effect`` admits, by the same kind ``added_rules`` gives a granted one: an
-    MCP server's tool built at first use ``MCP_RULE``, any other by what it returns; ``None`` for any other tool.
-    Derived from the effect so a tool the port runs mid-run can never be recorded as undeclared."""
+def late_rule(registry: ToolRegistry, name: str, lazy: LazyMcpServers | None = None) -> ProvenanceRule | None:
+    """The provenance rule of a tool registered mid-run, from the effect ``late_effect`` gives it: an MCP server's tool
+    built at first use ``MCP_RULE``, a ``LATE_TOOLS`` tool by what it returns (``added_rules``); ``None`` for any other.
+    A deferred tool is not looked up here: its rule is its catalog declaration."""
     if lazy is not None and lazy.owns(name):
         return MCP_RULE
-    effect = late_effect(registry, name, deferred, lazy)
+    effect = late_effect(registry, name, None, lazy)
     return None if effect is None else added_rules({name: effect}, {})[name]
 
 

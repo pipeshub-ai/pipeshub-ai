@@ -590,7 +590,7 @@ def test_wp96_late_3_a_lazy_mcp_tool_is_recorded_by_the_mcp_rule_whatever_its_na
     from app.harness.assembly.assembler import late_rule
 
     lazy = cast("Any", SimpleNamespace(owns=lambda name: name == "knowledgegraph__fetch_record", tool_id=lambda _n: None))
-    assert late_rule(_late_registry(), "knowledgegraph__fetch_record", None, lazy) is MCP_RULE
+    assert late_rule(_late_registry(), "knowledgegraph__fetch_record", lazy) is MCP_RULE
 
 
 def test_wp96_late_4_a_name_added_to_the_late_tools_gets_a_rule_with_its_effect(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -619,7 +619,7 @@ async def test_wp96_late_5_the_turn_that_fetched_a_record_is_labelled_with_it() 
     assert (label.complete, {s.record_id for s in label.sources}) == (True, {"rec-1"})
 
 
-async def test_wp96_late_6_a_late_tool_the_stamp_cannot_declare_runs_and_is_logged_once(
+async def test_wp96_late_6_a_late_tool_the_stamp_cannot_declare_runs_and_is_logged_once_when_admitted(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     from app.harness.assembly.assembler import late_effect
@@ -627,14 +627,15 @@ async def test_wp96_late_6_a_late_tool_the_stamp_cannot_declare_runs_and_is_logg
 
     registry = _late_registry()
     log = HarnessLog.named("tests.wp96.late")
+    # A journal that keeps no provenance records never stamps a result: the gap is still logged, at admission.
     port = RegistryToolPort(
-        registry, {}, provenance=ProvenanceStamp({}, journal=True, log=log),
+        registry, {}, provenance=ProvenanceStamp({}, journal=False, log=log),
         late=lambda name: late_effect(registry, name), log=log,
     )
-    with caplog.at_level("ERROR"):
+    with caplog.at_level("WARNING"):
         for n in (1, 2):
             done = await port.execute(
                 ToolCall(id=f"c{n}", name="knowledgegraph__fetch_record", arguments={"record_ids": "rec-1"}), _CTX
             )
             assert done.status == "ok"
-    assert caplog.text.count("tools.late_provenance_undeclared") == 1
+    assert caplog.text.count("tools.provenance_undeclared") == 1

@@ -395,7 +395,7 @@ def engine_lazy_tools_threshold() -> int:
 def engine_late_rule(registry: ToolRegistry, lazy: LazyMcpServers) -> Callable[[str], ProvenanceRule | None]:
     """The engine stamp's rule for a tool its port admits mid-run (``engine_lazy_port``'s ``late``), from the same
     ``late_effect``, so whatever the port runs is recorded by its kind."""
-    return lambda name: late_rule(registry, name, None, lazy)
+    return lambda name: late_rule(registry, name, lazy)
 
 
 def engine_lazy_port(
