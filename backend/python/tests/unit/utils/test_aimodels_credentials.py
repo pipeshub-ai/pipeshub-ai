@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import app.config.ai_models.providers  # noqa: F401  (registers the providers)
+import app.config.ai_models.providers  # registers the providers
+import app.utils.embedding_response_adapter  # noqa: F401  (binds the real OpenAIEmbeddings before a test patches it)
 from app.config.ai_models.registry import ai_model_registry
 from app.utils.aimodels import (
     KEYLESS_PROVIDERS,
