@@ -3054,12 +3054,15 @@ export function cancelStreamForSlot(slotId: string): void {
     // first frame says which run to stop, and its callbacks stop it.
     const pendingRunId = slot.runId;
     // The stream, not the run id: the server's `X-Run-Id` can replace the run id before the route is known.
+    // Once today's loop takes the Stop (`onLegacyTurn`), its own grace timer settles the slot.
     const stream = slot.abortController;
     store.updateSlot(slotId, { stopping: true });
     debugLog.flush('stream-stop-requested', { slotId, runId: pendingRunId, route: 'pending' });
     commitStoppedAfterGrace(
       slotId,
-      (cur) => cur.runId === pendingRunId || (stream !== null && cur.abortController === stream),
+      (cur) =>
+        (cur.routePending || Boolean(cur.durableRun)) &&
+        (cur.runId === pendingRunId || (stream !== null && cur.abortController === stream)),
       DURABLE_STOP_GRACE_MS,
     );
     return;

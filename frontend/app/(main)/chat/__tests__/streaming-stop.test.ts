@@ -435,6 +435,16 @@ describe('cancelStreamForSlot — a Stop while the route is pending, after the s
     expect(durableCancelSpy).toHaveBeenCalledWith('agent-1', 'session-1', 'durable-run');
   });
 
+  it("leaves an unacknowledged cancel to today's loop when its route arrives late in the wait", async () => {
+    mockedCancelStream.mockResolvedValue({ cancelled: false });
+    await vi.advanceTimersByTimeAsync(19_000);
+    callbacks.onLegacyTurn?.();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(useChatStore.getState().slots[SLOT_ID]?.isStreaming).toBe(false);
+    expect(useChatStore.getState().slots[SLOT_ID]?.remoteRunInProgress).toBe(true);
+  });
+
   it('settles the UI at the grace timeout when no route arrives', async () => {
     await vi.advanceTimersByTimeAsync(20_000);
 
