@@ -241,24 +241,30 @@ class TestChatPresentationUpload:
             )
 
         deck = threading.Thread(target=upload_large)
-        deck.start()
-        time.sleep(1.0)
-        started = time.monotonic()
-        other = _upload(
-            second_user.base_url, second_user.headers, "notes.csv", "text/csv", b"region,code\nNorth,1\n",
-            second_user.timeout,
-        )
-        took = time.monotonic() - started
-        deck.join(timeout=180)
-        large_resp = result.get("resp")
+        other: requests.Response | None = None
+        large_resp: requests.Response | None = None
+        # From before the deck starts: a CSV upload that raises (a timeout) must still wait for the deck and remove
+        # whatever either upload stored.
         try:
+            deck.start()
+            time.sleep(1.0)
+            started = time.monotonic()
+            other = _upload(
+                second_user.base_url, second_user.headers, "notes.csv", "text/csv", b"region,code\nNorth,1\n",
+                second_user.timeout,
+            )
+            took = time.monotonic() - started
+            deck.join(timeout=180)
+            large_resp = result.get("resp")
             assert other.status_code == 200, other.text[:500]
             assert took < OTHER_UPLOAD_BOUND_S, f"a CSV upload took {took:.1f}s while a deck was read"
             assert large_resp is not None and large_resp.status_code == 200, getattr(large_resp, "text", "")[:500]
             assert _json(large_resp)["attachments"][0]["parseMode"] == "presentation"
         finally:
+            if deck.ident is not None:
+                deck.join(timeout=180)
             self._cleanup(other, owner=second_user)
-            self._cleanup(large_resp, owner=None)
+            self._cleanup(result.get("resp"), owner=None)
 
     def _cleanup(self, resp: requests.Response | None, owner: SecondUser | None) -> None:
         """Best effort: a cleanup failure must not hide the test's own."""
