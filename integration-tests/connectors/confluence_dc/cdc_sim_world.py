@@ -373,8 +373,7 @@ class ConfluenceDcSimWorld:
         return str(self.sim.dc("POST", "/rest/api/content", json=body)["id"])
 
     def current(self, content_id: str) -> dict[str, Any]:
-        return self.sim.dc("GET", f"/rest/api/content/{content_id}", params={"expand": "version,body.storage",
-                                                                             "status": "any"})
+        return self.sim.dc("GET", f"/rest/api/content/{content_id}", params={"expand": "version,body.storage"})
 
     def update(self, content_id: str, *, title: str | None = None, text: str | None = None,
                parent: str | None = None) -> None:
@@ -388,8 +387,18 @@ class ConfluenceDcSimWorld:
             body["ancestors"] = [{"id": parent}]
         self.sim.dc("PUT", f"/rest/api/content/{content_id}", json=body)
 
-    def trash(self, content_id: str) -> None:
+    def trash(self, content_id: str) -> dict[str, Any]:
+        """Into the space trash; returns the content as it was, for ``restore``."""
+        before = self.current(content_id)
         self.sim.dc("DELETE", f"/rest/api/content/{content_id}", ok=(204,))
+        return before
+
+    def restore(self, before: dict[str, Any]) -> None:
+        """Back from the trash, as Data Center does it: a new version with status current. (The simulator does not
+        serve trashed content by id, so the version comes from before the trash.)"""
+        self.sim.dc("PUT", f"/rest/api/content/{before['id']}", json={
+            "type": before["type"], "status": "current", "title": before["title"],
+            "version": {"number": int(before["version"]["number"]) + 1}})
 
     def purge(self, content_id: str) -> None:
         self.sim.dc("DELETE", f"/rest/api/content/{content_id}", params={"status": "trashed"}, ok=(204,))
@@ -400,7 +409,8 @@ class ConfluenceDcSimWorld:
 
     def attach(self, content_id: str, name: str, data: bytes, media_type: str = "text/plain") -> str:
         body = self.sim.dc("POST", f"/rest/api/content/{content_id}/child/attachment",
-                           files={"file": (name, data, media_type)}, headers={"X-Atlassian-Token": "nocheck"})
+                           files={"file": (name, data, media_type)}, data={"minorEdit": "true"},
+                           headers={"X-Atlassian-Token": "nocheck"})
         return str(body["results"][0]["id"])
 
     def faults(self, *rules: dict[str, Any]) -> None:
@@ -427,7 +437,7 @@ class ConfluenceDcSimWorld:
         params: dict[str, Any] = {"flattened": "true", "origins": "CONNECTOR", "connectorIds": self.connector_id,
                                   "limit": 200}
         for _ in range(2000):
-            resp = _patient(lambda: viewer.get("/api/v1/knowledgeBase/knowledge-hub/nodes", params=params))
+            resp = _patient(lambda q=params: viewer.get("/api/v1/knowledgeBase/knowledge-hub/nodes", params=q))
             if resp.status_code in NO_ACCESS_STATUSES:
                 return ids
             assert resp.status_code == 200, f"knowledge hub as {viewer.email}: HTTP {resp.status_code} {resp.text[:200]}"
@@ -484,27 +494,30 @@ class ConfluenceDcSimWorld:
                                      "item": scoped[i].name, "id": i})
             problems += await self._open_probe(viewer, seen & live, live - seen)
         facts = self._facts(world)
-        facts["admin_only"] = self._admin_only(world, facts, problems)
+        facts["why"] = self._why_denied(world, facts, problems)
         for p in problems:
             bug = _known_bug(p, facts)
             if bug:
                 p["bug"] = bug
         return problems, counts
 
-    def _admin_only(self, world: World, facts: dict[str, Any], problems: list[dict[str, Any]]) -> set[tuple[str, str]]:
-        """(person, item) pairs a confluence-administrator reads only as one: no space grant reaches them, or a view
-        restriction leaves them out (``/_sim/confluencedc/explain``)."""
+    def _why_denied(self, world: World, facts: dict[str, Any],
+                    problems: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+        """(person, page or blog post) -> how Data Center lets them read it (``/_sim/confluencedc/explain``:
+        ``account|space ways|restriction``), for every DENIED difference."""
         asked: dict[str, set[str]] = defaultdict(set)
         for p in problems:
             user = facts["expect_as"].get(p.get("user", ""), p.get("user", ""))
-            if p["type"] == "DENIED" and user in facts["admins"] and p.get("id") in world.items:
+            if p["type"] == "DENIED" and p.get("id") in world.items:
                 asked[user].add(world.owner(world.items[p["id"]]))
         usernames = {u["email"].lower(): u["username"] for u in self.sim.users() if u["email"]}
-        out: set[tuple[str, str]] = set()
+        out: dict[tuple[str, str], str] = {}
         for user, owners in asked.items():
+            if user not in usernames:
+                continue
             got = self.sim.call("POST", "/_sim/confluencedc/explain",
                                 {"user": usernames[user], "ids": [int(o) for o in sorted(owners)]})["items"]
-            out |= {(user, o) for o, why in got.items() if why.split("|")[1] == "none" or why.endswith("|denied")}
+            out |= {(user, o): why for o, why in got.items()}
         return out
 
     def _facts(self, world: World) -> dict[str, Any]:
@@ -532,7 +545,7 @@ class ConfluenceDcSimWorld:
         for rid, should in [(r, True) for r in sorted(listed)[:OPENS_PER_PERSON]] + \
                            [(r, False) for r in sorted(unlisted)[:OPENS_PER_PERSON]]:
             status = await asyncio.to_thread(
-                lambda: _patient(lambda: viewer.get(f"/api/v1/knowledgeBase/record/{rid}")).status_code)
+                lambda r=rid: _patient(lambda: viewer.get(f"/api/v1/knowledgeBase/record/{r}")).status_code)
             if status != 200 and status not in NO_ACCESS_STATUSES:
                 out.append({"type": "UNSETTLED", "user": viewer.email, "record": rid, "status": status})
             elif (status == 200) != should:
@@ -540,14 +553,21 @@ class ConfluenceDcSimWorld:
         return out
 
     async def assert_matches_source(self, label: str,
-                                    known: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Counter]:
+                                    known: Callable[[dict[str, Any]], str | None] | None = None) -> dict[str, Counter]:
         """Every probed person lists exactly the items Data Center lets them read, within the sync's scope, kind by
         kind; nothing missing, stale or stored twice. Returns per person the expected count of each kind.
 
-        ``known`` picks out the differences a known PipesHub bug causes (by default the ones ``KNOWN_BUGS`` names):
+        ``known`` names (a ``KNOWN_BUGS`` key) the differences a known PipesHub bug causes, beyond the default rules:
         they do not fail this check, and are kept in ``self.known_seen`` for the test to turn into an xfail (or a
         failure once the bug is fixed, see ``xfail_known``)."""
-        known = known or (lambda problem: "bug" in problem)
+        extra = known or (lambda problem: None)
+
+        def known(problem: dict[str, Any]) -> bool:  # a KNOWN_BUGS name, from the default rules or the test's own
+            problem.setdefault("bug", extra(problem))
+            if not problem["bug"]:
+                del problem["bug"]
+            return "bug" in problem
+
         deadline = time.monotonic() + SETTLE_TIMEOUT_SEC
         while True:
             problems, counts = await self.differences()
@@ -558,11 +578,10 @@ class ConfluenceDcSimWorld:
         self.known_seen += [p for p in problems if known(p)]
         if unknown and os.getenv("CONFLUENCE_DC_SIM_DUMP_DIR"):  # every difference, for a person to read
             import json
+            from pathlib import Path
 
-            path = os.path.join(os.environ["CONFLUENCE_DC_SIM_DUMP_DIR"], f"diff-{self.connector_id}-{int(time.time())}.json")
-            with open(path, "w") as out:
-                json.dump({"label": label, "people": {v.email: v.category for v in self.people}, "problems": problems},
-                          out)
+            Path(os.environ["CONFLUENCE_DC_SIM_DUMP_DIR"], f"diff-{self.connector_id}-{int(time.time())}.json").write_text(
+                json.dumps({"label": label, "people": {v.email: v.category for v in self.people}, "problems": problems}))
         assert not unknown, (
             f"{label}: PipesHub differs from Confluence Data Center in {len(unknown)} way(s) "
             f"({dict(Counter((p['type'], p.get('kind', '')) for p in unknown))}): {unknown[:25]}")
@@ -582,6 +601,26 @@ KNOWN_BUGS = {
         "grants a space only to its View grants and a restricted page only to the people and groups its restrictions "
         "name (confluence_datacenter/connector.py _fetch_space_permissions, "
         "_transform_page_restriction_to_permissions)"),
+    "anonymous-space-view-ignored": (
+        "Anonymous View on a space lets every logged-in user read it in Data Center; the connector skips the "
+        "anonymous grant, so people who read the space only through it are denied "
+        "(confluence_datacenter/connector.py _transform_v1_space_permission_entry, `subject_type == \"anonymous\"`)"),
+    "restriction-lists-not-paged": (
+        "Only the first page of a view restriction's user and group lists is read: people and groups named further "
+        "down lose the page (confluence_datacenter/connector.py _transform_page_restriction_to_permissions reads "
+        "`results` once, never `start`/`_links.next`)"),
+    "nested-members-from-member-list-only": (
+        "Group members come only from /rest/api/group/{name}/member; when Data Center lists a group's own members "
+        "without its sub-groups' (CONFSERVER-101503), people who read through a nested group lose access: the "
+        "connector never reads /group/{name}/groupmember (confluence_datacenter/connector.py _fetch_group_members)"),
+    "comment-pages-follow-next-link": (
+        "Comment pages are read by the start of `_links.next`; a server that caps the page below the limit asked "
+        "for and names the next page by that limit skips rows, and the full sync then leaves the comments it did "
+        "not see live but readable by nobody (confluence_datacenter/connector.py _fetch_comments_recursive)"),
+    "new-comment-on-unchanged-page": (
+        "A comment added to a page that did not change otherwise never arrives with an incremental sync: the sync "
+        "lists pages by lastModified and reads comments only of those, and a new comment gives its page no new "
+        "version (confluence_datacenter/connector.py _sync_content; no comment or attachment listing by date)"),
     "attachments-past-the-first-25": (
         "A page with more attachments than the expanded children.attachment list holds (25) keeps only those: the "
         "connector fetches the rest only when results are fewer than `size`, but `size` is the length of that list "
@@ -593,8 +632,12 @@ def _known_bug(p: dict[str, Any], facts: dict[str, Any]) -> str | None:
     user = facts["expect_as"].get(p.get("user", ""), p.get("user", ""))
     if p["type"] == "LEAK" and user in facts["disabled"]:
         return "disabled-user-keeps-access"
-    if p["type"] == "DENIED" and (user, facts["owner_of"].get(p.get("id"))) in facts["admin_only"]:
+    why = facts["why"].get((user, facts["owner_of"].get(p.get("id"))), "") if p["type"] == "DENIED" else ""
+    account, ways, restriction = (why.split("|") + ["", "", ""])[:3]
+    if account == "admin" and (ways == "none" or restriction == "denied"):
         return "administrators-miss-restricted-pages"
+    if ways == "anonymous":
+        return "anonymous-space-view-ignored"
     if p["type"] in ("MISSING", "DENIED") and p.get("kind") == "attachment" and             facts["attachments"][facts["attachment_page"].get(p.get("id"))] > 25:
         return "attachments-past-the-first-25"
     return None
@@ -604,16 +647,22 @@ class KnownBug(Exception):
     """Raised when only known bugs' differences were left: a strict xfail(raises=KnownBug) turns red once fixed."""
 
 
-def raise_known(world: ConfluenceDcSimWorld) -> None:
-    seen = sorted({p["bug"] for p in world.known_seen})
+def raise_known(world: ConfluenceDcSimWorld, only: str | None = None) -> None:
+    """Raise KnownBug when the known bugs (or only the one named) caused differences."""
+    seen = sorted({p["bug"] for p in world.known_seen if only in (None, p["bug"])})
     if seen:
         raise KnownBug("; ".join(f"{b} ({sum(1 for p in world.known_seen if p['bug'] == b)}): {KNOWN_BUGS[b]}"
                                  for b in seen))
 
 
+# Met by nearly every check of the whole site, and held to a strict xfail by TC-CDCSIM-ACC-001: other tests tolerate
+# them without xfailing, so they still pass on what they are about.
+TRACKED_BY_ACC_001 = {"administrators-miss-restricted-pages", "attachments-past-the-first-25"}
+
+
 def xfail_known(world: ConfluenceDcSimWorld) -> None:
     """Every difference left was a known bug's: xfail naming them (the parity check already failed on any other)."""
-    seen = sorted({p["bug"] for p in world.known_seen})
+    seen = sorted({p["bug"] for p in world.known_seen} - TRACKED_BY_ACC_001)
     world.known_seen = []
     if seen:
         pytest.xfail("known PipesHub bug(s): " + "; ".join(f"{b}: {KNOWN_BUGS[b]}" for b in seen))

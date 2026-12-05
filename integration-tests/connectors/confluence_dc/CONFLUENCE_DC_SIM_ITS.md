@@ -61,7 +61,7 @@ person's view, or it proves nothing.
 | --- | --- | --- |
 | TC-CDCSIM-ACC-001 | `confluence_dc_sim_access_test.py` | First sync of the whole site: parity for at least 15 people, kind by kind; the archived space left out (strict xfail, see below) |
 | TC-CDCSIM-RES-001 | `confluence_dc_sim_access_test.py` | A full resync keeps record ids, picks up a page it never saw, drops a trashed one |
-| TC-CDCSIM-INC-001 | `confluence_dc_sim_changes_test.py` | A new page under an old one, a blog post, a comment and an attachment |
+| TC-CDCSIM-INC-001 | `confluence_dc_sim_changes_test.py` | A new page under an old one, a blog post, a comment on the old page and an attachment (strict xfail) |
 | TC-CDCSIM-INC-002 | `confluence_dc_sim_changes_test.py` | An edit and a rename keep the record; its revision is the new version |
 | TC-CDCSIM-INC-003 | `confluence_dc_sim_changes_test.py` | Three versions between syncs: one record at the last version (page history) |
 | TC-CDCSIM-INC-004 | `confluence_dc_sim_changes_test.py` | A view restriction on an old parent reaches its subtree; removing it gives it back (audit log only) |
@@ -75,18 +75,19 @@ person's view, or it proves nothing.
 | TC-CDCSIM-FIL-003 | `confluence_dc_sim_filter_test.py` | Created after, then modified before, a cut |
 | TC-CDCSIM-IDX-001 | `confluence_dc_sim_filter_test.py` | Manual indexing: synced, nothing queued |
 | TC-CDCSIM-IDX-002 | `confluence_dc_sim_filter_test.py` | Attachment and comment indexing off: synced, not indexed; pages are |
-| TC-CDCSIM-EDGE-001 | `confluence_dc_sim_edge_test.py` | 429s and 503s during a sync |
-| TC-CDCSIM-EDGE-002 | `confluence_dc_sim_edge_test.py` | Comment and attachment lists paged by limit and by cursor |
-| TC-CDCSIM-EDGE-003 | `confluence_dc_sim_edge_test.py` | Restriction user and group lists one row a page |
+| TC-CDCSIM-EDGE-001 | `confluence_dc_sim_edge_test.py` | 429s and 503s during a sync; what they kept out arrives with the next sync |
+| TC-CDCSIM-EDGE-002 | `confluence_dc_sim_edge_test.py` | Comment and attachment lists 2 a page, the next page named by the limit asked for (strict xfail) |
+| TC-CDCSIM-EDGE-003 | `confluence_dc_sim_edge_test.py` | Restriction user and group lists one row a page (strict xfail) |
 | TC-CDCSIM-EDGE-004 | `confluence_dc_sim_edge_test.py` | The user list 5 a page |
-| TC-CDCSIM-EDGE-005 | `confluence_dc_sim_edge_test.py` | Group member lists without sub-groups' members (CONFSERVER-101503) |
+| TC-CDCSIM-EDGE-005 | `confluence_dc_sim_edge_test.py` | Group member lists without sub-groups' members (CONFSERVER-101503) (strict xfail) |
 | TC-CDCSIM-EDGE-006 | `confluence_dc_sim_edge_test.py` | The site under the context path `/confluence` |
 
 ## Known bugs
 
-Differences these bugs cause do not fail a check; a test that meets them xfails naming them, and TC-CDCSIM-ACC-001 is
-a strict xfail (`raises=KnownBug`), so it fails once they are all fixed. `KNOWN_BUGS` in `cdc_sim_world.py` holds the
-rules.
+Differences these bugs cause do not fail a check; a test that meets them xfails naming them, and the tests marked
+strict xfail above (`raises=KnownBug`) fail once their bug is fixed. TC-CDCSIM-ACC-001 holds the first three; the
+other tests tolerate `administrators-miss-restricted-pages` and `attachments-past-the-first-25`, which nearly every
+check of the whole site meets, without xfailing. `KNOWN_BUGS` in `cdc_sim_world.py` holds the rules.
 
 - `disabled-user-keeps-access` (LEAK): a disabled Data Center account keeps every page its groups and grants gave it.
   The connector lists users with `/rest/api/user/list`, which names disabled users too, and group member lists keep
@@ -97,9 +98,25 @@ rules.
 - `attachments-past-the-first-25` (MISSING): a page with more than 25 attachments keeps only the 25 of the expanded
   `children.attachment` list. The connector fetches the rest only when that list holds fewer results than its `size`,
   but `size` is the length of the list itself.
+- `new-comment-on-unchanged-page` (MISSING, TC-CDCSIM-INC-001): a comment added to a page that did not change
+  otherwise never arrives with an incremental sync. The sync lists pages by lastModified and reads the comments of
+  those only; a new comment gives its page no new version (the simulator assumes it leaves lastModified too).
+- `anonymous-space-view-ignored` (DENIED, TC-CDCSIM-ACC-002): anonymous View on a space lets every logged-in user
+  read it in Data Center; the connector skips the anonymous grant, so people who read the space only through it are
+  denied.
+- `restriction-lists-not-paged` (DENIED, TC-CDCSIM-EDGE-003): only the first page of a view restriction's user and
+  group lists is read, so people and groups named further down lose the page.
+- `nested-members-from-member-list-only` (DENIED, TC-CDCSIM-EDGE-005): group members come only from
+  `/group/{name}/member`; when Data Center lists a group's own members without its sub-groups' (CONFSERVER-101503),
+  people who read through a nested group lose access. The connector never reads `/group/{name}/groupmember`.
+- `comment-pages-follow-next-link` (DENIED, TC-CDCSIM-EDGE-002): comment pages are read from the start named in
+  `_links.next`; a server that caps a page below the limit asked for and names the next page by that limit skips
+  rows, and the full sync then leaves the comments it did not see live but readable by nobody. Whether a real Data
+  Center names the next page that way is not documented; the simulator models it as a possibility.
 
 ## Not covered here
 
 Comment and attachment deletion (the simulator has no Data Center route for either), edit restrictions (they never
 change who may read), masked e-mail visibility (the connector maps people by e-mail, and its setup asks for visible
-e-mails), and expired or revoked tokens.
+e-mails), expired or revoked tokens, and child lists whose next page is named by an opaque cursor (no Data Center
+spec documents one; the connector stops there and marks the read incomplete).

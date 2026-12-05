@@ -15,7 +15,8 @@ each (a restriction change, a move and a delete give the page no new version, so
 the audit log). Old pages (months untouched) are used for those, so the 24-hour look-back of an incremental sync
 does not find them by accident.
 
-  TC-CDCSIM-INC-001  A new page under an old one, a blog post, a comment and an attachment arrive
+  TC-CDCSIM-INC-001  A new page under an old one, a blog post, a comment on the old page and an attachment arrive
+                     (strict xfail: the comment does not)
   TC-CDCSIM-INC-002  A page edited and renamed keeps its record; its revision is the new version
   TC-CDCSIM-INC-003  A page edited three times between syncs is one record at the last version (page history)
   TC-CDCSIM-INC-004  A view restriction on an old parent page reaches its whole subtree; removing it gives it back
@@ -33,9 +34,12 @@ from typing import Any
 
 import pytest
 from connectors.confluence_dc.cdc_sim_world import (
+    KNOWN_BUGS,
     ConfluenceDcSimWorld,
+    KnownBug,
     Viewer,
     World,
+    raise_known,
     xfail_known,
 )
 
@@ -107,6 +111,7 @@ def _username(w: ConfluenceDcSimWorld, email: str) -> str:
 @pytest.mark.asyncio(loop_scope="session")
 class TestConfluenceDcSimChanges:
 
+    @pytest.mark.xfail(strict=True, raises=KnownBug, reason=KNOWN_BUGS["new-comment-on-unchanged-page"])
     async def test_tc_cdcsim_inc_001_new_content(self, confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
         await _ready(w)
@@ -118,10 +123,12 @@ class TestConfluenceDcSimChanges:
         comment = w.comment(parent, f"A new comment of run {TAG} on an old page.")
         att = w.attach(page, f"notes-{TAG}.txt", f"attachment of run {TAG}".encode())
         await w.sync()
-        for ext in (page, blog, comment, att):
+        for ext in (page, blog, att):
             assert await w.record_of(ext), f"{ext} has no record after the incremental sync"
-        await w.assert_matches_source("TC-CDCSIM-INC-001 after new content")
-        xfail_known(w)
+        await w.assert_matches_source(
+            "TC-CDCSIM-INC-001 after new content",
+            known=lambda p: "new-comment-on-unchanged-page" if p.get("id") == comment else None)
+        raise_known(w, "new-comment-on-unchanged-page")
 
     async def test_tc_cdcsim_inc_002_edit_and_rename(self, confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
@@ -200,19 +207,17 @@ class TestConfluenceDcSimChanges:
         page = _old_unique_parent(world, space)
         doomed = w.create(space, f"CDC IT to purge {TAG}", "Trashed, then purged.")
         await w.sync()
-        record = await w.record_of(page)
-        w.trash(page)
+        before = w.trash(page)
         w.trash(doomed)
         w.purge(doomed)
         await w.sync()
         assert not await w.record_of(page), "a trashed page is still live"
         assert not await w.record_of(doomed), "a purged page is still live"
         await w.assert_matches_source("TC-CDCSIM-INC-006 after a trash (children lifted) and a purge")
-        w.update(page)  # restore: a new version with status current
+        w.restore(before)
         await w.sync()
         restored = await w.record_of(page)
         assert restored, "a restored page did not come back"
-        assert record is None or restored["id"] in (record["id"], restored["id"])
         await w.assert_matches_source("TC-CDCSIM-INC-006 after the page was restored")
         xfail_known(w)
 
@@ -228,14 +233,16 @@ class TestConfluenceDcSimChanges:
             {"who_type": "group", "who": group},
             {"who_type": "anonymous", "who": ""},
         ]
-        for step in steps:
-            before = _counts(w)
-            w.sim.change("grant_space", space=team, **step)
-            _moved(before, _counts(w), f"space View for {step['who_type']}")
-            await w.sync()
-            await w.assert_matches_source(f"TC-CDCSIM-ACC-002 after {team} View granted to {step['who_type']}")
-        for step in reversed(steps):
-            w.sim.change("revoke_space", space=team, **step)
+        try:
+            for step in steps:
+                before = _counts(w)
+                w.sim.change("grant_space", space=team, **step)
+                _moved(before, _counts(w), f"space View for {step['who_type']}")
+                await w.sync()
+                await w.assert_matches_source(f"TC-CDCSIM-ACC-002 after {team} View granted to {step['who_type']}")
+        finally:
+            for step in reversed(steps):
+                w.sim.change("revoke_space", space=team, **step)
         await w.sync()
         await w.assert_matches_source(f"TC-CDCSIM-ACC-002 after every grant on {team} was revoked")
         xfail_known(w)
@@ -286,10 +293,13 @@ class TestConfluenceDcSimChanges:
 
 
 def _group_outside(w: ConfluenceDcSimWorld, space: str) -> str:
-    """A team group with probed members that holds no View on ``space``."""
+    """A team group holding no View on ``space`` with a probed, active member who cannot read ``space`` now."""
     inside = {g["name"] for g in w.sim.space_reads(space) if g["type"] == "group"}
     groups = w.sim.dc("GET", "/rest/api/group", params={"limit": 200})["results"]
-    probed = {v.email for v in w.people}
+    world = World.read(w.sim)
+    readers = {r for o, k in world.space_of.items() if k == space and o in world.items for r in world.items[o].readers}
+    active = {u["email"].lower() for u in w.sim.users() if u["email"] and u["active"] and u["canUse"]}
+    probed = {v.email for v in w.people} & active - readers
     for g in sorted(groups, key=lambda g: g["name"]):
         name = g["name"]
         if name in inside or name.startswith(("confluence-", "jira-", "atlassian-")):

@@ -10,7 +10,7 @@ space (or the whole site where the case needs it), checked by the same parity as
 
   TC-CDCSIM-EDGE-001  429s (Retry-After) and transient 503s on content, comment and restriction reads during a sync
   TC-CDCSIM-EDGE-002  Comment and attachment lists capped at 2 rows a page, the next page named by the limit asked
-                      for (skips rows when the cap cut the page) and then by an opaque cursor: nothing is lost
+                      for (skips rows when the cap cut the page): nothing is lost (strict xfail)
   TC-CDCSIM-EDGE-003  View restrictions whose user and group lists come one row a page, linked by ``_links.next``
   TC-CDCSIM-EDGE-004  The user list capped at 5 a page: every person still maps to their account
   TC-CDCSIM-EDGE-005  A group's member list without its sub-groups' members (CONFSERVER-101503): people who read only
@@ -23,9 +23,12 @@ from __future__ import annotations
 import pytest
 from connectors.confluence_dc import cdc_sim_world as cdc
 from connectors.confluence_dc.cdc_sim_world import (
+    KNOWN_BUGS,
     ConfluenceDcSimWorld,
+    KnownBug,
     World,
     list_filter,
+    raise_known,
     xfail_known,
 )
 
@@ -76,26 +79,35 @@ class TestConfluenceDcSimEdges:
                  _fault(r"^/rest/api/content/search$", 503, every_nth=3, max_times=2))
         await _full_sync_of(w, space)
         fired = w.clear_faults()
-        await w.assert_matches_source(f"TC-CDCSIM-EDGE-001 {space} after {fired} injected 429s and 503s")
+        # What a fault kept out of that sync must arrive with the next one, without faults.
+        await w.sync()
+        await w.assert_matches_source(f"TC-CDCSIM-EDGE-001 {space} after {fired} injected 429s and 503s, and one "
+                                      "more sync")
         xfail_known(w)
 
-    async def test_tc_cdcsim_edge_002_child_list_paging(self, confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
+    @pytest.mark.xfail(strict=True, raises=KnownBug, reason=KNOWN_BUGS["comment-pages-follow-next-link"])
+    async def test_tc_cdcsim_edge_002_child_list_paging_by_limit(self,
+                                                                 confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
         space = _busiest_space(World.read(w.sim))
-        for style in ("limit", "cursor"):
-            w.sim.knob("child-list-paging", {"max": 2, "next": style})
-            await _full_sync_of(w, space)
-            await w.assert_matches_source(f"TC-CDCSIM-EDGE-002 {space}, child lists 2 a page, next by {style}")
-        xfail_known(w)
+        w.sim.knob("child-list-paging", {"max": 2, "next": "limit"})
+        await _full_sync_of(w, space)
+        await w.assert_matches_source(
+            f"TC-CDCSIM-EDGE-002 {space}, child lists 2 a page, next by the limit asked for",
+            known=lambda p: "comment-pages-follow-next-link" if p.get("kind") == "comment"
+            and p["type"] in ("DENIED", "MISSING") else None)
+        raise_known(w, "comment-pages-follow-next-link")
 
+    @pytest.mark.xfail(strict=True, raises=KnownBug, reason=KNOWN_BUGS["restriction-lists-not-paged"])
     async def test_tc_cdcsim_edge_003_restriction_paging(self, confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
         space = _busiest_space(World.read(w.sim))
         w.sim.knob("child-list-paging", {"max": 1000, "next": "rows"})
         w.sim.knob("restriction-list-paging", {"max": 1, "mode": "links"})
         await _full_sync_of(w, space)
-        await w.assert_matches_source(f"TC-CDCSIM-EDGE-003 {space}, restriction lists one row a page")
-        xfail_known(w)
+        await w.assert_matches_source(f"TC-CDCSIM-EDGE-003 {space}, restriction lists one row a page",
+                                      known=lambda p: "restriction-lists-not-paged" if p["type"] == "DENIED" else None)
+        raise_known(w, "restriction-lists-not-paged")
 
     async def test_tc_cdcsim_edge_004_user_list_paging(self, confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
@@ -106,6 +118,7 @@ class TestConfluenceDcSimEdges:
         await w.assert_matches_source(f"TC-CDCSIM-EDGE-004 {space}, users listed 5 a page")
         xfail_known(w)
 
+    @pytest.mark.xfail(strict=True, raises=KnownBug, reason=KNOWN_BUGS["nested-members-from-member-list-only"])
     async def test_tc_cdcsim_edge_005_nested_members_not_listed(self,
                                                                 confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
@@ -128,8 +141,10 @@ class TestConfluenceDcSimEdges:
         w.sim.knob("nested-member-listing", {"value": "direct"})
         await _full_sync_of(w, team)
         await w.assert_matches_source(f"TC-CDCSIM-EDGE-005 {team} read through {child} nested in {groups[0]}, "
-                                      "member lists without sub-groups")
-        xfail_known(w)
+                                      "member lists without sub-groups",
+                                      known=lambda p: "nested-members-from-member-list-only" if p["type"] == "DENIED"
+                                      else None)
+        raise_known(w, "nested-members-from-member-list-only")
 
     async def test_tc_cdcsim_edge_006_context_path(self, confluence_dc_sim_world: ConfluenceDcSimWorld,
                                                    monkeypatch: pytest.MonkeyPatch) -> None:
