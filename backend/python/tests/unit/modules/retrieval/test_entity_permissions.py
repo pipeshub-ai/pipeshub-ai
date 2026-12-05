@@ -950,6 +950,114 @@ class TestReadPathRoundTrips:
 
         assert _on_virtual_time(monkeypatch, main) == pytest.approx(0.2)  # the deadline, not the 5 s probe
 
+    def test_the_grants_are_read_while_the_vector_search_runs(self, monkeypatch) -> None:
+        """The vector request answers only once the grants read has started: read one after the other, it never would."""
+        started = asyncio.Event()
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+
+        async def _grants(*args: object) -> object:
+            started.set()
+            return RESOLVED_ACCESS
+
+        async def _passes_after_grants(query: str, org_id: str, passes: list, **kwargs: object) -> list[list[dict]]:
+            await asyncio.wait_for(started.wait(), 1)
+            return [[_hit("t1", "topic", 0.9)], *([] for _ in passes[1:])]
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_grants)
+        store = MagicMock()
+        store.search_entities_passes = AsyncMock(side_effect=_passes_after_grants)
+
+        async def main() -> list[str]:
+            return [h.entity_id for h in await search_entities_for_user(store, graph, _context(), "q", top_k=5)]
+
+        assert _on_virtual_time(monkeypatch, main) == ["t1"]
+        graph.get_knowledge_hub_access_v3.assert_awaited_once()
+
+    def test_a_cold_read_of_the_grants_is_not_charged_to_the_search(self, monkeypatch) -> None:
+        """A first read of the grants that takes 3 s (a cold plan) still leaves the checks the 1 s deadline: charged
+        to the search, the 0.5 s candidate query would get only the 0.2 s floor."""
+        monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 1.0)
+        monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
+        store = _store([_hit("t1", "topic", 0.9)])
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+        candidates = graph.get_permitted_entity_records.side_effect
+
+        async def _cold(*args: object) -> object:
+            await asyncio.sleep(3)
+            return RESOLVED_ACCESS
+
+        async def _half_second(*args: object, **kwargs: object) -> object:
+            await asyncio.sleep(0.5)
+            return await candidates(*args, **kwargs)
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_cold)
+        graph.get_permitted_entity_records = AsyncMock(side_effect=_half_second)
+
+        async def main() -> list[str]:
+            return [h.entity_id for h in await search_entities_for_user(store, graph, _context(), "q", top_k=5)]
+
+        assert _on_virtual_time(monkeypatch, main) == ["t1"]
+
+    def test_the_checks_keep_the_deadline_after_a_cold_read_of_the_grants(self, monkeypatch) -> None:
+        """Only the wait for the grants is exempt: a candidate query that never answers still times the search out."""
+        monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
+        monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
+        store = _store([_hit("t1", "topic", 0.9)])
+        graph = _graph()
+
+        async def _cold(*args: object) -> object:
+            await asyncio.sleep(3)
+            return RESOLVED_ACCESS
+
+        async def _slow(*args: object, **kwargs: object) -> dict:
+            await asyncio.sleep(60)
+            return {}
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_cold)
+        graph.get_permitted_entity_records = AsyncMock(side_effect=_slow)
+
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(EntitySearchTimedOut):
+                await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+            return asyncio.get_running_loop().time() - started
+
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(3.2)  # the 3 s read, then the 0.2 s deadline
+
+    def test_grants_past_their_cap_time_the_search_out_without_a_match(self, monkeypatch) -> None:
+        monkeypatch.setattr(ep, "ACCESS_RESOLVE_CAP_SECONDS", 1.0)
+        store = _store([_hit("t1", "topic", 0.9)])
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+
+        async def _never(*args: object) -> object:
+            await asyncio.sleep(600)
+            return RESOLVED_ACCESS
+
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=_never)
+
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(EntitySearchTimedOut):
+                await search_entities_for_user(store, graph, _context(), "q", top_k=5)
+            return asyncio.get_running_loop().time() - started
+
+        assert _on_virtual_time(monkeypatch, main) == pytest.approx(1.0)
+        graph.check_access.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_of_the_grants_fails_the_search_and_is_read_again(self) -> None:
+        store = _store([_hit("t1", "topic", 0.9)])
+        graph = _graph(candidates=lambda refs, org, **k: {"t1": [_row("r", "kb-1")]})
+        graph.get_knowledge_hub_access_v3 = AsyncMock(side_effect=[RuntimeError("graph down"), RESOLVED_ACCESS])
+        context = _context()
+
+        with pytest.raises(EntityAccessError):
+            await search_entities_for_user(store, graph, context, "q", top_k=5)
+        hits = await search_entities_for_user(store, graph, context, "q", top_k=5)
+
+        assert [h.entity_id for h in hits] == ["t1"]
+        graph.check_access.assert_awaited()
+
     def test_a_slow_record_group_access_check_is_cut_at_the_deadline(self, monkeypatch) -> None:
         """An undecided record group is a timeout, not "no matches", and no probe round starts."""
         import asyncio

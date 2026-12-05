@@ -82,6 +82,12 @@ SEARCH_DEADLINE_SECONDS = 4.0
 # On a large entity collection under load the vector search alone can use the
 # whole deadline, leaving no time for a single permission probe.
 PROBE_MIN_SECONDS = 1.5
+# The user's grants are one statement, which a graph store plans cold after a
+# restart or a plan-cache eviction: seconds on Neo4j. A search reads them while
+# the vector request runs and waits for what is left at most this long, outside
+# SEARCH_DEADLINE_SECONDS, so a cold plan does not leave the probes no time.
+# Past it the search fails closed (EntitySearchTimedOut).
+ACCESS_RESOLVE_CAP_SECONDS = 20.0
 # Probes may use the whole deadline; the spellings of the records they found
 # are still looked up, as one keyed query.
 NAME_LOOKUP_MIN_SECONDS = 1.0
@@ -427,18 +433,50 @@ async def admitted_node_ids(
     if not ids:
         return frozenset()
     try:
-        resolved = context._resolved_access
-        if "access" not in resolved:
-            resolved["access"] = await graph_provider.get_knowledge_hub_access_v3(
-                context.user_key, context.org_id,
-            )
+        access = await _user_access(graph_provider, context)
         check = await graph_provider.check_access(
-            context.user_key, context.org_id, node_ids=ids, access=resolved["access"],
+            context.user_key, context.org_id, node_ids=ids, access=access,
             scopes=context.row_scopes,
         )
         return frozenset(check.node_ids_in_scope if context.row_scopes else check.node_ids)
     except Exception as exc:
         raise EntityAccessError("Entity access check failed") from exc
+
+
+def _start_resolving_access(graph_provider: "IGraphDBProvider", context: EntityAccessContext) -> None:
+    """Start reading the user's grants for this context, once, without waiting for them."""
+    resolved = context._resolved_access
+    if "access" in resolved or "pending" in resolved:
+        return
+    task = spawn_in_request(graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id))
+    # A search that ends before it needs the grants never awaits them: retrieve a failure so it is not logged as lost.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    resolved["pending"] = task
+
+
+async def _user_access(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, timeout: float | None = None,
+) -> Any:  # noqa: ANN401 - the provider's access object
+    """The user's grants, read once per context. When a search started the read
+    (``_start_resolving_access``), a wait cut short (``timeout`` or the caller's
+    deadline) leaves it running for the next check, and a read that failed is
+    dropped, so the next check reads again."""
+    resolved = context._resolved_access
+    if "access" in resolved:
+        return resolved["access"]
+    pending = resolved.get("pending")
+    if pending is None:
+        resolved["access"] = await graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id)
+        return resolved["access"]
+    try:
+        access = await asyncio.wait_for(asyncio.shield(pending), timeout)
+    except Exception:
+        if pending.done() and resolved.get("pending") is pending:
+            del resolved["pending"]
+        raise
+    resolved["access"] = access
+    resolved.pop("pending", None)
+    return access
 
 
 async def _run_probes(
@@ -680,6 +718,7 @@ async def search_entities_for_user(
     passes = _search_passes(context)
     if not passes or time.monotonic() >= deadline:
         return EntitySearchHits()
+    _start_resolving_access(graph_provider, context)
     try:
         per_pass = await entity_vector_store.search_entities_passes(
             query,
@@ -715,6 +754,18 @@ async def search_entities_for_user(
             ))
         stats.append(f"{pass_name}=hits:{len(hits)},new:{added}")
 
+    if probes:
+        waited_from = time.monotonic()
+        try:
+            await _user_access(graph_provider, context, ACCESS_RESOLVE_CAP_SECONDS)
+        except TimeoutError as exc:
+            raise EntitySearchTimedOut(
+                "Entity search timed out before it could check the matches the user may reach"
+            ) from exc
+        except Exception as exc:
+            raise EntityAccessError("Entity access check failed") from exc
+        # Not charged to the search: the vector request and the checks keep the whole deadline.
+        deadline += time.monotonic() - waited_from
     deadline = max(deadline, time.monotonic() + PROBE_MIN_SECONDS)
     rounds, timed_out = await _run_probes(graph_provider, context, probes, deadline) if probes else (0, False)
     kept_probes = [probe for probe in probes if _is_kept(probe)]
