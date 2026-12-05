@@ -331,8 +331,9 @@ def redact_secrets_in_text(text: str) -> str:
     return text
 
 
-# A known value shorter than this is masked only where it stands alone, so it can't cut into a word.
-_MIN_UNBOUNDED_VALUE_CHARS = 8
+# A value shorter than this is masked only where it stands alone: inside words it would mask letters
+# all over the text, and so few characters keep nothing secret anyway.
+_MIN_UNBOUNDED_VALUE_CHARS = 4
 
 
 def redact_values(text: str, values: Iterable[object]) -> str:

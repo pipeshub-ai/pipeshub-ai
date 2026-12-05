@@ -1027,14 +1027,23 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert sink.events[0]["data"]["snapshot"]["progress_message"] == "retrying with [REDACTED]"
 
-    async def test_a_short_token_is_masked_where_it_stands_alone(self) -> None:
+    async def test_a_short_token_is_masked_inside_a_word_too(self) -> None:
         server = _server_sent("api_token", {"credentials": {"apiToken": "abc123"}})
         result = _call_result(is_error=True, texts=("abc123 rejected for project xabc123y",))
         adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
 
         output = await adapter.execute(query="PA")
 
-        assert output.error == "[REDACTED] rejected for project xabc123y"
+        assert output.error == "[REDACTED] rejected for project x[REDACTED]y"
+
+    async def test_a_value_under_four_characters_is_masked_only_where_it_stands_alone(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": "k9z"}})
+        result = _call_result(is_error=True, texts=("k9z rejected; see ok9zz",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "[REDACTED] rejected; see ok9zz"
 
     async def test_a_token_cut_by_the_progress_cap_leaves_no_part_of_it(self) -> None:
         sink = _Sink()
