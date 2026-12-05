@@ -139,13 +139,16 @@ class EntityAccessMixin(PgBase):
         org = current_org_id()
         if not refs or not org_id:
             return {}
-        results: dict[tuple[str, str], EntityCandidateRows] = {}
-        for typ, typed in _refs_by_type(refs).items():
-            for ref in typed:
-                results.setdefault((typ, ref["id"]), EntityCandidateRows())
-                found, capped = await self._q(lambda tx, ref=ref, typ=typ: self._scan(tx, org, org_id, typ, ref, record_types, None, max(0, offset), max(1, limit_per_entity)), transaction)
-                results[(typ, ref["id"])] = EntityCandidateRows((_row(i, d) for i, d in found), capped=capped and typ != EntityType.RECORD.value)
-        return results
+        by_type = _refs_by_type(refs)
+
+        async def go(tx: Tx) -> dict[tuple[str, str], EntityCandidateRows]:   # every ref in one unit: a unit per ref cost a round trip set each
+            results: dict[tuple[str, str], EntityCandidateRows] = {}
+            for typ, typed in by_type.items():
+                for ref in typed:
+                    found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, None, max(0, offset), max(1, limit_per_entity))
+                    results[(typ, ref["id"])] = EntityCandidateRows((_row(i, d) for i, d in found), capped=capped and typ != EntityType.RECORD.value)
+            return results
+        return await self._q(go, transaction) if by_type else {}
 
     async def get_permitted_entity_records(self, refs: list[dict[str, Any]], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                                            record_types: list[str] | None = None, limit_per_entity: int = 20, offset: int = 0, window: int = 200,
@@ -157,31 +160,32 @@ class EntityAccessMixin(PgBase):
             return {}
         limit, apps = max(1, limit_per_entity), set(app_level_connector_ids)
         scopes = within_param(within)
-        results: dict[tuple[str, str], PermittedEntityRows] = {}
-        for typ, typed in _refs_by_type(refs).items():
-            for ref in typed:
-                results.setdefault((typ, ref["id"]), PermittedEntityRows())
+        by_type = _refs_by_type(refs)
+        results: dict[tuple[str, str], PermittedEntityRows] = {(typ, ref["id"]): PermittedEntityRows() for typ, typed in by_type.items() for ref in typed}
+        if not results:
+            return results
 
-                async def go(tx: Tx, ref: dict = ref, typ: str = typ) -> PermittedEntityRows | None:
-                    if not await tx.fetchval("/* pipeshub:graph.get_permitted_entity_records_user */ SELECT count(*) FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key):
-                        return None
-                    found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window))
-                    hits = []
-                    roles: dict[str, Any] = {}
-                    for pos, (rid, doc) in enumerate(found):
-                        if doc.get("connectorId") not in apps and rid not in roles:      # the roles of the next candidates, as many as hits are still wanted (at most a batch): none is read past the limit
-                            # every candidate may be a hit, an app-level one too: only the next ``limit - len(hits)`` of them can be read before the limit
-                            ahead = [i for i, d in found[pos:pos + min(_ROLE_BATCH, limit - len(hits))] if d.get("connectorId") not in apps and i not in roles]
-                            roles.update(await self._roles_on(tx, org, user_key, "records", ahead))
-                        if doc.get("connectorId") in apps or roles[rid]:
-                            hits.append({"pos": pos, "row": _row(rid, doc)})
-                            if len(hits) >= limit:
-                                break
-                    return PermittedEntityRows.from_window(hits, limit=limit, window_size=len(found), capped=capped and typ != EntityType.RECORD.value)
-                rows = await self._q(go, None)
-                if rows is not None:
-                    results[(typ, ref["id"])] = rows
-        return results
+        async def walk(tx: Tx, ref: dict, typ: str) -> PermittedEntityRows:
+            found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window))
+            hits = []
+            roles: dict[str, Any] = {}
+            for pos, (rid, doc) in enumerate(found):
+                if doc.get("connectorId") not in apps and rid not in roles:      # the roles of the next candidates, as many as hits are still wanted (at most a batch): none is read past the limit
+                    # every candidate may be a hit, an app-level one too: only the next ``limit - len(hits)`` of them can be read before the limit
+                    ahead = [i for i, d in found[pos:pos + min(_ROLE_BATCH, limit - len(hits))] if d.get("connectorId") not in apps and i not in roles]
+                    roles.update(await self._roles_on(tx, org, user_key, "records", ahead))
+                if doc.get("connectorId") in apps or roles[rid]:
+                    hits.append({"pos": pos, "row": _row(rid, doc)})
+                    if len(hits) >= limit:
+                        break
+            return PermittedEntityRows.from_window(hits, limit=limit, window_size=len(found), capped=capped and typ != EntityType.RECORD.value)
+
+        async def go(tx: Tx) -> dict[tuple[str, str], PermittedEntityRows] | None:   # every ref in one unit, the user read once
+            if not await tx.fetchval("/* pipeshub:graph.get_permitted_entity_records_user */ SELECT count(*) FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key):
+                return None
+            return {(typ, ref["id"]): await walk(tx, ref, typ) for typ, typed in by_type.items() for ref in typed}
+        found = await self._q(go, None)
+        return found if found is not None else results
 
     # ---- what a user can reach ---------------------------------------------------------------------------------
     async def get_entity_access_context(self, user_id: str, org_id: str, source_ids: list[str] | None = None, transaction: str | None = None,
