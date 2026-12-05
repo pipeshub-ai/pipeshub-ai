@@ -222,7 +222,14 @@ def _bound_as_selection(filters: dict[str, Any]) -> dict[str, Any]:
         if bound["recordGroups"] or bound["records"]:
             for key, ids in selection.items():
                 ids.extend(i for i in bound[key] if i not in ids)
-    bounded = {key: filters[key] for key in ALLOWED_FILTER_KEYS if key in filters}
+    from app.services.graph_db.interface.graph_db_provider import (
+        PEOPLE_FILTER_KEY,
+        STRICT_SCOPE_FILTER_KEY,
+    )
+
+    # The turn's people (and how strictly they hold) carry over: the nodes listed are still held to them.
+    kept = (*ALLOWED_FILTER_KEYS, PEOPLE_FILTER_KEY, STRICT_SCOPE_FILTER_KEY)
+    bounded = {key: filters[key] for key in kept if key in filters}
     return {**bounded, **selection, "kb": []}
 
 

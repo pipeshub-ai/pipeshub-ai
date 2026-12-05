@@ -593,6 +593,33 @@ class TestSelectedNodes:
         assert DOM_REC in text and ROB_REC in text and "folder-1" in text
 
 
+    async def test_a_saved_agents_files_listed_at_the_root_are_held_to_the_people(self) -> None:
+        """A saved agent bound to two files inside one app lists what the bound names at the root
+        (``_bound_as_selection``): the turn's people still hold there."""
+        state = _kg_state(DOMINIC)
+        state["filters"].update({"apps": [], "allowedApps": [], "allowedRecordGroups": [], "allowedRecords": [
+            DOM_REC, ROB_REC,
+        ]})
+        named = [
+            NamedNode(key="records", id=DOM_REC, doc={"recordName": "Dom ticket"}),
+            NamedNode(key="records", id=ROB_REC, doc={"recordName": "Rob ticket"}),
+        ]
+        bound = SimpleNamespace(connector_ids=frozenset({JIRA}), app_ids=frozenset())
+        with patch(
+            "app.modules.retrieval.selection_scope.readable_named_nodes", AsyncMock(return_value=named),
+        ), patch(
+            "app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [bound])),
+        ), patch(
+            "app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="ukey"),
+        ), patch(
+            "app.agents.actions.knowledge_graph.ops.scope.resolve_scope", AsyncMock(return_value=None),
+        ), patch("app.agents.actions.knowledge_graph.ops.scope.browsable_app_ids", return_value=[JIRA]):
+            ok, text = await KnowledgeGraph(state=state).list_files()
+        assert ok, text
+        assert DOM_REC in text
+        assert ROB_REC not in text
+
+
 # ---------------------------------------------------------------------------
 # Totals under the people: never the unfiltered count
 # ---------------------------------------------------------------------------
