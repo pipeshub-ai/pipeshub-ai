@@ -30,7 +30,7 @@ vi.mock('../settings-tab', () => ({
 import { InstanceManagementPanel } from '..';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { useAuthStore } from '@/config';
 import { removalStarted } from '../../instance-card/deletion-progress';
 import { installDomShims, makeInstance, renderInTheme } from '../../../__tests__/fixtures';
 

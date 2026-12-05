@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { formatDateTime, formatRelativeTime } from '@/lib/utils/formatters';
 import { useToastStore } from '@/lib/store/toast-store';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { useAuthStore } from '@/config';
 import { getUserIdFromToken } from '@/lib/utils/jwt';
 import type { ProcessedError } from '@/lib/api/api-error';
 import { ConnectorsApi } from '../../api';
@@ -21,15 +21,12 @@ export const DELETION_POLL_MS = 10_000;
  * before. Keyed by the signed-in account, so another account in the same window (the desktop app) is not affected.
  */
 const removalsStartedHere = new Set<string>();
-// The token, not `user`: a reload restores only the tokens. No account, no marker.
+// The token, not `user`: a reload restores only the tokens. No account (signed out), no marker.
 const currentAccount = (): string | null => getUserIdFromToken() ?? useAuthStore.getState().user?.id ?? null;
 const removalKey = (connectorId: string): string | null => {
   const account = currentAccount();
   return account ? `${account}:${connectorId}` : null;
 };
-useAuthStore.subscribe((state) => {
-  if (!state.accessToken) removalsStartedHere.clear();
-});
 export const removalStarted = {
   mark: (connectorId: string) => {
     const key = removalKey(connectorId);

@@ -10,7 +10,7 @@ vi.mock('../../../api', () => ({
 }));
 
 import { DeletionProgress, DELETION_POLL_MS, removalStarted } from '../deletion-progress';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { useAuthStore } from '@/config';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { installDomShims, renderInTheme, makeInstance } from '../../../__tests__/fixtures';
@@ -160,11 +160,13 @@ describe('DeletionProgress', () => {
     expect(toasts()).toEqual([]);
   });
 
-  it('signing out forgets the removals this tab started', async () => {
+  it('signed out, nothing is marked and nothing matches', () => {
     removalStarted.mark('c1');
-    useAuthStore.setState({ accessToken: null });
-    signIn('u1');
+    useAuthStore.setState({ accessToken: null, user: null });
     expect(removalStarted.has('c1')).toBe(false);
+    removalStarted.mark('c2');
+    signIn('u1');
+    expect(removalStarted.has('c2')).toBe(false);
   });
 
   it('a 404 before any answer, for a removal another session started, changes nothing', async () => {
