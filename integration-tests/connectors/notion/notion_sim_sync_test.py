@@ -30,8 +30,9 @@ import asyncio
 import logging
 
 import pytest
+import requests
 
-from connectors.notion.notion_sim_world import NotionSimWorld
+from connectors.notion.notion_sim_world import LONG, NotionSimWorld, email_of
 
 logger = logging.getLogger("notion-sim")
 
@@ -127,7 +128,11 @@ class TestNotionSimSync:
         records = {str(r["ext"]): r for r in await w.records()}
         queued = {r["name"]: r["indexing"] for r in records.values() if r["indexing"] != "AUTO_INDEX_OFF"}
         assert not queued, f"records were queued for indexing with manual indexing on: {queued}"
-        w.client.reindex_record(records[tree["open_a"]]["id"])
+        # As a member: the creator is not in the Notion workspace, so the record is not theirs to index (403).
+        member = w.people[email_of("plain")]
+        url = f"{member.base_url}{w.client._reindex_record_path(records[tree['open_a']]['id'])}"
+        resp = await asyncio.to_thread(requests.post, url, headers=member.headers, timeout=member.timeout)
+        assert resp.status_code == 200, f"indexing on demand as a member: HTTP {resp.status_code} {resp.text[:300]}"
         for _ in range(30):
             records = {str(r["ext"]): r for r in await w.records()}
             if records[tree["open_a"]]["indexing"] != "AUTO_INDEX_OFF":
@@ -152,6 +157,7 @@ class TestNotionSimSync:
         assert succeeded(outcome), f"a sync through 429s and 503s ended {outcome}"
         await w.assert_matches("TC-NSIM-EDGE-001 after a sync through 429s and 503s")
 
+    @LONG
     async def test_tc_nsim_edge_002_pagination_and_unicode(self, notion_sim_world: NotionSimWorld) -> None:
         w = notion_sim_world
         w.build(extra_pages=105)

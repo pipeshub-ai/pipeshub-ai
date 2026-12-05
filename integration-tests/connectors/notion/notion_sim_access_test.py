@@ -33,7 +33,7 @@ import logging
 
 import pytest
 
-from connectors.notion.notion_sim_world import NotionSimWorld, email_of
+from connectors.notion.notion_sim_world import LONG, NotionSimWorld, email_of
 
 logger = logging.getLogger("notion-sim")
 
@@ -94,6 +94,7 @@ class TestNotionSimPerUserAccess:
         assert readers[tree["row2"]] == {email_of("rows")}
         assert counts[email_of("nopat")][0] == 0 and counts[email_of("guest1")][0] == 0
 
+    @LONG
     async def test_tc_nsim_acc_004_page_sharing(self, notion_sim_world: NotionSimWorld) -> None:
         w = notion_sim_world
         tree = w.build()
@@ -115,6 +116,7 @@ class TestNotionSimPerUserAccess:
         after = await w.assert_matches("TC-NSIM-ACC-004 after the revokes")
         assert after[email_of("plain")][0] < counts[email_of("plain")][0]
 
+    @LONG
     async def test_tc_nsim_acc_005_removed_and_revoked(self, notion_sim_world: NotionSimWorld) -> None:
         w = notion_sim_world
         w.build()

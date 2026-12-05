@@ -72,6 +72,9 @@ SETTLE_POLL_SEC = 10
 OPEN_CONCURRENCY = 8
 DOMAIN = "simcorp.example.com"
 MANUAL_INDEXING = {"values": {"enable_manual_sync": {"operator": "is", "type": "boolean", "value": True}}}
+# The slow cases (several per-user passes, a hundred extra pages) run only in the long variant: a dispatch of
+# notion_sim sets it, the nightly shard runs the rest.
+LONG = pytest.mark.skipif(os.getenv("NOTION_SIM_LONG") != "1", reason="long variant: set NOTION_SIM_LONG=1")
 # Distinguishes this suite's fault rules in the simulators' shared fault file: only these are ever removed.
 FAULT_SEED = 731_731
 
@@ -632,10 +635,14 @@ class _Admin:
 
 
 def _login_existing(client: PipeshubClient, email: str, password: str) -> SecondUser | None:
-    try:
-        token = local_auth.log_in(client.base_url, email, password, client.timeout_seconds)
-    except (requests.HTTPError, RuntimeError):
-        return None
+    for attempt in range(8):
+        try:
+            token = local_auth.log_in(client.base_url, email, password, client.timeout_seconds)
+            break
+        except (requests.HTTPError, RuntimeError) as exc:
+            if "429" not in str(exc) or attempt == 7:
+                return None
+            time.sleep(15 * (attempt + 1))  # the shared stack's login rate limit
     graph_user = _wait_for_graph_user(client, email)
     return SecondUser(user_id=str(graph_user.get("userId") or ""), graph_id=str(graph_user.get("id") or ""),
                       email=email, token=token, base_url=client.base_url, timeout=client.timeout_seconds)

@@ -390,6 +390,8 @@ jobs:
       NEEDS_GMAIL_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual'))) && 'true' || 'false' }}
       NEEDS_ATLASSIAN_SIM: ${{ (matrix.shard == 'connectors-2' || matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira'))) && 'true' || 'false' }}
       NEEDS_NOTION_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'notion' || github.event.inputs.connectors == 'notion_sim'))) && 'true' || 'false' }}
+      # The notion_sim suite's slow cases (ACC-004, ACC-005, EDGE-002) run only when it is dispatched on its own.
+      NOTION_SIM_LONG: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'notion_sim') && '1' || '' }}
       # The sharepoint_sim suite runs against the SharePoint simulator on shard 3. It is not a profile: the
       # connector calls Microsoft's fixed host names over HTTPS, so integration/docker-compose.integration.sharepoint-sim.yml
       # answers them through a TLS front under those names and has the app trust its CA. The "Use the SharePoint

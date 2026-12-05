@@ -22,6 +22,8 @@ connector reaches it through `NOTION_API_BASE_URL` in the app container. The sui
 access model (`/_sim/notion/access`, `/members`, `/pats`); an older one makes it skip. Optional settings:
 `NOTION_SIM_EXTRA_USERS` and `NOTION_SIM_EXTRA_PASSWORD` (existing accounts of members of the simulated workspace,
 probed too), `NOTION_SIM_SYNC_TIMEOUT_SEC`, `NOTION_SIM_SETTLE_TIMEOUT_SEC`, `NOTION_SIM_KEEP_CONNECTOR=1`.
+`NOTION_SIM_LONG=1` also runs the slow cases (TC-NSIM-ACC-004, ACC-005, EDGE-002); the nightly shard leaves them
+out and a dispatch of `notion_sim` runs them. All 14 took 78 minutes on one Neo4j leg of a shared dev stack.
 
 ## How a test decides
 
