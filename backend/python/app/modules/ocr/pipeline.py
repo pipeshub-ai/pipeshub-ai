@@ -77,20 +77,21 @@ async def add_text_layer(
     if not checked.allowed:
         return _logged(logger, OcrOutcome("skipped", pdf, None, (), skipped, tuple(verdicts)))
     deadline = limits.deadline_for(len(checked.allowed))
+    # The layer write holds the slot too: OCRmyPDF holds the document and a process of its own while it writes.
     async with _ocr_slot(limits.max_concurrent):
         result = await provider.recognize(pdf, checked.allowed, timeout_s=deadline, script=document_script(verdicts))
-    for number in result.failed_pages:
-        skipped[number] = "not_read"
-    readable = {p.page_number for p in result.pages if p.lines}
-    passes = passes_for(verdicts, readable)
-    if not passes:
-        return _logged(logger, OcrOutcome("skipped", pdf, result.identity, (), skipped, tuple(verdicts)))
-    try:
-        layered = await asyncio.to_thread(write_text_layer, pdf, result, passes, limits, deadline)
-    except TextLayerError as exc:
-        for number in readable:
-            skipped[number] = exc.reason
-        return _logged(logger, OcrOutcome("skipped", pdf, result.identity, (), skipped, tuple(verdicts)))
+        for number in result.failed_pages:
+            skipped[number] = "not_read"
+        readable = {p.page_number for p in result.pages if p.lines}
+        passes = passes_for(verdicts, readable)
+        if not passes:
+            return _logged(logger, OcrOutcome("skipped", pdf, result.identity, (), skipped, tuple(verdicts)))
+        try:
+            layered = await asyncio.to_thread(write_text_layer, pdf, result, passes, limits, deadline)
+        except TextLayerError as exc:
+            for number in readable:
+                skipped[number] = exc.reason
+            return _logged(logger, OcrOutcome("skipped", pdf, result.identity, (), skipped, tuple(verdicts)))
     read = tuple(sorted(n for p in passes for n in p.pages))
     status: Status = "partial" if skipped else "done"
     return _logged(logger, OcrOutcome(status, layered, result.identity, read, skipped, tuple(verdicts)))
@@ -107,8 +108,8 @@ _slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] 
 
 @contextlib.asynccontextmanager
 async def _ocr_slot(limit: int) -> AsyncIterator[None]:
-    """At most ``limit`` documents read by an OCR engine at once in this process (one semaphore per event loop):
-    each engine job holds its model, about 1 GB for OnnxTR, while it reads."""
+    """At most ``limit`` documents read by an OCR engine or having their text layer written at once in this process
+    (one semaphore per event loop): each engine job holds its model, about 1 GB for OnnxTR, while it reads."""
     loop = asyncio.get_running_loop()
     slot = _slots.get(loop)
     if slot is None:

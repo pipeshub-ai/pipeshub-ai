@@ -233,3 +233,41 @@ async def test_every_engine_read_takes_the_ocr_slot() -> None:
         await add_text_layer(scan_pdf(dpi=50), FakeProvider(), OcrLimits(max_concurrent=3), LOG)
 
     assert taken == [3]
+
+
+async def test_layer_writes_hold_the_ocr_slot_too() -> None:
+    """OCRmyPDF holds a document's pages and a process of its own: the slot bounds the layer writes as well as the
+    engine reads, so no more documents are in either at once than ``max_concurrent``."""
+    import asyncio
+    import threading
+    import time
+
+    lock = threading.Lock()
+    state = {"now": 0, "peak": 0}
+
+    def write(pdf: bytes, result: OcrResult, passes: object, limits: OcrLimits, deadline: float) -> bytes:
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.05)
+        with lock:
+            state["now"] -= 1
+        return pdf + b"%layer"
+
+    limits = OcrLimits()
+    verdicts = [PageVerdict(1, "no_text", "test")]
+    with patch("app.modules.ocr.pipeline.write_text_layer", write):
+        outcomes = await asyncio.gather(*(
+            add_text_layer(scan_pdf(dpi=50), FakeProvider(), limits, LOG, verdicts=verdicts) for _ in range(6)
+        ))
+
+    assert all(o.status == "done" for o in outcomes)
+    assert state["peak"] <= limits.max_concurrent
+
+
+def test_the_default_limits_are_the_measured_ones() -> None:
+    """Two documents in an engine at once, two threads each: about 4 vCPU and 2.5 GB of a 16 vCPU / 64 GB host."""
+    limits = OcrLimits()
+
+    assert (limits.max_concurrent, limits.jobs) == (2, 2)
+    assert (limits.max_page_mpixels, limits.memory_mb) == (50.0, 3072)
