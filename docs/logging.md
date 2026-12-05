@@ -1478,7 +1478,9 @@ WARNING. Neither line logs the error's message for a parse failure: it would quo
 Both formats redact: the whole text line (message, fields, traceback; in Node, the message, metadata and traceback, not the
 typed fields such as `route`), and in JSON every string value. Credentials (bearer and basic tokens, JWTs, known key shapes, URL
 passwords and query secrets, private keys, this process's secret env values, and `name=value` pairs whose name is a credential)
-are replaced by `[REDACTED]`. In Node, the text a `JSON.parse` error quotes (`Unexpected token 'x', "…" is not valid JSON`) is
+are replaced by `[REDACTED]`. A URL whose host a browser and a lenient parser read differently (a `/`, `?` or `#` in the user info, a port that is
+not a number, a `%` in the host, a `\` in the authority) is replaced whole by `<redacted-url>` in both runtimes, whatever its case of scheme or
+quoting; ordinary URLs (`https://host/p?email=a@b.com`, `medium.com/@alice`, `localhost:8080`) are unchanged. In Node, the text a `JSON.parse` error quotes (`Unexpected token 'x', "…" is not valid JSON`) is
 `[REDACTED]`, offending character included, in the message, the metadata and a traceback: it is the start of what failed to
 parse, which may be a stored setting or a request body. In text (the message, a traceback, the text format's field list, and any
 JSON string value that holds such pairs), a pair value that only describes the credential is kept: a bare
