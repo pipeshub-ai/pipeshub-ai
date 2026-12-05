@@ -43,8 +43,10 @@ from app.modules.transformers.image_description import DEFAULT_MAX_IMAGES_PER_RE
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.libreoffice_convert import (
     LibreOfficeCouldNotReadFileError,
+    LibreOfficeLoadUnconfirmedError,
     LibreOfficeNotInstalledError,
     convert_with_libreoffice,
+    known_good_file_converts,
 )
 from app.utils.logging_fields import log_event
 
@@ -324,6 +326,7 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         gate.release()
         raise too_late()
     clean = False
+    not_loaded: LibreOfficeLoadUnconfirmedError | None = None
     try:
         async with asyncio.timeout_at(end):
             converted = await convert_with_libreoffice(
@@ -338,6 +341,9 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         clean = True
         _log_phase("convert", record_id, started, len(content), outcome="unreadable")
         raise PresentationAttachmentError(400, legacy_unreadable(file_name)) from exc
+    except LibreOfficeLoadUnconfirmedError as exc:
+        clean = True
+        not_loaded = exc
     except TimeoutError as exc:
         _log_phase("convert", record_id, started, len(content), outcome="timed_out")
         raise PresentationAttachmentError(422, too_slow(file_name)) from exc
@@ -352,8 +358,29 @@ async def _convert_legacy(content: bytes, file_name: str, *, deadline: float, re
         if not clean:
             _Profile.drop()
         gate.release()
+    if not_loaded is not None:
+        refused = await _not_loaded(file_name, end=end, record_id=record_id, started=started, size=len(content))
+        raise refused from not_loaded
     _log_phase("convert", record_id, started, len(content), outcome="ok", converted_bytes=len(converted))
     return converted
+
+
+async def _not_loaded(
+    file_name: str, *, end: float, record_id: str, started: float, size: int,
+) -> PresentationAttachmentError:
+    """LibreOffice did not load the deck, which a broken Impress filter or a profile I/O error also causes: the deck
+    is blamed only once a known-good .ppt converts here. The probe's answer is cached for the process, so only the
+    first such deck waits for it, and one still running at *end* goes on to answer the next deck."""
+    try:
+        async with asyncio.timeout_at(end):
+            deck_at_fault = await known_good_file_converts("ppt", "pptx")
+        outcome = "unreadable" if deck_at_fault else "probe_failed"
+    except TimeoutError:
+        deck_at_fault, outcome = False, "probe_timed_out"
+    _log_phase("convert", record_id, started, size, outcome=outcome)
+    if deck_at_fault:
+        return PresentationAttachmentError(400, legacy_unreadable(file_name))
+    return PresentationAttachmentError(503, unavailable(file_name))
 
 
 async def read_presentation(

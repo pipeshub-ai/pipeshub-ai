@@ -102,6 +102,11 @@ class LibreOfficeCouldNotReadFileError(DocumentProcessingError):
     """LibreOffice ran but could not open or convert this particular file."""
 
 
+class LibreOfficeLoadUnconfirmedError(DocumentProcessingError):
+    """LibreOffice could not load this file, and the caller asked not to wait here for the probe that tells a
+    damaged file from a broken install (``probe=False``): :func:`known_good_file_converts` answers that."""
+
+
 class LibreOfficeNotInstalledError(DocumentProcessingError):
     """There is no ``libreoffice`` on this host (the native bundle, a from-source setup)."""
 
@@ -272,6 +277,12 @@ async def can_convert_known_good_file(input_ext: str, output_ext: str) -> bool:
     return await _libreoffice_can_convert(input_ext, output_ext, success_ttl=_RECENT_PROBE_SECONDS) is True
 
 
+async def known_good_file_converts(input_ext: str, output_ext: str) -> bool:
+    """Whether LibreOffice on this host converts a known-good *input_ext* file to *output_ext*: the probe a
+    ``probe=False`` caller runs on its own deadline, sharing its cached answer with every other caller."""
+    return await _libreoffice_can_convert(input_ext, output_ext) is True
+
+
 async def _libreoffice_can_convert(
     input_ext: str, output_ext: str, *, success_ttl: float = math.inf
 ) -> bool | None:
@@ -322,9 +333,9 @@ async def convert_with_libreoffice(
     Temp-file I/O runs on the default executor so it doesn't block the loop
     either.
 
-    *probe* False skips the known-good-file probe after a load failure, for a caller (a chat upload) that cannot
-    wait for two more LibreOffice runs and answers the same either way: the failure is then
-    ``LibreOfficeCouldNotReadFileError``. *profile_dir* reuses a LibreOffice profile; never pass one that two
+    *probe* False leaves the known-good-file probe after a load failure to the caller, for one (a chat upload) that
+    must bound the wait for it by its own deadline: the failure is then ``LibreOfficeLoadUnconfirmedError``, and
+    :func:`known_good_file_converts` tells whether the file is to blame. *profile_dir* reuses a LibreOffice profile; never pass one that two
     conversions can use at once.
 
     Raises:
@@ -334,6 +345,9 @@ async def convert_with_libreoffice(
             (its "could not be loaded" message, or a clean exit with no output
             and no other diagnostics), and it does load a known-good file of
             the same format on this host.
+        LibreOfficeLoadUnconfirmedError: with *probe* False, LibreOffice
+            could not load this file; it is not yet known whether it loads
+            this format at all.
         DocumentProcessingError: LibreOffice is missing, times out, is killed,
             cannot load this format at all, or fails for any other reason.
     """
@@ -370,7 +384,7 @@ async def convert_with_libreoffice(
         raise DocumentProcessingError(message, details=details)
 
     if not probe:
-        raise LibreOfficeCouldNotReadFileError(message, details=details)
+        raise LibreOfficeLoadUnconfirmedError(message, details=details)
     can_convert = await _libreoffice_can_convert(input_ext, output_ext)
     if can_convert is None:
         raise DocumentProcessingError(

@@ -546,6 +546,10 @@ class TestLegacyPpt:
                                    "Save it as .pptx in PowerPoint and attach that."),
             ("unreadable", 400, "Couldn't read old.ppt. It may be damaged or password-protected. "
                                 "Open it in PowerPoint, save it as .pptx, and attach that."),
+            ("not_loaded", 400, "Couldn't read old.ppt. It may be damaged or password-protected. "
+                                "Open it in PowerPoint, save it as .pptx, and attach that."),
+            ("not_loaded_nor_known_good", 503, "old.ppt wasn't attached because presentations can't be read on "
+                                               "this server right now. Try again later, or attach it as a PDF."),
             ("crashed", 503, "old.ppt wasn't attached because presentations can't be read on this server right now. "
                              "Try again later, or attach it as a PDF."),
             ("no_profile", 503, "old.ppt wasn't attached because presentations can't be read on this server right now."),
@@ -557,18 +561,24 @@ class TestLegacyPpt:
         from app.exceptions.indexing_exceptions import DocumentProcessingError
         from app.utils.libreoffice_convert import (
             LibreOfficeCouldNotReadFileError,
+            LibreOfficeLoadUnconfirmedError,
             LibreOfficeNotInstalledError,
         )
 
         raised = {
             "not_installed": LibreOfficeNotInstalledError("LibreOffice is not installed"),
             "unreadable": LibreOfficeCouldNotReadFileError("could not be loaded"),
+            "not_loaded": LibreOfficeLoadUnconfirmedError("could not be loaded"),
+            "not_loaded_nor_known_good": LibreOfficeLoadUnconfirmedError("could not be loaded"),
             "crashed": DocumentProcessingError("LibreOffice was stopped by signal 9"),
             "no_profile": None,
         }[error]
         patches: dict[str, Any] = {
             "app.services.chat_attachments.presentations.convert_with_libreoffice": AsyncMock(side_effect=raised),
         }
+        if error.startswith("not_loaded"):
+            patches["app.services.chat_attachments.presentations.known_good_file_converts"] = AsyncMock(
+                return_value=error == "not_loaded")
         if error == "no_profile":
             patches["app.services.chat_attachments.presentations._Profile.get"] = MagicMock(
                 side_effect=OSError(28, "No space left on device"))

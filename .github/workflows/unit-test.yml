@@ -410,7 +410,7 @@ jobs:
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=10'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=12'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
