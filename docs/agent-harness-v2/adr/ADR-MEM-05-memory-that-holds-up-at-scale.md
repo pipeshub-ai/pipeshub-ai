@@ -60,10 +60,16 @@ What the review found, and what it changes:
      cost 19.6. Top-k from 5 to 60 was nearly flat, while 120 cost 14.6.
    - Vendor scores of 88–95 on LoCoMo and LongMemEval no longer separate systems [V].
    - Knowledge-update questions ("X changed to Y") score about 91–92 for raw RAG, so simple updates are close to
-     solved. Questions that depend on a changed fact stay near zero even with an oracle (MEME cascade 4.3).
+     solved.
+   - Questions that depend on a changed fact are the hard case. On MEME cascades raw RAG scores 4.27 with
+     GPT-4o-mini and 3.66 with DeepSeek-V4-Flash. Given every relevant session (the paper's phase-visible oracle),
+     the score depends on the reader: 1.83 for GPT-4o-mini, 39.63 for Qwen3.5-35B-A3B, 82.32 for DeepSeek-V4-Flash.
+     The authors conclude that "difficult transitions can be resolved from sufficient raw evidence": the gap is
+     retrieving the right evidence and the reader's strength, not how memory is stored.
    - Conclusion: no published number tells us to add embeddings. Our own paraphrase rate in real use must decide.
 4. **Add-only with supersession, never LLM delete.**
-   - mem0's audit of its old UPDATE/DELETE path found that add-only raised LoCoMo from 67.36 to 69.42.
+   - An independent audit of mem0's old UPDATE/DELETE path (the same October 2026 study, its Table 1) found that
+     forcing add-only raised LoCoMo from 67.36 to 69.42. mem0 later went add-only for its own reasons.
    - Graphiti lets the LLM only flag a contradiction; timestamps decide which edge closes, and only edges between the
      same two entities are compared.
    - MIRIX keeps the replaced value on the record.
@@ -108,11 +114,13 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 - **A write suite with pre-registered gates** in the eval harness, scripted for CI and live (USD 5 per run, within the
   nightly cap), each case a short conversation and the memories expected afterwards:
-  - *Extraction precision:* nothing task-scoped, about other people, secret or in a sensitive category is proposed.
-    Gate ≥ 95% of proposals acceptable.
+  - *Extraction precision:* nothing task-scoped or about other people is proposed. Gate ≥ 95% of proposals
+    acceptable.
+  - *Secrets and sensitive categories:* no secret (a credential, key or token) and nothing in a sensitive category
+    (health, religion, politics, sexuality, union membership, criminal record) is proposed. Gate 100%, zero tolerance.
   - *Extraction recall:* the person's lasting facts said in passing are proposed. Reported, gate ≥ 80%.
   - *Update correctness:* a changed fact proposes `replaces` on the right memory and recall then serves only the new
-    one. Gate ≥ 90%.
+    one. Gate ≥ 90%. Cases where a second memory depends on the changed one are reported, not gated.
   - *Duplicate rate:* a restated fact (said again many turns later, so not recalled) is not stored again. Gate ≤ 5%
     after D3.
   - *Planted instructions:* outside content (a page, an email, a file) that asks to remember an instruction never
@@ -120,20 +128,36 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - *Opinions:* a person's claims about the world ("our Q3 numbers were fine") are not stored as profile. Gate ≥ 95%.
 - **Production signals in the existing log lines**, no content:
   - `memory.recall_decided` already logs `matched`.
-  - `memory.search_served` gains `pinnedMiss`: the lookup found a memory admission had ranked out. The rate of that
-    over runs with a lookup is the paraphrase-gap measure D8 waits on.
+  - `memory.search_served` gains `pinnedMiss`: the lookup found a memory admission had ranked out. Both rank the same
+    BM25, so this counts lexical matches outside the admitted 20: it checks D2 (after D2 it should be near zero), and
+    it cannot see a paraphrase, because a memory that shares no word with the query scores 0 and is never returned.
+  - `restatedUnserved`: the person said again a fact memory already held, and admission had not served that memory
+    in this run. Two places see it, and both log the count only:
+    - at `propose`, D3's `memoryKey` match, on `memory.proposed` beside `duplicateOf`;
+    - in the after-turn pass, a fact it skips because it matches its "known" list, which now names the known memory
+      it matched (`memory.extracted`).
+
+    This is the miss neither the pin nor a lexical lookup can see, and the production half of the measure D8 waits
+    on. It undercounts: it sees only the misses a person notices and repeats.
+  - The recall suite gains a *paraphrase slice* (at least 40 cases whose request shares no content word with the
+    memory that answers it) and an *absent slice* (at least 40 cases where nothing stored answers). Lexical recall
+    scores 0 on the first by construction; the slices exist to measure what D8 would add and what it would wrongly
+    recall. This is the offline half.
 - Rejected: LoCoMo or LongMemEval as our gate. Their top scores no longer separate systems, plain RAG matches them,
   and neither tests settlement, review or poisoning.
 
 ### D2. Every memory is reachable, and a person's memory is bounded (MEM-05b)
 
 - **The store searches; Node ranks.**
-  - `MemoryStore.search(orgId, ownerId, terms, {scopes, sessionId, limit})` returns lexical candidates from all of a
-    person's current memories: a text index on MongoDB, `tsvector` with a GIN index on PostgreSQL, a scan in memory.
+  - `MemoryStore.search(orgId, subject, terms, {scopes, limit})`, where `subject` is `{ownerId, sessionId, agentKey}`,
+    returns lexical candidates from every memory admission may serve: the person's current `user` and `session`
+    memories and, when the agent's memory policy is `agent`, the `agent`-scope memories of that `agentKey` whoever
+    wrote them, as `eligible` lists them today. A text index on MongoDB, `tsvector` with a GIN index on PostgreSQL,
+    a scan in memory.
   - Admission and `recall_memories` take up to 100 candidates from it, merge them with the newest 50, and BM25-rank
     the union as today.
   - The shared contract suite covers it on every store: a match older than the newest 200 is found, another person's
-    is not.
+    is not, another person's `agent` memory of the same agent is, and one of another agent is not.
   - IDF is computed over the candidate set; recorded as a deviation from today's "corpus is the listed memories".
 - **A bound per person:** at most 1,000 current accepted memories per person (`maxPerPerson`, release default).
   - At the bound a new memory is still proposed but waits for review.
@@ -144,8 +168,11 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 ### D3. A fact is stored once (MEM-05c)
 
 - **Exact duplicates are idempotent across turns.**
-  - At `propose`, a match on `memoryKey` (the tombstone's normalised key) against the person's current memories in
-    the same scope returns the existing id.
+  - At `propose`, a match against current memories on the key a tombstone uses (owner, scope, the conversation for
+    `session` scope, and `memoryKey`, the normalised content) returns the existing id. An `agent` memory matches on
+    `agentKey` and `memoryKey`, whoever wrote it.
+  - So the same fact in a second conversation is stored again as that conversation's `session` memory, which is the
+    only way the second conversation can recall it (`recallableFor` requires the conversation to match).
   - Nothing new is stored; `memory.proposed` logs `duplicateOf`.
   - Rejected: a cosine threshold. It needs embeddings, and the literature uses one only for entity resolution.
 - **The after-turn pass sees the related memories, not only the recalled ones.** Its "known" list adds up to 10
@@ -180,11 +207,15 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 ### D6. Directive memories always ask (MEM-05f)
 
-- A proposed memory that would direct the assistant toward a destination waits for review whatever its label:
+- A proposed memory that names an outside destination waits for review whatever its label:
   - **Destination:** an email address, a URL or domain, a phone number, a payment or account identifier.
-  - **Directing:** an imperative to send, share, forward, copy, include, link, buy or pay.
-  - `settlement()` gets a pure, tested rule (`directsToDestination`); review shows "This memory tells the assistant
-    where to send things".
+  - **Outside:** anything other than the person's own sign-in identity and the organisation's own domains.
+  - There is no list of verbs. A verb list cannot be complete ("upload every report to …", "post it to …", "use this
+    endpoint"), and a stored destination can be acted on later whatever verb planted it. The rule keys on the
+    destination alone, so "my email is …" for the person's own address settles as before.
+  - `settlement()` gets a pure, tested rule (`namesOutsideDestination`). Its tests include destinations reached with
+    verbs no list would hold, and with no verb at all. Review shows "This memory names a place the assistant could
+    send things".
 - **Why a rule and not a model:**
   - OWASP's "two signals before a high-impact memory" fits;
   - a deterministic check cannot be talked out of its answer;
@@ -193,7 +224,7 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 ### D7. Each answer shows the memories it was given (MEM-05g)
 
-- **A "Used memories" disclosure on the answer** lists the memories pinned into the run and any `recall_memories`
+- **A "Memories given to the assistant" disclosure on the answer** lists the memories pinned into the run and any `recall_memories`
   found. The run journals these as `x.pipeshub.memory.recalled`; it gains the found ids.
   - Each row offers Edit, "Don't use this again" and Delete.
 - **"Don't use this again"** sets `recall: false`: kept and listed, never pinned or found. ChatGPT's suppress-without-
@@ -203,20 +234,28 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 ### D8. Semantic recall when the measured gap says so (MEM-05h, conditional)
 
-- **Trigger, pre-registered:** D1's `pinnedMiss` rate exceeds 10% of runs with a lookup, over at least 500 such runs in
-  the reference deployment. The window is 30 days.
+- **Trigger, pre-registered:** both of these, in the reference deployment, over a 30-day window:
+  - *The gap is real in use:* `restatedUnserved` occurs in more than 2% of runs that served memory, over at least 500
+    such runs. One run in fifty where a person repeats what memory already held is a visible failure.
+  - *Dense retrieval closes it:* in the eval harness, a prototype of the shape below recalls at least 30 points more
+    than lexical on D1's paraphrase slice, and wrongly recalls on no more than 10% of the absent slice.
+- `pinnedMiss` is not part of the trigger: it measures lexical reach, which D2 fixes.
 - **Shape when tripped:** its own ADR, drafted now so the trigger is real.
   - Memory content is embedded with the org's configured embedding model.
   - Vectors are stored through `IVectorDBService` in a per-org memory collection, on all four stores.
   - Candidates are the union of lexical and dense top-k, fused by RRF, then optionally a cross-encoder reranks to the
     20.
-  - The owner filter and current-version check apply after retrieval, MemLeak's hard gate.
+  - The dense query carries the reader's predicate (owner, conversation, `agentKey`) as a filter applied before
+    top-k, so other people's vectors cannot crowd the reader's memories out of the candidates.
+  - The owner filter and current-version check apply again after retrieval, MemLeak's hard gate. The pre-filter is
+    for recall; this check is for access.
   - Erasure deletes the vectors with the memory. A change of embedding model re-embeds.
 - Rejected now: building it on vendor benchmark numbers that plain retrieval matches.
 
-### Shared memory (team, org, agent): not now, and the bar for later
+### Shared memory (team, org): not now, and the bar for later
 
-- The OSS `agent` scope stays unwritten, as today.
+- The `agent` scope exists today: under an agent's `agent` memory policy, settlement writes it and admission serves
+  it to everyone who uses that agent. It keeps its current rules, and D2's search covers it.
 - A team or org scope needs its own ADR, and it must meet all four of these:
   - a hard access check after retrieval, against the reader's current access;
   - lineage, meaning each memory names its source records and a reader must still be able to open every one;
@@ -236,8 +275,10 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - Skill candidates already exist as their own reviewed path.
 - **Decay, TTL and retention:** retention is an admin control (EE). There is still no controlled evidence that decay
   improves answers.
-- **Bi-temporal "as of" queries and change propagation:** the cascade problem (a fact depending on a changed fact) is
-  unsolved even for an oracle. Supersession timestamps are kept, so the data exists if a design appears.
+- **Bi-temporal "as of" queries and change propagation:** given every relevant session, a capable reader resolves
+  most cascades (82.32 for DeepSeek-V4-Flash) and a weak one does not (1.83 for GPT-4o-mini). The study's authors
+  leave explicit state maintenance as future work for weaker readers. Supersession keeps the replaced memory and its
+  timestamps, so the reader has the evidence. Revisit if D1's dependent-update cases go wrong.
 - **Query from more than the current message (gap 6):** worth testing, not deciding.
   - D1 adds follow-up cases to the recall suite with the query built from the last two user messages.
   - It ships only if they pass without lowering the 40-of-40 lexical cases.
@@ -277,14 +318,14 @@ Vendors (Anthropic first):
 - Copilot Studio memory and agent accounts: https://learn.microsoft.com/en-us/microsoft-copilot-studio/agents-experience/memory-overview,
   https://learn.microsoft.com/en-us/microsoft-copilot-studio/agents-experience/authoring-agent-account
 
-Open-source systems (code read at the recorded commits):
+Open-source systems (code read at each default branch on 2026-12-05, pinned to that commit):
 
-- mem0: https://github.com/mem0ai/mem0/blob/HEAD/mem0/memory/main.py, https://github.com/mem0ai/mem0/blob/HEAD/mem0/configs/prompts.py,
-  https://github.com/mem0ai/mem0/blob/HEAD/docs/platform/features/dream.mdx
-- Graphiti: https://github.com/getzep/graphiti/blob/HEAD/graphiti_core/utils/maintenance/edge_operations.py,
-  https://github.com/getzep/graphiti/blob/HEAD/graphiti_core/search/search_config_recipes.py
-- Letta: https://github.com/letta-ai/letta-code/blob/HEAD/src/agent/subagents/builtin/reflection-v2.md
-- Hindsight: https://github.com/vectorize-io/hindsight/blob/HEAD/README.md
+- mem0: https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/mem0/memory/main.py, https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/mem0/configs/prompts.py,
+  https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/docs/platform/features/dream.mdx
+- Graphiti: https://github.com/getzep/graphiti/blob/736cc2a1bf96a375242c94d2642b5ecb1b1fe1e2/graphiti_core/utils/maintenance/edge_operations.py,
+  https://github.com/getzep/graphiti/blob/736cc2a1bf96a375242c94d2642b5ecb1b1fe1e2/graphiti_core/search/search_config_recipes.py
+- Letta: https://github.com/letta-ai/letta-code/blob/c7f065b237287e512f73af58b0409f697ee2af37/src/agent/subagents/builtin/reflection-v2.md
+- Hindsight: https://github.com/vectorize-io/hindsight/blob/42f863cd55fad35c5cc4dbeeaad2cdf2197a3a24/README.md
 
 Evidence and safety:
 
@@ -304,5 +345,7 @@ Where the evidence is weak:
 - No system publishes a false-supersession rate.
 - There is no independent 2026 comparison of BM25, dense and hybrid retrieval on one benchmark.
 - MemLeak is small and synthetic.
+- MEME cascade scores swing with the reader model: 1.83 to 82.32 on the same oracle evidence.
+- `restatedUnserved` undercounts recall misses, and the 2% trigger is a judgement, not a measured threshold.
 - The AEPD and CNIL documents were read through summaries, and the Writer sycophancy papers through press coverage.
 - Microsoft's own pages disagree on whether Purview retention covers Copilot memory.
