@@ -395,6 +395,11 @@ CONNECTOR_ROOTS = (
 )
 # Connector framework code, which starts every connector, so it may import any connector folder.
 CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
+# A framework folder inside a connector root (or a root inside one) would read as a connector named after it.
+for _core in CONNECTOR_CORE:
+    for _root in CONNECTOR_ROOTS:
+        if f"{_core}/".startswith(f"{_root}/") or f"{_root}/".startswith(f"{_core}/"):
+            raise SystemExit(f"extra-connector-roots.txt: core {_core} and root {_root} overlap; list folders that do not nest")
 # The markers whose tests exercise each connector folder's code, under any of
 # the roots. A change there runs those markers' shards and core, which starts
 # every connector and holds the agent tests that call the clients. A folder
@@ -473,6 +478,8 @@ CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "s3": ("connectors-1", "core"),
 }
 
+# Markdown under these follows its folder's rule, as it does in the runtime trees.
+_CONNECTOR_TREES = tuple(f"{tree}/" for tree in (*CONNECTOR_ROOTS, *CONNECTOR_CORE))
 _CONNECTOR_CODE = re.compile("(?:" + "|".join(map(re.escape, CONNECTOR_ROOTS)) + r")/([^/]+)/")
 _CONNECTOR_TEST = re.compile(re.escape(CONNECTOR_TESTS) + r"/([^/]+)/")
 
@@ -484,7 +491,7 @@ def _shards_of(markers: Iterable[str]) -> set[str]:
 def _integration_shards_for(path: str) -> set[str]:
     # Markdown in these trees can be what the code or the tests read (the skill
     # loader's files, the parser fixtures), so it follows its folder's rule.
-    if matches(path, DOCS) and (not path.startswith(IT_RUNTIME_TREES) or matches(path, IT_SUITE_DOCS)):
+    if matches(path, DOCS) and (not path.startswith(IT_RUNTIME_TREES + _CONNECTOR_TREES) or matches(path, IT_SUITE_DOCS)):
         return set()
     if matches(path, IT_DEMO):
         return {"demo"}

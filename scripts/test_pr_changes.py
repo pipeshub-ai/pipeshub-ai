@@ -507,6 +507,27 @@ class TestExtraConnectorRoots(unittest.TestCase):
                     more._integration_shards_for(f"backend/python/app/connectors/sources/{name}/x.py"),
                 )
 
+    def test_markdown_under_an_extra_root_follows_its_folders_rule(self) -> None:
+        more = self._load("root tools/connectors\ncore tools/framework\n")
+        for extra, built_in in (
+            ("tools/connectors/zendesk/README.md", "backend/python/app/connectors/sources/zendesk/README.md"),
+            ("tools/connectors/README.md", "backend/python/app/connectors/sources/README.md"),
+            ("tools/framework/README.md", "backend/python/app/connectors/core/README.md"),
+        ):
+            with self.subTest(path=extra):
+                self.assertEqual(more._integration_shards_for(extra), more._integration_shards_for(built_in))
+                self.assertTrue(more._integration_shards_for(extra))
+
+    def test_a_core_and_a_root_that_nest_stop_the_script(self) -> None:
+        for nested in (
+            "root tools/connectors\ncore tools/connectors/core\n",
+            "core tools/framework\nroot tools/framework/sources\n",
+            "core backend/python/app/connectors/sources/core\n",
+        ):
+            with self.subTest(file=nested), self.assertRaises(SystemExit) as stopped:
+                self._load(nested)
+            self.assertIn("overlap", str(stopped.exception))
+
     def test_a_change_to_the_file_runs_everything(self) -> None:
         self.assertEqual(runs("scripts/extra-connector-roots.txt"), set(pc.NAMES))
         self.assertEqual(shards("scripts/extra-connector-roots.txt"), ALL_SHARDS)
