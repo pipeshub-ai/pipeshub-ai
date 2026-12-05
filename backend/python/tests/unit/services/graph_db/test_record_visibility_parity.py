@@ -15,7 +15,9 @@ import pytest
 
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
+    aql_placeholder_filter,
     aql_record_visibility,
+    cypher_placeholder_filter,
     cypher_record_visibility,
     cypher_record_visibility_flat,
     is_live_record,
@@ -145,7 +147,7 @@ class _Parser:
             return token == "true"
         if token == "null":
             return None
-        if token.endswith(".isDeleted"):
+        if token.endswith((".isDeleted", ".isPlaceholder")):
             return self.value
         raise AssertionError(f"unknown token {token!r}")
 
@@ -176,3 +178,19 @@ def test_the_trash_predicates_keep_exactly_the_deleted_records(value: Any) -> No
     record = {} if value is MISSING else {"isDeleted": value}
     assert _kept(cypher_record_visibility("r", RecordVisibility.DELETED), value) is matches_visibility(record, RecordVisibility.DELETED)
     assert _kept(aql_record_visibility("r", RecordVisibility.DELETED), value, aql=True) is matches_visibility(record, RecordVisibility.DELETED)
+
+
+@pytest.mark.parametrize("flag", [True, False], ids=["stubs only", "no stubs"])
+@pytest.mark.parametrize("value", STORED, ids=lambda v: "missing" if v is MISSING else repr(v))
+def test_the_placeholder_terms_treat_only_the_boolean_true_as_a_placeholder(flag: bool, value: Any) -> None:  # noqa: ANN401
+    """The listing's placeholder term on each backend keeps a stub only for the boolean true; with the flag false it keeps every other value, a non-boolean included
+    (``= false`` would drop it, which is what the Cypher term used to do)."""
+    wanted = (value is True) == flag
+    cypher = cypher_placeholder_filter("r", flag).removeprefix("AND ")
+    aql = aql_placeholder_filter("r", flag).removeprefix("AND ")
+    assert _kept(cypher, value) is wanted, cypher
+    assert _kept(aql, value, aql=True) is wanted, aql
+
+
+def test_no_flag_adds_no_term() -> None:
+    assert cypher_placeholder_filter("r", None) == aql_placeholder_filter("r", None) == ""

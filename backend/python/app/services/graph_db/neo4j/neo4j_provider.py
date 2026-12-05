@@ -216,6 +216,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     cypher_holds_vrid,
     cypher_live_record,
+    cypher_placeholder_filter,
     cypher_record_visibility,
     cypher_record_visibility_flat,
     cypher_searchable_record,
@@ -6009,12 +6010,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "AND NOT coalesce(r.indexingStatus, '') IN $exclude_statuses" if exclude_statuses else ""
         )
         record_group_clause = "AND r.recordGroupId = $record_group_id" if record_group_id else ""
-        if is_placeholder is True:
-            placeholder_clause = "AND coalesce(r.isPlaceholder, false) = true"
-        elif is_placeholder is False:
-            placeholder_clause = "AND coalesce(r.isPlaceholder, false) = false"
-        else:
-            placeholder_clause = ""
+        placeholder_clause = cypher_placeholder_filter("r", is_placeholder)
 
         # The records are limited in index order BEFORE their type is read: the type expand and the
         # collect run on one page, not on every record of the connector (3.8M db hits per page at 300k
