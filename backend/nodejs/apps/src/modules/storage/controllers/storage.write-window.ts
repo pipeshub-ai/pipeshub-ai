@@ -42,7 +42,7 @@ async function boundedEnd(
   orgId: string,
   id: string,
   token: string,
-  windowMs: number,
+  expiresAt: number,
 ): Promise<void> {
   const attempts = (async () => {
     let last: unknown;
@@ -73,12 +73,15 @@ async function boundedEnd(
     // untrusted for that long. Never thrown over the write's own outcome.
     const started = Date.now();
     // An end still unsettled when the token expires (a hung call) is logged once then, so it is never silent.
-    const hung = setTimeout(() => {
-      logger.error('A write window did not finish ending', {
-        documentId: id,
-        elapsedMs: Date.now() - started,
-      });
-    }, windowMs);
+    const hung = setTimeout(
+      () => {
+        logger.error('A write window did not finish ending', {
+          documentId: id,
+          elapsedMs: Date.now() - started,
+        });
+      },
+      Math.max(0, expiresAt - started),
+    );
     hung.unref();
     attempts
       .then(
@@ -116,6 +119,8 @@ export async function withWriteWindow<T>(
   const id = document._id;
   const window = writeWindowMs();
   const token = randomBytes(16).toString('hex');
+  // The token's expiry estimated on this pod's clock (the store's clock decides), from when each begin or successful renew was sent.
+  let expiresAt = Date.now() + window;
   if (!(await repo.beginWrite(orgId, id, token, window)))
     throw new NotFoundError('Document does not exist');
   writeWindowHooks.onBegin?.({ documentId: id, orgId, token });
@@ -134,9 +139,13 @@ export async function withWriteWindow<T>(
           kind: 'service',
           source: 'storage_write_window',
         });
+        const sent = Date.now();
         void runWithOrgContext(ctx, () =>
           repo.renewWrite(orgId, id, token, window),
         )
+          .then(() => {
+            expiresAt = sent + window;
+          })
           .catch((error: unknown) => {
             logger.warn('Could not renew a write window', {
               documentId: id,
@@ -157,6 +166,6 @@ export async function withWriteWindow<T>(
     return await write();
   } finally {
     stopBeat?.();
-    await boundedEnd(repo, orgId, id, token, window);
+    await boundedEnd(repo, orgId, id, token, expiresAt);
   }
 }
