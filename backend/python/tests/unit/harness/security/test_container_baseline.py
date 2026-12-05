@@ -482,7 +482,10 @@ def test_a_weakened_helm_container_is_caught() -> None:
 
 # The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
 INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
-                     "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.azure-blob-sim.yml",
+                    "integration/docker-compose.integration.azure-files-sim.yml",
+                    "integration/docker-compose.integration.bookstack-sim.yml",
+                    "integration/docker-compose.integration.gcs-sim.yml",
                      "integration/docker-compose.integration.graph-db.yml",
                      "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
                      "integration/docker-compose.integration.redis-cluster.yml",

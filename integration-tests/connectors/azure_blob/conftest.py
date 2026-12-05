@@ -58,3 +58,7 @@ async def azure_blob_connector(
         state,
         connector_type="Azure Blob",
     )
+
+
+# The fixtures of the simulator suite (*_sim_test.py).
+from connectors.object_storage_sim.world import object_storage_people, storage_world  # noqa: E402,F401

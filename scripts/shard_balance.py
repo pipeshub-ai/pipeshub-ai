@@ -33,8 +33,9 @@ DURATIONS = REPO / "scripts/shard_durations.json"
 MAX_OVER_MEAN = 1.35
 
 # CIFS is not registered yet, and Snowflake needs a live account the repository
-# does not hold, so both stay out of nightly shards and core.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
+# does not hold, so both stay out of nightly shards and core. The object storage
+# simulator suites fit no shard and run on dispatch only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "gcs_sim", "azure_blob_sim", "azure_files_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
@@ -153,12 +154,21 @@ def _eval_marker(tree: _Marker, env: dict[str, bool]) -> bool:
     return left or right if kind == "or" else left and right
 
 
+def _has_conjunct_not(tree: _Marker, name: str) -> bool:
+    """True when ``not name`` is one of the terms ``and``-ed at the top of the expression."""
+    if tree == ("not", ("id", name)):
+        return True
+    return tree[0] == "and" and (_has_conjunct_not(tree[1], name) or _has_conjunct_not(tree[2], name))
+
+
 def _always_excludes(expression: str, name: str) -> bool:
     """True when no marker assignment that includes ``name`` can match."""
     try:
         tree = _parse_marker_expr(expression)
     except ValueError:
         return False
+    if _has_conjunct_not(tree, name):
+        return True
     others = sorted(_marker_names(tree) - {name})
     # A core line names a handful of markers. Past this, fail closed.
     if len(others) > 12:
