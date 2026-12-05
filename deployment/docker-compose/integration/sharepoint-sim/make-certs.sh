@@ -16,7 +16,9 @@ out=${1:?usage: make-certs.sh <out-dir> [<base CA bundle>]}
 base=${2:-/etc/ssl/certs/ca-certificates.crt}
 [ -s "$base" ] || { echo "base CA bundle $base is missing or empty" >&2; exit 1; }
 
-hosts=(graph.microsoft.com login.microsoftonline.com contoso.sharepoint.com contoso-my.sharepoint.com)
+# simcorp: the Microsoft Graph simulator's organisation (docker-compose.integration.graph-sim.yml).
+hosts=(graph.microsoft.com login.microsoftonline.com contoso.sharepoint.com contoso-my.sharepoint.com
+       simcorp.sharepoint.com simcorp-my.sharepoint.com)
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

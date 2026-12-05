@@ -1,0 +1,28 @@
+# Microsoft Graph simulator for the onedrive_sim and outlook_sim suites (integration-tests/connectors/onedrive/
+# graph_sim_world.py). An override of the SharePoint simulator's override, used after it:
+#
+#   deployment/docker-compose/integration/sharepoint-sim/make-certs.sh "$SHAREPOINT_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.sharepoint-sim.yml \
+#     -f docker-compose.integration.graph-sim.yml up -d
+#
+# It keeps that file's TLS front (sharepoint-tls), certificates and the app's trust in their CA, and swaps what stands
+# behind the front: sharepoint-sim runs the simulator's `graph` source (one generated Microsoft 365 organisation:
+# OneDrive, Outlook, groups and people) instead of the SharePoint tenants the sharepoint_sim suite loads. So the two
+# never share a stack: a shard runs sharepoint_sim or these suites, not both. The organisation's SharePoint hosts are
+# simcorp's, which the front also answers. The test process drives the simulator's control API on the published
+# port (integration-tests/connectors/graph_sim.env); each test resets the organisation.
+services:
+  sharepoint-sim:
+    image: ${GRAPH_SIM_IMAGE:-pipeshub/connectors-simulator:graph-it}
+    command: ["graph"]
+    environment:
+      CONNSIM_SOURCES: graph
+      CONNSIM_PRESET: small
+      CONNSIM_SEED: "42"
+
+  sharepoint-tls:
+    networks:
+      default:
+        aliases:
+          - simcorp.sharepoint.com
+          - simcorp-my.sharepoint.com

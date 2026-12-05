@@ -29,6 +29,11 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import pytest_asyncio
+from connectors.onedrive.graph_sim_world import (  # noqa: F401 - fixtures of the outlook_sim suite
+    graph_sim,
+    graph_sim_people,
+    outlook_sim_world,
+)
 from connectors.outlook import constants as C
 from connectors.outlook.constants import OUTLOOK_CONNECTOR_TYPE
 from connectors.outlook.outlook_source_helper import (
