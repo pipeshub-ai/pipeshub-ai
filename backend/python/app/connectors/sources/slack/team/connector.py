@@ -3866,6 +3866,31 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
             return bool(fd.get("is_deleted") or fd.get("is_tombstoned"))
         return getattr(resp, "error", None) == "file_deleted"
 
+    async def current_shared_groups(self, file_ids: list[str]) -> dict[str, list[str]]:
+        """The conversations each file is shared into now, by ``files.info``: asked before the licence access limit
+        lifts, for files older than the sync window that hold a share (``settle_shares_outside_window``). A deleted
+        file is shared nowhere. A file Slack does not answer for, or answers without its shares, is left out, so its
+        shares are dropped."""
+        current: dict[str, list[str]] = {}
+        for fid in file_ids:
+            try:
+                await self.rate_limiter.acquire(Tier.T4)
+                ds = await self._fresh_datasource()
+                resp = await ds.files_info(file=fid)
+            except Exception as exc:
+                self.logger.warning(f"files.info({fid}) failed; its shares into other channels are dropped: {exc}")
+                continue
+            if not resp or not resp.success:
+                if getattr(resp, "error", None) == "file_deleted":
+                    current[fid] = []
+                continue
+            fd = (resp.data or {}).get("file") or {}
+            if fd.get("is_deleted") or fd.get("is_tombstoned"):
+                current[fid] = []
+            elif isinstance(fd.get("shares"), dict):
+                current[fid] = self._shared_conversation_ids(fd)
+        return current
+
     def _apply_indexing_filters(
         self, records: list[tuple[Record, list[Permission]]], message_filter: IndexingFilterKey,
     ) -> None:

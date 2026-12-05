@@ -84,6 +84,7 @@ const GUARDED_ELSEWHERE: Array<{ kind: Kind; key: string; op: ConversationOperat
   { kind: 'chat', key: 'POST /:conversationId/message/:messageId/fork', op: 'fork' },
   { kind: 'chat', key: 'PATCH /:conversationId/pin', op: 'read' },
   { kind: 'chat', key: 'PATCH /:conversationId/unpin', op: 'read' },
+  { kind: 'chat', key: 'DELETE /:conversationId/temporary', op: 'read' },
   // Compare models: the handlers act only on the caller's own chat and branches.
   { kind: 'chat', key: 'POST /:conversationId/compare/branch', op: 'read' },
   { kind: 'chat', key: 'GET /:conversationId/compare', op: 'read' },
@@ -226,7 +227,7 @@ describe('conversation routers: guard mounting', () => {
 
   it('chat router: every chat route carries their authorize guard (and runLease on sends), the rest are caller/list or allowlisted', () => {
     const rows = rowsOf(createConversationalRouter(container()))
-    expect(rows.filter((r) => r.path.includes(':conversationId'))).to.have.length(23)
+    expect(rows.filter((r) => r.path.includes(':conversationId'))).to.have.length(24)
     assertRouter(rows, CHAT_ROUTES, CHAT_OTHER)
   })
 

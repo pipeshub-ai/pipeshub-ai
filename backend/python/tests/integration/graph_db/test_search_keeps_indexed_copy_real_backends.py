@@ -30,7 +30,7 @@ ARANGO_DB = "search_keeps_indexed_copy_it"
 _DOC_COLLECTIONS = (
     "users", "records", "recordGroups", "groups", "roles", "organizations", "anyone", "apps", "teams",
 )
-# userAppRelation and orgAppRelation: the connector gate reads them, even where no edge is seeded.
+# userAppRelation and orgAppRelation: the connector gate and the role walk read them, even where no edge is seeded.
 _EDGE_COLLECTIONS = (
     "permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation",
 )

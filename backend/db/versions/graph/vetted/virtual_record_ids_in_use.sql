@@ -18,13 +18,16 @@ BEGIN
   IF p_visibility IS NULL THEN RAISE EXCEPTION 'virtual_record_ids_in_use: p_visibility is required' USING ERRCODE = '22023'; END IF;
   IF p_visibility NOT BETWEEN 0 AND 2 THEN RAISE EXCEPTION 'virtual_record_ids_in_use: p_visibility must be 0..2' USING ERRCODE = '22023'; END IF;
   IF v_org IS NULL THEN RETURN; END IF;       -- no org (or someone else's): no rows, the same answer
-  -- A lateral read with a LIMIT per id: as EXISTS the planner may hash an arm instead, reading the whole leaf once per call to save the probes.
-  RETURN QUERY SELECT k.v FROM (SELECT DISTINCT v FROM unnest(p_vrids) v) k
+  -- A lateral read per id: as EXISTS the planner may hash an arm instead, reading the whole leaf once per call to save the probes. Each arm's LIMIT
+  -- keeps it a lateral subquery and is above what the planner expects it to match (the key's only statistics are on a partial index, which it
+  -- does not read, so it guesses half a percent of the org), so each probe is priced whole. A LIMIT 1 priced the probe to stop at the first of
+  -- those guessed matches, where a sequential scan starts cheaper than a bitmap probe, and the planner read the whole leaf once per id.
+  RETURN QUERY SELECT DISTINCT k.v FROM (SELECT DISTINCT v FROM unnest(p_vrids) v) k
     CROSS JOIN LATERAL ((SELECT 1 FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'virtualRecordId' = k.v
-        AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1)
+        AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)
       UNION ALL (SELECT 1 FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc ? 'pendingVirtualRecordId'
         AND n.doc->>'pendingVirtualRecordId' = k.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')
-        AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1) LIMIT 1) m
+        AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)) m
     LIMIT 1000;
 END $fn$;
 REVOKE ALL ON FUNCTION graph.virtual_record_ids_in_use(text[], int) FROM PUBLIC;

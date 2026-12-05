@@ -137,6 +137,9 @@ _COMMON_NOT_READ = {
     "/services/controlPlane/*": "control-plane bindings and their credentials: the Node API, query's agents and the connectors service",
     "/services/sandbox/alerts*": "the code sandbox load alerts' cooldown claims (sandbox_alerts/cooldown.py::AlertCooldown.key): query only, "
                                  "which starts the alert loop (query_main.py::lifespan) and writes them (platform_0011)",
+    "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
+                           "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
+                           "watch (licence_lift.py::watch_licence)",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
