@@ -863,10 +863,14 @@ export const useConnectorsStore = create<ConnectorsState>()(
           s.instanceStats[connectorId] = stats;
         }),
 
-      upsertConnectorInstance: (updated) =>
+      upsertConnectorInstance: (updatedRow) =>
         set((s) => {
-          const id = updated._key;
+          const id = updatedRow._key;
           if (!id) return;
+          // A row read before an accepted removal must not undo DELETING (see setInstanceRemoving).
+          const updated = s.removingInstanceIds.includes(id)
+            ? { ...updatedRow, status: CONNECTOR_INSTANCE_STATUS.DELETING }
+            : updatedRow;
 
           const mergeRow = <T extends Connector>(row: T): T => ({ ...row, ...updated } as T);
 

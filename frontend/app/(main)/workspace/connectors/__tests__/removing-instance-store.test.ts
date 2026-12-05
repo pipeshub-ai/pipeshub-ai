@@ -17,6 +17,13 @@ describe('an accepted removal survives a stale connector list', () => {
     expect(store().instances[0].status).toBe('DELETING');
   });
 
+  it('a row read before the removal (a sync poll) does not put the old status back', () => {
+    store().setInstanceRemoving('c1', true);
+    store().upsertConnectorInstance({ ...row, status: 'SYNCING' });
+    expect(store().activeConnectors[0].status).toBe('DELETING');
+    expect(store().instances[0].status).toBe('DELETING');
+  });
+
   it('once the removal is put back, a list shows the status it has', () => {
     store().setInstanceRemoving('c1', true);
     store().setInstanceRemoving('c1', false, null);
