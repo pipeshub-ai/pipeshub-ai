@@ -51,6 +51,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import resolve_weburl
 from app.models.source_dates import RecordDates
 from app.modules.artifacts.reader import record_artifact_reader
+from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.entity_permissions import (
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessError,
@@ -390,11 +391,17 @@ async def grep(
                 graph_provider, user_id, org_id, body.filters, limit,
                 too_large="The selection in this request is too large to search.", vector_ready=False,
             )
-        filters = await _reachable_scope(graph_provider, org_id, user_id, bounded, limit_reach)
         found: dict[str, dict[str, Any]] = {}
         coverage = PatternMatchCoverage()
         entries: list[dict[str, Any]] = []
         by_vrid: dict[str, dict[str, Any]] = {}
+        # Grep cannot hold its matches to people: under a people filter it lists nothing rather than records outside
+        # it, and the answer says it is incomplete.
+        if is_record_level(body.filters):
+            coverage.stop("people filters are not applied to exact-text search")
+            filters = None
+        else:
+            filters = await _reachable_scope(graph_provider, org_id, user_id, bounded, limit_reach)
         if filters is not None:
             task = spawn_in_request(run_pattern_match_with_llm_grep(
                 query=body.pattern, config_service=config_service, org_id=org_id, user_id=user_id,

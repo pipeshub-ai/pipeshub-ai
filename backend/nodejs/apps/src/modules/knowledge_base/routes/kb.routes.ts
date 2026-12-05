@@ -37,6 +37,7 @@ import {
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   getRecordByIdSchema,
+  knowledgeHubNodesSchema,
   updateRecordSchema,
   deleteRecordSchema,
   restoreRecordSchema,
@@ -237,6 +238,7 @@ export function createKnowledgeBaseRouter(
     '/knowledge-hub/nodes',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(knowledgeHubNodesSchema),
     getKnowledgeHubNodes(appConfig),
   );
 
@@ -245,6 +247,7 @@ export function createKnowledgeBaseRouter(
     '/knowledge-hub/nodes/:parentType/:parentId',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(knowledgeHubNodesSchema),
     getKnowledgeHubNodes(appConfig),
   );
 

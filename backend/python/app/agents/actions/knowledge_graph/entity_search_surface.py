@@ -319,6 +319,9 @@ def _served(instance: Any, tool: Tool, policy: KnowledgeGraphPolicy) -> Tool:  #
     ):
         if applies and tool.name in variants:
             meta = _edited_meta(tool.name, meta, variants[tool.name])
+    if not policy.people_and_companies and any(p.name == "people" for p in meta.parameters):
+        # People are not offered in this mode: no tool narrows by them either.
+        meta = replace(meta, parameters=[p for p in meta.parameters if p.name != "people"])
     if policy.record_query:
         meta = _pointed_at_find_records(meta)
     return tool if meta is declared else BoundMethodTool(getattr(instance, method), meta)

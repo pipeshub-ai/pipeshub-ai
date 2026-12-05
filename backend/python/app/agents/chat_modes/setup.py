@@ -66,6 +66,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.error_class import log_failure
@@ -495,6 +496,7 @@ def start_prefetch(
             # Set by `apply_mode_instructions` before this runs: under the
             # full-read policy the fetch tool takes no `query`.
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
+            time_range=query_info.get(TURN_TIME_RANGE_KEY),
             code_vector_scope=query_info.get("codeVectorScope"),
         )
     )

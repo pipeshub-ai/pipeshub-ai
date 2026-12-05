@@ -246,6 +246,7 @@ function KnowledgeBasePageContent() {
     rawFilter.indexingStatus?.join(','),
     rawFilter.origins?.join(','),
     rawFilter.connectorIds?.join(','),
+    rawFilter.authorIds?.join(','),
     rawFilter.sizeRange,
     rawFilter.createdAfter,
     rawFilter.createdBefore,
@@ -270,6 +271,7 @@ function KnowledgeBasePageContent() {
     rawAllRecordsFilter.indexingStatus?.join(','),
     rawAllRecordsFilter.origins?.join(','),
     rawAllRecordsFilter.connectorIds?.join(','),
+    rawAllRecordsFilter.authorIds?.join(','),
     rawAllRecordsFilter.sizeRange,
     rawAllRecordsFilter.createdAfter,
     rawAllRecordsFilter.createdBefore,
@@ -450,7 +452,8 @@ function KnowledgeBasePageContent() {
         allRecordsFilter.updatedAfter ||
         allRecordsFilter.updatedBefore ||
         allRecordsFilter.origins?.length ||
-        allRecordsFilter.connectorIds?.length
+        allRecordsFilter.connectorIds?.length ||
+        allRecordsFilter.authorIds?.length
       );
     }
     return !!(
@@ -462,7 +465,8 @@ function KnowledgeBasePageContent() {
       filter.updatedAfter ||
       filter.updatedBefore ||
       filter.origins?.length ||
-      filter.connectorIds?.length
+      filter.connectorIds?.length ||
+      filter.authorIds?.length
     );
   }, [isAllRecordsMode, allRecordsFilter, filter]);
 

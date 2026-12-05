@@ -118,9 +118,12 @@ import {
   newReadable,
   messageActor,
   redactMessagesFor,
+  withoutProvenance,
+  connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
   viewerOf,
+  withShownProvenance,
   startsTurn,
   type Readable,
   type ViewerMessage,
@@ -848,7 +851,11 @@ const redactForViewer = async <M extends object>(
         perRecordView: async <R extends object>(list: R[], settled: Readable) =>
           redactWithTurns(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             list,
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -927,6 +934,8 @@ const redactPageForViewer = async <M extends object>(
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
   const page = new Set<object>(messages);
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -934,6 +943,7 @@ const redactPageForViewer = async <M extends object>(
     {
       member: true,
       appConfig,
+      known: settled,
       ...(conversation.initiator !== undefined && {
         ownerId: conversation.initiator,
       }),
@@ -946,7 +956,11 @@ const redactPageForViewer = async <M extends object>(
           all,
           await redactMessagesFor(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             all as unknown as ViewerMessage[],
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -956,6 +970,7 @@ const redactPageForViewer = async <M extends object>(
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
+              provenance: true,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -965,9 +980,15 @@ const redactPageForViewer = async <M extends object>(
         ),
     },
   );
-  return withAuthorsOf(
-    messages,
-    rows.slice(lead.length, lead.length + messages.length),
+  // Provenance on what the page shows, an answer its label decided included.
+  return withShownProvenance(
+    appConfig,
+    viewerOf(req.user?.userId, req.user?.orgId, connectionLimitOf(req.user)),
+    withAuthorsOf(
+      messages,
+      rows.slice(lead.length, lead.length + messages.length),
+    ),
+    settled,
   );
 };
 
@@ -2764,7 +2785,7 @@ async function regenerateAnswersInternal(
         if (plainConversation) {
           plainConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
               ...(messageId !== undefined && { freshIds: [messageId] }),
@@ -3348,7 +3369,7 @@ async function regenerateAnswersInternal(
           );
           const shownConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             responseConversation as { messages?: unknown },
             {
               known: accessMemo,
@@ -4929,7 +4950,10 @@ export const search =
             content: result.content,
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
-            metadata: result.metadata as unknown as Record<string, unknown>,
+            // Provenance is worked out per viewer when read; a saved search never stores it.
+            metadata: withoutProvenance(
+              result.metadata as unknown as Record<string, unknown>,
+            ),
           }))
         : undefined;
 
@@ -5148,7 +5172,7 @@ export const searchHistory =
       const response = {
         searchHistory: await redactSearchesFor(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(userId, orgId, connectionLimitOf(req.user)),
           plain,
         ),
         pagination: buildPaginationMetadata(totalCount, page, limit),
@@ -5218,7 +5242,11 @@ export const getSearchById =
       res
         .status(HTTP_STATUS.OK)
         .json(
-          await redactSearchesFor(appConfig, viewerOf(userId, orgId), search),
+          await redactSearchesFor(
+            appConfig,
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
+            search,
+          ),
         );
     } catch (error: any) {
       logger.error('Error getting search by ID', {

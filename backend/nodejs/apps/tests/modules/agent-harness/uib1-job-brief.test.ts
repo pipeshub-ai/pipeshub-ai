@@ -142,6 +142,7 @@ describe('UI-B1 G4: a job brief (ADR-UI-01 D3)', () => {
       const parent = await h.claim(run, 'worker-p', 5_000);
       const children = new ChildRunService({
         runs: backend.executionStore,
+        inputs: backend.inputs,
         children: backend.childRuns!,
         journals: new JournalService(backend.payloads, testCipher()),
       });

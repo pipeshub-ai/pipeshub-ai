@@ -1,11 +1,15 @@
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { KbListView, TableHeaderCell, type KbListExtraColumns } from '../components/kb-list-view';
 import { hubNode, installBrowserShims, renderInTheme } from './kb-page-harness';
 
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
+const viewport = vi.hoisted(() => ({ mobile: false, belowDesktop: false }));
+vi.mock('@/lib/hooks/use-is-mobile', () => ({
+  useIsMobile: () => viewport.mobile,
+  useIsBelowDesktop: () => viewport.belowDesktop,
+}));
 
 // jsdom computes no colours, and the list is mounted without the app's landmarks.
 const AXE_OPTIONS: axe.RunOptions = { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } };
@@ -32,7 +36,11 @@ function renderList() {
 }
 
 beforeAll(installBrowserShims);
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  viewport.mobile = false;
+  viewport.belowDesktop = false;
+});
 
 describe('records list with an extra column', () => {
   it("shows the extra column's header as one column header, not one nested in another", () => {
@@ -50,3 +58,96 @@ describe('records list with an extra column', () => {
     expect(result.violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);
   });
 });
+
+function renderRows(items: ReturnType<typeof hubNode>[]) {
+  renderInTheme(
+    <KbListView
+      items={items}
+      selectedItems={new Set()}
+      allSelected={false}
+      sort={{ field: 'name', order: 'asc' }}
+      onSelectAll={() => {}}
+      onSelectItem={() => {}}
+      onItemClick={() => {}}
+      onSort={() => {}}
+    />,
+  );
+}
+
+const authorCell = (rowName: string) => {
+  const cells = within(screen.getByRole('row', { name: rowName })).getAllByRole('cell');
+  const headers = screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
+  const col = headers.indexOf('Author');
+  expect(col).toBeGreaterThan(-1);
+  // The header row has a selection column that rows also have, so indices line up.
+  return cells[col];
+};
+
+describe('records list Author column', () => {
+  it('shows the author with a mark and name', () => {
+    renderRows([hubNode({ id: 'p1', name: 'P1.docx', author: { id: 'u-priya', name: 'Priya Shah' } })]);
+    const cell = authorCell('P1.docx');
+    expect(cell.textContent).toContain('Priya Shah');
+    expect(cell.querySelector('[aria-hidden="true"]')?.textContent).toBe('PS');
+  });
+
+  it('blank cell when no author', () => {
+    renderRows([
+      hubNode({ id: 'd1', name: 'D1.pdf', author: null }),
+      hubNode({ id: 'd2', name: 'D2.pdf' }),
+    ]);
+    for (const name of ['D1.pdf', 'D2.pdf']) {
+      const cell = authorCell(name);
+      expect(cell.textContent).toBe('');
+      expect(cell.querySelector('[aria-hidden="true"]')).toBeNull();
+    }
+    expect(document.body.textContent).not.toMatch(/Unknown|Not recorded/);
+  });
+
+  it('shows no author on a folder row', () => {
+    renderRows([hubNode({ id: 'f1', name: 'Folder', nodeType: 'folder', author: { id: 'u-priya', name: 'Priya Shah' } })]);
+    expect(authorCell('Folder').textContent).toBe('');
+  });
+
+  it('Last updated tooltip names modifier', async () => {
+    renderRows([
+      hubNode({ id: 'p1', name: 'P1.docx', updatedAt: Date.UTC(2026, 10, 3), lastModifiedBy: { id: 'u-arjun', name: 'Arjun Rao' } }),
+    ]);
+    const row = screen.getByRole('row', { name: 'P1.docx' });
+    const date = within(row).getByText(/2026/);
+    await act(async () => {
+      fireEvent.focus(date);
+    });
+    expect((await screen.findAllByText('Last modified by Arjun Rao')).length).toBeGreaterThan(0);
+  });
+
+  it('F1: a nameless author or modifier leaves the cell blank and adds no tooltip', async () => {
+    renderRows([
+      hubNode({
+        id: 'n1',
+        name: 'N1.docx',
+        updatedAt: Date.UTC(2026, 10, 3),
+        author: { id: 'p-nameless', name: null },
+        lastModifiedBy: { id: 'p-nameless', name: null },
+      }),
+    ]);
+    const cell = authorCell('N1.docx');
+    expect(cell.textContent).toBe('');
+    expect(cell.querySelector('[aria-hidden="true"]')).toBeNull();
+    const date = within(screen.getByRole('row', { name: 'N1.docx' })).getByText(/2026/);
+    await act(async () => {
+      fireEvent.focus(date);
+    });
+    expect(screen.queryByText(/Last modified by/)).toBeNull();
+    expect(document.body.textContent).not.toContain('p-nameless');
+  });
+
+  it('column hidden below desktop', () => {
+    viewport.belowDesktop = true;
+    renderRows([hubNode({ id: 'p1', name: 'P1.docx', author: { id: 'u-priya', name: 'Priya Shah' } })]);
+    expect(screen.queryByRole('columnheader', { name: 'Author' })).toBeNull();
+    expect(screen.queryByText('Priya Shah')).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Size' })).toBeNull();
+  });
+});
+

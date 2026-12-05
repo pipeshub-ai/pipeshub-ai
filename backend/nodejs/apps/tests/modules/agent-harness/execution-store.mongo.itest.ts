@@ -188,6 +188,7 @@ describe('agent harness on a MongoDB replica set', function () {
         const parent = await h.claim(run, 'worker-p', 30_000);
         const spawned = await new ChildRunService({
           runs: backend.executionStore,
+          inputs: backend.inputs,
           children: backend.childRuns!,
           journals: new JournalService(backend.payloads, testCipher()),
         }).spawn(
@@ -279,6 +280,7 @@ describe('agent harness on a MongoDB replica set', function () {
       append.onSecondCall().rejects(new Error('injected after the child insert'));
       const service = new ChildRunService({
         runs: backend.executionStore,
+        inputs: backend.inputs,
         children,
         journals: new JournalService(backend.payloads, testCipher()),
       });

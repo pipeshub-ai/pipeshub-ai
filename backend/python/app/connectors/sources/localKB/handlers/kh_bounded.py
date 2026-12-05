@@ -114,7 +114,7 @@ _CURSOR_PREFIX = "lim1."
 #: They are parsed and validated again on every request that brings them back.
 CARRIED_TEXT = (
     "q", "sort_by", "sort_order", "node_types", "record_types", "origins", "connector_ids",
-    "indexing_status", "created_at", "updated_at", "size",
+    "indexing_status", "created_at", "updated_at", "size", "author_ids",
 )
 CARRIED_FLAGS = ("only_containers", "flattened")
 

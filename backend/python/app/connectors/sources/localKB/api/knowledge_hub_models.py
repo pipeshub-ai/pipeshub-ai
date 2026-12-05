@@ -70,6 +70,12 @@ class ParentRef(BaseModel):
     nodeType: str = Field(..., description="Parent node type (app, recordGroup, folder, record)")
     name: Optional[str] = Field(None, description="Parent display name")
 
+class PersonRef(BaseModel):
+    """A person shown on a record row: a member of the org or a person node of it."""
+    id: str = Field(..., description="User or person node id")
+    name: Optional[str] = Field(None, description="Display name; never the email")
+    isCurrentUser: bool = Field(False, description="True when this is the viewer")
+
 class NodeItem(BaseModel):
     """Response model for a single node in the knowledge hub hierarchy"""
     id: str = Field(..., description="Unique identifier for the node")
@@ -98,6 +104,8 @@ class NodeItem(BaseModel):
     sharingStatus: Optional[str] = Field(None, description="Sharing status: 'private', 'shared', or 'workspace' (only for kb and app node types)")
     isInternal: bool = Field(False, description="True when the node is an internal/system record group or record (doesn't come from source)")
     isPlaceholder: bool = Field(False, description="True when the node is a placeholder stub for an out-of-scope ancestor (rendered read-only, no content actions)")
+    author: Optional[PersonRef] = Field(None, description="Who wrote the record (record rows only)")
+    lastModifiedBy: Optional[PersonRef] = Field(None, description="Who last changed the record (record rows only)")
 
     class Config:
         use_enum_values = True
@@ -167,6 +175,7 @@ class AppliedFilters(BaseModel):
     recordTypes: Optional[List[str]] = Field(None, description="Applied record type filters")
     origins: Optional[List[str]] = Field(None, description="Applied origin filters")
     connectorIds: Optional[List[str]] = Field(None, description="Applied connector instance ID filters")
+    authorIds: Optional[list[str]] = Field(None, description="Applied author filters: the ids sent that are a user or person of the caller's organization")
     indexingStatus: Optional[List[str]] = Field(None, description="Applied indexing status filters")
     createdAt: Optional[DateRangeFilter] = Field(None, description="Applied created date range")
     updatedAt: Optional[DateRangeFilter] = Field(None, description="Applied updated date range")
