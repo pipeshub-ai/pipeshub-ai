@@ -446,7 +446,7 @@ jobs:
       # connectors-simulator commit with connsim/sources/nextcloud (branch sim/it-nextcloud: deleting a share logs
       # an unshare for the recipients of every reshare made from it, as Nextcloud does, and a reset drops the views
       # cached before it).
-      CONNSIM_NEXTCLOUD_REF: NEXTCLOUD_SIM_REF_PLACEHOLDER
+      CONNSIM_NEXTCLOUD_REF: 64659396e139b7af9f176651fe37f7435f2fe116
       NEXTCLOUD_SIM_IMAGE: pipeshub/connectors-simulator:nextcloud-it
       NEEDS_NEXTCLOUD_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'nextcloud_sim')) && 'true' || 'false' }}
       # Shard 5 runs the suite's default cases; a dispatch of nextcloud_sim runs its long cases too.

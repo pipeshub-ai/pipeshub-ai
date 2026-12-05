@@ -75,10 +75,13 @@ async def test_nc_sim_flt_02_renamed_across_the_filter(nextcloud_world: Nextclou
 @long_case
 async def test_nc_sim_flt_03_modified_date_filter(nextcloud_world: NextcloudWorld) -> None:
     world, sim = nextcloud_world, nextcloud_world.sim
-    files = sorted(i["mtime"] for i in sim.expected(SYNC_UID)["items"] if not i["isFolder"])
-    # Half a second past a file's time (WebDAV dates are whole seconds), so no file sits on the cutoff.
-    cutoff_s = files[len(files) // 2] + 0.5
-    cutoff_ms = int(cutoff_s * 1000)
+    times = sorted({i["mtime"] for i in sim.expected(SYNC_UID)["items"] if not i["isFolder"]})
+    # A whole second between two files' times near the middle (the filter keeps whole seconds), so no file sits on
+    # the cutoff.
+    middle = len(times) // 2
+    below = next(t for t, after in zip(times[middle:-1], times[middle + 1:], strict=True) if after - t >= 2)
+    cutoff_s = below + 1
+    cutoff_ms = cutoff_s * 1000
     sync = await world.connect(SYNC_EMAIL, sync_filters=modified_filter(after_ms=cutoff_ms))
     await world.assert_matches_source("Modified after the cutoff", lambda i: i["isFolder"] or i["mtime"] > cutoff_s)
     assert succeeded(await world.change_filters(sync, modified_filter(before_ms=cutoff_ms)))
