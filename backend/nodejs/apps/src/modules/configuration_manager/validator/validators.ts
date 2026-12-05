@@ -949,10 +949,12 @@ export const webSearchSettingsSchema = z
       settings.includeImages === undefined &&
       settings.enabled === undefined
     ) {
+      // Same issue and message as before `enabled` existed, so a client sees no change.
       ctx.addIssue({
-        code: 'custom',
+        code: 'invalid_type',
+        expected: 'boolean',
         path: ['includeImages'],
-        message: 'includeImages is required unless enabled is sent',
+        message: 'Include images is required.',
       });
     }
     if (settings.includeImages && settings.maxImages === undefined) {
