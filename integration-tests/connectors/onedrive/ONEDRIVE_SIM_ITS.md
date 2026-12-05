@@ -31,7 +31,8 @@ override, keeping its `sharepoint-tls` front, certificates and the app's trust i
 source in `sharepoint-sim` instead. So a stack runs either `sharepoint_sim` or these two suites, and no suite that
 needs the real Microsoft 365 (`sharepoint`, `outlook`). The image is the connectors-simulator's
 (`docker build -t pipeshub/connectors-simulator:graph-it .` in that repository). The tests drive the simulator's
-control API on `127.0.0.1:8107`. In CI both suites are dispatch-only (`NEEDS_GRAPH_SIM`).
+control API on `127.0.0.1:8107`. In CI both suites are dispatch-only (`NEEDS_GRAPH_SIM`): on a shared dev stack
+the Outlook suite took about 45 minutes and the OneDrive suite about 85, more than any shard has left.
 
 On a stack that already has accounts (a shared dev stack), the suite never gives an existing account a new password:
 it logs in with `GRAPH_SIM_EXISTING_PASSWORD` / `GRAPH_SIM_EXISTING_PASSWORD_2` and skips anyone it cannot log in
@@ -54,6 +55,10 @@ records the knowledge hub lists and the records they open (attachments with thei
 | STALE | a record of an item that is gone, or outside the sync's filters, still shows |
 | DUPLICATE | two live records for one item |
 | UNSETTLED | opening a record answered neither 200 nor a refusal |
+
+A record of an item that is gone or outside the filters may stay in the graph while nobody can open it: a full sync
+unlinks what it no longer sees and deletes it only outside `fullSyncDelete`'s default dry run. The comparison opens
+every such record as two people to prove that.
 
 What the connectors leave out on purpose narrows the oracle:
 
@@ -87,9 +92,10 @@ What the connectors leave out on purpose narrows the oracle:
 | TC-OLSIM-SYNC-001 | New mail, replies, updates, moves (same record), deletes, purges, attachments added and removed |
 | TC-OLSIM-SYNC-002 | Folders made, renamed, moved, deleted |
 | TC-OLSIM-SYNC-003 | Conversations and posts, group members, a person disabled, licences, delegates, shared folders |
-| TC-OLSIM-SYNC-004 | Full resync: same ids, new mail picked up, purged mail gone |
-| TC-OLSIM-FLT-001 | Standard folders In [Inbox]; then custom folders off |
-| TC-OLSIM-FLT-002 | `received_date` after, then before |
+| TC-OLSIM-SYNC-004 | Full resync: same ids, new mail picked up, purged mail gone for everyone |
+| TC-OLSIM-SYNC-005 | A deleted group conversation leaves PipesHub (known bug, strict xfail) |
+| TC-OLSIM-FLT-001 | Standard folders In [Inbox] (custom folders stay on by default); then custom folders off, which also drops folders below a standard one |
+| TC-OLSIM-FLT-002 | `received_date` after, then before (group posts too) |
 | TC-OLSIM-FLT-003 | `users` In; then `groups` In |
 | TC-OLSIM-IDX-001 | Manual indexing: nothing indexed |
 | TC-OLSIM-IDX-002 | Index Emails and Group Conversations off, attachments on |

@@ -94,9 +94,10 @@ class TestOneDriveSimIndexing:
         records = [r for r in await w.records() if r["recordName"] and "." in r["recordName"]]
         assert records and {r["indexingStatus"] for r in records} == {NOT_INDEXED}, (
             f"with manual indexing every file waits: {Counter(r['indexingStatus'] for r in records)}")
-        # As a person who may open it: the org admin need not be in the organisation.
-        must = w.oracle().must
-        email, one = next((e, r) for e in sorted(w.people) for r in records if r["externalRecordId"] in must[e])
+        # As the file's owner (a reader may not index it; the org admin need not be in the organisation).
+        owners = w.synced_people()
+        email, one = next((e, r) for e in sorted(set(w.people) & set(owners)) if owners[e]["active"]
+                          for own in [w.sim.drive_items(owners[e]["oid"])] for r in records if r["externalRecordId"] in own)
         user = w.people[email]
         resp = await asyncio.to_thread(requests.post, f"{user.base_url}{w.client._reindex_record_path(one['id'])}",
                                        headers=user.headers, timeout=60)

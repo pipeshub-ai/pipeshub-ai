@@ -302,18 +302,19 @@ class GraphSim:
         return {i["id"]: i for i in self.pages(f"/v1.0/users/{oid}/drive/root/delta")}
 
     def mailbox(self, oid: str) -> dict[str, dict[str, Any]]:
-        """A mailbox's messages the folder listing reaches (no hidden folders): iid -> {top, received}."""
+        """A mailbox's messages the folder listing reaches (no hidden folders): iid -> {top, nested, received}; ``top``
+        is the top-level folder's name, ``nested`` whether the mail sits in a folder below it."""
         out: dict[str, dict[str, Any]] = {}
 
-        def walk(fid: str, top: str) -> None:
+        def walk(fid: str, top: str, nested: bool) -> None:
             for m in self.pages(f"/v1.0/users/{oid}/mailFolders/{fid}/messages",
                                 **{"$select": "id,receivedDateTime", "$top": 100}):
-                out[m["id"]] = {"top": top, "received": m.get("receivedDateTime")}
+                out[m["id"]] = {"top": top, "nested": nested, "received": m.get("receivedDateTime")}
             for c in self.pages(f"/v1.0/users/{oid}/mailFolders/{fid}/childFolders", **{"$top": 100}):
-                walk(c["id"], top)
+                walk(c["id"], top, True)
 
         for f in self.pages(f"/v1.0/users/{oid}/mailFolders", **{"$top": 100}):
-            walk(f["id"], f["displayName"])
+            walk(f["id"], f["displayName"], False)
         return out
 
     def group_posts(self) -> dict[str, dict[str, str]]:

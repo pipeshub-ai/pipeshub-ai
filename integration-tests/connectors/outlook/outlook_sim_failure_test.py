@@ -22,8 +22,8 @@ class TestOutlookSimFailures:
 
     async def test_tc_olsim_fail_001_transient_errors_recover(self, outlook_sim_world: GraphWorld) -> None:
         w = outlook_sim_world
-        w.sim.set_faults(fault(r"^/v1\.0/users/[^/]+/mailFolders/[^/]+/messages", 503, every_nth=5, max_times=6),
-                         fault(r"^/v1\.0/users$", 429, first_n=2))
+        w.sim.set_faults(fault(r"^/v1\.0/+users/[^/]+/mailFolders/[^/]+/messages", 503, every_nth=5, max_times=6),
+                         fault(r"^/v1\.0/+users$", 429, first_n=2))
         assert succeeded(await w.start())
         assert w.sim.faults_fired(), "no fault fired, so the test proved nothing"
         w.sim.clear_faults()

@@ -6,7 +6,7 @@ Outlook on the Microsoft Graph simulator: sync filters and indexing settings
 
   TC-OLSIM-FLT-001  Standard folders In [Inbox] keeps Inbox mail (with its subfolders') and, custom folders being on
                     by default, every custom folder's; switched to custom folders off with no selection, only the
-                    standard folders' mail but Deleted Items stays
+                    standard folders' own mail but Deleted Items' stays (a folder below a standard one is custom)
   TC-OLSIM-FLT-002  Received date after a moment: older mail and group posts are not synced; switched to before it,
                     the scope follows for every person
   TC-OLSIM-FLT-003  Users In [some people]: only their mailboxes; Groups In [one group]: only that group's conversations
@@ -53,7 +53,8 @@ class TestOutlookSimFilters:
         await w.set_filters({"custom_folders": {"operator": "is", "type": "boolean", "value": False}})
         assert succeeded(await w.enable())
         await w.assert_matches_source("custom folders off",
-                                      Scope(lambda m: not _mail(m) or m["top"] in STANDARD and m["top"] != "Deleted Items"))
+                                      Scope(lambda m: not _mail(m) or (m["top"] in STANDARD and m["top"] != "Deleted Items"
+                                                                      and not m["nested"])))
 
     async def test_tc_olsim_flt_002_received_date(self, outlook_sim_world: GraphWorld) -> None:
         w = outlook_sim_world
