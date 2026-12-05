@@ -34,6 +34,7 @@ INTEGRATION = f"{PYTHON}/tests/integration"
 # A change here runs every check.
 EVERYTHING = (
     "scripts/pr_changes.py",
+    "scripts/extra-connector-roots.txt",
     ".github/actions/pr-changes/**",
 )
 
@@ -365,12 +366,35 @@ IT_LOCAL_SYNC = (
     "frontend/package-lock.json",
 )
 
+
+def extra_connector_paths(path: str) -> dict[str, tuple[str, ...]]:
+    """Optional extra connector roots for downstream builds, read from ``path`` when it exists: one
+    ``root <path>`` (connector code, like app/connectors/sources) or ``core <path>`` (connector framework
+    code, like app/connectors/core) per line, repository-relative; blank lines and ``#`` comments skipped."""
+    out: dict[str, list[str]] = {"root": [], "core": []}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                words = line.split("#", 1)[0].split()
+                if not words:
+                    continue
+                if len(words) != 2 or words[0] not in out:
+                    raise SystemExit(f"{path}:{n}: expected 'root <path>' or 'core <path>', got {line.strip()!r}")
+                out[words[0]].append(words[1].rstrip("/"))
+    return {kind: tuple(paths) for kind, paths in out.items()}
+
+
+_EXTRA = extra_connector_paths(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra-connector-roots.txt"))
+
 # Connector code: a folder under one of these is that connector's.
 CONNECTOR_ROOTS = (
     f"{PYTHON}/app/connectors/sources",
     f"{PYTHON}/app/sources/client",
     f"{PYTHON}/app/sources/external",
+    *_EXTRA["root"],
 )
+# Connector framework code, which starts every connector, so it may import any connector folder.
+CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
 # The markers whose tests exercise each connector folder's code, under any of
 # the roots. A change there runs those markers' shards and core, which starts
 # every connector and holds the agent tests that call the clients. A folder

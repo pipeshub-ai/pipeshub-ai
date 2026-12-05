@@ -471,6 +471,52 @@ def _connector_folder(module_path: str) -> str | None:
     return None
 
 
+class TestExtraConnectorRoots(unittest.TestCase):
+    """scripts/extra-connector-roots.txt, when a build has one, adds connector roots and framework folders."""
+
+    @staticmethod
+    def _load(roots: str | None):
+        import importlib.util
+        import shutil
+
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            shutil.copy(Path(pc.__file__), tmp / "pr_changes.py")
+            if roots is not None:
+                (tmp / "extra-connector-roots.txt").write_text(roots)
+            spec = importlib.util.spec_from_file_location(f"pr_changes_{id(tmp)}", tmp / "pr_changes.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+    def test_without_the_file_nothing_changes(self) -> None:
+        plain = self._load(None)
+        self.assertEqual(plain.CONNECTOR_ROOTS, pc.CONNECTOR_ROOTS[:3])
+        self.assertEqual(plain.CONNECTOR_CORE, ("backend/python/app/connectors/core",))
+        extra = "backend/python/app/more/sources/s3/x.py"
+        self.assertEqual(plain._integration_shards_for(extra), plain._integration_shards_for("backend/python/app/x.py"))
+
+    def test_a_folder_under_an_extra_root_follows_its_connectors_rule(self) -> None:
+        more = self._load("# downstream\nroot backend/python/app/more/sources/\n\ncore backend/python/app/more/core  # framework\n")
+        self.assertEqual(more.CONNECTOR_ROOTS[3:], ("backend/python/app/more/sources",))
+        self.assertEqual(more.CONNECTOR_CORE[1:], ("backend/python/app/more/core",))
+        for name in ("s3", "jira"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    more._integration_shards_for(f"backend/python/app/more/sources/{name}/x.py"),
+                    more._integration_shards_for(f"backend/python/app/connectors/sources/{name}/x.py"),
+                )
+
+    def test_a_change_to_the_file_runs_everything(self) -> None:
+        self.assertEqual(runs("scripts/extra-connector-roots.txt"), set(pc.NAMES))
+        self.assertEqual(shards("scripts/extra-connector-roots.txt"), ALL_SHARDS)
+
+    def test_a_line_it_cannot_read_stops_the_script(self) -> None:
+        for bad in ("backend/python/app/more/sources\n", "roots a\n", "root a b\n"):
+            with self.subTest(line=bad), self.assertRaises(SystemExit):
+                self._load(bad)
+
+
 class TestTheShardRulesMatchTheRepository(unittest.TestCase):
     def test_the_connector_shards_match_the_workflow(self) -> None:
         text = (WORKFLOWS / "integration-tests.yml").read_text()
@@ -491,7 +537,7 @@ class TestTheShardRulesMatchTheRepository(unittest.TestCase):
             self.assertTrue((IT / "connectors" / name).is_dir(), name)
 
     def test_a_listed_connector_folder_is_imported_only_where_its_shards_cover(self) -> None:
-        allowed = ("app/agents/actions/", "app/agents/tools/", "app/connectors/core/")
+        allowed = ("app/agents/actions/", "app/agents/tools/", *(c.removeprefix("backend/python/") + "/" for c in pc.CONNECTOR_CORE))
         python = ROOT / "backend" / "python"
         checked = 0
         for path in APP.rglob("*.py"):
