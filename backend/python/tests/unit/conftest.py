@@ -83,6 +83,16 @@ def _a_state_that_decided_no_knowledge_graph_policy_gets_the_default_one(monkeyp
 
 
 @pytest.fixture(autouse=True)
+def _fresh_libreoffice_probe_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A LibreOffice probe's answer and its task are kept per process (``libreoffice_convert``); a test must not see
+    another's. A real odt probe left a finished task that a later "starts no probe" check counted."""
+    libreoffice_convert = sys.modules.get("app.utils.libreoffice_convert")
+    if libreoffice_convert is not None:
+        monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+        monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
+
+
+@pytest.fixture(autouse=True)
 def _no_registered_caller_node_ensurer() -> None:
     """Building the entity message handler registers its caller-node ensurer process-wide; a test must not see
     another's (a mocked one would answer every missing-user lookup)."""
