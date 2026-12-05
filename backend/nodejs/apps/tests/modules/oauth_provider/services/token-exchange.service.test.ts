@@ -11,6 +11,7 @@ import { setOrgRepository } from '../../../../src/libs/repositories/org';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { OAuthApp } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { SERVICE_TOKEN_PREFIX } from '../../../../src/modules/oauth_provider/constants/constants';
+import { InvalidTokenError } from '../../../../src/libs/errors/oauth.errors';
 import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger';
 
 const orgId = new mongoose.Types.ObjectId().toString();
@@ -192,6 +193,31 @@ describe('TokenExchangeService', () => {
       expect(tokens.revokeToken.calledOnce).to.equal(true);
       expect(tokens.revokeToken.firstCall.args[0]).to.equal('header.payload.signature');
       expect(tokens.verifyAccessToken.secondCall.calledAfter(tokens.generateTokens.firstCall)).to.equal(true);
+    });
+
+    it('revokes the issued token and passes on a store failure in the second read', async () => {
+      const { service, tokens } = makeService({ payload: servicePayload() });
+      const outage = new Error('store unavailable');
+      tokens.verifyAccessToken.onSecondCall().rejects(outage);
+
+      const err = await expectRefusal(
+        () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+        {},
+      );
+
+      expect(err).to.equal(outage);
+      expect(tokens.revokeToken.calledOnce).to.equal(true);
+    });
+
+    it('refuses with invalid_grant when the service token was revoked meanwhile', async () => {
+      const { service, tokens } = makeService({ payload: servicePayload() });
+      tokens.verifyAccessToken.onSecondCall().rejects(new InvalidTokenError('Token has been revoked'));
+
+      await expectRefusal(
+        () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+        { oauthError: 'invalid_grant' },
+      );
+      expect(tokens.revokeToken.calledOnce).to.equal(true);
     });
 
     it('keeps the issued token when the limit is unchanged or only widened', async () => {

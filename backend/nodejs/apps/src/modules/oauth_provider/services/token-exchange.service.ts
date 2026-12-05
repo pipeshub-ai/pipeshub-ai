@@ -1,6 +1,9 @@
 import { injectable, inject } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
-import { TokenExchangeError } from '../../../libs/errors/oauth.errors';
+import {
+  OAuthError,
+  TokenExchangeError,
+} from '../../../libs/errors/oauth.errors';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import {
   makeOrgContext,
@@ -204,13 +207,25 @@ export class TokenExchangeService {
     // A limit change saved after resolveActor read the limit revokes the
     // account's delegated tokens, but could run before this row existed. Read
     // it again now the row is written: a change from here on revokes the row.
-    const now = await this.oauthTokenService
-      .verifyAccessToken(request.subjectToken)
-      .catch(() => undefined);
-    if (
-      !now ||
-      !isKnowledgeLimitWithin(actor.knowledgeLimit, now.knowledgeLimit)
-    ) {
+    let now: Awaited<ReturnType<OAuthTokenService['verifyAccessToken']>>;
+    try {
+      now = await this.oauthTokenService.verifyAccessToken(
+        request.subjectToken,
+      );
+    } catch (error) {
+      await this.oauthTokenService.revokeToken(
+        tokens.accessToken,
+        app.clientId,
+        'access_token',
+      );
+      // A store that failed is our outage, not a token the caller lost.
+      if (!(error instanceof OAuthError)) throw error;
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The service token changed during the exchange. Exchange it again.',
+      );
+    }
+    if (!isKnowledgeLimitWithin(actor.knowledgeLimit, now.knowledgeLimit)) {
       await this.oauthTokenService.revokeToken(
         tokens.accessToken,
         app.clientId,
