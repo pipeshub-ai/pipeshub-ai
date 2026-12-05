@@ -13342,7 +13342,7 @@ components:
         parseMode:
           type: string
           minLength: 1
-          description: Backend-reported parsing mode used for the attachment (e.g. `pdfplumber`, `docling`, `csv_lightweight`).
+          description: Backend-reported parsing mode used for the attachment (e.g. `pdfplumber`, `docling`, `csv_lightweight`, `presentation` for a .pptx or .ppt).
         ocrMode:
           type: string
           minLength: 1
@@ -53347,10 +53347,17 @@ paths:
       summary: Upload chat attachments (assistant)
       description: |
         Multipart upload of files for the assistant chat UI: PDF, JPEG, PNG, plain text,
-        Markdown/MDX, DOCX, XLSX, CSV or TSV (the MIME types listed on `files`).
+        Markdown/MDX, DOCX, XLSX, PowerPoint (PPTX, PPT), CSV or TSV (the MIME types listed on `files`).
         The gateway checks each file's declared MIME type, then forwards a JSON payload to the
-        query service at `POST /api/v1/chat/attachments/upload`. **Multer** enforces at most **10**
-        files and **5 MiB** per file (oversized requests fail before the handler runs).
+        query service at `POST /api/v1/chat/attachments/upload`. At most **10** files; a
+        presentation may be up to **25 MiB** and any other file up to **5 MiB**, and one upload
+        carries at most **50 MiB** of files in all. A body over 51 MiB (the files plus 1 MiB for the
+        form fields), a file over 25 MiB or an eleventh file is refused while the body is read; the
+        handler refuses the rest (see `413`) before anything is forwarded. If the client disconnects
+        while the upload is still running, the upload is cancelled and what it stored is removed. An
+        upload that had already finished keeps its attachments, though the client never receives them.
+
+        A refusal from the query service is answered in the `ErrorResponse` envelope, as Node's own are.
 
         Form fields: required file part(s) named **`files`**; optional text field **`conversationId`**
         (existing thread id, or omit / leave empty for uploads not yet tied to a conversation).
@@ -53386,7 +53393,15 @@ paths:
                     `text/plain`, `text/markdown`, `text/mdx`,
                     `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
                     `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
-                    `text/csv`, `text/tab-separated-values`. Max 5 MiB each.
+                    `application/vnd.openxmlformats-officedocument.presentationml.presentation`,
+                    `application/vnd.ms-powerpoint` (also sent as `application/x-mspowerpoint`,
+                    `application/powerpoint` or `application/x-ppt`, stored as `application/vnd.ms-powerpoint`),
+                    `text/csv`, `text/tab-separated-values`. A presentation may be up to 25 MiB; any other
+                    file up to 5 MiB. A generic type (`application/octet-stream`) is read by the extension.
+                    A file sent as a presentation type must be named `.ppt` or `.pptx`, or have no extension
+                    (a `deck.bin`, a show `.pps` or a template `.pot` is refused with `400`); under a generic
+                    type it must be named `.ppt` or `.pptx`. Which of the two it is read as is decided by its
+                    bytes, not its name or type.
                   items:
                     type: string
                     format: binary
@@ -53407,40 +53422,67 @@ paths:
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
 
-            A Word document that is password-protected or not a `.docx` is refused before it is stored, and
-            one that turns out to be damaged when read is not attached. The `detail` says which.
+            A presentation is judged by its bytes rather than its name. Before it is stored, one that is
+            not a PowerPoint file is refused, as is one whose password shows in its directory (an
+            `EncryptedPackage` stream, which every password-protected `.pptx` has, or a `.ppt`'s
+            `EncryptedSummary` stream), a `.pptx` with more than 200 slides, or a damaged package. A
+            `.ppt` is otherwise checked there from its directory only: it is converted by LibreOffice after
+            it is stored, and refused then where LibreOffice is not installed (with advice to save it as
+            `.pptx`), where LibreOffice cannot load it (damaged, or protected by a password its directory
+            does not show), or when the converted deck has more than 200 slides. A `.pptx` with a part
+            that turns out to be damaged when read is refused at that point too. Either way the upload's
+            stored bytes are removed and nothing is attached. A Word document that is password-protected
+            or not a `.docx` is refused before it is stored, and one that turns out to be damaged when
+            read is not attached. The `error.message` says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
-          $ref: '#/components/responses/UploadTooLarge'
+          description: |
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). A body over 51 MiB (50 MiB of files plus
+            1 MiB for the form fields), a file over 25 MiB, or more than 10 files, is refused while the body is
+            read. The handler then refuses, before anything is forwarded, a file over its type's cap (25 MiB
+            for a presentation, 5 MiB otherwise: `<name> is larger than the <n> MB a file attached to a
+            message can be. ...`) and files over 50 MiB in all (`These attachments are too large to upload
+            together. ...`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Presentations are being read for other uploads and this one could not start in time
+            (`<name> wasn't attached because other presentations are being read right now. Try again
+            in a minute.`), or this server cannot read presentations right now: no worker can read the deck,
+            or LibreOffice failed while converting a `.ppt` (`<name> wasn't attached because presentations
+            can't be read on this server right now. Try again later, or attach it as a PDF.`). Word documents
+            answer the same way when they are being read for other uploads and this one could not start in
+            time, or this server cannot read them right now (`<name> wasn't attached because ...`). Nothing
+            is kept (`HTTP_SERVICE_UNAVAILABLE`). Any other 503 from the query service is answered with a fixed
+            sentence and a retry hint, and its `Retry-After` is relayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
-            A PDF or Word document that could not be read within the upload's 50-second budget, or
-            whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            A PDF, Word document or presentation that could not be read within the upload's 50-second
+            budget, or whose parse ran out of memory, is not attached (`<name> is too large or complex to
+            read right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
             upload fails.
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
-        '503':
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
           description: |
-            Word documents are being read for other uploads and this one could not start in time, or
-            this server cannot read them right now (`<name> wasn't attached because ...`). Nothing is kept.
+            The query service failed while handling the upload (`HTTP_BAD_GATEWAY`). Its own words stay in its
+            log; the reader gets a fixed sentence.
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -53497,7 +53539,9 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: One or more files; part name must be `files`. Max 5 MiB each.
+                  description: |
+                    One or more files; part name must be `files`. A presentation may be up to 25 MiB and
+                    any other file up to 5 MiB, with at most 50 MiB in all.
                   items:
                     type: string
                     format: binary
@@ -62145,8 +62189,11 @@ paths:
       summary: Upload agent chat attachments
       description: |
         Multipart upload of chat attachment files (the MIME types listed on `files`) for
-        agent chat: up to 10 files, 5 MiB each. Proxies to the AI backend. Optional
-        `conversationId` associates uploads with an existing agent thread.
+        agent chat: up to 10 files, 5 MiB each (25 MiB for a presentation, 50 MiB per upload in all).
+        Proxies to the AI backend, and answers its refusals in the `ErrorResponse` envelope. A client
+        that disconnects while the upload is still running cancels it, and what it stored is removed; an
+        upload that had already finished keeps its attachments, though the client never receives them.
+        Optional `conversationId` associates uploads with an existing agent thread.
       operationId: uploadAgentConversationChatAttachments
       x-pipeshub-sdk: true
       security:
@@ -62185,7 +62232,15 @@ paths:
                     `text/plain`, `text/markdown`, `text/mdx`,
                     `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
                     `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
-                    `text/csv`, `text/tab-separated-values`. Max 5 MiB each.
+                    `application/vnd.openxmlformats-officedocument.presentationml.presentation`,
+                    `application/vnd.ms-powerpoint` (also sent as `application/x-mspowerpoint`,
+                    `application/powerpoint` or `application/x-ppt`, stored as `application/vnd.ms-powerpoint`),
+                    `text/csv`, `text/tab-separated-values`. A presentation may be up to 25 MiB; any other
+                    file up to 5 MiB. A generic type (`application/octet-stream`) is read by the extension.
+                    A file sent as a presentation type must be named `.ppt` or `.pptx`, or have no extension
+                    (a `deck.bin`, a show `.pps` or a template `.pot` is refused with `400`); under a generic
+                    type it must be named `.ppt` or `.pptx`. Which of the two it is read as is decided by its
+                    bytes, not its name or type.
                   items:
                     type: string
                     format: binary
@@ -62207,40 +62262,67 @@ paths:
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
 
-            A Word document that is password-protected or not a `.docx` is refused before it is stored, and
-            one that turns out to be damaged when read is not attached. The `detail` says which.
+            A presentation is judged by its bytes rather than its name. Before it is stored, one that is
+            not a PowerPoint file is refused, as is one whose password shows in its directory (an
+            `EncryptedPackage` stream, which every password-protected `.pptx` has, or a `.ppt`'s
+            `EncryptedSummary` stream), a `.pptx` with more than 200 slides, or a damaged package. A
+            `.ppt` is otherwise checked there from its directory only: it is converted by LibreOffice after
+            it is stored, and refused then where LibreOffice is not installed (with advice to save it as
+            `.pptx`), where LibreOffice cannot load it (damaged, or protected by a password its directory
+            does not show), or when the converted deck has more than 200 slides. A `.pptx` with a part
+            that turns out to be damaged when read is refused at that point too. Either way the upload's
+            stored bytes are removed and nothing is attached. A Word document that is password-protected
+            or not a `.docx` is refused before it is stored, and one that turns out to be damaged when
+            read is not attached. The `error.message` says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
-          $ref: '#/components/responses/UploadTooLarge'
+          description: |
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). A body over 51 MiB (50 MiB of files plus
+            1 MiB for the form fields), a file over 25 MiB, or more than 10 files, is refused while the body is
+            read. The handler then refuses, before anything is forwarded, a file over its type's cap (25 MiB
+            for a presentation, 5 MiB otherwise: `<name> is larger than the <n> MB a file attached to a
+            message can be. ...`) and files over 50 MiB in all (`These attachments are too large to upload
+            together. ...`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Presentations are being read for other uploads and this one could not start in time
+            (`<name> wasn't attached because other presentations are being read right now. Try again
+            in a minute.`), or this server cannot read presentations right now: no worker can read the deck,
+            or LibreOffice failed while converting a `.ppt` (`<name> wasn't attached because presentations
+            can't be read on this server right now. Try again later, or attach it as a PDF.`). Word documents
+            answer the same way when they are being read for other uploads and this one could not start in
+            time, or this server cannot read them right now (`<name> wasn't attached because ...`). Nothing
+            is kept (`HTTP_SERVICE_UNAVAILABLE`). Any other 503 from the query service is answered with a fixed
+            sentence and a retry hint, and its `Retry-After` is relayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
-            A PDF or Word document that could not be read within the upload's 50-second budget, or
-            whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            A PDF, Word document or presentation that could not be read within the upload's 50-second
+            budget, or whose parse ran out of memory, is not attached (`<name> is too large or complex to
+            read right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
             upload fails.
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
-        '503':
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
           description: |
-            Word documents are being read for other uploads and this one could not start in time, or
-            this server cannot read them right now (`<name> wasn't attached because ...`). Nothing is kept.
+            The query service failed while handling the upload (`HTTP_BAD_GATEWAY`). Its own words stay in its
+            log; the reader gets a fixed sentence.
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -62305,7 +62387,9 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: One or more files; part name must be `files`. Max 5 MiB each.
+                  description: |
+                    One or more files; part name must be `files`. A presentation may be up to 25 MiB and
+                    any other file up to 5 MiB, with at most 50 MiB in all.
                   items:
                     type: string
                     format: binary
