@@ -565,7 +565,7 @@ def install_command(
         index = proxied.pip_url() if proxied is not None else registry(_DEFAULT_PIP_INDEX_URL).url
         command = [
             "sh", "-c",
-            f"pip install --quiet --no-cache-dir --target /deps "
+            f"pip install --quiet --no-cache-dir --only-binary=:all: --target /deps "
             f"--index-url {index} "
             + _shell_words(packages),
         ]
@@ -575,7 +575,7 @@ def install_command(
         command = [
             "sh", "-c",
             f"mkdir -p /install && cd /install && "
-            f"npm install --prefix /install --no-save --loglevel=error "
+            f"npm install --ignore-scripts --prefix /install --no-save --loglevel=error "
             f"--registry={registry(_DEFAULT_NPM_REGISTRY).url} {auth}"
             + _shell_words(packages),
         ]
