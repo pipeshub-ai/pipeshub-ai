@@ -59,6 +59,11 @@ from app.sources.external.google.drive.drive import (  # type: ignore[import-not
 )
 from app.config.constants.arangodb import MimeTypes  # type: ignore[import-not-found]
 
+from connectors.google_drive_workspace.drive_sim_world import (  # noqa: F401 - fixtures of the google_drive_workspace_sim suite
+    drive_world,
+    google_sim,
+    google_sim_people,
+)
 from connectors.google_drive_workspace.drive_workspace_test_utils import (  # type: ignore[import-not-found]
     ENV_ADMIN_EMAIL,
     ENV_SA_JSON,
