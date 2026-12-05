@@ -812,7 +812,7 @@ class EntityEventService(BaseEventService):
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],
-                "orgId": payload["orgId"],
+                "orgId": org_id,
                 "email": payload["email"],
                 "fullName": payload.get("fullName", ""),
                 "firstName": payload.get("firstName", ""),

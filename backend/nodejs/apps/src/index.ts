@@ -8,6 +8,7 @@ import {
   SHUTDOWN_DEADLINE_MS,
 } from './libs/services/process-shutdown';
 import { validateEnvFlags } from './libs/utils/env-flags';
+import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 import { enforceStoreAuth, StoreAuthRefused } from './libs/config/store-auth';
 import { DataEditionRefused } from './libs/config/data-edition';
 import axios from 'axios';
@@ -26,10 +27,8 @@ installUpstreamLogging(axios);
 axiosRetry(axios, RETRY_POLICY);
 // A malformed harness flag stops the process here instead of reading as its default.
 validateEnvFlags();
-import { Application } from './app';
-// After './app', which loads the edition's models first: the harness config reaches the model schemas.
-import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 validateAgentHarnessEnvironment();
+import { Application } from './app';
 
 const app = new Application();
 const logger = Logger.getInstance();
