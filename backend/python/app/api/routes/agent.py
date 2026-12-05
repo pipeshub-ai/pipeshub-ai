@@ -68,6 +68,7 @@ from app.agents.versions import (
 )
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
+    confirmed_role,
     connection_limit,
     is_request_admin,
     require_scopes,
@@ -600,20 +601,11 @@ async def _only_an_administrator_may_bind(
     what those screens grant.
 
     The role is the live one Node reports for the caller's own credentials,
-    never a flag read off the request. An unconfirmed role is a 503 rather than
-    a refusal: "you are not an administrator" is the wrong thing to tell an
-    administrator whose edit failed because a lookup timed out.
+    never a flag read off the request. No answer from Node is the sign-in 503
+    rather than a refusal: "you are not an administrator" is the wrong thing to
+    tell an administrator whose edit failed because a lookup timed out.
     """
-    role = await fetch_caller_role(request, config_service)
-    if role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail=(
-                "We couldn't confirm your role just now, so nothing was saved. "
-                "Please try again."
-            ),
-        )
-    if not role.is_admin:
+    if not confirmed_role(await fetch_caller_role(request, config_service)).is_admin:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=detail)
 
 
