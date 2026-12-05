@@ -103,10 +103,18 @@ class TestSavingAnAddress:
 
     async def test_an_org_app_keeps_the_deployment_s_rule(self) -> None:
         with patch.object(router_module, "check_url_allowed") as check:
-            plan = await _plan("https://10.0.0.5", scope="team", admin=True)
+            plan = await _plan("https://gitlab.example.com", scope="team", admin=True)
 
         check.assert_not_called()
         assert plan.owner_user_id is None
+
+    async def test_an_org_app_still_cannot_point_at_an_internal_address(self) -> None:
+        # The deployment's looser rule skips the personal public-address check, but the
+        # destination guard still refuses a bare internal IP (SSRF) for an org app.
+        with pytest.raises(HTTPException) as exc:
+            await _plan("https://10.0.0.5", scope="team", admin=True)
+
+        assert exc.value.status_code == 400
 
 
 class TestTokenRequests:
