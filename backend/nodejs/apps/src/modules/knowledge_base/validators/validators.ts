@@ -326,7 +326,20 @@ export const FOLDER_NAME_SEPARATOR_MESSAGE =
   'Folder names cannot contain "/" or "\\".';
 
 export const FOLDER_NAME_DOT_MESSAGE =
-  'Folder names cannot be ".", ".." or only dots or whitespace.';
+  'Folder names cannot be ".", ".." or only whitespace.';
+
+// "." and ".." are path components, not names: a folder literally named "." or
+// ".." pollutes the tree (breadcrumbs read "..") and misleads export/sync tools.
+// The connector stores the trimmed name, so " .. " is the same case, and a name
+// that trims to nothing is not a name. Any other name with dots (".env",
+// "..keep", "...", "a.b") is a real name and is left alone. An empty string is
+// left to `.min(1)` so it gets one message, not two.
+const isDotOrBlankFolderName = (name: string): boolean => {
+  const trimmed = name.trim();
+  return (
+    name.length > 0 && (trimmed === '' || trimmed === '.' || trimmed === '..')
+  );
+};
 
 // Folder uploads read a file's path as folder names joined by "/" (Windows
 // clients send "\\"), so a name holding a separator reads as two folders.
@@ -337,14 +350,7 @@ const folderNameSchema = z
   .refine((name) => !/[\\/]/.test(name), {
     message: FOLDER_NAME_SEPARATOR_MESSAGE,
   })
-  // "." and ".." are path components, not names: a folder literally named "."
-  // or ".." pollutes the tree (breadcrumbs read "..") and misleads export/sync
-  // tools. A name that trims to empty or is only dots is the same bogus case.
-  // A real name that merely starts with a dot (".env", "..keep") is left alone.
-  .refine((name) => {
-    const trimmed = name.trim();
-    return trimmed.length > 0 && !/^\.+$/.test(trimmed);
-  }, {
+  .refine((name) => !isDotOrBlankFolderName(name), {
     message: FOLDER_NAME_DOT_MESSAGE,
   });
 

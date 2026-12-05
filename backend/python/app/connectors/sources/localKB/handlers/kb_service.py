@@ -160,9 +160,12 @@ FOLDER_DEPTH_LIMIT_REASON = (
     "Move this content higher up, or flatten some of the folders."
 )
 UPLOAD_PATH_SEGMENT_REASON = (
-    'An upload path cannot contain "." or ".." as a folder: each would create a '
-    "folder with that literal name. Remove those segments from the path and retry."
+    'An upload path cannot have a folder named ".", ".." or only whitespace, or an empty '
+    "segment: each would create a folder with that literal name. Remove those segments "
+    "from the path and retry."
 )
+# Same wording as the gateway's FOLDER_NAME_DOT_MESSAGE, so both layers refuse alike.
+FOLDER_NAME_DOT_REASON = 'Folder names cannot be ".", ".." or only whitespace.'
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
@@ -267,20 +270,35 @@ def folder_levels_in_path(file_path: str) -> int:
     return max(len(parts) - 1, 0)
 
 
+def is_dot_folder_name(name: str) -> bool:
+    """Whether a folder name is really a path component: "." or ".." once trimmed.
+
+    The gateway refuses these (and blank names) for folder create and rename; this
+    is the same rule for callers that reach the connector directly. Any other name
+    with dots (".env", "..keep", "...", "a.b") is a real name.
+    """
+    return name.strip() in (".", "..")
+
+
 def upload_path_has_invalid_segment(file_path: str) -> bool:
     """Whether a relative upload path has a segment that would mint a bogus folder.
 
     Each "/"-joined segment of an upload path becomes a folder (the last becomes
-    the file), so a ".", ".." or empty segment would create a real folder named
-    ".", ".." or one with an empty name. A segment like "..txt" or ".env" is a
-    legitimate name and is left alone; only the exact "."/".." components and
-    empty segments are rejected. An empty path (a file uploaded to the root) has
-    no folder segments and is fine.
+    the file), and those folder names are stored as sent. So a folder segment
+    that is ".", ".." or blank once trimmed (the gateway refuses the same names
+    for folder create and rename), or an empty segment anywhere ("a//b.txt",
+    "/a.txt", "a/"), would create a real folder with that literal name. The
+    file segment is held to "."/".." and empty only: the file's own name comes
+    from the record, not the path. Names like "..txt", ".env" or "..." are left
+    alone. An empty path (a file uploaded to the root) has no folder segments
+    and is fine.
     """
-    raw = file_path or ""
-    if not raw:
+    if not file_path:
         return False
-    return any(segment in ("", ".", "..") for segment in raw.split("/"))
+    *folders, leaf = file_path.split("/")
+    if any(not folder.strip() or is_dot_folder_name(folder) for folder in folders):
+        return True
+    return leaf.strip() in ("", ".", "..")
 
 
 def restored_name(name: str, attempt: int, *, is_file: bool) -> str:
@@ -1725,6 +1743,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
             validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
@@ -1788,6 +1808,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
             validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
@@ -1867,6 +1889,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate that folder exists and belongs to the KB
             folder_exists = await self.graph_provider.validate_folder_in_kb(
