@@ -10,6 +10,9 @@ import pytest
 
 import app.config.ai_models.providers  # noqa: F401  (registers the providers)
 from app.config.ai_models.registry import ai_model_registry
+from app.utils import (
+    embedding_response_adapter,  # bound to the real OpenAIEmbeddings before any test patches it
+)
 from app.utils.aimodels import (
     KEYLESS_PROVIDERS,
     NON_KEY_PROVIDERS,
@@ -22,6 +25,7 @@ from app.utils.aimodels import (
     openai_async_client_kwargs,
     vetted_model_configuration,
 )
+from tests.support.fresh_module import fresh_copy
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -194,18 +198,16 @@ def _recording_openai_embeddings() -> Iterator[_Recorder]:
         yield recorder
 
 
-def test_adapter_imported_while_embeddings_are_patched_still_adapts_the_real_class(monkeypatch) -> None:
-    """The adapter's first import is lazy; it must not capture the stand-in in a way that breaks ``isinstance``."""
-    import importlib
-    import sys
-
+def test_adapter_built_while_embeddings_are_patched_still_adapts_a_real_model() -> None:
+    """The adapter binds ``OpenAIEmbeddings`` when it is imported; one built under the patch must still adapt a real model."""
     from langchain_openai.embeddings import OpenAIEmbeddings
 
-    monkeypatch.delitem(sys.modules, "app.utils.embedding_response_adapter", raising=False)
+    real = OpenAIEmbeddings(api_key="sk-test")
+    original_create = real.client.create
     with _recording_openai_embeddings():
-        adapter = importlib.import_module("app.utils.embedding_response_adapter")
-        real = OpenAIEmbeddings.model_construct()
+        adapter = fresh_copy(embedding_response_adapter)  # the shared module is never rebound
         assert adapter.decode_embedding_responses(real) is real
+    assert real.client.create is not original_create
 
 
 def test_litellm_embedding_never_gets_blank_key(server_credentials_refused) -> None:
