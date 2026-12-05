@@ -240,12 +240,13 @@ const NO_CHILDREN: ChildrenState = { items: [], nextCursor: null, status: 'loadi
 export function useNodeChildren(nodeType: string, nodeId: string) {
   const viewer = useKnowledgeHubViewer();
   const [state, setState] = useState<ChildrenState>(NO_CHILDREN);
-  // Node and viewer: a page asked as one viewer is not another viewer's.
-  const requestKey = `${viewer ?? ''}\u0000${nodeId}`;
-  const currentRef = useRef(requestKey);
+  // Bumped on every node or viewer change: a page asked before it is dropped,
+  // even for the same node and viewer again (A, then B, then A).
+  const generationRef = useRef(0);
 
   const load = useCallback(
     async (cursor: string | null) => {
+      const generation = generationRef.current;
       setState((s) => (cursor ? { ...s, loadingMore: true } : { ...NO_CHILDREN, items: s.loadedFor === nodeId ? s.items : [] }));
       try {
         const res = await KnowledgeHubApi.getNodeChildren(nodeType as NodeType, nodeId, {
@@ -258,7 +259,7 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           quiet: true,
           ...(viewer ? { asServiceAccount: viewer } : {}),
         });
-        if (currentRef.current !== requestKey) return;
+        if (generationRef.current !== generation) return;
         setState((s) => {
           const kept = cursor && s.loadedFor === nodeId ? s.items : [];
           const seen = new Set(kept.map((item) => item.id));
@@ -271,18 +272,18 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           };
         });
       } catch {
-        if (currentRef.current !== requestKey) return;
+        if (generationRef.current !== generation) return;
         setState((s) => (cursor ? { ...s, loadingMore: false } : { ...s, status: 'error' }));
       }
     },
-    [nodeType, nodeId, viewer, requestKey]
+    [nodeType, nodeId, viewer]
   );
 
   useEffect(() => {
-    currentRef.current = requestKey;
+    generationRef.current += 1;
     if (nodeId) void load(null);
     else setState(NO_CHILDREN);
-  }, [load, nodeId, requestKey]);
+  }, [load, nodeId]);
 
   const current = state.loadedFor === nodeId;
   return {
