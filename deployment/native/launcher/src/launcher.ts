@@ -1,5 +1,5 @@
 // start / stop / status / health. The launcher owns every other process: PostgreSQL, the Python services process_monitor.sh
-// starts (each its own process, with its own database login), the placement and fold workers, and the Node API. Each runs in its
+// starts (each its own process, with its own database login), the placement, fold and upkeep workers, and the Node API. Each runs in its
 // own process group, so a stop reaches its worker pools.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
@@ -444,6 +444,7 @@ export async function start(o: Options, emit: Emit): Promise<number> {
     for (const svc of PY_SERVICES) spawnService(svc, lay.python, ["-m", `app.${svc}_main`], lay.pythonDir, envs[svc]);
     spawnService("placement", lay.python, ["-m", "db.maintain", "placement", "--watch"], lay.appDir, envs.placement);
     spawnService("fold", lay.python, ["-m", "db.maintain", "fold", "--watch"], lay.appDir, envs.fold);
+    spawnService("upkeep", lay.python, ["-m", "db.maintain", "upkeep", "--watch"], lay.appDir, envs.upkeep);
     spawnService("node", lay.node, ["dist/index.js"], lay.backendDir, envs.node);
     progress(emit, "health");
     const ok = await waitHealthy(`http://${HOST}:${ports.api}`, o.healthTimeoutS ?? 300, () => !stopping);

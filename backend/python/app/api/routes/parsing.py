@@ -35,6 +35,7 @@ from app.api.middlewares.auth import (
 from app.config import file_types
 from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
     PasswordProtectedError,
 )
@@ -639,6 +640,22 @@ async def _parse_file(
                     "error": ParseError(
                         ParseErrorCode.PARSE_FAILED, SCANNED_DOCUMENT_NEEDS_OCR, exc.details
                     ).to_dict(),
+                },
+            )
+        except AISettingsUnavailableError:
+            # A parser (VLM OCR, CSV, Excel, table enrichment) could not read the org's AI settings to pick its model: an
+            # outage, which the indexer retries. As a 500 the client re-sent the parse and charged its breaker; a 424 is
+            # neither, as for a model outage below.
+            logger.warning("Parse deferred: provider=%s, the AI settings could not be read", provider_enum.value)
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The workspace's AI settings could not be read; retry later",
+                        "details": {"requestId": message_id},
+                    },
                 },
             )
         except ParseError as exc:

@@ -14,6 +14,18 @@ export const GROUP_TYPES: readonly GroupType[] = [
   'custom',
 ];
 
+/** The groups every organisation is given; never purged, even when one is marked deleted. */
+export const BUILT_IN_GROUP_TYPES: readonly GroupType[] = [
+  'admin',
+  'standard',
+  'everyone',
+];
+
+/** The group types a purge may remove: every type but the built-in ones. */
+export const PURGEABLE_GROUP_TYPES: readonly GroupType[] = GROUP_TYPES.filter(
+  (t) => !BUILT_IN_GROUP_TYPES.includes(t),
+);
+
 export interface GroupDto {
   _id: string;
   slug?: string;
@@ -23,6 +35,8 @@ export interface GroupDto {
   users: string[];
   isDeleted?: boolean;
   deletedBy?: string;
+  /** Epoch ms of the delete: the purge's clock. */
+  deletedAt?: number;
   createdAt?: Date;
   updatedAt?: Date;
   __v?: number;
@@ -77,6 +91,18 @@ export interface GroupRepository {
     id: string,
     deletedBy?: string,
   ): Promise<GroupDto | null>;
+  /**
+   * Deleted groups of a `PURGEABLE_GROUP_TYPES` type whose last change, the delete, is at or before `cutoff`, by id after
+   * `after`. Writes that still reach a deleted group (membership) leave `updatedAt`, so it is the delete time.
+   */
+  listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: string,
+  ): Promise<GroupDto[]>;
+  /** Hard delete of a group listed by `listPurgeDue`, under the same conditions; false when it no longer meets them. */
+  purgeDeleted(orgId: string, id: string, cutoff: Date): Promise<boolean>;
 
   /** Adds these people to the live groups among `groupIds`; returns how many groups changed. */
   addMembers(

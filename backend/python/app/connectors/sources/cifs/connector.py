@@ -23,6 +23,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     replace_action_item,
 )
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -296,6 +297,8 @@ class CifsConnector(BaseConnector):
             return True
         except (DialectError, NetworkShareAuthError, DirectoryListingError, ShareListingError, OSError, FileNotFoundError) as exc:
             await self._auth_error("Connection test failed", str(exc))
+            if is_source_outage(exc):
+                raise
             return False
 
     async def get_signed_url(self, record: Record) -> str | None:
@@ -390,6 +393,8 @@ class CifsConnector(BaseConnector):
                 f"{count} {'folder or file' if count == 1 else 'folders or files'} could not be read. "
                 "What was synced from them before was kept; the next sync tries them again."
             )
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""

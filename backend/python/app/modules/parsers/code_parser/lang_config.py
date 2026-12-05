@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.config import file_types
 from app.modules.parsers.code_parser.models import CONSTRUCT, INITIALIZER
 
 __all__ = [
@@ -627,4 +628,6 @@ def detect_language(file_name: str) -> str | None:
     if not dot:
         return None
     cfg = config_for_extension(ext)
-    return cfg.name if cfg else None
+    if cfg:
+        return cfg.name
+    return file_types.CODE_LANGUAGE_BY_EXTENSION.get(ext.lower())

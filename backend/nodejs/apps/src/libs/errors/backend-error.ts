@@ -108,15 +108,6 @@ const detailText = (detail: unknown): string | undefined => {
   return undefined;
 };
 
-/**
- * A service's `detail` as text for a reader. FastAPI validation errors (422)
- * send an array of `{loc, msg, type}`; stringifying that directly yields
- * "[object Object]", and an object refusal stringified is JSON. See
- * `detailText`; 'Unknown error' when the detail carries no words.
- */
-export const stringifyErrorDetail = (detail: unknown): string =>
-  detailText(detail) ?? 'Unknown error';
-
 /** The field-level problems of a FastAPI validation array, as the error body's `fieldErrors` takes them. */
 const validationFieldErrors = (
   detail: unknown,
@@ -436,10 +427,6 @@ export const handleBackendError = (
   }
 
   if (statusCode === undefined) {
-    // A validation failure sent as a bare `{ detail }`, with no status.
-    if (source.detail !== undefined && source.detail !== null) {
-      return new BadRequestError(stringifyErrorDetail(source.detail));
-    }
     const mapped = markClientSafe(
       new InternalServerError(serverFailureMessage(operation)),
     );

@@ -115,8 +115,8 @@ class TestCohereMultimodalProvider:
 
         assert len(results) == 1
         assert results[0].embedding is None
-        assert "image size" in results[0].error
-        logger.warning.assert_called()
+        assert results[0].error
+        assert "size limit" in logger.warning.call_args.args[0]
 
     @pytest.mark.asyncio
     async def test_other_error_returns_error_result_without_raising(self) -> None:
@@ -130,7 +130,7 @@ class TestCohereMultimodalProvider:
 
         assert len(results) == 1
         assert results[0].embedding is None
-        assert "API rate limit exceeded" in results[0].error
+        assert "RuntimeError" in results[0].error
 
     def test_provider_name(self) -> None:
         provider = CohereMultimodalProvider(api_key="k", model_name="embed-v3")

@@ -1072,6 +1072,8 @@ class TestRunChatStream:
                 side_effect=lambda *a, **kw: {
                     "org_id": "org-1", "user_id": "user-1", "query": "hello",
                     "entity_vector_store": kw.get("entity_vector_store"),
+                    # With no settings to read, the knowledge-graph tools are off (knowledge_graph_flags).
+                    "config_service": a[7],
                 },
             ),
             sql_patch,

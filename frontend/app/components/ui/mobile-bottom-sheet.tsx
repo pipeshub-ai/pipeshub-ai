@@ -37,6 +37,9 @@ interface MobileBottomSheetProps {
  *   Root panel:    [Title (left-aligned) ···  ×]
  *   Sub-panel:     [← Title (left-aligned) ···  ×]
  */
+/** The layer of the phone sheet's backdrop; its panel is one above. A popover opened from inside the sheet sits above both. */
+export const MOBILE_SHEET_Z_INDEX = 9990;
+
 export function MobileBottomSheet({
   open,
   onOpenChange,
@@ -64,17 +67,18 @@ export function MobileBottomSheet({
             Themes' own Dialog does. */}
         <Theme asChild>
           <DialogPrimitive.Overlay
+            className="mobile-sheet-backdrop"
             style={{
               position: 'fixed',
               inset: 0,
               backgroundColor: 'var(--black-a8)',
-              zIndex: 9990,
-              animation: 'mobileSheetBackdropIn 0.2s ease-out',
+              zIndex: MOBILE_SHEET_Z_INDEX,
             }}
           />
         </Theme>
         <Theme asChild>
           <DialogPrimitive.Content
+            className="mobile-sheet"
             aria-modal="true"
             aria-describedby={undefined}
             onCloseAutoFocus={(e) => {
@@ -88,7 +92,7 @@ export function MobileBottomSheet({
               bottom: 0,
               left: '4px',
               right: '4px',
-              zIndex: 9991,
+              zIndex: MOBILE_SHEET_Z_INDEX + 1,
               display: 'flex',
               flexDirection: 'column',
               // Opaque over its dark scrim, as dialogs are: frost there composites to grey (globals.css).
@@ -100,7 +104,6 @@ export function MobileBottomSheet({
               maxHeight,
               overflow: 'hidden',
               outline: 'none',
-              animation: 'mobileSheetSlideUp 0.25s ease-out',
             }}
           >
         {/* Header: [← title]  [×] */}

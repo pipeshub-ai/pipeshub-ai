@@ -1,12 +1,20 @@
 """Keep credentials in URLs out of logs and error messages."""
 
 import re
-from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
+from bisect import bisect_left
+from urllib.parse import (
+    parse_qsl,
+    unquote,
+    urlencode,
+    urlparse,
+    urlunparse,
+)
 
 from app.utils.sensitive_names import CREDENTIAL_WORDS, SENSITIVE_QUERY_PARAMS
 
 REDACTED = "[REDACTED]"
-_URL_IN_TEXT = re.compile(r"https?://[^\s'\")]+")
+REDACTED_URL = "<redacted-url>"  # what `redact_url` shows for a URL whose host the readings disagree on
+_HTTP_SCHEMES = frozenset({"http", "https"})
 
 # Azure SAS (sig), S3 SigV4 / GCS SigV2 (x-amz-signature / signature), GCS V4.
 # Kept in step with SIGNED_URL_QUERY_PARAMS in the Node enterprise_search signed-url util.
@@ -112,17 +120,95 @@ def is_sensitive_query_key(key: str) -> bool:
     )
 
 
+_URL_AUTHORITY_END = frozenset("/?#\\")
+_PAIR_SEPARATORS = re.compile(r"[?&;#]")
+_IPV6_LITERAL = re.compile(r"\[[^\[\]/?#\s]*\]")  # its colons (and zone id) are not a user:password
+_AT = re.compile(r"@|%(?:25)*40", re.IGNORECASE)  # a raw or percent-encoded `@`, as `_ANY_AT` reads it
+_SCHEME_SEPARATOR = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
+
+
+def _userinfo_at_beyond(rest: str, authority_len: int) -> bool:
+    """Whether the text after the authority holds an ``@`` that a lenient parser reads as the end of
+    the user info (rule 2 of ``redact_url``). Linear: the facts about the text before each ``@`` are
+    taken once, and each ``@`` is checked with a binary search."""
+    masked = _IPV6_LITERAL.sub(lambda m: " " * len(m.group()), rest)  # same length, no IPv6 colons
+    first_colon = masked.find(":")
+    authority_has_colon = 0 <= first_colon < authority_len
+    first_query = min((i for i in (rest.find("?"), rest.find("#")) if i != -1), default=len(rest))
+    separators = [m.start() for m in _PAIR_SEPARATORS.finditer(rest)]
+    equals = [m.start() for m in re.finditer("=", rest)]
+    for at in _AT.finditer(rest, authority_len):
+        i = at.start()
+        if i < first_query:  # in the path
+            if first_colon == -1 or first_colon > i:
+                continue  # `medium.com/@alice`: a name in the path, not a credential
+            return True
+        if not authority_has_colon:
+            sep = separators[bisect_left(separators, i) - 1]
+            nxt = bisect_left(equals, sep + 2)
+            if nxt < len(equals) and equals[nxt] < i:
+                continue  # `?email=a@b.com`: the `@` is inside a value
+        return True
+    return False
+
+
 def redact_url(url: str) -> str:
-    """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens."""
+    """Scheme + host[:port] + path only: userinfo, query and fragment can carry tokens.
+
+    One rule decides where the host is. A browser ends the authority (RFC 3986) at the first
+    ``/``, ``?``, ``#`` or ``\\``. A lenient parser (curl, requests) reads the last ``@`` of the
+    whole remainder as the end of the user info, so a ``/``, ``?`` or ``#`` inside a user name or
+    password moves the host. Then:
+
+    1. Authority: the text after ``scheme://`` up to the first ``/ ? # \\``. Its host is what
+       follows its last ``@``; the user info before it is dropped.
+    2. If a later ``@`` (raw, or percent-encoded as ``%40``) could end the user info, the readings
+       disagree about the host: show ``<redacted-url>``. It is not user info only when it is
+       a path ``@name`` with no ``:`` before it (outside an IPv6 literal), or it is inside a
+       ``name=value`` query pair and the authority has no ``:``. So ``user:pw/x@host``, ``token?x@host``,
+       ``host:8080/a@b``, ``user:1234?email=a@host`` and ``a@b.com:80/x@host`` are redacted, and
+       ``medium.com/@alice`` and ``host/p?email=a@b.com`` are kept.
+    3. A port that is not a number, a ``%`` in the host, or an authority that ``urlparse`` reads
+       differently (a ``\\``): show ``<redacted-url>``.
+    4. Otherwise show the scheme, the host and port both readings agree on, and the path.
+    """
     try:
         parsed = urlparse(url)
     except ValueError:
         return "<unparseable-url>"
     if not parsed.scheme or not parsed.netloc:
-        return "<redacted-url>"
-    # Drop userinfo (`user:pass@`) while keeping host/port, including bracketed IPv6.
-    netloc = parsed.netloc.rsplit("@", 1)[-1]
-    return urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
+        return REDACTED_URL
+    opening = _SCHEME_SEPARATOR.match(url)
+    if not opening:
+        return REDACTED_URL
+    rest = url[opening.end() :]
+    authority_len = next((i for i, c in enumerate(rest) if c in _URL_AUTHORITY_END), len(rest))
+    authority = rest[:authority_len]
+    if authority != parsed.netloc or _userinfo_at_beyond(rest, authority_len):
+        return REDACTED_URL
+    hostinfo = authority.rsplit("@", 1)[-1]
+    if hostinfo.startswith("["):  # bracketed IPv6, whose zone id may be encoded
+        _, _, port = hostinfo.partition("]")
+        if port and not (port.startswith(":") and (port[1:].isdigit() or port == ":")):
+            return REDACTED_URL
+    else:
+        try:
+            parsed.port  # noqa: B018 - raises ValueError for a port that is not a number
+        except ValueError:
+            return REDACTED_URL
+        if "%" in hostinfo.partition(":")[0]:
+            return REDACTED_URL
+    return urlunparse((parsed.scheme, hostinfo, parsed.path or "", "", "", ""))
+
+
+def is_ambiguous_url(url: str) -> bool:
+    """True when *url* has an authority whose host the parsers disagree on (``redact_url`` shows
+    ``<redacted-url>`` for it), so a pass that keeps part of the URL cannot tell what is a password."""
+    try:
+        has_authority = bool(urlparse(url).netloc)
+    except ValueError:
+        return True  # a bracket or other syntax the parser rejects: treat the whole URL as ambiguous
+    return has_authority and redact_url(url) == REDACTED_URL
 
 
 # Encoded `=`, `?`, `#`, `&`, `@`, `://`, or a further layer of encoding (`%25`).
@@ -520,6 +606,78 @@ def _redact_wholly(url: str) -> str:
     return REDACTED if _has_residual_secret(kept) else kept
 
 
+_SENTENCE_PUNCTUATION = frozenset(".,;:!?")
+_QUOTES = frozenset("'\"")
+_CLOSERS = {"]": "[", ")": "(", "}": "{", ">": "<"}
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_MAX_SCHEME_LENGTH = 32
+
+
+def url_end(url: str) -> int:
+    """Where *url* ends once trailing quotes, sentence punctuation and closers with no opener in it
+    are cut. One pass from the end, with the bracket counts taken once, so it is linear."""
+    opened = {c: url.count(c) for c in _CLOSERS.values()}
+    closed = {c: url.count(c) for c in _CLOSERS}
+    end = len(url)
+    while end:
+        c = url[end - 1]
+        if c in _SENTENCE_PUNCTUATION or c in _QUOTES:
+            end -= 1
+        elif c in _CLOSERS and closed[c] > opened[_CLOSERS[c]]:
+            closed[c] -= 1
+            end -= 1
+        else:
+            break
+    return end
+
+
+def _find(text: str, needle: str, start: int) -> int:
+    """``text.find(needle, start)``. The one place the span scan searches, so a test can count it."""
+    return text.find(needle, start)
+
+
+def url_spans(text: str, schemes: frozenset[str] | None = None) -> list[tuple[int, int]]:
+    """``(start, end)`` of the URL in each whitespace-separated word of *text*, in order.
+
+    A URL runs from its scheme to the end of the word, less trailing quotes, punctuation and closers
+    that no opener in it balances (``url_end``). Nothing inside the word ends it, so a quote, a ``)`` or
+    a ``](`` in a password or token stays part of the URL and is redacted with it. With *schemes* (lower
+    case) only those count, and one glued to other letters (``see:http://``) is still found. Linear."""
+    spans: list[tuple[int, int]] = []
+    for word_match in re.finditer(r"\S+", text):
+        word, base, pos = word_match.group(), word_match.start(), 0
+        while (sep := _find(word, "://", pos)) != -1:
+            start = sep
+            while start > max(pos, sep - _MAX_SCHEME_LENGTH) and word[start - 1] in _SCHEME_CHARS:
+                start -= 1
+            pos = sep + 3
+            if schemes is not None:
+                scheme = word[start:sep].lower()
+                start = next((sep - len(k) for k in sorted(schemes, key=len, reverse=True) if scheme.endswith(k)), -1)
+                if start < 0:
+                    continue
+            end = start + url_end(word[start:])
+            if end > sep:
+                spans.append((base + start, base + end))
+            break
+    return spans
+
+
+def _redact_spans(text: str, schemes: frozenset[str] | None = None) -> str:
+    out, last = [], 0
+    for start, end in url_spans(text, schemes):
+        url = text[start:end]
+        shown = redact_url(url)
+        scheme_end = url.find("://")
+        if shown.lower().startswith(url[:scheme_end].lower() + "://"):
+            shown = url[:scheme_end] + shown[scheme_end:]  # keep the scheme as written
+        out.append(text[last:start])
+        out.append(shown)
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def redact_urls_in_text(text: str) -> str:
     """`text` with every http(s) URL in it reduced as `redact_url` does."""
-    return _URL_IN_TEXT.sub(lambda m: redact_url(m.group(0)), text)
+    return _redact_spans(text, _HTTP_SCHEMES)

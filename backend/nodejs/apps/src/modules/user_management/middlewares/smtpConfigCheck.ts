@@ -3,9 +3,9 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   BadRequestError,
   InternalServerError,
-  NotFoundError,
+  UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import { Logger } from '../../../libs/services/logger.service';
+import { handleBackendError } from '../../../libs/errors/backend-error';
 import {
   markClientSafe,
   serverFailureMessage,
@@ -17,10 +17,7 @@ import {
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { fetchConfigJwtGenerator } from '../../../libs/utils/createJwt';
 import { mailConfigInternalUrl } from '../constants/constants';
-
-const logger = Logger.getInstance({
-  service: 'SMTP Config Check',
-});
+import { assertSmtpConfigured } from '../../mail/utils/smtp-configured';
 
 export const smtpConfigCheck =
   (cmBackend: string, scopedJwtSecret: string) =>
@@ -33,7 +30,7 @@ export const smtpConfigCheck =
       const userId = req.user?.userId;
       const orgId = req.user?.orgId;
       if (!userId || !orgId) {
-        throw new NotFoundError('Account not found');
+        throw new UnauthorizedError('User not authenticated');
       }
 
       // FETCH_CONFIG scoped token — do not forward the caller's user JWT.
@@ -61,39 +58,24 @@ export const smtpConfigCheck =
         typeof response !== 'object' ||
         typeof response.statusCode !== 'number'
       ) {
-        logger.error('The configuration service gave an unreadable answer');
         throw markClientSafe(
           new InternalServerError(serverFailureMessage('check the email settings')),
         );
       }
       if (response.statusCode !== 200) {
-        logger.error('Reading the email settings failed', {
-          statusCode: response.statusCode,
-          upstream: response?.data?.error?.message,
+        // The call carries a token Node minted, so a 401/403 is our fault (502), not the caller's session.
+        throw handleBackendError(response, 'check the email settings', {
+          credential: 'service',
         });
-        throw markClientSafe(
-          new InternalServerError(serverFailureMessage('check the email settings')),
-        );
       }
       const credentialsData = response.data;
-      if (!credentialsData) {
-        throw new NotFoundError('Smtp Configuration not found');
-      }
-      const { enabled } = credentialsData as { enabled?: unknown };
-      if (enabled === false) {
+      if ((credentialsData as { enabled?: unknown } | null)?.enabled === false) {
         throw new BadRequestError(
           'Email is turned off. An admin can turn it on in Mail settings.',
+          { reasonCode: 'email_turned_off' },
         );
       }
-      if (!credentialsData.host) {
-        throw new NotFoundError('Smtp not configured: Host is missing');
-      }
-      if (!credentialsData.port) {
-        throw new NotFoundError('Smtp not configured: Port is missing');
-      }
-      if (!credentialsData.fromEmail) {
-        throw new NotFoundError('Smtp not configured: From Email is missing');
-      }
+      assertSmtpConfigured(credentialsData);
       next();
     } catch (error) {
       next(error);

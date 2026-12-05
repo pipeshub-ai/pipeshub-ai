@@ -44,7 +44,7 @@ RECORD_PROPERTIES = frozenset({
     "lastRepublishedAt", "lastSyncTimestamp", "md5Checksum", "mimeType", "orgId", "origin", "parentNodeId",
     "parseNowAt", "parseNowReason", "parseNowRev", "parseNowStatus", "parsingStatus", "previewRenderable",
     "processingStartedAt", "propsGen", "propsSet", "propsSrc", "propsVer", "purgeAttempts", "purgeLastError",
-    "pushOrigin", "queuedAtTimestamp", "rateLimitedSince", "reason", "recordGroupId", "recordName",
+    "purgeLastFailedAt", "pushOrigin", "queuedAtTimestamp", "rateLimitedSince", "reason", "recordGroupId", "recordName",
     "recordProps", "recordType", "republishCount", "restoredAtTimestamp", "retryNotBefore",
     "rootRecordGroupId", "rowCount", "secretsRedacted", "sizeInBytes", "sourceCreatedAtTimestamp",
     "sourceLastModifiedTimestamp", "sourceTables", "sourceTimestampOrigin", "storageDocumentId",

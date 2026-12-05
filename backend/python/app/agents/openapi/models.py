@@ -133,6 +133,8 @@ class OAuthClient(ApiToolsetModel):
 
     client_id: str
     client_secret: Optional[str] = None
+    # Where the secret may go (`service._app_target` of the action it was saved with); None before that was kept.
+    target: Optional[list[Any]] = None
 
 
 class ApiToolsetCredentials(ApiToolsetModel):
@@ -149,3 +151,5 @@ class ApiToolsetCredentials(ApiToolsetModel):
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
     oauth: Optional[OAuthTokens] = None
+    # Where these may be used (`service._credential_target` they were saved or signed in for); None before that was kept.
+    target: Optional[list[Any]] = None

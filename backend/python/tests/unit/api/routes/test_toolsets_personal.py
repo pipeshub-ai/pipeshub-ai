@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,8 +17,8 @@ from fastapi import HTTPException
 from starlette.datastructures import QueryParams
 
 from app.agents import toolset_store
-from app.api.middlewares.caller_role import CallerRoleStatus
-from app.api.routes import toolsets
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+from app.api.routes import toolset_resolvers, toolsets
 from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
@@ -144,9 +145,20 @@ def _roles() -> Iterator[None]:
     async def _is_admin(user_id: str, *_args: object, **_kwargs: object) -> bool:
         return user_id == "admin-1"
 
-    with patch.object(toolsets, "_check_user_is_admin", new=_is_admin), \
-         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.VALID))):
+    with patch.object(toolsets, "_check_user_is_admin", new=_is_admin):
         yield
+
+
+_REAL_CHECK_USER_IS_ADMIN = toolsets._check_user_is_admin
+
+
+@contextmanager
+def _node_answers(status: CallerRoleStatus) -> Iterator[AsyncMock]:
+    """The real admin check, with Node's answer about an administrator's token faked."""
+    lookup = AsyncMock(return_value=CallerRole(status, "admin"))
+    with patch.object(toolsets, "_check_user_is_admin", new=_REAL_CHECK_USER_IS_ADMIN), \
+         patch.object(toolset_resolvers, "fetch_caller_role", new=lookup):
+        yield lookup
 
 
 @pytest.fixture(autouse=True)
@@ -275,11 +287,20 @@ class TestAMemberAddsTheirOwn:
         # Someone else's name is free: nobody else sees it.
         await toolsets.create_toolset_instance(_as(store, "u-carol", _jira("alice-jira")), config_service=store)
 
-    async def test_an_unconfirmed_role_creates_nothing(self) -> None:
+    async def test_no_answer_from_node_creates_nothing(self) -> None:
+        """Read as "member", an administrator's new instance would become personal for good."""
         store = _store()
-        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.UNKNOWN))):
-            assert await _status(toolsets.create_toolset_instance(_as(store, "u-carol", _jira()), config_service=store)) == 503
+        with _node_answers(CallerRoleStatus.UNKNOWN):
+            assert await _status(toolsets.create_toolset_instance(_as(store, "admin-1", _jira()), config_service=store)) == 503
         assert store.writes == []
+
+    async def test_a_token_node_refuses_gets_a_personal_instance_after_one_lookup(self) -> None:
+        store = _store()
+        with _node_answers(CallerRoleStatus.REJECTED) as lookup:
+            created = await toolsets.create_toolset_instance(_as(store, "admin-1", _jira()), config_service=store)
+
+        assert created["instance"]["scope"] == "personal"
+        lookup.assert_awaited_once()
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:

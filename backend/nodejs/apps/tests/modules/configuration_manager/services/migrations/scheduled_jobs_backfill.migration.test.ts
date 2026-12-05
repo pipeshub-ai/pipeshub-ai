@@ -274,6 +274,18 @@ describe('ScheduledJobsBackfillMigration', () => {
 
         expect(scheduler.removeJobsForConnector.calledOnceWith('conn-1', 'org-1')).to.equal(true);
       });
+
+      it('loses its job when the connector is being deleted', async () => {
+        const scheduler = owed('conn-1');
+        executeStub.onFirstCall().resolves(okEnumerationResponse([]));
+        executeStub.onSecondCall().resolves(byId({ ...sampleScheduledItem, connectorId: 'conn-1', deleting: true }));
+
+        await run(scheduler);
+
+        expect(scheduler.removeJobsForConnector.calledOnceWith('conn-1', 'org-1')).to.equal(true);
+        expect(scheduler.upsertRepeatingSchedule.called).to.equal(false);
+        expect(scheduler.clearReconcilePending.calledOnce).to.equal(true);
+      });
     });
   });
 

@@ -26,6 +26,7 @@ from app.connectors.api.router import (
     _require_auth_is_object,
     update_connector_instance_auth_config,
 )
+from app.utils.user_messages import not_found
 from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
 
 _ROUTER = "app.connectors.api.router"
@@ -765,7 +766,7 @@ class TestCleanupErrorIsLoggedNotRaised:
 class TestUpdateInstanceReturnsNone:
     """12. update_connector_instance returns None -> raises 500."""
 
-    async def test_raises_500_when_update_returns_none(self):
+    async def test_answers_404_when_update_returns_none(self):
         config_service = _make_config_service()
         registry = _make_connector_registry(update_return=None)
         # Explicitly set update to return None
@@ -793,8 +794,8 @@ class TestUpdateInstanceReturnsNone:
                     "conn1", request, graph_provider
                 )
 
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "My Connector" in exc_info.value.detail
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
 
 class TestGeneralExceptionRaises500:

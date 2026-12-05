@@ -12,7 +12,7 @@ BEGIN
   IF p_name IS NULL THEN RAISE EXCEPTION 'collection_mark_deleting: p_name is required' USING ERRCODE = '22023'; END IF;
   IF length(p_name) NOT BETWEEN 1 AND 200 THEN RAISE EXCEPTION 'collection_mark_deleting: p_name length must be 1..200' USING ERRCODE = '22023'; END IF;
   RETURN QUERY WITH u AS (
-    UPDATE retrieval.collections c SET status = 'deleting' WHERE c.name = p_name AND c.status <> 'deleting' RETURNING c.collection_id)
+    UPDATE retrieval.collections c SET status = 'deleting', deleting_since = now() WHERE c.name = p_name AND c.status <> 'deleting' RETURNING c.collection_id)
     SELECT u.collection_id FROM u LIMIT 1;
 END $fn$;
 REVOKE ALL ON FUNCTION retrieval.collection_mark_deleting(text) FROM PUBLIC;

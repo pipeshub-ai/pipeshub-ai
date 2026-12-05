@@ -647,6 +647,9 @@ get_existing_val() {
   printf '%s' "${val:-$default}"
 }
 
+# Read before anything rewrites .env (a reconfigure drops keys the installer does not manage); see the ARANGO_MEMORY_LIMIT warning below.
+ARANGO_MEMORY_LIMIT_WAS="$(get_existing_val ARANGO_MEMORY_LIMIT "")"
+
 # The value Compose reads for KEY from .env: its last line, unquoted. args: key [default]
 env_unquoted() {
   local val
@@ -3436,11 +3439,12 @@ ARANGO_PASSWORD=${ARANGO_PASSWORD}
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
 NEO4J_DATABASE=neo4j
-# Neo4j memory. Keep heap max + page cache clearly below the container limit,
-# and the initial heap no larger than the maximum.
-$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "1G")
-$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "2G")
-$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "1G")
+# Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
+# Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
+# remains. The initial heap must be no larger than the maximum.
+$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "")
+$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "")
+$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "")
 $(optional_env_line NEO4J_MEMORY_LIMIT "$NEO4J_MEMORY_LIMIT" "4G")
 $(optional_env_line NEO4J_MEMORY_RESERVATION "$NEO4J_MEMORY_RESERVATION" "2G")
 
@@ -3828,16 +3832,26 @@ _parse_neo4j_bytes() {
   echo "$n"
 }
 
+# ARANGO_MEMORY_LIMIT used to size the ArangoDB container. The limit and the memory ArangoDB reports (ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY, which
+# reads whole numbers only: 4.5G stops it) are now one literal in docker-compose.yml, so the variable is no longer read. Say so instead of ignoring it.
+if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
+  warn "ARANGO_MEMORY_LIMIT in .env is no longer read: ArangoDB's container limit and the memory it reports are fixed at 4G in docker-compose.yml. To change them, edit the arango service's memory limit and ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY together there."
+fi
+
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
 # would then restart in a loop with only a JVM error in its log. Only Neo4j
 # reads these settings, so an ArangoDB deployment is not held to them.
 if [[ "$DATA_STORE" == "neo4j" ]]; then
-  _neo4j_heap_init="$(_parse_neo4j_bytes "${NEO4J_HEAP_INITIAL:-1G}")" || _neo4j_heap_init=""
-  _neo4j_heap_max="$(_parse_neo4j_bytes "${NEO4J_HEAP_MAX:-2G}")" || _neo4j_heap_max=""
-  if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
-    warn "Could not read NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) or NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}) as a size; not checking that the initial heap fits the maximum."
-  elif (( _neo4j_heap_init > _neo4j_heap_max )); then
-    die "NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) must be <= NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}). Lower NEO4J_HEAP_INITIAL in .env before launching."
+  # Only when the operator set BOTH: an unset one is derived by the wrapper from the container's limit (and the wrapper refuses an
+  # initial heap above the derived maximum itself), so there is no default to compare an initial heap with.
+  if [[ -n "${NEO4J_HEAP_INITIAL:-}" && -n "${NEO4J_HEAP_MAX:-}" ]]; then
+    _neo4j_heap_init="$(_parse_neo4j_bytes "$NEO4J_HEAP_INITIAL")" || _neo4j_heap_init=""
+    _neo4j_heap_max="$(_parse_neo4j_bytes "$NEO4J_HEAP_MAX")" || _neo4j_heap_max=""
+    if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
+      warn "Could not read NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) or NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX) as a size; not checking that the initial heap fits the maximum."
+    elif (( _neo4j_heap_init > _neo4j_heap_max )); then
+      die "NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) must be <= NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX). Lower NEO4J_HEAP_INITIAL (or raise NEO4J_HEAP_MAX) in .env before launching."
+    fi
   fi
 fi
 
@@ -3881,7 +3895,11 @@ printf "  %-22s %s\n" "Image tag:"     "${IMAGE_TAG:-latest}"
 # This override puts every store on PostgreSQL, whatever the selections in .env say.
 _pg_only=""
 [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]] && _pg_only="postgres (docker-compose.postgres-only.yml)"
-printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-${DATA_STORE:-(unset)}}"
+# This one puts the graph on PostgreSQL, whatever DATA_STORE in .env says.
+_pg_graph=""
+[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
+_graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
+printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
 printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
@@ -4065,6 +4083,103 @@ apply_mongo_rseq_tunable() {
 # checks them against the converted member.
 MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
 MONGO_PROBE_WAIT_SECS=60
+
+# Redis writes every change to an append-only log. A host that loses power or crashes mid-write can leave a damaged
+# entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
+# reports is that redis is unhealthy.
+REDIS_AOF_HEAL_TRIED=false
+REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
+
+# True when no running container mounts the volume; otherwise says why the log is being left alone.
+redis_volume_unused() {
+  local holders
+  if ! holders="$(docker ps -q --filter "volume=$1" 2>/dev/null)"; then
+    warn "Could not list the containers using $1 (docker ps); its log was left as it is."
+    return 1
+  fi
+  if [[ -n "$holders" ]]; then
+    warn "Another running container uses $1; its log was left as it is."
+    return 1
+  fi
+}
+
+# Offered once per run, and only when Redis's own log names a damaged append-only file. The log is copied to the
+# backups folder, then redis-check-aof cuts it at the first bad entry. What is cut is lost, so --yes never does it.
+# Returns 0 when it repaired the log, so the caller can retry the start.
+repair_redis_aof() {
+  if $REDIS_AOF_HEAL_TRIED; then return 1; fi
+  local id started logs image volume report line file size cut backup reply
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=redis" 2>/dev/null | head -1)" || id=""
+  [[ -n "$id" ]] || return 1
+  # Only since its last start: a container keeps its log across restarts, so an error from before a repair would
+  # otherwise stop a Redis that now starts. Read in full before matching: grep -q closing the pipe early fails
+  # `docker logs` under pipefail.
+  started="$(docker inspect -f '{{.State.StartedAt}}' "$id" 2>/dev/null)" || started=""
+  [[ -n "$started" ]] || return 1
+  logs="$(docker logs --since "$started" "$id" 2>&1)" || logs=""
+  [[ "$logs" == *"Bad file format reading the append only file"* ]] || return 1
+
+  REDIS_AOF_HEAL_TRIED=true
+  image="$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)" || image=""
+  volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$id" 2>/dev/null)" || volume=""
+  [[ -n "$image" && -n "$volume" ]] || return 1
+  warn "Redis will not start: the end of its append-only log in ${volume} is damaged."
+  warn "This usually follows a power loss or crash while Redis was writing."
+  docker stop "$id" >/dev/null 2>&1 || { warn "Could not stop Redis to check its log."; return 1; }
+  redis_volume_unused "$volume" || return 1
+
+  # Exits non-zero on a damaged log, which is the case being handled. It needs the volume writable even to check.
+  report="$(docker run --rm --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
+    "$REDIS_AOF_MANIFEST" </dev/null 2>&1)" || true
+  line="$(grep 'AOF analyzed:.*diff=[1-9]' <<<"$report" | tail -1)" || line=""
+  file="${line#*filename=}"; file="${file%%,*}"
+  size="${line#*size=}"; size="${size%%,*}"
+  cut="${line##*diff=}"
+  if ! [[ "$cut" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]; then
+    warn "redis-check-aof found no damaged entry it can cut. Its report:"
+    printf '%s\n' "$report" | tail -5
+    return 1
+  fi
+  if $FLAG_YES; then
+    warn "Cutting the last ${cut} bytes of ${file}, from its first damaged entry on, removes data, so --yes does not do it."
+    warn "Run install.sh again without --yes to be asked."
+    return 1
+  fi
+  backup="${MONGO_BACKUP_DIR}/redis-aof-${PROJECT_NAME}-$(date +%Y%m%d%H%M%S).tar"
+  # The cut runs from the first damaged entry to the end, so valid entries after it go too; the sizes let the operator
+  # see a torn last entry (a few bytes) from damage further back.
+  warn "Repairing cuts ${file} from its first damaged entry to the end: ${cut} of its ${size} bytes."
+  warn "If that is more than a small part of the file, answer n, keep the volume as it is, and ask for help."
+  printf "\n  ${BOLD}Cut those %s bytes? A copy of the log goes to %s first. [Y/n]: ${RESET}" "$cut" "$backup"
+  # A closed stdin (no terminal under curl | bash, or </dev/null) makes read fail with an empty reply: that is a no,
+  # not the default. Only Enter or an explicit yes goes on; this runs from `if`, so set -e would not stop it.
+  if ! read -r reply; then
+    printf '\n'
+    warn "No answer could be read, so the log was left as it is. Run install.sh again from a terminal to repair it."
+    return 1
+  fi
+  [[ "$reply" =~ ^([Yy]|[Yy][Ee][Ss])?$ ]] || return 1
+
+  mkdir -p "$MONGO_BACKUP_DIR"
+  if ! (umask 077; docker run --rm --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
+      -C /data -cf - appendonlydir >"$backup"); then
+    rm -f "$backup"
+    warn "Could not copy the log to ${backup}; nothing was changed. Free disk space and run install.sh again."
+    return 1
+  fi
+  # Checked again: the prompt can wait for minutes, and a container started meanwhile would be appending while --fix
+  # cuts. shortcut: one can still start between this check and --fix; Docker has no volume lock to close that.
+  redis_volume_unused "$volume" || return 1
+  # --fix asks before it truncates; the answer was given above.
+  if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
+      --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
+    warn "redis-check-aof --fix failed. The original log is in ${backup}."
+    return 1
+  fi
+  success "Cut the last ${cut} bytes of ${file}. The original log is in ${backup}."
+  return 0
+}
 
 # "db.collection count" per line. Authenticates only when the container carries
 # the root credentials (the compose service does; the throwaway probe does not).
@@ -4866,25 +4981,41 @@ _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
-# Start the stack, healing a MongoDB rseq segfault once if that is what stopped
-# it. A segfault fails `up` within seconds rather than later: the app's
+# Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
+# that is what stopped it. A segfault fails `up` within seconds rather than later: the app's
 # `depends_on: mongodb: condition: service_healthy` is never satisfied, so
 # compose reports "dependency failed to start" and exits non-zero long before the
 # health poll could react.
 #
 # The retry is a full `up -d` so dependents that were created but never started
-# come up too, and it never repeats --build: if the image compiled the first
-# time, it is already built. Callers `die` on a non-zero return; every failure
+# come up too, with the caller's flags: a retry without --build would start the
+# cached image after a failed build and report success. Callers `die` on a non-zero return; every failure
 # message is emitted here so the prebuilt and build paths cannot drift apart.
 compose_up_with_mongo_heal() {
   local label="$1"; shift
   if compose_up "$@"; then return 0; fi
 
+  local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
-    if compose_up; then
+    if compose_up "$@"; then
       success "Startup recovered after applying the MongoDB rseq tunable."
       return 0
     fi
+    # A damaged Redis log may be what still stops it, so that repair is offered before giving up.
+    mongo_tuned=true
+  fi
+
+  if repair_redis_aof; then
+    if compose_up "$@"; then
+      success "Startup recovered after repairing Redis's append-only log."
+      return 0
+    fi
+    error "docker compose up failed again after repairing Redis's append-only log."
+    compose_logs_tail
+    return 1
+  fi
+
+  if $mongo_tuned; then
     error "docker compose up failed again after applying the MongoDB tunable."
     compose_logs_tail
     warn "MongoDB is still not starting, so something else is wrong. Read the logs"

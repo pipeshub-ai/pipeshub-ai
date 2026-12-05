@@ -33,17 +33,25 @@ export function ErrorFallback({
   reset,
   compact = false,
   nested = false,
+  documentNavigation = false,
 }: {
-  error: Error;
+  /** `digest` is set by Next on an error raised while rendering on the server. */
+  error: Error & { digest?: string };
   reset: () => void;
   compact?: boolean;
   /** Inside a container that already has a height (shell, canvas): fill it instead of the viewport. */
   nested?: boolean;
+  /**
+   * "Go to chat" loads the page anew instead of navigating in the app. For the root error page: a client navigation
+   * to the path it failed on keeps the error shown, and a full load is the clean start a broken layout needs.
+   */
+  documentNavigation?: boolean;
 }) {
   const { t } = useTranslation();
   useEffect(() => {
     reloadOnceForChunk(error);
   }, [error]);
+  const digest = typeof error?.digest === 'string' && error.digest ? error.digest : null;
   if (compact) {
     return (
       <Flex align="center" gap="3" wrap="wrap" role="alert" style={{ padding: 'var(--space-3)' }}>
@@ -67,9 +75,19 @@ export function ErrorFallback({
       <Flex gap="3">
         <Button size="3" onClick={reset}>{t('common.errorBoundary.retry')}</Button>
         <Button size="3" variant="soft" asChild>
-          <Link href="/chat/">{t('common.errorBoundary.goToChat')}</Link>
+          {documentNavigation ? (
+            <a href="/chat/">{t('common.errorBoundary.goToChat')}</a>
+          ) : (
+            <Link href="/chat/">{t('common.errorBoundary.goToChat')}</Link>
+          )}
         </Button>
       </Flex>
+      {/* Next's id for an error raised on the server, so a report can be matched to the server log. */}
+      {digest && (
+        <Text size="1" color="gray">
+          {t('common.errorBoundary.reference', { digest })}
+        </Text>
+      )}
     </Flex>
   );
 }

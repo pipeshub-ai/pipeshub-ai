@@ -1,0 +1,40 @@
+name: db-revision-ids
+
+# Lints the migration tree's revision ids: ids follow the file numbers, no id is used twice, each branch has one head
+# (backend/db/epoch_lint.py). It reads the files alone, in under a second, with no install, so it runs on every pull
+# request with no path filter and no label, and it is a required check (.github/required-checks.txt): a duplicate id or
+# a second head cannot merge. On a pull request it checks the pull request merged with main.
+on:
+  pull_request:
+    branches:
+      - 'main'
+  push:
+    branches:
+      - 'main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-revision-ids-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  revision-ids:
+    name: Migration revision ids
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Revision ids
+        working-directory: backend
+        run: python3 -m db.epoch_lint

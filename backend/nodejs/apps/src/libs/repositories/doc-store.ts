@@ -29,8 +29,9 @@ export function unitsAreAtomic(rsAvailable: boolean): boolean {
 }
 
 /** The newest revisions of each schema branch this code needs. */
-const CONVERSATION_EPOCH = 3;
+const CONVERSATION_EPOCH = 12;
 const CONTENT_EPOCH = 4;
+// conversation_0005-0012 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const IDENTITY_EPOCH = 6;
 const OAUTH_EPOCH = 6;
@@ -70,13 +71,7 @@ export function schemaRequirements(): SchemaRequirements {
           },
         }
       : {}),
-    ...([
-      'oauth-app',
-      'oauth-token',
-      'identity-lookup',
-      'delegation',
-      'agent-call-event',
-    ].some(onPg)
+    ...(['oauth-app', 'oauth-token', 'identity-lookup', 'delegation'].some(onPg)
       ? { oauth: { requires: OAUTH_EPOCH, code: OAUTH_EPOCH } }
       : {}),
     ...(['slack-thread', 'slack-user-link'].some(onPg)

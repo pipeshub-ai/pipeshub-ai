@@ -34,6 +34,7 @@ from app.modules.retrieval.selection_scope import (
     SelectionScope,
     allowed_filters,
     has_selection,
+    limits_rows,
     resolve_request_scopes,
     resolve_user_key,
     selection_app_ids,
@@ -2311,10 +2312,12 @@ async def merge_pattern_match_results(
 
     try:
         scopes: list[SelectionScope] = []
-        if has_selection(filters) or allowed_filters(filters):
-            user_key = await resolve_user_key(graph_provider, user_id, org_id)
-            if not user_key:
-                return []
+        limited = limits_rows(filters) or allowed_filters(filters)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if limited and not user_key:
+            return []
+        if user_key:
+            # Also for a request with no selection or bound: a scope an edition adds (``extra_request_scopes``) bounds the keyword hits as it bounds a search.
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
             if selection is not None:
                 scope = tuple(selection.connector_ids)
@@ -2400,7 +2403,7 @@ async def merge_pattern_match_results(
         accessible_records = accessible_records[:max_records]
 
     matches = _best_match_by_vrid(raw_records)
-    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, logger_instance)
+    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
     results: list[dict] = []
     for rec in accessible_records:
@@ -2440,9 +2443,10 @@ async def _viewer_email_for(
     graph_records: Iterable[dict],
     graph_provider: IGraphDBProvider,
     user_id: str,
+    org_id: str,
     logger_instance: logging.Logger,
 ) -> str | None:
-    """The searcher's email, read only when a record's link waits on it.
+    """The searcher's email (their user node in ``org_id``), read only when a record's link waits on it.
 
     These records come from the graph, not from search, so a shared Gmail
     link still holds the placeholder search fills in for the viewer.
@@ -2450,7 +2454,7 @@ async def _viewer_email_for(
     if not any(USER_EMAIL_PLACEHOLDER in (r.get("webUrl") or "") for r in graph_records):
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception:
         logger_instance.warning("Pattern match: user unreadable; mail links keep the placeholder", exc_info=True)
         return None

@@ -87,7 +87,7 @@ const SQL = {
     FROM unnest($2::text[], $3::bigint[], $4::int[]) AS x(topic, message_id, attempts)
     WHERE d.group_id = $1 AND d.topic = x.topic AND d.message_id = x.message_id AND d.attempts = x.attempts AND d.status = 'claimed'`,
   touch: `/* pipeshub:queue.touch */ UPDATE platform.queue_groups SET seen_at = now()
-    WHERE group_id = $1 AND topic = ANY($2::text[]) AND ephemeral`,
+    WHERE group_id = $1 AND topic = ANY($2::text[])`,
   dropDeliveries: `/* pipeshub:queue.dropdeliveries */ DELETE FROM platform.queue_deliveries WHERE group_id = $1 AND topic = $2`,
   dropGroup: `/* pipeshub:queue.dropgroup */ DELETE FROM platform.queue_groups WHERE group_id = $1 AND topic = $2`,
   sweepGroups: `/* pipeshub:queue.sweepgroups */
@@ -425,7 +425,8 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
             held.map((h) => h.attempts),
             this.visibilityS,
           ]);
-        if (this.config.ephemeral)
+        // a durable group is refreshed too, less often: the janitor drops one nobody has read for weeks
+        if (this.config.ephemeral || sweepDue)
           await tx.query(SQL.touch, [this.groupId, this.topics]);
         if (sweepDue) {
           this.lastSweep = Date.now();

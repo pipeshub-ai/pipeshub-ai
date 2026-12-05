@@ -4,6 +4,8 @@ import sinon from 'sinon'
 import { Container } from 'inversify'
 import { createMailServiceRouter, smtpConfigSchema } from '../../../../src/modules/mail/routes/mail.routes'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
+import { smtpConfigChecker } from '../../../../src/modules/mail/middlewares/checkSmtpConfig'
+import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum'
 
 describe('Mail Routes', () => {
   let container: Container
@@ -115,6 +117,17 @@ describe('Mail Routes', () => {
       expect(sendEmailRoute).to.not.be.undefined
       // smtpConfigChecker + scopedTokenValidator + handler
       expect(sendEmailRoute.route.stack.length).to.be.greaterThanOrEqual(2)
+    })
+
+    it('checks the caller\'s token before it reads the SMTP settings', () => {
+      const router = createMailServiceRouter(container)
+      const sendEmailRoute = (router as any).stack.find(
+        (layer: any) => layer.route?.path === '/emails/sendEmail',
+      )
+      const handles = sendEmailRoute.route.stack.map((layer: any) => layer.handle)
+      expect(mockAuthMiddleware.scopedTokenValidator.firstCall.args[0]).to.equal(TokenScopes.SEND_MAIL)
+      expect(handles[0]).to.equal(mockAuthMiddleware.scopedTokenValidator.firstCall.returnValue)
+      expect(handles[1]).to.equal(smtpConfigChecker)
     })
 
     it('should have scoped token validator on updateSmtpConfig route', () => {

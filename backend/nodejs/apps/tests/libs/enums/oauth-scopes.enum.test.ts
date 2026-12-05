@@ -255,8 +255,8 @@ describe('OAuthScopeNames', () => {
 
   // Structural tests
   describe('structural checks', () => {
-    it('should have exactly 52 scope entries', () => {
-      expect(Object.keys(OAuthScopeNames)).to.have.lengthOf(52);
+    it('should have exactly 53 scope entries', () => {
+      expect(Object.keys(OAuthScopeNames)).to.have.lengthOf(53);
     });
 
     it('should contain only the expected keys', () => {
@@ -319,6 +319,8 @@ describe('OAuthScopeNames', () => {
         // Code graph
         'CODE_READ',
         'CODE_WRITE',
+        // Data explorer
+        'DATA_EXPLORER_READ',
         // Configuration
         'CONFIG_READ',
         'CONFIG_WRITE',

@@ -8,9 +8,7 @@ Responsibilities:
 
 from __future__ import annotations
 
-import asyncio
-import base64
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from app.connectors.core.base.data_processor.pr_links import link_changed_files
 from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
@@ -23,13 +21,11 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
-from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
 from app.utils.markdown_code import fenced_code
 from app.utils.time_conversion import string_to_datetime
 
 from .common.utils import parse_item_id_from_url
-from .constants import MR_FILE_INLINE_CONTENT_MAX_BYTES
 from .models import GitlabLiterals, RecordUpdate
 from .repos import _code_blob_web_path
 
@@ -234,11 +230,6 @@ class CommentsHelper:
 
         file_changes = file_changes_res.data or {}
         changes = file_changes.get("changes", [])
-        # The changes payload is the merge request itself plus its ``changes``,
-        # so its ``sha`` is the head commit. The merge request is fetched for
-        # it only if that is missing and a file actually needs its contents.
-        head_sha: str | None = file_changes.get("sha") or None
-        head_sha_looked_up = head_sha is not None
 
         for file_change in changes:
             file_path = file_change.get("new_path", "")
@@ -253,16 +244,10 @@ class CommentsHelper:
             a_mode = file_change.get("a_mode")
             b_mode = file_change.get("b_mode")
 
-            # The diff and review comments describe a change; the whole file
-            # at the merge request's head is fetched only when GitLab gives
-            # no diff for it (``too_large`` or ``collapsed``, both of which
-            # empty the diff, or an empty diff), since it is then the only
-            # view of the change. A binary file is not fetched: its diff is
-            # GitLab's "Binary files ... differ" notice. With no diff and both
-            # flags false, a rename, a mode change or a new empty file changed
-            # no text, so fetching it would index the same file once more.
-            # GitLab before 18.4 sends neither flag and still empties a diff
-            # over its limit, so without them an empty diff is always fetched.
+            # A file with no diff is named, not fetched. GitLab empties the diff
+            # when it is ``too_large`` or ``collapsed``; with both flags false, a
+            # rename, a mode change or a new empty file changed no text. GitLab
+            # before 18.4 sends neither flag, so its empty diff counts as pruned.
             flags_known = "too_large" in file_change and "collapsed" in file_change
             # GitLab reports mode "0" for the missing side of a new or deleted
             # file, so only a file present on both sides can change mode.
@@ -271,40 +256,6 @@ class CommentsHelper:
             )
             pruned = is_truncated_diff or is_collapsed_diff or not flags_known
             nothing_to_show = not pruned and (is_renamed_file or mode_changed or is_new_file)
-            needs_content = not diff_content and not is_deleted_file and not nothing_to_show
-
-            file_content: str | None = None
-            oversized_bytes: int | None = None
-            if needs_content:
-                if not head_sha_looked_up:
-                    head_sha_looked_up = True
-                    mr_res = await c.runtime.ds_call(
-                        c.data_source.get_merge_request, project_id=int(project_id), mr_iid=mr_number,
-                    )
-                    head_sha = getattr(mr_res.data, "sha", None) if mr_res.success else None
-                    if not mr_res.success:
-                        self.logger.warning(
-                            "Could not fetch MR %s for its head commit: %s", mr_url, mr_res.error,
-                        )
-                if head_sha:
-                    content_res = await c.runtime.ds_call(
-                        c.data_source.get_file_content,
-                        project_id=int(project_id), file_path=file_path, ref=head_sha,
-                    )
-                    if content_res.success and content_res.data:
-                        file_content, oversized_bytes = await self._inline_file_content(
-                            content_res.data, file_path
-                        )
-                    else:
-                        self.logger.warning(
-                            "Could not fetch file content for %s in MR %s: %s",
-                            file_path, mr_url, content_res.error,
-                        )
-                else:
-                    self.logger.warning(
-                        "No head commit for MR %s; %s has no diff and is indexed without its content",
-                        mr_url, file_path,
-                    )
 
             if is_generated_file:
                 data_parts = ["[Generated file]"]
@@ -320,22 +271,12 @@ class CommentsHelper:
                 data_parts.append(f"Renamed from {old_path}.")
             if mode_changed:
                 data_parts.append(f"File mode changed from {a_mode} to {b_mode}.")
-            if oversized_bytes is not None:
-                data_parts.append(
-                    f"Full file content: omitted ({oversized_bytes} bytes exceeds the "
-                    f"{MR_FILE_INLINE_CONTENT_MAX_BYTES}-byte limit)"
-                )
-            elif file_content:
-                # Fenced, like the diff, so the file is read as code, not markdown.
-                data_parts.append(
-                    f"Full file content:\n\n{fenced_code(file_content, detect_language(file_path) or '')}"
-                )
             if diff_content:
                 # Bare, a diff is read as markdown: removed lines become list
                 # items, and indented context lines code blocks or headings.
                 data_parts.append(f"Diff content\n\n{fenced_code(diff_content, 'diff')}")
             elif not nothing_to_show:
-                data_parts.append("Diff content\n\n")
+                data_parts.append("Diff content\n\n(no textual diff available)")
             data = "\n\n".join(data_parts)
             if is_truncated_diff:
                 data = data + "\n\n[TRUNCATED] Diff"
@@ -378,27 +319,3 @@ class CommentsHelper:
                 self.logger.info("Project %s has no code walked yet; MR %s not linked to the files it changed",
                                  project_id, mr_url)
         return block_groups, list_remaining_attachments
-
-    async def _inline_file_content(self, file_obj: object, file_path: str) -> tuple[str | None, int | None]:
-        """Text of a fetched file to inline, and its size when it is too big.
-
-        Returns ``(text, None)`` for text within ``MR_FILE_INLINE_CONTENT_MAX_BYTES``,
-        ``(None, size)`` when it is larger, and ``(None, None)`` for a file that
-        is not text (it does not decode as UTF-8, or holds a NUL byte, git's own
-        test for binary), so its bytes are never indexed as text.
-        """
-        declared = getattr(file_obj, "size", None)
-        if isinstance(declared, int) and declared > MR_FILE_INLINE_CONTENT_MAX_BYTES:
-            return None, declared
-        raw = getattr(file_obj, "content", "") or ""
-        try:
-            decoded = (await asyncio.to_thread(base64.b64decode, raw)).decode(GitlabLiterals.UTF_8.value)
-        except Exception as e:
-            self.logger.warning("Not inlining %s: its content is not UTF-8 text (%s)", file_path, e)
-            return None, None
-        if "\x00" in decoded:
-            return None, None
-        size = len(decoded.encode(GitlabLiterals.UTF_8.value))
-        if size > MR_FILE_INLINE_CONTENT_MAX_BYTES:
-            return None, size
-        return decoded, None

@@ -761,7 +761,7 @@ class TestVLMOCRStrategy:
         with patch("app.modules.parsers.pdf.vlm_ocr_strategy.build_chat_model", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = MagicMock()
             result = asyncio.run(strategy._create_llm_from_config(config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", config, "gpt-4o", sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", config, "gpt-4o", reasoning_effort="low", sdk_retries=0)
             assert strategy.llm_config == config
 
     def test_create_llm_from_config_no_model(self):
@@ -770,7 +770,7 @@ class TestVLMOCRStrategy:
         with patch("app.modules.parsers.pdf.vlm_ocr_strategy.build_chat_model", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = MagicMock()
             asyncio.run(strategy._create_llm_from_config(config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", config, None, sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", config, None, reasoning_effort="low", sdk_retries=0)
 
     @pytest.mark.asyncio
     async def test_get_multimodal_llm_default(self):

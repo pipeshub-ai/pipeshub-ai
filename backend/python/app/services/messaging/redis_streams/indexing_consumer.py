@@ -81,6 +81,7 @@ from app.services.messaging.redis_streams.retention import (
     DEFAULT_INTERVAL_SECONDS,
     LEADER_KEY,
     StreamRetention,
+    external_streams,
     retained_streams,
     run_retention_loop,
 )
@@ -351,8 +352,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         priority_lane: "concurrency.PriorityLane | None" = None,
         worker: "WorkerLoop | None" = None,
         fairness: IndexingFairness | None = None,
+        stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
     ) -> None:
         self._fairness = fairness
+        self._stream_ages = stream_ages
         self.logger = logger
         self.config = config
         if config:
@@ -846,6 +849,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await run_retention_loop(
                 StreamRetention(self.redis, self.logger, lock, no_group_maxlen=self.config.max_len),  # type: ignore[arg-type]
                 retained_streams(),
+                max_age_ms=self._stream_ages or external_streams(),
             )
         finally:
             await lock.release()
