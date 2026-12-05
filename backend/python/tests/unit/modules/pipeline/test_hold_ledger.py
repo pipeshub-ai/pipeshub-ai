@@ -364,26 +364,35 @@ async def test_a_large_keyspace_with_no_match_does_not_time_the_scan_out(fleet: 
 
     client = fleet.client()
     await client.mset({f"{fleet.namespace}:messaging:indexed:{{{i}}}": "1" for i in range(400)})
-    real_scan = client.scan
     calls = 0
+    bounded: list[int] = []
+    real_wait_for = asyncio.wait_for
+
+    async def counted_wait_for(aw, timeout):  # noqa: ANN001, ANN202
+        if getattr(aw, "__qualname__", "").endswith("counted_scan"):
+            bounded.append(timeout)
+        return await real_wait_for(aw, timeout)
+
+    real_scan = client.scan
     with monkeypatch.context() as patch:
 
-        async def slow_scan(*args, **kwargs):  # noqa: ANN202
+        async def counted_scan(*args, **kwargs):  # noqa: ANN202
             nonlocal calls
             calls += 1
-            await asyncio.sleep(0.02)
             return await real_scan(*args, **kwargs)
 
-        patch.setattr(client, "scan", slow_scan)
+        patch.setattr(client, "scan", counted_scan)
         patch.setattr(fleet_hold, "SCAN_COUNT", 20)
-        patch.setattr(fleet_hold, "REDIS_OP_TIMEOUT_S", 0.1)
+        patch.setattr(fleet_hold.asyncio, "wait_for", counted_wait_for)
         assert await pause_store.PauseStore().reconcile_owed() == 0
     assert calls > 5, "the keyspace fit in so few pages that the bound was never at risk"
+    assert len(bounded) == calls, "each SCAN call gets its own bound, not one bound over many calls"
 
 
 @pytest.mark.asyncio
 async def test_a_cluster_scan_walks_each_primary_on_its_own_cursor() -> None:
     """A cluster client answers ``({node: cursor}, keys)``; each primary is walked to its own cursor 0."""
+    from app.services.llm_gateway.fleet_breaker import FleetBreakerUnavailable
     from app.services.llm_gateway.fleet_hold import scan_keys
 
     class Node:
@@ -392,7 +401,11 @@ async def test_a_cluster_scan_walks_each_primary_on_its_own_cursor() -> None:
 
     class Cluster:
         def __init__(self, nodes: list[Node]) -> None:
-            self.nodes = nodes
+            self.nodes: list[Node] = []
+            self._loaded = nodes
+
+        async def initialize(self) -> None:
+            self.nodes = self._loaded
 
         def get_primaries(self) -> list[Node]:
             return self.nodes
@@ -403,7 +416,11 @@ async def test_a_cluster_scan_walks_each_primary_on_its_own_cursor() -> None:
 
     cluster = Cluster([Node("a", [["n:sg:{p:x:s}:owed"], [], ["n:sg:{p:y:s}:owed"]]), Node("b", [["n:sg:{p:z:l}:owed"]])])
     keys = [k async for k in scan_keys(FleetRedis(lambda: cluster, "n"), "sg:{p:", "}:owed")]
-    assert keys == ["n:sg:{p:x:s}:owed", "n:sg:{p:y:s}:owed", "n:sg:{p:z:l}:owed"]
+    assert keys == ["n:sg:{p:x:s}:owed", "n:sg:{p:y:s}:owed", "n:sg:{p:z:l}:owed"], "a cold client found nothing to scan"
+
+    empty = Cluster([])
+    with pytest.raises(FleetBreakerUnavailable):
+        _ = [k async for k in scan_keys(FleetRedis(lambda: empty, "n"), "sg:{p:", "}:owed")]
 
 
 async def test_a_restored_hold_credits_no_time_from_before_it_began(fleet: FleetRedis, sim_clock: SimClock) -> None:

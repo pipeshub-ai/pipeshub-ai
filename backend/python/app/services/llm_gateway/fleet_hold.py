@@ -224,7 +224,17 @@ async def scan_keys(fleet: FleetRedis, prefix: str, suffix: str) -> AsyncIterato
     pattern = _glob_escape(fleet.key(prefix)) + "*" + _glob_escape(suffix)
     client = fleet.client()
     # A cluster keeps a cursor per primary and answers ``({node: cursor}, keys)``; a single server one cursor.
-    nodes = client.get_primaries() if hasattr(client, "get_primaries") else [None]
+    nodes: list[Any] = [None]
+    if callable(getattr(type(client), "get_primaries", None)):
+        # A cluster client's node list is empty until it loads the slot map (a client per loop, so a fresh one here is
+        # common), and an empty list must not read as "nothing owed".
+        try:
+            await asyncio.wait_for(client.initialize(), REDIS_OP_TIMEOUT_S)
+        except Exception as exc:
+            raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        nodes = client.get_primaries()
+        if not nodes:
+            raise FleetBreakerUnavailable("Redis Cluster reported no primaries")
     for node in nodes:
         target = {} if node is None else {"target_nodes": node}
         cursor: Any = 0
