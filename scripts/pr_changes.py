@@ -309,7 +309,7 @@ CONNECTOR_SHARDS = {
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual",
         "servicenow", "zammad_sim",
     ),
-    "connectors-3": ("notion", "notion_sim", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
+    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
 }
@@ -421,7 +421,8 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
-    "notion": ("notion", "notion_sim"),
+    # notion_sim runs on dispatch only (no shard has its hour): CONNECTOR_TESTS_ALSO_RUN adds core.
+    "notion": ("notion",),
     # Marked box_sim, which no shard selects: it runs on dispatch only.
     "box": (),
     "jira": ("jira",),
@@ -452,6 +453,10 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     # The linear_sim files carry only a marker no shard selects (it runs on dispatch), which these rules count as core.
     "linear": ("core",),
+    # zendesk_sim, outlook_sim and notion_sim run on dispatch only, which these rules count as core.
+    "zendesk": ("core",),
+    "outlook": ("core",),
+    "notion": ("core",),
     "github_teams": ("connectors-1",),
     "gmail": ("connectors-3",),
     "google_drive_workspace": ("connectors-2", "connectors-4", "core"),

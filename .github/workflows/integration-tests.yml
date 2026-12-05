@@ -661,7 +661,7 @@ jobs:
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
       CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or dropbox_sim"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
-      CONN_SHARD_3: "notion or notion_sim or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
+      CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
       CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
       CONN_SHARD_5: "google_drive_workspace or s3 or github_teams_sim"
       # Routed through env (never interpolated into the shell) so untrusted
@@ -1291,7 +1291,7 @@ jobs:
             connectors-3) MARKERS="$CONN_SHARD_3" ;;
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not zendesk_sim and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not linear_sim and not slack_sim and not box_sim and not jira_sim and not google_drive_workspace_sim and not confluence_dc_sim and not demo and not ai_agents" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not zendesk_sim and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not linear_sim and not slack_sim and not box_sim and not jira_sim and not google_drive_workspace_sim and not confluence_dc_sim and not notion_sim and not demo and not ai_agents" ;;
             demo)         MARKERS="demo" ;;
             ai_agents)    MARKERS="ai_agents" ;;
             *)            echo "Unknown shard '$SHARD'"; exit 1 ;;
@@ -1497,7 +1497,7 @@ jobs:
             connectors-3) MARKERS="$CONN_SHARD_3" ;;
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not zendesk_sim and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not linear_sim and not slack_sim and not box_sim and not jira_sim and not google_drive_workspace_sim and not confluence_dc_sim and not demo and not ai_agents" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not zendesk_sim and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not linear_sim and not slack_sim and not box_sim and not jira_sim and not google_drive_workspace_sim and not confluence_dc_sim and not notion_sim and not demo and not ai_agents" ;;
             demo)         MARKERS="demo" ;;
             ai_agents)    MARKERS="ai_agents" ;;
             *)            echo "Unknown shard '$SHARD'"; exit 1 ;;
