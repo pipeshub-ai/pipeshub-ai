@@ -657,7 +657,8 @@ def raise_known(world: ConfluenceDcSimWorld, only: str | None = None) -> None:
 
 # Met by nearly every check of the whole site, and held to a strict xfail by TC-CDCSIM-ACC-001: other tests tolerate
 # them without xfailing, so they still pass on what they are about.
-TRACKED_BY_ACC_001 = {"administrators-miss-restricted-pages", "attachments-past-the-first-25"}
+TRACKED_BY_ACC_001 = {"disabled-user-keeps-access", "administrators-miss-restricted-pages",
+                      "attachments-past-the-first-25"}
 
 
 def xfail_known(world: ConfluenceDcSimWorld) -> None:

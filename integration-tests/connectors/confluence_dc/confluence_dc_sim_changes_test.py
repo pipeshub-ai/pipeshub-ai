@@ -24,7 +24,8 @@ does not find them by accident.
   TC-CDCSIM-INC-006  A page trashed (its children move up), restored, and another trashed and purged
   TC-CDCSIM-ACC-002  Space View granted to a user, a group and anonymous on the team-only space, then revoked
   TC-CDCSIM-ACC-003  A person added to a space's group, then removed; a group nested in it, then taken out
-  TC-CDCSIM-ACC-004  A person disabled, another deleted, a third losing "Can use"
+  TC-CDCSIM-ACC-004  A person disabled, another deleted, a third losing "Can use" (strict xfail: the disabled one
+                     keeps access)
 """
 
 from __future__ import annotations
@@ -276,6 +277,7 @@ class TestConfluenceDcSimChanges:
         await w.assert_matches_source(f"TC-CDCSIM-ACC-003 after {child} was taken out of {group}")
         xfail_known(w)
 
+    @pytest.mark.xfail(strict=True, raises=KnownBug, reason=KNOWN_BUGS["disabled-user-keeps-access"])
     async def test_tc_cdcsim_acc_004_accounts(self, confluence_dc_sim_world: ConfluenceDcSimWorld) -> None:
         w = confluence_dc_sim_world
         await _ready(w)
@@ -289,7 +291,7 @@ class TestConfluenceDcSimChanges:
         _moved(before, _counts(w), "disabling, deleting and unlicensing accounts")
         await w.sync()
         await w.assert_matches_source("TC-CDCSIM-ACC-004 after a person was disabled, one deleted, one unlicensed")
-        xfail_known(w)
+        raise_known(w, "disabled-user-keeps-access")
 
 
 def _group_outside(w: ConfluenceDcSimWorld, space: str) -> str:

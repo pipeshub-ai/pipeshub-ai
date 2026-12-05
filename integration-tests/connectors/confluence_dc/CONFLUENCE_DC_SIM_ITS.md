@@ -69,7 +69,7 @@ person's view, or it proves nothing.
 | TC-CDCSIM-INC-006 | `confluence_dc_sim_changes_test.py` | Trash (children move up), purge, restore |
 | TC-CDCSIM-ACC-002 | `confluence_dc_sim_changes_test.py` | Space View granted to a user, a group and anonymous, then revoked |
 | TC-CDCSIM-ACC-003 | `confluence_dc_sim_changes_test.py` | Group membership added and removed; a group nested and un-nested |
-| TC-CDCSIM-ACC-004 | `confluence_dc_sim_changes_test.py` | A person disabled, one deleted, one unlicensed |
+| TC-CDCSIM-ACC-004 | `confluence_dc_sim_changes_test.py` | A person disabled, one deleted, one unlicensed (strict xfail) |
 | TC-CDCSIM-FIL-001 | `confluence_dc_sim_filter_test.py` | Space keys: one, two, all but one (in, in, not_in) |
 | TC-CDCSIM-FIL-002 | `confluence_dc_sim_filter_test.py` | Page ids with their subtree, in and not_in; blog post ids |
 | TC-CDCSIM-FIL-003 | `confluence_dc_sim_filter_test.py` | Created after, then modified before, a cut |
@@ -85,9 +85,9 @@ person's view, or it proves nothing.
 ## Known bugs
 
 Differences these bugs cause do not fail a check; a test that meets them xfails naming them, and the tests marked
-strict xfail above (`raises=KnownBug`) fail once their bug is fixed. TC-CDCSIM-ACC-001 holds the first three; the
-other tests tolerate `administrators-miss-restricted-pages` and `attachments-past-the-first-25`, which nearly every
-check of the whole site meets, without xfailing. `KNOWN_BUGS` in `cdc_sim_world.py` holds the rules.
+strict xfail above (`raises=KnownBug`) fail once their bug is fixed. TC-CDCSIM-ACC-001 holds the first three, which
+nearly every check of the whole site meets; the other tests tolerate them without xfailing (TC-CDCSIM-ACC-004 holds
+`disabled-user-keeps-access` too). `KNOWN_BUGS` in `cdc_sim_world.py` holds the rules.
 
 - `disabled-user-keeps-access` (LEAK): a disabled Data Center account keeps every page its groups and grants gave it.
   The connector lists users with `/rest/api/user/list`, which names disabled users too, and group member lists keep
