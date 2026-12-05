@@ -333,7 +333,8 @@ def redact_secrets_in_text(text: str) -> str:
 
 
 # A value shorter than this is masked only where it stands alone: inside words it would cut letters
-# all through the text. A text that has one inside a word is withheld whole (`WITHHELD`).
+# all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
+# could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
@@ -373,13 +374,21 @@ def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
     return stretches
 
 
+def _could_be_a_secret(short_value: str) -> bool:
+    """Whether a value under 4 characters still means something inside a word: 3 characters with a
+    digit (`k9z`). Shorter ones and plain words (`1`, `us`, `key`) are in ordinary text everywhere,
+    and withholding every text that has them would hide the error the model has to correct."""
+    return len(short_value) >= 3 and any(c.isdigit() for c in short_value)
+
+
 def redact_values(text: str, values: Iterable[object]) -> str:
     """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
     a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
     (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone. A value is
     also found as a JSON string holds it (quotes and backslashes escaped), and overlapping matches
     are masked as one, so no part of either survives. A value under 4 characters is masked where it
-    stands alone; if one is also inside a word, the whole text is ``WITHHELD``."""
+    stands alone; if one that could still be a secret is also inside a word, the whole text is
+    ``WITHHELD``."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
     if not text or not found:
@@ -405,7 +414,7 @@ def redact_values(text: str, values: Iterable[object]) -> str:
         copied_to = end
     masked = "".join(pieces) + text[copied_to:]
     unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
-    if any(v in unmasked for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS):
+    if any(v in unmasked for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS and _could_be_a_secret(v)):
         return WITHHELD
     return masked
 

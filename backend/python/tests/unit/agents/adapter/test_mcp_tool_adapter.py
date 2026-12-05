@@ -1050,6 +1050,20 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert output.error == "[REDACTED] rejected; check the project key"
 
+    @pytest.mark.parametrize(("value", "text"), [
+        ("1", "HTTP 401 from the server"),
+        ("us", "invalid status for user"),
+        ("key", "unknown keyboard layout"),
+    ])
+    async def test_a_short_plain_value_inside_words_keeps_the_text(self, value: str, text: str) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_FLAG": value}}})
+        result = _call_result(is_error=True, texts=(text,))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == text
+
     async def test_a_text_with_a_short_value_inside_a_word_is_withheld(self) -> None:
         server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
         result = _call_result(is_error=True, texts=("k9z rejected; see ok9zz",))

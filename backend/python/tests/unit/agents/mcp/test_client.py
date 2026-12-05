@@ -465,6 +465,19 @@ class TestStderrHelpers:
 
         assert said == "bad header [REDACTED]"
 
+    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self) -> None:
+        import httpx
+
+        from app.agents.mcp.client import _describe_error
+
+        request = httpx.Request("GET", "https://mcp.example.com/keys/q7Rz2mXv9LpT4wKsN3bY/mcp?token=x")
+        error = httpx.HTTPStatusError("boom", request=request, response=httpx.Response(403, request=request))
+
+        described = _describe_error(error, ("q7Rz2mXv9LpT4wKsN3bY",))
+
+        assert "q7Rz2m" not in described
+        assert described.startswith("HTTP 403 Forbidden from ")
+
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
 
