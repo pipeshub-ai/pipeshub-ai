@@ -172,10 +172,7 @@ async def read_document(content: bytes, file_name: str, *, deadline: float, reco
         if exc.cause == "timed_out":
             raise DocumentAttachmentError(422, too_slow(file_name)) from exc
         if exc.cause in ("no_worker", "pool_closed", "unavailable"):
-            raise DocumentAttachmentError(
-                503, f"{file_name} wasn't attached because documents can't be read on this server right now. "
-                "Try again later, or attach it as a PDF.",
-            ) from exc
+            raise DocumentAttachmentError(503, _unavailable(file_name)) from exc
         raise DocumentAttachmentError(422, too_heavy(file_name)) from exc
     except ParseAdmissionTimeout as exc:
         _log("parse", record_id, started, len(content), outcome="no_capacity")
@@ -207,6 +204,13 @@ def _release_after_thread(gate: asyncio.Semaphore, record_id: str, conversion: a
 
 def _busy(file_name: str) -> str:
     return f"{file_name} wasn't attached because other documents are being read right now. Try again in a minute."
+
+
+def _unavailable(file_name: str) -> str:
+    return (
+        f"{file_name} wasn't attached because documents can't be read on this server right now. "
+        "Try again later, or attach it as a PDF."
+    )
 
 
 def _log(phase: str, record_id: str, started: float, size: int, *, outcome: str, **facts: object) -> None:
