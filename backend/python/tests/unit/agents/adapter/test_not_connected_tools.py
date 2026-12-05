@@ -67,6 +67,15 @@ class TestTheStubs:
         schema = jira.to_schema()
         assert schema.input_schema.get("properties", {}) == {}
 
+    def test_someone_elses_personal_action_says_only_its_owner_can_connect_it(self) -> None:
+        # Neither the person asking nor an admin can connect another user's personal action.
+        theirs = {**_JIRA, "userCanConnect": False, "scope": "personal"}
+        registry, _, (name,) = _stubs([theirs])
+        description = registry.resolve_by_name(name).description
+        assert "only its owner can connect it" in description
+        assert "admin" not in description and "the user can connect it" not in description
+        assert len(json.dumps(registry.resolve_by_name(name).to_schema().model_dump())) < 400
+
     def test_nothing_unconnected_adds_no_tool(self) -> None:
         for items in (None, []):
             registry, _, names = _stubs(items)

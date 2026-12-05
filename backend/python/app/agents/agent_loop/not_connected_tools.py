@@ -72,7 +72,13 @@ class NotConnectedTool(Tool):
 
     @property
     def description(self) -> str:
-        who = "the user can connect it" if self._by_user else "an admin must set it up"
+        if self._by_user:
+            who = "the user can connect it"
+        elif self._item.get("scope") == "personal":
+            # Someone else's personal action: neither the user nor an admin can connect it for them.
+            who = "another user's personal action; only its owner can connect it"
+        else:
+            who = "an admin must set it up"
         return f"{self._label}: not connected ({who}).{_about(self._item)} Call only if the request needs it."
 
     @property
