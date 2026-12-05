@@ -25,6 +25,7 @@ from app.services.graph_db.common.full_sync_unlink import (
 )
 from app.services.graph_db.common.orphan_nodes import ORPHAN_SWEEP_COLLECTIONS
 from app.services.graph_db.conditions import (
+    CONTAINS_TEXT,
     EQ,
     GE,
     IS_NULL,
@@ -737,7 +738,9 @@ def _probe(ops: list[tuple[str, Any]]) -> Callable[[Ctx, World], Awaitable[None]
 CONDITION_OPS: list[tuple[str, Any]] = [(EQ, "x"), (IS_NULL, None), (NULL_OR_EQ, "x"), (NULL_OR_LE, 5),
                                         (NULL_OR_LE, 4), (ONE_OF, ["x", "y"]), (NOT_TRUE, None)]
 #: The operators the cleanup rules added.
-NEW_CONDITION_OPS: list[tuple[str, Any]] = [(IS_TRUE, None), (GE, 5), (NOT_NULL, None), (NOT_FALSE, None)]
+NEW_CONDITION_OPS: list[tuple[str, Any]] = [(IS_TRUE, None), (GE, 5), (NOT_NULL, None), (NOT_FALSE, None),
+                                            # "X" finds the stored "x" ignoring case; "%" is a literal, not a LIKE wildcard.
+                                            (CONTAINS_TEXT, "X"), (CONTAINS_TEXT, "%")]
 
 
 # ---- primitives ------------------------------------------------------------------------------------------------------

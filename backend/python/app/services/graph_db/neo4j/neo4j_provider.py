@@ -265,6 +265,7 @@ from app.services.graph_db.common.utils import (
     within_param,
 )
 from app.services.graph_db.conditions import (
+    CONTAINS_TEXT,
     EQ,
     GE,
     IS_NULL,
@@ -5953,6 +5954,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             elif cond.op == GE:
                 # A comparison across types is null, which WHERE drops: only a number passes.
                 clauses.append(f"coalesce({field} >= $v{i}, false)")
+            elif cond.op == CONTAINS_TEXT:
+                # toLower of a non-string raises, and AND does not short-circuit: CASE tests the type first.
+                clauses.append(f"CASE WHEN {field} IS :: STRING NOT NULL THEN toLower({field}) CONTAINS toLower($v{i}) ELSE false END")
             else:
                 clauses.append(f"({field} IS NULL OR {field} <= $v{i})")
         return clauses, parameters

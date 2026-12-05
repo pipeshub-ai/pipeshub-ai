@@ -28,11 +28,13 @@ IS_TRUE = "is_true"
 NOT_NULL = "not_null"
 #: Passes only when the field holds a number at least the value.
 GE = "ge"
+#: Passes only when the field holds a string that contains the value, ignoring case.
+CONTAINS_TEXT = "contains_text"
 
 #: Operators that take no value.
 NO_VALUE_OPS = frozenset({IS_NULL, NOT_TRUE, NOT_FALSE, IS_TRUE, NOT_NULL})
 #: Operators that compare against a value.
-VALUE_OPS = frozenset({EQ, NULL_OR_EQ, NULL_OR_LE, ONE_OF, GE})
+VALUE_OPS = frozenset({EQ, NULL_OR_EQ, NULL_OR_LE, ONE_OF, GE, CONTAINS_TEXT})
 OPS = VALUE_OPS | NO_VALUE_OPS
 
 
@@ -61,6 +63,8 @@ class Cond:
             not isinstance(self.value, (list, tuple)) or not self.value or not all(isinstance(v, str) for v in self.value)
         ):
             raise ValueError("one_of takes a non-empty list of strings")
+        if self.op == CONTAINS_TEXT and (not isinstance(self.value, str) or not self.value):
+            raise ValueError("contains_text takes a non-empty string")
 
 
 def check_conditions(conditions: Sequence[Cond]) -> None:
@@ -93,6 +97,8 @@ def holds(cond: Cond, document: Mapping[str, Any]) -> bool:
         return current is None or current == cond.value
     if cond.op == ONE_OF:
         return current is not None and current in cond.value
+    if cond.op == CONTAINS_TEXT:
+        return isinstance(current, str) and cond.value.lower() in current.lower()
     # NULL_OR_LE: a non-number never passes (a stray string is not "older").
     if current is None:
         return True

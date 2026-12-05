@@ -58,7 +58,7 @@ _HOT_SQL = {
 _HOT_PAGE = 1000
 
 # The conditions of a statement are rows c(f, op, v) (``_conds``), each read as ``conditions.holds`` reads it: an absent or null field passes
-# the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number. Every statement here spells the same CASE, literally (a
+# the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number, ``contains_text`` only a stored string. Every statement here spells the same CASE, literally (a
 # statement is never formatted); ``test_pg_condition_case_is_one_text`` keeps the copies equal.
 def _conds(conditions: Sequence[Cond]) -> str:
     return _j([{"f": c.field, "op": c.op, "v": c.value} for c in conditions])
@@ -130,11 +130,12 @@ class CoreMixin(PgBase):
                 WHERE n.org_id = $1 AND n.coll = $2 AND ($3::text IS NULL OR n.id > $3)
                   AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
                   AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -146,11 +147,12 @@ class CoreMixin(PgBase):
                 WHERE n.org_id = $1 AND n.coll = $2
                   AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
                   AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -444,11 +446,12 @@ class CoreMixin(PgBase):
             return await tx.fetchval("""/* pipeshub:graph.update_node_fields_if */ WITH u AS (UPDATE graph.nodes n
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each((n.doc || $4::jsonb) - $6::text[]) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -508,11 +511,12 @@ class CoreMixin(PgBase):
             gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_nodes_if */ DELETE FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[])
                 AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -551,11 +555,12 @@ class CoreMixin(PgBase):
                 SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || u.upd) AS _nv WHERE _nv.value <> 'null'::jsonb)
                 FROM jsonb_each($3::jsonb) AS u(id, upd)
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.id = u.id AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(lower(n.doc->>c.f), lower(c.v #>> '{}')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb

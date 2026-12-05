@@ -48,6 +48,13 @@ pytestmark = pytest.mark.unit
     (Cond("v", "ge", 5), {}, False),
     (Cond("v", "ge", 0), {"v": True}, False),
     (Cond("v", "ge", 0), {"v": "9"}, False),
+    (Cond("v", "contains_text", "Port"), {"v": "q3 report.pdf"}, True),
+    (Cond("v", "contains_text", "q3 report.pdf"), {"v": "Q3 Report.PDF"}, True),
+    (Cond("v", "contains_text", "port"), {"v": "q3 summary"}, False),
+    (Cond("v", "contains_text", "5"), {"v": 5}, False),
+    (Cond("v", "contains_text", "x"), {}, False),
+    (Cond("v", "contains_text", "x"), {"v": None}, False),
+    (Cond("v", "contains_text", "%"), {"v": "abc"}, False),
 ])
 def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     assert holds(cond, doc) is expected
@@ -69,6 +76,9 @@ def test_holds(cond: Cond, doc: dict, expected: bool) -> None:
     lambda: Cond("v", "is_true", True),
     lambda: Cond("v", "not_null", 1),
     lambda: Cond("v", "not_false", False),
+    lambda: Cond("v", "contains_text", ""),
+    lambda: Cond("v", "contains_text", 5),
+    lambda: Cond("v", "contains_text", None),
 ])
 def test_a_condition_cannot_be_ambiguous(make) -> None:
     with pytest.raises(ValueError):
