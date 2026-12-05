@@ -24,7 +24,7 @@ def _rec(rid: str, vrid: str | None, *, record_type: str = "CODE_FILE", mime: st
 
 def _graph(
     orgs: dict[str, list[SimpleNamespace]], *, untyped: dict[str, dict | None] | None = None, inactive: dict[str, list[SimpleNamespace]] | None = None,
-    org_order: list[str] | None = None, files: dict[str, dict] | None = None,
+    org_order: list[str] | None = None, files: dict[str, dict | Exception] | None = None,
 ) -> MagicMock:
     """``untyped``: ids the typed batch leaves out, each with the base document the graph gives for it (None: the record is not there; an
     exception: the read of it fails).
@@ -38,7 +38,9 @@ def _graph(
         return [{"_key": o} for o in names]
 
     async def document(key: str, collection: str, **_: object) -> dict | None:
-        if collection == "files":      # the type document of a file record: its extension
+        if collection == "files":      # the type document of a file record: its extension (an exception: the read fails)
+            if isinstance((files or {}).get(key), Exception):
+                raise (files or {})[key]
             return (files or {}).get(key)
         assert collection == "records"
         if isinstance(untyped[key], Exception):
@@ -139,7 +141,7 @@ async def test_a_record_the_typed_batch_leaves_out_is_read_as_its_base_record_an
     assert _vrids_of(call) == ["vr-a", "vr-broken"]
 
 
-async def test_a_record_that_cannot_be_read_at_all_stops_the_position_and_ends_the_pass_with_an_error_so_no_marker_follows(
+async def test_a_record_whose_read_fails_is_kept_apart_and_ends_the_pass_with_an_error_so_no_marker_follows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
@@ -411,6 +413,23 @@ async def test_an_untyped_file_record_whose_way_of_being_read_cannot_be_told_hol
     with pytest.raises(RuntimeError, match="could not read 1 record"):
         await _run(graph, db, config, ["c"])
     assert MARKER_KEY not in store
+
+
+async def test_a_failed_read_of_the_file_document_is_not_taken_for_a_file_with_no_extension() -> None:
+    """With no extension to go by the record is undecidable, and with no points that holds nothing back: so a read that failed must not be
+    read as "no extension", or a file whose extension would have made it source passes the pass unmarked."""
+    graph = _graph(
+        {"o": [_rec("f", "vr-f", record_type="FILE", mime="application/octet-stream", name="blob")]},
+        untyped={"f": _base_doc("f", "vr-f", recordType="FILE", mimeType="application/octet-stream", recordName="blob")},
+        files={"f": RuntimeError("files read failed")},
+    )
+    db, (config, store) = _vector_db(), _config()
+    db.count_points = AsyncMock(return_value=0)      # no points: an undecidable record would hold nothing back
+
+    with pytest.raises(RuntimeError, match="could not read 1 record"):
+        await _run(graph, db, config, ["col"])
+
+    assert store[POSITION_KEY]["held"] == [["o", "f"]] and MARKER_KEY not in store
 
 
 async def test_an_untyped_pdf_is_decided_by_its_mime_and_does_not_hold_the_marker_back() -> None:
