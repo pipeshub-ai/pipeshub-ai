@@ -873,6 +873,12 @@ export function ChatInput({
   // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
   // still reaches every source.
   const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
+  const mentionSourceScope = isAgentChat
+    ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
+    : isProjectChat
+      ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+      : null;
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -882,8 +888,8 @@ export function ChatInput({
           return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
         })
       : null;
-    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget' };
-  }, [mentionScopeDefaults, collectionMetaCache, collectionNamesCache, variant]);
+    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
+  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||

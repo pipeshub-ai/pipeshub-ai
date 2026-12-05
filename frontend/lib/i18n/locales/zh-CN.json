@@ -3889,11 +3889,18 @@
       "fileUploadLimit": "文件上传限制",
       "fileUploadLimitLabel": "文件上传限制",
       "fileUploadLimitDescription": "上传文件的最大大小",
+      "responseLanguage": {
+        "title": "回复语言",
+        "description": "聊天和全局智能体使用此语言回答。在 Agent Builder 中创建的智能体仍使用各自的指令。",
+        "default": "与提问语言一致（默认）"
+      },
       "fileUploadLimitPlaceholder": "最大 1000",
       "callout": "更改将立即应用于所有文件上传，包括 Knowledge Hub 及其他由后端强制执行的上传",
       "toasts": {
         "saveSuccess": "文件上传限制已保存",
         "saveSuccessDescription": "您以后可以随时更改此限制",
+        "languageSaveSuccess": "回复语言已保存",
+        "languageSaveSuccessDescription": "从下一条消息起，新的回答将使用该语言",
         "saveError": "更新实验室设置失败",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
