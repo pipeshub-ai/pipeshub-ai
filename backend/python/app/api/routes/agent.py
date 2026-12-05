@@ -4,6 +4,7 @@ Handles agent instances, templates, chat, and permissions using graph-based arch
 """
 
 import asyncio
+import copy
 import json
 import logging
 import uuid
@@ -67,6 +68,7 @@ from app.agents.versions import (
 )
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
+    confirmed_role,
     connection_limit,
     is_request_admin,
     require_scopes,
@@ -102,6 +104,9 @@ from app.config.constants.ai_models import (
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.control_plane.directory.owner_team import OwnerTeamRefused
 from app.core.org_context import bound_org_id, current_org_id
@@ -165,6 +170,9 @@ from app.services.graph_db.common.utils import (
     encode_agent_json_fields,
 )
 from app.services.graph_db.interface.graph_db_provider import (
+    AGENT_BOUND_FILTER_KEYS,
+    CONNECTION_BOUND_FILTER_KEYS,
+    PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     IGraphDBProvider,
 )
@@ -597,20 +605,11 @@ async def _only_an_administrator_may_bind(
     what those screens grant.
 
     The role is the live one Node reports for the caller's own credentials,
-    never a flag read off the request. An unconfirmed role is a 503 rather than
-    a refusal: "you are not an administrator" is the wrong thing to tell an
-    administrator whose edit failed because a lookup timed out.
+    never a flag read off the request. No answer from Node is the sign-in 503
+    rather than a refusal: "you are not an administrator" is the wrong thing to
+    tell an administrator whose edit failed because a lookup timed out.
     """
-    role = await fetch_caller_role(request, config_service)
-    if role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail=(
-                "We couldn't confirm your role just now, so nothing was saved. "
-                "Please try again."
-            ),
-        )
-    if not role.is_admin:
+    if not confirmed_role(await fetch_caller_role(request, config_service)).is_admin:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=detail)
 
 
@@ -896,9 +895,14 @@ async def _resolve_turn_filters(
             be searched as asked.
     """
     is_universal_agent = agent_id == "agentIdPlaceholder"
+    # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
+    # are resolved from the filters the user really chose.
+    resolved_request = await get_chat_extension().prepare_requested_filters(
+        requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
     scope = resolve_agent_filters(
         agent_knowledge,
-        requested_filters,
+        dict(resolved_request) if resolved_request is not None else requested_filters,
         is_universal_agent=is_universal_agent,
     )
     filters = scope.filters
@@ -944,7 +948,44 @@ async def _resolve_turn_filters(
         )
     elif connection_sources is not None:
         filters = within_connection(filters, connection_sources)
-    return filters
+    # A copy taken before the hook: one that changes `filters` in place must not move the bounds it is checked against.
+    held = copy.deepcopy({k: filters[k] for k in _HELD_BOUNDS if k in filters})
+    prepared = await get_chat_extension().prepare_filters(
+        filters, requested_filters=requested_filters, agent_id=agent_id, org_id=org_id,
+        caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+    )
+    return _keep_bounds(held, prepared)
+
+
+#: The bounds this turn was given: the hook may narrow them, never widen, drop or replace one.
+_HELD_BOUNDS = (*AGENT_BOUND_FILTER_KEYS, *PROJECT_BOUND_FILTER_KEYS, *CONNECTION_BOUND_FILTER_KEYS)
+
+
+def _keep_bounds(bounded: dict[str, Any], prepared: dict[str, Any]) -> dict[str, Any]:
+    """``prepared`` with each bound of ``bounded`` kept: a bound may lose ids, but an id it did not hold, or a missing or
+    reshaped bound, is replaced by the bound as it was."""
+    out = dict(prepared)
+    for key in _HELD_BOUNDS:
+        if key not in bounded:
+            continue
+        held, given = bounded[key], out.get(key)
+        if isinstance(held, list) and isinstance(given, list):
+            kept = set(held)
+            out[key] = [v for v in given if v in kept]
+        else:
+            out[key] = held
+    return out
+
+
+async def _licensed_for_a_run(config_service: ConfigurationService, logger: Logger) -> bool:
+    """`permission_sync_licensed` for a run. A licence that cannot be read counts as none: the turn
+    goes on with the sources everyone can see, instead of failing or of reading as its creator."""
+    try:
+        return await permission_sync_licensed(config_service)
+    except Exception:
+        logger.warning("The licence could not be read; an unbound service-account agent searches open sources only",
+                       exc_info=True)
+        return False
 
 
 async def _knowledge_within_connection(
@@ -3516,9 +3557,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 # when it is bound. Both flags are the agent record's own, never the request's.
                 collections_allowed = not service_agent or bool(agent.get("serviceAccountUserId"))
                 if service_agent:
+                    # Without a licence an unbound service agent, which searches as its creator, is held to
+                    # the sources everyone can see (its strict scope, set below, keeps an empty one empty).
+                    open_sources_only = not collections_allowed and not await _licensed_for_a_run(
+                        services["config_service"], logger,
+                    )
                     agent_knowledge = await service_account_knowledge(
                         graph_provider, agent_knowledge, knowledge_user_id, org_key, logger,
                         bound=collections_allowed,
+                        licensed=not open_sources_only,
                     )
                 if chat_query.codeVectorScope == "summary" and not await symbol_units_marked(config_service):
                     log_turn_end(
