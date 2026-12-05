@@ -11,6 +11,7 @@ from uuid import uuid4
 from app.core.org_context import system
 from app.services.janitor.lease import NullLock, janitor_lock
 from app.services.janitor.settings import (
+    JanitorNotSetUpError,
     env_seconds,
     load_retention_settings,
     upper_snake,
@@ -168,8 +169,10 @@ class JanitorRunner:
             settings_config = await self.settings_config()
             settings = await load_retention_settings(settings_config)
         except Exception as exc:
-            # Nothing runs on unknown settings: the defaults could be shorter than what the admin chose.
-            self.logger.error("Janitor %s skipped: the data retention settings could not be read: %s", task.name, exc)
+            # Nothing runs on unknown settings: the defaults could be shorter than what the admin chose. Before setup there
+            # is nothing to read or clean, so a fresh install logs it at debug.
+            log = self.logger.debug if isinstance(exc, JanitorNotSetUpError) else self.logger.error
+            log("Janitor %s skipped: the data retention settings could not be read: %s", task.name, exc)
             retry_ms = int(min(interval_ms, SETTINGS_RETRY_SECONDS * 1000))
             state.last_outcome = Outcome.SETTINGS_UNREADABLE
             state.next_at = now + retry_ms

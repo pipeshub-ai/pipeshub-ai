@@ -951,6 +951,7 @@
     "clearSearch": "清除搜尋",
     "rowActions": {
       "open": "開啟",
+      "details": "Details",
       "preview": "預覽",
       "goToParent": "前往上層",
       "goToNamed": "前往 {{name}}",
@@ -1216,6 +1217,14 @@
     "failedToLoad": "載入失敗",
     "generatingTitle": "正在產生對話…",
     "newChat": "新對話",
+    "temporaryChat": "臨時聊天",
+    "temporaryChatToggleAria": "開始臨時或無痕聊天",
+    "temporaryChatTooltip": "開始臨時聊天。不會儲存到歷史紀錄或搜尋中。",
+    "temporaryChatClose": "關閉臨時聊天",
+    "temporaryChatDeleted": "臨時聊天已刪除",
+    "temporaryChatNoticeSaved": "它不會出現在聊天歷史或搜尋中，也無法分享、置頂或分叉。",
+    "temporaryChatNoticeDeleted": "關閉後即刪除，最遲 24 小時後刪除。重新整理頁面會保留它。",
+    "temporaryChatPlaceholder": "隨便問點什麼。此聊天不會被儲存",
     "startChat": "開始對話",
     "backToAgents": "所有代理程式",
     "agentSidebarLabel": "代理",
@@ -1245,6 +1254,7 @@
     "sidebarRunning": "背景處理中",
     "sidebarRunningOpen": "處理中",
     "pinFailed": "無法置頂聊天",
+    "answerInProgressSidebar": "請等待回答完成，或先按停止。",
     "unpinFailed": "無法取消置頂聊天",
     "export": {
       "menuItem": "匯出",
@@ -4014,8 +4024,11 @@
       "refreshAllInstances": "全部重新整理",
       "refreshInstance": "重新整理執行個體詳細資料",
       "saveConfig": "儲存設定",
-      "continueToConfiguration": "繼續進行設定 →",
+      "continueToConfiguration": "繼續進行設定",
+      "createConnector": "Create connector",
       "oauthSigningIn": "請完成透過您的提供者登入…",
+      "oauthNotConfirmed": "無法確認登入。如果您關閉了視窗，請選擇「登入」重試。如果您已完成登入，請關閉此面板並重新開啟，查看是否顯示「已連線」。",
+      "oauthTimedOut": "登入在 5 分鐘後逾時。請選擇「登入」重試。",
       "authRequiredBeforeConfig": "請先完成 OAuth 授權，再設定同步與篩選條件",
       "backToCredentials": "返回憑證",
       "backFromConfigure": "返回",
@@ -4138,7 +4151,11 @@
         "confirm": "移除連接器",
         "alreadyRemovingTitle": "已在移除中",
         "alreadyRemovingDescription": "此連接器已在移除中。",
-        "successTitle": "已移除連接器",
+        "startedTitle": "正在移除 {{name}}",
+        "startedDescription": "正在刪除其記錄。大型連接器可能需要幾分鐘。",
+        "removedTitle": "已移除 {{name}}",
+        "revertedTitle": "無法移除 {{name}}",
+        "revertedDescription": "已恢復原狀。請重新嘗試移除。",
         "errorTitle": "無法移除連接器",
         "errorDescription": "請重試；若問題持續發生，請聯絡您的工作區管理員。"
       },
@@ -4346,6 +4363,10 @@
         "lastSynced": "上次同步",
         "syncEnabled": "已啟用同步",
         "removing": "正在移除此連接器。",
+        "removalStarted": "開始於{{time}}",
+        "removalProgress": "剩餘記錄：{{records}} · 開始於{{time}}",
+        "removalRetrying": "耗時比平常更長。將於 {{time}} 自動重試。",
+        "removalRetryingSoon": "耗時比平常更長。將自動重試。",
         "configureFirst": "請先完成設定，才能啟用同步。",
         "authenticateFirst": "請先驗證此連接器，才能啟用同步。",
         "selected": "已選取 {{field}}",
@@ -4433,7 +4454,9 @@
         "title": "索引與同步篩選條件",
         "description": "索引篩選條件一律生效——可視需要切換布林值或調整數值。同步篩選條件只需新增您需要的項目；清單與日期篩選條件使用運算子和數值，不需要該限制時可以清除該同步篩選條件。",
         "syncTitle": "同步篩選條件",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "索引篩選條件",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "新增篩選條件",
         "incomplete": "請為下方每個篩選條件填入運算子與數值，此處才會顯示摘要。",
         "empty": "尚無篩選條件。請使用「新增篩選條件」從支援的篩選條件中選擇一個。",
@@ -5641,6 +5664,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "無法載入已儲存的提示詞"
+      },
       "label": "系統提示詞",
       "labelDescription": "定義 AI 助理的行為與個性",
       "title": "自訂系統提示詞",
@@ -7009,6 +7035,7 @@
     "chatLabelNoName": "代理版本 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "您的瀏覽器不允許全螢幕。",
     "sections": {
       "documentSummary": "摘要",
       "documentFields": "文件",
@@ -7282,7 +7309,9 @@
       "showPassword": "顯示密碼",
       "hidePassword": "隱藏密碼",
       "accountDisabled": "您的帳戶已停用。",
-      "tooManyIncorrectCredentials": "您輸入錯誤憑證的次數過多"
+      "tooManyIncorrectCredentials": "您輸入錯誤憑證的次數過多",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "登入已傳送至 PipesHub",
@@ -7686,6 +7715,8 @@
     "loadingOptions": "正在載入選項…",
     "refreshingOptions": "正在重新整理選項…",
     "loadingMore": "正在載入更多…",
+    "loadMore": "載入更多",
+    "nothingYet": "目前沒有相符項目，還有更多內容可查看。",
     "clear": "清除{{label}}篩選"
   },
   "moveFolder": {

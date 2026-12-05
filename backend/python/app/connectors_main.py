@@ -41,6 +41,7 @@ from app.utils.request_context import set_service_suffix
 set_service_suffix("-cs")
 from app.agents.mcp.registry import get_mcp_registry
 from app.agents.registry.toolset_registry import get_toolset_registry
+from app.api.middlewares.auth import require_scopes  # noqa: E402
 from app.api.routes.api_toolsets import router as api_toolsets_router  # noqa: E402 - after set_service_suffix, like its neighbours
 from app.api.routes.entity import router as entity_router
 from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit  # noqa: E402
@@ -49,7 +50,7 @@ from app.api.routes.mcp_servers import router as mcp_servers_router
 from app.api.routes.toolsets import router as toolsets_router
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import AccountType, AppStatus, CollectionNames
-from app.config.constants.service import config_node_constants
+from app.config.constants.service import OAuthScopes, config_node_constants
 from app.connectors.api.artifacts_router import artifacts_router
 from app.connectors.api.permission_explain_router import permission_explain_router  # noqa: E402
 from app.connectors.api.user_access_router import user_access_router  # noqa: E402
@@ -1848,15 +1849,15 @@ async def vector_db_health_check(request: Request) -> JSONResponse:
 VECTOR_DB_MEMORY_REPORT_TTL_SEC = 300.0
 
 
-@app.get("/health/vector-db/memory")
+@app.get("/health/vector-db/memory", dependencies=[Depends(require_scopes(OAuthScopes.CONFIG_READ))])
 async def vector_db_memory_check(request: Request) -> JSONResponse:
     """Whether the vector database has the memory to keep search fast.
 
     Advisory only: it never changes the health status. It reports the index's
     total size and Qdrant's memory (the host's RAM when no limit is set), so it
-    is not in EXCLUDE_PATHS and it refuses non-admins itself: the Node.js route
-    checks too, but this port can be reachable directly. Reuses the provider
-    cached by ``/health/vector-db``.
+    is not in EXCLUDE_PATHS. It asks for ``config:read`` and refuses non-admins,
+    as the Node.js route does, because this port can be reachable directly.
+    Reuses the provider cached by ``/health/vector-db``.
     """
     from app.api.middlewares.auth import is_request_admin
     from app.services.vector_db.vector_db_provider_factory import (

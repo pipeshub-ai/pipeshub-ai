@@ -865,6 +865,7 @@
     "clearSearch": "Suche löschen",
     "rowActions": {
       "open": "Öffnen",
+      "details": "Details",
       "preview": "Vorschau",
       "goToParent": "Zum übergeordneten Ordner",
       "goToNamed": "Zu {{name}}",
@@ -1129,6 +1130,14 @@
     "failedToLoad": "Laden fehlgeschlagen",
     "generatingTitle": "Chat wird generiert…",
     "newChat": "Neuer Chat",
+    "temporaryChat": "Temporärer Chat",
+    "temporaryChatToggleAria": "Temporären oder Inkognito-Chat starten",
+    "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
+    "temporaryChatClose": "Temporären Chat schließen",
+    "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
+    "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
+    "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
     "startChat": "Chat starten",
     "backToAgents": "Alle Agenten",
     "agentSidebarLabel": "Agent",
@@ -1371,6 +1380,7 @@
     "sidebarRunning": "Wird im Hintergrund verarbeitet",
     "sidebarRunningOpen": "Wird verarbeitet",
     "pinFailed": "Der Chat konnte nicht angeheftet werden",
+    "answerInProgressSidebar": "Warten Sie, bis die Antwort fertig ist, oder drücken Sie zuerst auf Stopp.",
     "unpinFailed": "Der Chat konnte nicht gelöst werden",
     "export": {
       "menuItem": "Exportieren",
@@ -3865,8 +3875,11 @@
       "refreshAllInstances": "Alle aktualisieren",
       "refreshInstance": "Instanzdetails aktualisieren",
       "saveConfig": "Konfiguration speichern",
-      "continueToConfiguration": "Weiter zur Konfiguration →",
+      "continueToConfiguration": "Weiter zur Konfiguration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Schließen Sie die Anmeldung bei Ihrem Anbieter ab…",
+      "oauthNotConfirmed": "Die Anmeldung konnte nicht bestätigt werden. Wenn Sie das Fenster geschlossen haben, wählen Sie Anmelden, um es erneut zu versuchen. Wenn Sie die Anmeldung abgeschlossen haben, schließen Sie dieses Panel und öffnen Sie es erneut, um zu prüfen, ob Verbunden angezeigt wird.",
+      "oauthTimedOut": "Die Anmeldung ist nach 5 Minuten abgelaufen. Wählen Sie Anmelden, um es erneut zu versuchen.",
       "authRequiredBeforeConfig": "Schließen Sie die OAuth-Autorisierung ab, bevor Sie Synchronisierung und Filter konfigurieren",
       "backToCredentials": "Zurück zu den Anmeldedaten",
       "backFromConfigure": "Zurück",
@@ -3989,7 +4002,11 @@
         "confirm": "Konnektor entfernen",
         "alreadyRemovingTitle": "Wird bereits entfernt",
         "alreadyRemovingDescription": "Dieser Konnektor wird bereits entfernt.",
-        "successTitle": "Konnektor entfernt",
+        "startedTitle": "{{name}} wird entfernt",
+        "startedDescription": "Die Datensätze werden gelöscht. Bei einem großen Konnektor kann das einige Minuten dauern.",
+        "removedTitle": "{{name}} entfernt",
+        "revertedTitle": "{{name}} konnte nicht entfernt werden",
+        "revertedDescription": "Der Konnektor wurde wiederhergestellt. Versuchen Sie erneut, ihn zu entfernen.",
         "errorTitle": "Konnektor konnte nicht entfernt werden",
         "errorDescription": "Bitte versuchen Sie es erneut. Wenn es weiterhin auftritt, wenden Sie sich an Ihren Administrator."
       },
@@ -4197,6 +4214,10 @@
         "lastSynced": "Zuletzt synchronisiert",
         "syncEnabled": "Synchronisierung aktiviert",
         "removing": "Dieser Konnektor wird entfernt.",
+        "removalStarted": "Gestartet {{time}}",
+        "removalProgress": "Verbleibende Datensätze: {{records}} · gestartet {{time}}",
+        "removalRetrying": "Dauert länger als üblich. Automatischer neuer Versuch um {{time}}.",
+        "removalRetryingSoon": "Dauert länger als üblich. Wird automatisch erneut versucht.",
         "configureFirst": "Schließen Sie die Konfiguration ab, bevor Sie die Synchronisierung aktivieren.",
         "authenticateFirst": "Authentifizieren Sie diesen Konnektor, bevor Sie die Synchronisierung aktivieren.",
         "selected": "{{field}} ausgewählt",
@@ -4284,7 +4305,9 @@
         "title": "Indexierungs- und Synchronisierungsfilter",
         "description": "Indexierungsfilter gelten immer. Aktivieren oder deaktivieren Sie Optionen und passen Sie Werte nach Bedarf an. Fügen Sie nur die benötigten Synchronisierungsfilter hinzu. Listen- und Datumsfilter verwenden einen Operator und einen Wert. Entfernen Sie einen Synchronisierungsfilter, wenn Sie diese Einschränkung nicht benötigen.",
         "syncTitle": "Synchronisierungsfilter",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Indexierungsfilter",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Filter hinzufügen",
         "incomplete": "Vervollständigen Sie unten für jeden Filter den Operator und den Wert, um hier eine Zusammenfassung zu sehen.",
         "empty": "Noch keine Filter. Wählen Sie über „Filter hinzufügen“ einen der unterstützten Filter aus.",
@@ -5288,6 +5311,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Die gespeicherten Prompts konnten nicht geladen werden"
+      },
       "label": "Systemprompt",
       "labelDescription": "Definieren Sie das Verhalten und die Persönlichkeit des KI-Assistenten",
       "title": "Benutzerdefinierter Systemprompt",
@@ -6968,6 +6994,7 @@
     "chatLabelNoName": "Agent-Version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Ihr Browser hat den Vollbildmodus nicht zugelassen.",
     "sections": {
       "documentSummary": "Überblick",
       "documentFields": "Dokument",
@@ -7241,7 +7268,9 @@
       "showPassword": "Passwort anzeigen",
       "hidePassword": "Passwort verbergen",
       "accountDisabled": "Ihr Konto wurde deaktiviert.",
-      "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben"
+      "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Anmeldung an PipesHub gesendet",
@@ -7739,6 +7768,8 @@
     "loadingOptions": "Optionen werden geladen…",
     "refreshingOptions": "Optionen werden aktualisiert…",
     "loadingMore": "Weitere werden geladen…",
+    "loadMore": "Mehr laden",
+    "nothingYet": "Bisher keine Treffer. Es gibt noch mehr zu durchsuchen.",
     "clear": "Filter {{label}} löschen"
   },
   "moveFolder": {
