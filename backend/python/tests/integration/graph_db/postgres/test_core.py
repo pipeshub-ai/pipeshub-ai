@@ -220,6 +220,7 @@ async def test_a_keyset_page_needs_a_key_order(pg_provider, orgs, org_ctx) -> No
         assert [d["_key"] for d in await pg_provider.get_documents_paginated("things", sort_field="v")] == ["k2", "k1"]
 
 
+@pytest.mark.pg_table_lock           # analyses graph.nodes
 async def test_a_page_of_records_walks_the_key_order_and_stops_at_its_limit(pg_provider, pg_db, orgs, org_ctx, monkeypatch) -> None:
     """A partial records index that leads with org_id alone is smaller than the primary key; given ``coll = 'records'`` the planner scanned it and
     sorted every document of the org by id (a disk sort under OFFSET paging). The page must walk (org_id, coll, id) and stop at offset + limit."""
