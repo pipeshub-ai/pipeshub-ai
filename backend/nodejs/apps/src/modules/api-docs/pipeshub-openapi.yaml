@@ -53332,8 +53332,10 @@ paths:
         The gateway checks each file's declared MIME type, then forwards a JSON payload to the
         query service at `POST /api/v1/chat/attachments/upload`. At most **10** files; a
         presentation may be up to **25 MiB** and any other file up to **5 MiB**, and one upload
-        carries at most **50 MiB** in all (larger requests fail before the handler runs). If the
-        client disconnects, the upload is cancelled and nothing is kept.
+        carries at most **50 MiB** of files in all. A body over 51 MiB (the files plus 1 MiB for the
+        form fields), a file over 25 MiB or an eleventh file is refused while the body is read; the
+        handler refuses the rest (see `413`) before anything is forwarded. If the client disconnects,
+        the upload is cancelled and nothing is kept.
 
         Form fields: required file part(s) named **`files`**; optional text field **`conversationId`**
         (existing thread id, or omit / leave empty for uploads not yet tied to a conversation).
@@ -53394,10 +53396,14 @@ paths:
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
 
-            A presentation is refused before it is stored, judged by its bytes rather than its name,
-            when it is not a PowerPoint file, is password-protected, has more than 200 slides, or is
-            damaged; where LibreOffice is not installed a `.ppt` is refused with advice to save it as
-            `.pptx`. A Word document that is password-protected or not a `.docx` is refused before it is
+            A presentation is judged by its bytes rather than its name. Before it is stored, one that is
+            not a PowerPoint file or is password-protected is refused, as is a `.pptx` with more than 200
+            slides or a damaged package. A `.ppt` is checked there from its directory only: it is converted
+            by LibreOffice after it is stored, and refused then where LibreOffice is not installed (with
+            advice to save it as `.pptx`), where LibreOffice cannot load it (damaged or
+            password-protected), or when the converted deck has more than 200 slides. A `.pptx` with a
+            part that turns out to be damaged when read is refused at that point too. Either way the
+            upload's stored bytes are removed and nothing is attached. A Word document that is password-protected or not a `.docx` is refused before it is
             stored, and one that turns out to be damaged when read is not attached. The `detail` says which.
           content:
             application/json:
@@ -53405,10 +53411,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
           description: |
-            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). More than 50 MiB in all, or more than 10
-            files, is refused while the body is read. A file over its type's cap (25 MiB for a presentation,
-            5 MiB otherwise) is refused by the handler before anything is forwarded (`<name> is larger than
-            the <n> MB a file attached to a message can be. ...`).
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). A body over 51 MiB (50 MiB of files plus
+            1 MiB for the form fields), a file over 25 MiB, or more than 10 files, is refused while the body is
+            read. The handler then refuses, before anything is forwarded, a file over its type's cap (25 MiB
+            for a presentation, 5 MiB otherwise: `<name> is larger than the <n> MB a file attached to a
+            message can be. ...`) and files over 50 MiB in all (`These attachments are too large to upload
+            together. ...`).
           content:
             application/json:
               schema:
@@ -53426,11 +53434,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
             A PDF, Word document or presentation that could not be read within the upload's 50-second
@@ -53440,11 +53444,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -53501,7 +53501,9 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: One or more files; part name must be `files`. Max 5 MiB each.
+                  description: |
+                    One or more files; part name must be `files`. A presentation may be up to 25 MiB and
+                    any other file up to 5 MiB, with at most 50 MiB in all.
                   items:
                     type: string
                     format: binary
@@ -62216,10 +62218,14 @@ paths:
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
 
-            A presentation is refused before it is stored, judged by its bytes rather than its name,
-            when it is not a PowerPoint file, is password-protected, has more than 200 slides, or is
-            damaged; where LibreOffice is not installed a `.ppt` is refused with advice to save it as
-            `.pptx`. A Word document that is password-protected or not a `.docx` is refused before it is
+            A presentation is judged by its bytes rather than its name. Before it is stored, one that is
+            not a PowerPoint file or is password-protected is refused, as is a `.pptx` with more than 200
+            slides or a damaged package. A `.ppt` is checked there from its directory only: it is converted
+            by LibreOffice after it is stored, and refused then where LibreOffice is not installed (with
+            advice to save it as `.pptx`), where LibreOffice cannot load it (damaged or
+            password-protected), or when the converted deck has more than 200 slides. A `.pptx` with a
+            part that turns out to be damaged when read is refused at that point too. Either way the
+            upload's stored bytes are removed and nothing is attached. A Word document that is password-protected or not a `.docx` is refused before it is
             stored, and one that turns out to be damaged when read is not attached. The `detail` says which.
           content:
             application/json:
@@ -62227,10 +62233,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
           description: |
-            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). More than 50 MiB in all, or more than 10
-            files, is refused while the body is read. A file over its type's cap (25 MiB for a presentation,
-            5 MiB otherwise) is refused by the handler before anything is forwarded (`<name> is larger than
-            the <n> MB a file attached to a message can be. ...`).
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). A body over 51 MiB (50 MiB of files plus
+            1 MiB for the form fields), a file over 25 MiB, or more than 10 files, is refused while the body is
+            read. The handler then refuses, before anything is forwarded, a file over its type's cap (25 MiB
+            for a presentation, 5 MiB otherwise: `<name> is larger than the <n> MB a file attached to a
+            message can be. ...`) and files over 50 MiB in all (`These attachments are too large to upload
+            together. ...`).
           content:
             application/json:
               schema:
@@ -62248,11 +62256,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
             A PDF, Word document or presentation that could not be read within the upload's 50-second
@@ -62262,11 +62266,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -62331,7 +62331,9 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: One or more files; part name must be `files`. Max 5 MiB each.
+                  description: |
+                    One or more files; part name must be `files`. A presentation may be up to 25 MiB and
+                    any other file up to 5 MiB, with at most 50 MiB in all.
                   items:
                     type: string
                     format: binary
