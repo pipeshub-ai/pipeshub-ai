@@ -20,7 +20,7 @@ from tests.permissions.test_access_limit_flip import (
 )
 
 from .test_conformance import _hex, _props
-from .test_kg_read import KgLayer, _admin, _bound
+from .test_kg_read import KgLayer, _admin
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -29,22 +29,20 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
 
 
 class _Hexed:
-    """The provider as the flip steps ask it, under the world's hexed org (the store's org id)."""
+    """The provider as the flip steps ask it, under the world's hexed org (the store's org id): the caller binds that org once
+    (``step_findings(..., bound_org=org)``), so these calls bind none of their own."""
 
     def __init__(self, provider, org: str) -> None:
         self._p, self._org = provider, org
 
     async def check_access(self, user: str, _org: str, **kw: object) -> AccessCheck:
-        with _bound(self._org):
-            return await self._p.check_access(user, self._org, **kw)
+        return await self._p.check_access(user, self._org, **kw)
 
     async def get_accessible_virtual_record_ids(self, user: str, _org: str, **kw: object) -> dict[str, str]:
-        with _bound(self._org):
-            return await self._p.get_accessible_virtual_record_ids(user, self._org, **kw)
+        return await self._p.get_accessible_virtual_record_ids(user, self._org, **kw)
 
     async def get_entity_access_context(self, user: str, _org: str) -> dict | None:
-        with _bound(self._org):
-            return await self._p.get_entity_access_context(user, self._org)
+        return await self._p.get_entity_access_context(user, self._org)
 
 
 @pytest.mark.parametrize("drained", [False, True], ids=["projection-stale", "projection-drained"])
@@ -66,7 +64,7 @@ async def test_flipping_the_limit_is_seen_at_once_when_kg_serves_the_connector(p
                 await drain_org(pg_db, org)
             world = at_step(base, limit, model)
             graph = compile_world(world, prefix)
-            found += [f"postgres step {i} ({limit}): {b}" for b in await step_findings(_Hexed(pg_provider, org), world, graph, ns)]
+            found += [f"postgres step {i} ({limit}): {b}" for b in await step_findings(_Hexed(pg_provider, org), world, graph, ns, bound_org=org)]
         assert not found, "\n".join(found[:40])
     finally:
         await layer.release(list(layer._prefix))

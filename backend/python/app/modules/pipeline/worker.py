@@ -28,6 +28,7 @@ from app.modules.pipeline.models import (
     FOREIGN_REASON,
     MODEL_BUDGET,
     ForeignStatus,
+    HeadlineField,
     StageJob,
     StageOutcome,
     StageResult,
@@ -65,6 +66,7 @@ from app.services.messaging.precision_flip import precision_flip_in
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import note
+from app.utils.user_errors import ENRICHMENT_FAILED, GENERIC_FAILURE
 
 # Called once a stage's headline is final on the records it updated, e.g. to release the
 # records' QUEUED md5 copies, which wait for the enrichment to end. Raising makes the
@@ -78,6 +80,17 @@ _DID_NOTHING = {
     "foreign": "foreign_state",
 }
 
+
+def _failed_reason_for_users(headline: HeadlineField) -> str:
+    """What a record shows when a stage that owns ``headline`` fails.
+
+    The stage's own reason is an internal error (a validation error can quote the model's
+    output, and so the document); it stays in the stage state and the log. The record's
+    ``reason`` is read by users, so it says what the failure means for the file.
+    """
+    if headline is HeadlineField.EXTRACTION:
+        return ENRICHMENT_FAILED
+    return GENERIC_FAILURE
 
 class StagePaused(RequeueWithoutAttempt):
     """A dependency is paused (its breaker is open): requeue without counting an attempt.
@@ -231,7 +244,8 @@ class StageJobHandler:
                 headline = self._registry.get(job.stage).headline
                 if headline is not None:
                     updated = await self._headlines.set_headline(
-                        job.record_ids, headline, ProgressStatus.FAILED, rev=job.rev, reason=why
+                        job.record_ids, headline, ProgressStatus.FAILED, rev=job.rev,
+                        reason=_failed_reason_for_users(headline),
                     )
                     await self._headline_settled(job, updated, ProgressStatus.FAILED)
         except Exception as e:
@@ -588,7 +602,8 @@ class StageJobHandler:
         note(stage_outcome="failed")
         if stage.headline is not None:
             updated = await self._headlines.set_headline(
-                job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev, reason=reason
+                job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev,
+                reason=_failed_reason_for_users(stage.headline),
             )
             try:
                 await self._headline_settled(job, updated, ProgressStatus.FAILED)
