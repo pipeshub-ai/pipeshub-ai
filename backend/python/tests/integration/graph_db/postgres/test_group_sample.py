@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import re
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from app.services.graph_db.postgres.lookups import LookupsMixin
@@ -25,9 +27,18 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.integration
 
 GROUP_SIZE = 20_000
+FOREIGN_PER_ORG = 2_000   # edges of each of ten other orgs that share this org's hash leaf
 # The statement as the provider sends it, read from the provider's source, so the plan below is the one it runs.
 SAMPLE_SQL = re.search(r'sql = """(/\* pipeshub:graph.sample_record_ids_in_group \*/.*?)"""', inspect.getsource(LookupsMixin.sample_record_ids_in_group),
                        re.S).group(1)
+
+
+async def _admin_value(sql: str, *args: object) -> object:
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        return await con.fetchval(sql, *args)
+    finally:
+        await con.close()
 
 
 @pytest.mark.parametrize("stats", ["fresh", pytest.param("analysed", marks=pytest.mark.pg_table_lock)])   # analysed changes the planner statistics of shared tables
@@ -37,8 +48,19 @@ async def test_a_large_groups_sample_stops_at_its_limit(pg_db, stats: str) -> No
         'connectorId', CASE WHEN i % 13 = 0 THEN 'conn-other' ELSE 'conn-code' END, 'recordType', CASE WHEN i % 3 = 0 THEN 'FILE' ELSE 'CODE_FILE' END,
         'isDeleted', i % 5 = 0) FROM generate_series(1, $2) i""", p.org, GROUP_SIZE, write=True)
     await p._lrows("""INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'recordGroups', 'g-code', jsonb_build_object('orgId', $1::text))""", p.org, write=True)
+    # Other orgs' edges in this org's hash leaf of graph.edges_def, written first, as CI's shared database has them: a scan of the leaf
+    # passes over them before it reaches this org's rows.
+    foreign = await _admin_value("""WITH w AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id)
+        SELECT o.id, 'belongsTo', 'records', 'x-' || i, 'recordGroups', 'g-code' FROM (
+          SELECT c.id FROM generate_series(1, 2000) n CROSS JOIN LATERAL (SELECT substr(md5($1 || n), 1, 24) AS id) c
+          WHERE c.id <> $1 AND EXISTS (SELECT 1 FROM generate_series(0, 15) r
+            WHERE satisfies_hash_partition('graph.edges_def'::regclass, 16, r, $1::text) AND satisfies_hash_partition('graph.edges_def'::regclass, 16, r, c.id))
+          LIMIT 10) o CROSS JOIN generate_series(1, $2) i RETURNING tableoid) SELECT ARRAY[count(*), count(DISTINCT tableoid), min(tableoid::oid)::bigint] FROM w""",
+        p.org, FOREIGN_PER_ORG)
     await p.batch_create_edges([{"from_id": f"f-{i:05d}", "from_collection": "records", "to_id": "g-code", "to_collection": "recordGroups"}
                                 for i in range(1, GROUP_SIZE + 1)], "belongsTo")
+    leaf = await _admin_value("SELECT tableoid::oid::bigint FROM graph.edges WHERE org_id = $1 AND to_id = 'g-code' LIMIT 1", p.org)
+    assert foreign == [10 * FOREIGN_PER_ORG, 1, leaf], f"the other orgs' edges are not all in this org's leaf: {foreign}, leaf {leaf}"
     # The rest of the org, filed elsewhere: the group is a small part of the org's edges, as on a real install.
     await p._lrows("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id) SELECT $1, 'belongsTo', 'records', 'n-' || i, 'recordGroups',
         'g-' || (i % 50) FROM generate_series(1, $2) i""", p.org, 10 * GROUP_SIZE, write=True)
@@ -63,9 +85,11 @@ async def test_a_large_groups_sample_stops_at_its_limit(pg_db, stats: str) -> No
     async def explain(tx: Tx) -> str:
         return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + SAMPLE_SQL, p.org, "g-code", "conn-code", p.org, "CODE_FILE", 5)
     plan = plan_gate.root(await p._q(explain, None))
-    read = {rel: sum((n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0)) * n.get("Actual Loops", 1) for n in plan_gate.scans(plan, rel))
-            for rel in ("edges", "nodes")}
-    assert read["edges"] < 200 and read["nodes"] < 200, f"the read stops near the limit, not at the group's {GROUP_SIZE} edges: {read}"
+    # Rows each scan handed up (per loop, times its loops), not the rows it passed over: a scan of a shared hash leaf skips other orgs'
+    # rows (Rows Removed by Filter) however many there are, and that says nothing about this query. A plan that built the group before its
+    # limit hands up the group's 20,000 edges.
+    emitted = {rel: sum(n.get("Actual Rows", 0) * n.get("Actual Loops", 1) for n in plan_gate.scans(plan, rel)) for rel in ("edges", "nodes")}
+    assert emitted["edges"] < 200 and emitted["nodes"] < 200, f"the read stops near the limit, not at the group's {GROUP_SIZE} edges: {emitted}"
 
 async def test_a_failed_sample_raises_instead_of_answering_nothing(pg_db, monkeypatch) -> None:
     """An empty answer would hide the repository from the list: the failure goes to the caller, which answers 503."""

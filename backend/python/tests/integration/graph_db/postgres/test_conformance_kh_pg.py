@@ -356,7 +356,8 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     for _ in range(200):
         page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
         if not page.success:
-            return None
+            # a viewer with no node of the world's org is not a person of it (since 4c77ad5833 and 769eb118a4: RULE-L23 to L25): nothing listed
+            return [] if (page.errorCode, page.error) == (404, "User not found") and not rows else None
         rows += [ns.local(i.id) for i in page.items]
         if not (cursor := page.pagination.nextCursor):
             return rows
