@@ -3,8 +3,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Box, Flex, Tabs, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useUserStore } from '@/lib/store/user-store';
 import { indexingReasonFor } from '@/app/(main)/knowledge-base/utils/indexing-reason';
+import { useIndexingReasonReader } from '@/app/(main)/knowledge-base/hooks/use-indexing-reason-reader';
 import { formatDate } from '@/lib/utils/formatters';
 import { formatFileSize } from '@/app/components/file-preview/utils';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -465,7 +465,6 @@ const RECORD_METADATA_TAB_CONTENT_STYLE: CSSProperties = {
 
 export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps) {
   const { t } = useTranslation();
-  const viewerId = useUserStore((s) => s.profile?.userId);
   const { record, knowledgeBase, folder, permissions, metadata } = recordDetails;
 
   const createdDate = formatTimestamp(
@@ -476,6 +475,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
   );
 
   const statusHint = indexingStatusHint(record);
+  const reasonReader = useIndexingReasonReader(record.uploadedBy, statusHint?.kind === 'reason' ? statusHint.content : null);
   const isAttachment = record.connectorName?.toUpperCase() === 'ATTACHMENTS';
   const connectorIconType = resolveConnectorType(record.connectorId || 'generic');
   const shortConnectorId =
@@ -571,7 +571,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                     <ReasonHintButton
                       content={
                         statusHint.kind === 'reason'
-                          ? indexingReasonFor(statusHint.content, t, Boolean(viewerId) && record.uploadedBy === viewerId)
+                          ? indexingReasonFor(statusHint.content, t, reasonReader)
                           : statusHint.content
                       }
                       ariaLabel={t(statusHint.kind === 'note' ? 'recordView.indexingNoteAria' : 'recordView.indexingReasonAria')}

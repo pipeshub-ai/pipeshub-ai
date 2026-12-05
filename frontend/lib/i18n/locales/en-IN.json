@@ -2101,6 +2101,12 @@
         "error": "Failed"
       }
     },
+    "webSearchOff": {
+      "title": "Web search is turned off",
+      "adminBody": "An admin turned web search off for your organization. Turn it on in Workspace → Web search to use it again.",
+      "memberBody": "Web search is turned off for your organization, so answers cannot use the web.",
+      "openSettings": "Open web search settings"
+    },
     "webSearchSetup": {
       "title": "Web search isn’t set up yet",
       "adminBody": "No search provider is configured for your organization. Choose one in Workspace → Web search to turn web search on for everyone.",
@@ -5358,6 +5364,8 @@
       "verifyingConnection": "Verifying connection...",
       "sendImages": "Send images to LLM",
       "sendImagesDescription": "Control whether images are sent to the LLM during web search",
+      "enabledTitle": "Enable web search",
+      "enabledDescription": "Turn web search off without deleting the configured providers. Turn it on again to use them.",
       "imageSettingsTitle": "Images",
       "imageSettingsDescription": "What an assistant sees of the images on the web pages it reads",
       "maxImages": "Most images per page",
@@ -5373,6 +5381,8 @@
         "saveSuccessDescription": "Your changes have been applied successfully.",
         "saveError": "Failed to save web search settings",
         "imagesEnabled": "Images will be sent to LLM",
+        "enabled": "Web search enabled",
+        "disabled": "Web search disabled",
         "imagesDisabled": "Images will not be sent to LLM",
         "maxImagesUpdated": "Up to {{count}} images per page will be sent",
         "updateError": "Failed to update setting",
@@ -5411,6 +5421,10 @@
         "deleteConfiguration": "Delete configuration"
       },
       "duckduckgoWarning": "It can be blocked or rate-limited on shared servers. Not recommended for teams.",
+      "disabledNotice": {
+        "title": "Web search is off.",
+        "description": "Your providers are saved but not used. Turn on Enable web search to use them again."
+      },
       "notSetUp": {
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."

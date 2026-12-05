@@ -12282,6 +12282,7 @@ components:
         - recordGroupType
         - indexingStatus
         - reason
+        - uploadedBy
         - embedDone
         - embedTotal
         - createdAt
@@ -12365,6 +12366,10 @@ components:
           type: string
           nullable: true
           description: Failure or status reason when set; otherwise `null`.
+        uploadedBy:
+          type: string
+          nullable: true
+          description: User id of the person who added a collection item; `null` when the item records none (connector items, apps).
         embedDone:
           type: integer
           nullable: true
@@ -23551,9 +23556,9 @@ components:
         apiKey (keyless public endpoint) and uses the keyed endpoint when one is set.
     WebSearchSettingsUpdate:
       type: object
-      description: Web search global settings
-      required:
-        - includeImages
+      description: >-
+        Web search global settings. Send `includeImages`, `enabled`, or both; a field left out keeps its
+        stored value.
       properties:
         includeImages:
           type: boolean
@@ -23568,11 +23573,20 @@ components:
             Most images sent from each page read; at most 50 are read from a page, so a larger
             value acts as 50. Required when `includeImages` is `true`; when
             left out otherwise, the stored value is kept.
-      anyOf:
-        - properties:
-            includeImages:
-              enum: [false]
-        - required: [maxImages]
+        enabled:
+          type: boolean
+          description: >-
+            Switches web search on or off without deleting the stored providers. When left out, the
+            stored value is kept (on if never set).
+      allOf:
+        - anyOf:
+            - required: [includeImages]
+            - required: [enabled]
+        - anyOf:
+            - properties:
+                includeImages:
+                  enum: [false]
+            - required: [maxImages]
     AddWebSearchProviderRequest:
       type: object
       description: Request to add a new web search provider
@@ -23670,7 +23684,10 @@ components:
             $ref: '#/components/schemas/WebSearchProviderItem'
         configured:
           type: boolean
-          description: Whether a provider that can search is the default, so web search can run
+          description: Whether web search is enabled and a provider that can search is the default, so web search can run
+        enabled:
+          type: boolean
+          description: False when an admin switched web search off; the providers stay stored
         settings:
           $ref: '#/components/schemas/WebSearchSettings'
         message:
@@ -83858,8 +83875,8 @@ paths:
                       omits it, the previously stored value (default 3) is kept.
         '400':
           description: |
-            `VALIDATION_ERROR`: `includeImages` is missing or not a boolean, `maxImages` is not a
-            whole number from 1 to 500, or `includeImages` is `true` without `maxImages`.
+            `VALIDATION_ERROR`: neither `includeImages` nor `enabled` is sent, either is not a boolean,
+            `maxImages` is not a whole number from 1 to 500, or `includeImages` is `true` without `maxImages`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
