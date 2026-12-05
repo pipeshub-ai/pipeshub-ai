@@ -134,3 +134,59 @@ describe('NotificationsPanel load failure', () => {
     ).toBeTruthy();
   });
 });
+
+describe('NotificationsPanel outside clicks', () => {
+  /** A dialog a row opened, portaled to the body as Radix does: its overlay, and the dialog in it. */
+  function addDialog(role: 'dialog' | 'alertdialog'): { overlay: HTMLElement; button: HTMLElement } {
+    const overlay = document.createElement('div');
+    overlay.className = 'rt-BaseDialogOverlay';
+    overlay.setAttribute('data-test-trigger', '');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', role);
+    const button = document.createElement('button');
+    dialog.appendChild(button);
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+    return { overlay, button };
+  }
+
+  it("a click in a dialog a row opened (a Share confirm) keeps the panel open, so the row and its dialog stay", async () => {
+    mobile.value = false;
+    act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
+    render(<NotificationsPanel />);
+    await screen.findByRole('complementary', { name: en.nav.inbox });
+    for (const role of ['alertdialog', 'dialog'] as const) {
+      const { overlay, button } = addDialog(role);
+      fireEvent.mouseDown(button);
+      fireEvent.mouseDown(overlay);
+      expect(useNotificationStore.getState().isPanelOpen, role).toBe(true);
+    }
+  });
+
+  it("a click in a toast (a row's Undo) keeps the panel open", async () => {
+    mobile.value = false;
+    const region = document.createElement('div');
+    region.setAttribute('data-ph-toast-region', '');
+    region.setAttribute('data-test-trigger', '');
+    const undo = document.createElement('button');
+    region.appendChild(undo);
+    document.body.appendChild(region);
+    act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
+    render(<NotificationsPanel />);
+    await screen.findByRole('complementary', { name: en.nav.inbox });
+    fireEvent.mouseDown(undo);
+    expect(useNotificationStore.getState().isPanelOpen).toBe(true);
+  });
+
+  it('a click on the page outside still closes it', async () => {
+    mobile.value = false;
+    const outside = document.createElement('div');
+    outside.setAttribute('data-test-trigger', '');
+    document.body.appendChild(outside);
+    act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
+    render(<NotificationsPanel />);
+    await screen.findByRole('complementary', { name: en.nav.inbox });
+    fireEvent.mouseDown(outside);
+    expect(useNotificationStore.getState().isPanelOpen).toBe(false);
+  });
+});

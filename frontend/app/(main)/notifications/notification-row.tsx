@@ -447,6 +447,11 @@ export function NotificationRow({
                 <ConnectAccountAction connectorId={connectId} onConnected={() => !isRead && onMarkRead(n)} />
               </Box>
             ) : null}
+            {decoration?.footer !== undefined && decoration.footer !== null && decoration.footer !== false ? (
+              <Box mt="1" data-ph-notification-footer="">
+                {decoration.footer}
+              </Box>
+            ) : null}
           </Flex>
 
           <Box data-ph-notification-row-meta="">
