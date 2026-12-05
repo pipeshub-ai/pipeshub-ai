@@ -105,12 +105,20 @@ def _limit_admits(s: Store, user: str, app: str) -> bool:
     return False
 
 
+def user_in_org(s: Store, user: str, org: str) -> bool:
+    """R0, the org isolation the stores read (``aql_user_in_org`` / ``cypher_user_in_org``): a user counts for an org only
+    through their own node there, whose orgId names it. A node of another org gets nothing, whatever membership edge it holds."""
+    return s.kind(user) != "User" or s.p(user).get("orgId") == org
+
+
 def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
     """R4: apps of the org reached by PERMISSION or USER_APP_RELATION from a principal,
     plus apps the user authenticated as a source account in. ORG_APP_RELATION never.
     An app whose accessLimit is set (not null) ignores all of these and admits whom the
     limit admits (``_limit_admits``); it is the org's when its orgId names the org, or when it
-    has none and the org links it (ORG_APP_RELATION), as the connector list reads it."""
+    has none and that org alone links it (ORG_APP_RELATION). A user whose own node is of another org gets nothing (R0)."""
+    if not user_in_org(s, user, org):
+        return set()
     apps: set[str] = set()
     for p in ps:
         for t in ("PERMISSION", "USER_APP_RELATION"):
@@ -121,7 +129,9 @@ def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
         a = e["props"].get("connectorId")
         if isinstance(a, str) and s.kind(a) == "App" and s.p(a).get("orgId") == org:
             apps.add(a)
-    linked = {e["to"] for e in s.out[("ORG_APP_RELATION", org)]}
+    # an unstamped app is the org's only when that org alone links it (aql_app_in_org / cypher_app_in_org)
+    linked = {a for a in (e["to"] for e in s.out[("ORG_APP_RELATION", org)])
+              if sum(1 for e in s.inc[("ORG_APP_RELATION", a)] if s.kind(e["from"]) == "Organization") == 1}
     limited = {n["id"] for n in s.nodes if n["kind"] == "App" and n["props"].get("accessLimit") is not None
                and (n["props"].get("orgId") == org or (not n["props"].get("orgId") and n["id"] in linked))}
     return (apps - limited) | {a for a in limited if _limit_admits(s, user, a)}
@@ -302,6 +312,8 @@ def verdict(s: Store, v: Viewer, t: str) -> Verdict:
     tp = s.p(t)
     if tp.get("orgId") != v.org:
         return Verdict(False, "R11:other-org")
+    if not user_in_org(s, v.user, v.org):
+        return Verdict(False, "R0:user-of-another-org")
     if tp.get("isDeleted"):
         return Verdict(False, "R11:deleted")
     if tp.get("isPlaceholder"):

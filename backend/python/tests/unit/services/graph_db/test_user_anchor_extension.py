@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.org_scope import aql_user_in_org, cypher_user_in_org
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ORG, USER = "org-1", "user-1"
@@ -45,10 +46,9 @@ async def test_the_default_matches_the_user_by_id_in_the_request_org(read: str) 
     await (p._get_virtual_ids_for_connector(USER, ORG, "conn-1") if read == "connector" else p._get_kb_virtual_ids(USER, ORG))
     call = p.client.execute_query.await_args
     var = "u" if read == "connector" else "userDoc"
-    # a person of the request org: own orgId or a membership edge to it, the own org's node first, one row
-    assert (f"MATCH ({var}:User {{userId: $userId}}) WHERE {var}.orgId = $orgId OR EXISTS {{ MATCH ({var})-[:BELONGS_TO "
-            f"{{entityType: 'ORGANIZATION'}}]->(kh_po:Organization) WHERE kh_po.id = $orgId }} WITH {var} ORDER BY CASE WHEN "
-            f"{var}.orgId = $orgId THEN 0 ELSE 1 END LIMIT 1") in call.args[0]
+    # the user's own node in the request org (cypher_user_in_org), one row: never another org's node through a membership edge
+    assert f"MATCH ({var}:User {{userId: $userId}}) WHERE {cypher_user_in_org(var, '$orgId')} WITH {var} LIMIT 1" in call.args[0]
+    assert "BELONGS_TO" not in call.args[0].split("RETURN")[0].split("WITH " + var + " LIMIT 1")[0]
     assert (call.kwargs.get("parameters") or call.args[1])["orgId"] == ORG
 
 
@@ -75,9 +75,8 @@ async def test_the_arango_default_matches_the_user_in_the_request_org(read: str)
     p = _arango(ArangoHTTPProvider)
     await (p._get_virtual_ids_for_connector(USER, ORG, "conn-1") if read == "connector" else p._get_kb_virtual_ids(USER, ORG))
     call = p.execute_query.await_args
-    assert "FILTER user.userId == @userId FILTER user.orgId == @anchorOrgId OR LENGTH(" in call.args[0]
-    assert 'kh_po._to == CONCAT("organizations/", @anchorOrgId) AND kh_po.entityType == "ORGANIZATION"' in call.args[0]
-    assert "SORT user.orgId == @anchorOrgId ? 0 : 1 LIMIT 1" in call.args[0]
+    # the user's own node in the request org (aql_user_in_org), one row: never another org's node through a membership edge
+    assert f"FILTER user.userId == @userId FILTER {aql_user_in_org('user', '@anchorOrgId')} LIMIT 1" in call.args[0]
     assert (call.kwargs.get("bind_vars") or call.args[1])["anchorOrgId"] == ORG
 
 

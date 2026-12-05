@@ -13,7 +13,11 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.common.org_scope import aql_app_in_org, cypher_app_in_org
+from app.services.graph_db.common.org_scope import (
+    aql_app_in_org,
+    cypher_app_in_org,
+    cypher_user_in_org,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support.neo4j_walk_fake import WalkClient
 
@@ -102,7 +106,7 @@ class TestRetrievalCountsTheLinkedAccount:
         query = walk.queries[0]  # the statement that finds the seeds reads the principals
         assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User)" in query
         assert "UNWIND [caller] + source_accounts AS userDoc" in query
-        assert query.count("{userId: $userId}") == 1 and "WHERE u.orgId = $orgId OR EXISTS" in query
+        assert query.count("{userId: $userId}") == 1 and f"WHERE {cypher_user_in_org('u', '$orgId')} WITH u LIMIT 1" in query
 
     async def test_the_bulk_gate_runs_one_task_per_connector(self) -> None:
         provider = _arango()

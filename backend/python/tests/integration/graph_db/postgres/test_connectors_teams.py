@@ -10,7 +10,6 @@ import pytest
 
 from app.core import org_context
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
-from app.services.permissions.explain import ExplainService
 
 from .test_access import APP, World, rec
 from .test_grants import failing
@@ -110,10 +109,11 @@ async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its
     assert await keys("uid-you") == []
 
 
-async def test_a_limited_team_connector_follows_the_membership_edge_not_the_users_own_org_id(w: World) -> None:
-    """Membership comes from the edge to the connector's own org, and a limited connector is listed only under its own org (RULE-L23/L24 on
-    ArangoDB and Neo4j): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse. A connector of the other org is never
-    listed here, whoever created it."""
+async def test_a_limited_team_connector_is_listed_for_a_user_row_of_this_org_and_an_org_limit_reads_the_membership_edge(w: World) -> None:
+    """On this store a user row belongs to the org whose partition holds it, whatever its orgId field says (the stores' own-node rule):
+    ``u1`` and ``u2`` are both rows of this org. A creator limit admits its creator's row; an ORG limit admits a row with the
+    membership edge to the connector's own org, so ``u1`` (edge here) passes it and ``u2`` (edge to another org) does not. A connector
+    of the other org is never listed here, whoever created it."""
     await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "orgId": "elsewhere"}, {"_key": "u2", "userId": "uid-u2", "orgId": w.org})
     await w.nodes("organizations", {"_key": "elsewhere"})
     await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
@@ -132,21 +132,6 @@ async def test_a_limited_team_connector_follows_the_membership_edge_not_the_user
         return [r["_key"] for r in rows]
     assert await keys("uid-u1") == ["byU1", "orgWide"]
     assert await keys("uid-u2") == ["byU2"]
-
-
-async def test_explain_finds_a_person_through_the_membership_edge_or_their_own_org_id(w: World) -> None:
-    """The person lookup of the explain service (RULE-L23 on ArangoDB and Neo4j, where the whole explanation runs; this store has no stamp graph
-    to explain from): ``u1``'s orgId names another org but its edge is to this one, ``u2`` is the reverse, ``n`` has neither though its user
-    node is stored in this org. ``u1`` and ``u2`` are found, ``n`` and an unknown key are not."""
-    await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "email": "u1@x.com", "orgId": "elsewhere"},
-                  {"_key": "u2", "userId": "uid-u2", "email": "u2@x.com", "orgId": w.org},
-                  {"_key": "n", "userId": "uid-n", "email": "n@x.com", "orgId": "elsewhere"})
-    await w.nodes("organizations", {"_key": "elsewhere"})
-    await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
-    await w.edge("belongsTo", ("users", "u2"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
-    await w.edge("belongsTo", ("users", "n"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
-    service = ExplainService(w.p)
-    assert [await service._in_org(w.org, k) for k in ("u1", "u2", "n", "nobody")] == [True, True, False, False]
 
 
 async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(pg_provider, pg_db, org_ctx) -> None:

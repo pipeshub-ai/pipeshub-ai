@@ -329,9 +329,8 @@ class ExplainService:
         return Explanation(graph_admitted, walk.code, container, tuple(named[i] for i in chain), reference)
 
     async def _in_org(self, org_id: str, viewer_key: str) -> bool:
-        """The person belongs to this organisation: a belongsTo edge of entityType ORGANIZATION from the user to it (the edge the access
-        check reads for org membership), or the org-scoped user lookup finds the user's own record in it (a creator the access check still
-        admits without the edge). The two can name different orgs; either one is enough, and a person with neither is not found."""
+        """The person is a user of this organisation: their own record in it (the org-scoped user lookup both stores have), as main's
+        org isolation reads it. A record of another organisation is not found, whatever membership edge it holds."""
         if not viewer_key:
             return False
         # Without raise_on_error a failed read looks like "no such user", which would answer a store outage with a 404.
@@ -339,13 +338,9 @@ class ExplainService:
             doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True) or {}
             email = doc.get("email")
             found = await self._provider.get_users_by_emails([email], org_id=org_id, raise_on_error=True) if email else {}
-            if any(u.id == viewer_key for u in found.values()):  # the org-scoped user lookup: its own record names this org
-                return True
-            edge = await self._provider.get_edge(viewer_key, CollectionNames.USERS.value, org_id, CollectionNames.ORGS.value,
-                                                 CollectionNames.BELONGS_TO.value, raise_on_error=True)
         except Exception as exc:
             raise ViewerScopesUnavailable("graph_error") from exc
-        return bool(edge) and edge.get("entityType") == "ORGANIZATION"
+        return any(u.id == viewer_key for u in found.values())
 
     def _mismatch(self, m: Mismatch) -> None:
         EXPLAIN_MISMATCH.inc("admit" if m.graph_admitted else "deny")

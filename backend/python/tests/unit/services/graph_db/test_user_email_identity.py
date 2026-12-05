@@ -55,7 +55,7 @@ class TestClassifyEmailPeer:
 
 async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
-    provider._own_user_of_org = AsyncMock(return_value=keep)
+    provider.get_user_by_user_id = AsyncMock(return_value=keep)
     provider._list_graph_users_by_email = AsyncMock(return_value=peers)
     provider._absorb_graph_user_stub = AsyncMock(side_effect=absorb_error)
     provider.begin_transaction = AsyncMock(return_value="txn")
@@ -96,25 +96,23 @@ class TestNeo4jApplyVerifiedUserEmail:
     def test_missing_login_user_returns_none(self):
         async def _run() -> None:
             provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
-            provider._own_user_of_org = AsyncMock(return_value=None)
+            provider.get_user_by_user_id = AsyncMock(return_value=None)
             assert await provider.apply_verified_user_email("u1", "o1", "a@b.com") is None
 
         asyncio.run(_run())
 
 
 class TestTheWriterKeepsOnlyTheOrgsOwnNode:
-    """``get_user_by_user_id`` also finds a person's node of another org through a membership edge, for reads. The
-    verified-email write re-stamps the node it keeps into this org, so it looks the user up by the node's own org only."""
+    """The verified-email write re-stamps the node it keeps into this org, so its user lookup matches the node's own org
+    only (main's isolation rule), never another org's node through a membership edge."""
 
     def test_neo4j_matches_the_nodes_own_org(self):
         async def _run() -> None:
             provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
             provider.client = MagicMock(execute_query=AsyncMock(return_value=[]))
-            provider.get_user_by_user_id = AsyncMock()
             assert await provider.apply_verified_user_email("u1", "org-1", "a@b.com") is None
             query = provider.client.execute_query.await_args.args[0]
             assert cypher_user_in_org("u", "$org_id") in query and "BELONGS_TO" not in query
-            provider.get_user_by_user_id.assert_not_awaited()
 
         asyncio.run(_run())
 
@@ -122,11 +120,9 @@ class TestTheWriterKeepsOnlyTheOrgsOwnNode:
         async def _run() -> None:
             provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
             provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[]))
-            provider.get_user_by_user_id = AsyncMock()
             assert await provider.apply_verified_user_email("u1", "org-1", "a@b.com") is None
             query = provider.http_client.execute_aql.await_args.args[0]
             assert aql_user_in_org("user", "@org_id") in query and "belongsTo" not in query
-            provider.get_user_by_user_id.assert_not_awaited()
 
         asyncio.run(_run())
 

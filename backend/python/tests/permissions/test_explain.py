@@ -35,6 +35,7 @@ REASON_MAP: list[tuple[str, str]] = [
     ("R1:no-viewer", NOT_FOUND),
     ("R11:not-a-readable-node", NOT_FOUND),
     ("R11:other-org", NOT_FOUND),
+    ("R0:user-of-another-org", NOT_FOUND),   # only their own node counts for an org: explain does not find them
     ("R11:deleted", ex.DELETED_AT_SOURCE),
     ("R11:placeholder", ex.SYNCING),
     ("R4:app", ex.GRANTED),
@@ -274,22 +275,23 @@ async def test_a_person_of_another_organisation_is_not_found_while_one_of_this_o
 def _two_orgs_world() -> World:
     """RULE-L23, asked under its own org A: `u1`'s own orgId names org B but its membership edge is to A; `u2`'s own orgId names A
     but its only edge is to B; `m` belongs to A and `n` to B. rA1 is under a connector limited to u1, rA2 under one limited to u2 (its
-    creator), rAO under one open to A's members."""
+    creator), rAO under one open to A's members. A user counts for A only through their own node there."""
     return next(s for s in load_all() if s.id == "RULE-L23").final_world()
 
 
 @pytest.mark.integration
 @pytest.mark.timeout(3000)
-async def test_a_person_is_found_through_the_membership_edge_to_the_asking_org_not_their_own_org_id(graph_layers: list[GraphCheckLayer]) -> None:
+async def test_a_person_whose_only_node_is_in_another_org_gets_nothing_and_is_not_found_whatever_membership_edge_they_hold(
+        graph_layers: list[GraphCheckLayer]) -> None:
     world = _two_orgs_world()
     for layer in graph_layers:
         ns = await layer._ns(world)
         service = ExplainService(layer._provider)  # type: ignore[arg-type]
-        assert await layer.admitted(world, "u1", ["rA1", "rAO", "rA2"]) == {"rA1", "rAO"}, layer.name
-        for node in ("rA1", "rAO"):
-            got = await _explain(service, ns, ns.id("u1"), ns.id(node), asker_key=ns.id("m"))
-            assert (got.admitted, got.code) == (True, ex.GRANTED), (layer.name, node)
-        assert (await _explain(service, ns, ns.id("u1"), ns.id("rA2"), asker_key=ns.id("m"))).admitted is False
+        # u1 created A1, and AO admits A's members, but u1's only node is in B: a user counts for A only through their own node there
+        assert await layer.admitted(world, "u1", ["rA1", "rAO", "rA2"]) == set(), layer.name
+        for node in ("rA1", "rAO", "rA2"):
+            with pytest.raises(ExplainNotFound):
+                await _explain(service, ns, ns.id("u1"), ns.id(node), asker_key=ns.id("m"))
 
 
 @pytest.mark.integration
