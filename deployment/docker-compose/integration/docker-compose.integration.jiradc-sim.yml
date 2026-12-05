@@ -1,0 +1,33 @@
+# Jira Data Center simulator for the jira_dc_sim suite (integration-tests/connectors/jira_dc/jira_dc_sim_*_test.py). An
+# override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.jiradc-sim.yml up -d
+#
+# Jira Data Center is self-hosted: the connector takes a base URL and a personal access token, so it reaches the
+# simulator by its service name (http://jiradc-sim) with no host aliases or certificates. That name resolves to a private
+# address, which PipesHub accepts for a source an admin configures unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on. The
+# image is pipeshub-ai/connectors-simulator (connsim/sources/jiradc). It generates its site from the seed below (no
+# content pack, no secret): eleven projects, one per permission-scheme pattern (application role, anyone, group, project
+# role, project lead, reporter and assignee, users, mixed, the sync account only) plus an archived one, issue security
+# levels, nested directory groups, deactivated and unlicensed accounts, archived issues, comments and attachments. The
+# suite picks projects and people from what the site holds, so another seed still works, but these are the values it
+# was measured on. The test process drives the control API (/_sim/jiradc/...) on the published port
+# (integration-tests/connectors/jira_dc_sim.env).
+services:
+  jiradc-sim:
+    image: ${JIRADC_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["jiradc"]
+    environment:
+      CONNSIM_SOURCES: jiradc
+      # The world and the switches live in one process's memory.
+      CONNSIM_WORKERS: "1"
+      CONNSIM_PRESET: small
+      CONNSIM_JIRA_ISSUES: "300"
+      CONNSIM_SEED: "13"
+      CONNSIM_ATTACHMENTS: "on"
+    # 8111, the simulator's own port for Jira Data Center: 8089-8098, 8101-8103, 8106-8110, 8112 and 8118 are the
+    # stack's other services'.
+    ports:
+      - "127.0.0.1:8111:80"
+    mem_limit: 1g
