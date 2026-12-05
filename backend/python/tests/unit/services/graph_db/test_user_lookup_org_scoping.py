@@ -42,8 +42,10 @@ USERS = [
     {"_key": "key-b", "id": "key-b", "userId": USER_ID, "orgId": ORG_B},
 ]
 
+# The user matched within the org: inline, by WHERE, or by ``cypher_user_in_org`` (false for an empty org).
 _NEO4J_ORG_SCOPED_USER = re.compile(
-    r"MATCH \((\w+):User \{userId: \$userId(?:, orgId: \$orgId\}\)|\}\)\s*WHERE \1\.orgId = \$orgId)"
+    r"MATCH \((\w+):User \{userId: \$userId(?:, orgId: \$orgId\}\)|\}\)\s*WHERE \1\.orgId = \$orgId"
+    r"|\}\)\s*WHERE coalesce\(coalesce\(\$orgId, ''\) <> '' AND \1\.orgId = \$orgId, false\))"
 )
 
 
