@@ -1338,6 +1338,23 @@ class TestGetOrgApps:
         result = await connected_provider.get_org_apps("org1")
         assert result == []
 
+    @pytest.mark.parametrize("org_id", ["", None])
+    async def test_no_org_id_is_no_apps_without_a_query(self, connected_provider, org_id) -> None:
+        connected_provider.http_client.execute_aql.side_effect = AssertionError("no query for a blank org")
+        assert await connected_provider.get_org_apps(org_id, raise_on_error=True) == []
+        connected_provider.http_client.execute_aql.assert_not_called()
+
+    async def test_the_org_id_is_a_bind_variable_never_query_text(self, connected_provider) -> None:
+        org = "org1' RETURN 1 //"
+        connected_provider.http_client.execute_aql.return_value = []
+        await connected_provider.get_org_apps(org, app_ids=["a"])
+        call = connected_provider.http_client.execute_aql.await_args
+        query = call.args[0]
+        bind_vars = call.kwargs.get("bind_vars") or (call.args[1] if len(call.args) > 1 else None)
+        assert org not in query and "org1" not in query
+        assert bind_vars["org_id"] == org
+        assert bind_vars["app_ids"] == ["a"]
+
 
 # ===================================================================
 # get_departments
