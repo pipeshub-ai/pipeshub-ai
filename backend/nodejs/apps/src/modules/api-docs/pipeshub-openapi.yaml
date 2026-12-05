@@ -42032,9 +42032,9 @@ paths:
         Works while the account is disabled. Only the account's own tokens
         are reachable: a delegated token (one this token was exchanged for, to
         act as a person) is stored against that person and copied the limit
-        when it was issued. So that a narrowing holds at once, any change that
-        is not purely a widening revokes the service account's delegated
-        tokens; the integration exchanges again and gets the new limit.
+        when it was issued. So that a narrowing holds at once, every change,
+        a widening included, revokes the service account's delegated tokens;
+        the integration exchanges again and gets the new limit.
 
         Takes an interactive session: personal access tokens, OAuth tokens
         and service tokens are refused.
