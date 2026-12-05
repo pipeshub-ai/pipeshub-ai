@@ -276,15 +276,15 @@ function postCancelUntilAcknowledged(
     };
     const attempt = async (): Promise<void> => {
       const convId = stop.convId;
-      const attemptedRunId = stop.runId;
       if (convId) {
         try {
           const result = await withTimeout(
-            ChatApi.cancelStream(convId, attemptedRunId, agentId ?? undefined),
+            ChatApi.cancelStream(convId, stop.runId, agentId ?? undefined),
             STOP_CANCEL_ATTEMPT_TIMEOUT_MS,
           );
-          // The server acknowledges a run id nobody owns, so an answer for an id the stream has since replaced stopped nothing.
-          if (result?.cancelled && attemptedRunId === stop.runId) {
+          // An answer for the client id the stream has since replaced still counts: the server stops the
+          // run the lease holds when the client id names it, and answers `cancelled: false` otherwise.
+          if (result?.cancelled) {
             acknowledged = true;
             finish();
             return;

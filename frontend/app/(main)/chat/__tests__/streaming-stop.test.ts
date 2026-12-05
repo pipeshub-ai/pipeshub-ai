@@ -321,8 +321,8 @@ describe('cancelStreamForSlot — early Stop when the stream adopts the server r
   });
 });
 
-describe('cancelStreamForSlot — an acknowledgement for a run id the stream has since replaced', () => {
-  it('keeps cancelling the server run id', async () => {
+describe('cancelStreamForSlot — an acknowledgement for the client run id after the stream adopted the server one', () => {
+  it('finishes the Stop: the server stopped the run the client id named', async () => {
     let callbacks: { onRunId?: (id: string) => void } = {};
     const streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: typeof callbacks) => {
       callbacks = cb;
@@ -330,19 +330,21 @@ describe('cancelStreamForSlot — an acknowledgement for a run id the stream has
     }) as never);
     const beginSpy = vi.spyOn(chatExtension.stream, 'begin').mockReturnValue({ adoptServerRunId: true } as never);
     let answerFirst: (value: { cancelled: boolean }) => void = () => {};
-    // The server can acknowledge a run id nobody owns, so this `cancelled: true` stopped nothing.
     mockedCancelStream.mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }));
     seedSlot({ isStreaming: false, runId: null, messages: [] });
     void streamMessageForSlot(SLOT_ID, 'follow-up', { query: 'follow-up' } as never);
     const clientRunId = useChatStore.getState().slots[SLOT_ID]?.runId;
 
     cancelStreamForSlot(SLOT_ID);
-    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', clientRunId, undefined);
     callbacks.onRunId?.('server-run');
     answerFirst({ cancelled: true });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(5000);
 
-    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+    expect(mockedCancelStream).toHaveBeenCalledTimes(1);
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-1', clientRunId, undefined);
+    const slot = useChatStore.getState().slots[SLOT_ID];
+    expect(slot?.isStreaming).toBe(false);
+    expect(slot?.remoteRunInProgress, 'the next send is not held back').toBe(false);
     streamSpy.mockRestore();
     beginSpy.mockRestore();
   });
