@@ -67,3 +67,25 @@ async def test_the_listings_term_keeps_the_records_the_shared_rule_keeps(con: as
 async def test_the_shared_sql_predicate_keeps_the_live_records(con: asyncpg.Connection) -> None:
     rows = await con.fetch(f"SELECT n.id FROM {_rows(1)} n WHERE {sql_live_record('n')} ORDER BY n.id", list(range(len(DOCS))), DOCS)
     assert [r["id"] for r in rows] == _expected(RecordVisibility.LIVE)
+
+
+def _placeholder_predicate() -> str:
+    """The placeholder term of the listing's WHERE, from the same statement, over alias ``n`` with the flag as ``$1``."""
+    source = Path(lookups.__file__).read_text()
+    statement = source[source.index("/* pipeshub:graph.get_records_by_status */"):]
+    found = re.search(r"\(\$6::boolean IS NULL OR .*?= \$6\)", statement)
+    assert found, "the listing's placeholder term is not where this test reads it"
+    return found.group(0).replace("$6", "$1")
+
+
+PLACEHOLDER_DOCS = [json.dumps({} if v is MISSING else {"isPlaceholder": v}) for v in STORED]
+
+
+@pytest.mark.parametrize("flag", [None, True, False], ids=["any", "stubs only", "no stubs"])
+async def test_the_placeholder_term_treats_only_the_boolean_true_as_a_placeholder(con: asyncpg.Connection, flag: bool | None) -> None:
+    """A stored value that is not a boolean is no placeholder (as ``coalesce(isPlaceholder, false) = true`` on the other backends): the cast of text raised
+    on "x" and read "true" as true."""
+    rows = await con.fetch(
+        f"SELECT n.id FROM {_rows(2)} n WHERE {_placeholder_predicate()} ORDER BY n.id", flag, list(range(len(DOCS))), PLACEHOLDER_DOCS)
+    wanted = [i for i, v in enumerate(STORED) if flag is None or (v is True) == flag]
+    assert [r["id"] for r in rows] == wanted

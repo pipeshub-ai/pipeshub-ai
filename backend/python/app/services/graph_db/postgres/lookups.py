@@ -297,7 +297,7 @@ class LookupsMixin(PgBase):
                   WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'orgId' = $2 AND n.doc->>'connectorId' = $3
                     AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$10::text = ANY($4::text[])) AND ($11::int = 0 OR (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($11::int = 1))
                     AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
-                    AND ($6::boolean IS NULL OR coalesce((n.doc->>'isPlaceholder')::boolean, false) = $6)
+                    AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[]))
                     AND ($8::text IS NULL OR n.id > $8)
                   ORDER BY n.id LIMIT $9::int) r
