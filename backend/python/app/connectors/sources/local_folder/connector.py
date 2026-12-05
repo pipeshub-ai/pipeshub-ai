@@ -510,10 +510,12 @@ class FolderConnector(BaseConnector):
         pending: list[tuple[scan.Entry, str]] = []
         left_out = 0
         for e in entries:
-            if is_sensitive_path(e.rel):
-                # A credential file never gets a record, whatever its type, and is never read; a record it had is retired below as gone.
+            why = self._left_out_by_path(e.rel)
+            if why:
+                # A file a path rule leaves out (a credential file, say) never gets a record, whatever its type, and is never read; a record it
+                # had is retired below as gone.
                 manifest[e.rel] = (e.mtime_ns, e.size, "")
-                self._left_out(e.rel, "sensitive")
+                self._left_out(e.rel, why)
                 left_out += 1
                 continue
             old = prev.get(e.rel)
@@ -602,7 +604,7 @@ class FolderConnector(BaseConnector):
             self._sync_incomplete = True
 
         self.logger.info(
-            "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d credential files left out",
+            "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d files left out by path rules",
             self.root, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
         )
         await self._sync_finished({r: manifest[r][1] for r in live if r in manifest}, set(manifest))
@@ -621,6 +623,10 @@ class FolderConnector(BaseConnector):
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """Whether a code file gets a record, and its role; a connector with more to go on than the path overrides it."""
         return should_index_code_file(entry.rel, name)
+
+    def _left_out_by_path(self, rel: str) -> str | None:
+        """Why the file at ``rel`` gets no record whatever it holds (it is not even read), or None; a connector with more rules overrides it."""
+        return "sensitive" if is_sensitive_path(rel) else None
 
     def _left_out(self, rel: str, why: str) -> None:
         """A file the sync gives no record on purpose, and why; a connector that reports these overrides it."""

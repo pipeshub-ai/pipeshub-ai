@@ -37,7 +37,6 @@ from app.api.middlewares.auth import (
     require_interactive_session_except,
     require_scopes,
 )
-from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -1274,11 +1273,6 @@ async def _scope_for_new_instance(
         return toolset_store.SCOPE_PERSONAL
     if await _check_user_is_admin(user_context["user_id"], request, config_service):
         return toolset_store.SCOPE_ORG
-    if (await fetch_caller_role(request, config_service)).status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
-        )
     return toolset_store.SCOPE_PERSONAL
 
 

@@ -47,6 +47,9 @@ from app.utils.error_class import log_failure
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+if TYPE_CHECKING:
+    from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
+
 logger = logging.getLogger(__name__)
 
 LOCAL_REPO_CONNECTOR_NAME = "Local Repository"
@@ -101,6 +104,10 @@ class StoreError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
 
 
 def _same_bytes(a: Path, b: Path) -> bool:
@@ -1348,18 +1355,35 @@ class Repo:
 
         Only files that become code records count (``code_rule.is_code_record``, the rule the sync itself applies): a change to a file the sync
         leaves out (``dist/``, ``third_party/``, a minified or generated file) moves nothing the code graph holds. A file that becomes a code
-        record, stops being one, is added or removed, or has other bytes, is a change."""
-        def code(path: Path, rel: str) -> bool:
-            return code_rule.is_code_record(rel, lambda: code_rule.read_head(path))
+        record, stops being one, is added or removed, or has other bytes, is a change. Each tree is judged by its own root ``.gitattributes``, so a
+        commit that only changes that file's linguist rules changes the code when it turns a code file in or out."""
+        def code(path: Path, rel: str, rules: LinguistExclusions) -> bool:
+            return code_rule.is_code_record(rel, lambda: code_rule.read_head(path), rules)
 
-        for path, sha in (built if built is not None else self._staged_rows(db)):
-            staged = self._object(sha)
-            if not staged.is_file() or staged.is_symlink():
+        old_rules = code_rule.read_linguist(current)
+        attrs = code_rule.GITATTRIBUTES
+        def rejudged(rel: str) -> bool:
+            return (old_rules.excludes(rel), old_rules.forces_in(rel)) != (new_rules.excludes(rel), new_rules.forces_in(rel))
+
+        staged_rows = dict(built if built is not None else self._staged_rows(db))  # path -> sha of what this commit places
+        with db.read() as conn:
+            published = paths if paths is not None else {r[0] for r in conn.execute("SELECT path FROM files")}
+        new_rules = code_rule.linguist_at(self._published_source(attrs, current, staged_rows) if attrs in published else None)
+        rules_moved = old_rules != new_rules
+        # The staged rows are what changes; when the linguist rules moved, every published path is judged again by them.
+        for path in sorted(published if rules_moved else staged_rows):
+            sha = staged_rows.get(path)
+            staged = self._object(sha) if sha is not None else None
+            is_staged = staged is not None and staged.is_file() and not staged.is_symlink()
+            if sha is not None and not is_staged:
                 continue  # not held: the build fails for it, nothing to compare
+            if not is_staged and not (rules_moved and rejudged(path)):
+                continue  # not staged and judged the same: it carries over from the current generation as it is
             old = (current / path) if current else None
-            had = old is not None and old.is_file() and not old.is_symlink() and code(old, path)
-            now = code(staged, path)
-            if had != now or (now and not _same_bytes(staged, old)):
+            held = old is not None and _regular(old)
+            had = held and code(old, path, old_rules)
+            now = code(staged, path, new_rules) if is_staged else held and code(old, path, new_rules)
+            if had != now or (now and is_staged and not _same_bytes(staged, old)):
                 return True
         with db.read() as conn:
             for dirpath, _dirs, files in os.walk(current, followlinks=False) if current else ():
@@ -1367,9 +1391,18 @@ class Repo:
                 for name in files:
                     rel = name if rel_dir == "." else f"{rel_dir}/{name}"
                     gone = (rel not in paths) if paths is not None else ManifestDB.row(conn, rel) is None
-                    if gone and code(Path(dirpath, name), rel):
+                    if gone and code(Path(dirpath, name), rel, old_rules):
                         return True
         return False
+
+    def _published_source(self, path: str, current: Path | None, staged_rows: dict[str, str]) -> Path | None:
+        """The file a commit publishes for ``path``: the staged object of its row, else the current generation's; None when neither is held."""
+        sha = staged_rows.get(path)
+        staged = self._object(sha) if sha is not None else None
+        if staged is not None and staged.is_file() and not staged.is_symlink():
+            return staged
+        committed = (current / path) if current else None
+        return committed if committed is not None and _regular(committed) else None
 
     def _place(self, src: Path | str, dest: Path | str, *, own_inode: bool) -> bool:
         """Put the bytes of ``src`` at ``dest`` in the new generation, as an inode no other path of any generation shares.

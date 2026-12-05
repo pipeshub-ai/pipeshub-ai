@@ -101,7 +101,7 @@ def _open_beneath(root: Path, rel: str) -> int:
         os.close(dfd)
 
 
-def _decode_name(rel: str) -> str:
+def decode_name(rel: str) -> str:
     """Undo ``safe_name``: ``%XX`` bytes back to the on-disk name (invalid UTF-8 becomes surrogates)."""
     return os.fsdecode(unquote_to_bytes(rel))
 
@@ -119,7 +119,7 @@ def safe_open(root: Path, rel: str, max_links: int = 1) -> int:
     file with ``st_nlink > 1`` is refused (and skipped by ``walk``), even when the
     other link is also inside the root.
     """
-    rel = normalize_rel(_decode_name(rel))  # ids are in ``safe_name`` form; check the decoded path
+    rel = normalize_rel(decode_name(rel))  # ids are in ``safe_name`` form; check the decoded path
     try:
         real = (root / rel).resolve()
         if not real.is_relative_to(root) or real == root:
