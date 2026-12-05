@@ -396,11 +396,22 @@ async def _remove(w: _World) -> None:
             )
 
 
+class _WorldCollection(SingleCollectionStrategy):
+    """The write collection is this run's own, as the world's pipeline resolves it: the attach counts the twin's points there."""
+
+    def __init__(self, collection: str) -> None:
+        super().__init__()
+        self._collection = collection
+
+    def resolve_write_collection(self, ctx: object) -> str:
+        return self._collection
+
+
 def _processor(w: _World) -> EventProcessor:
     host = MagicMock()
     host.indexing_pipeline = w.pipeline
     host.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="stored/path")
-    processor = EventProcessor(MagicMock(), host, w.graph, MagicMock())
+    processor = EventProcessor(MagicMock(), host, w.graph, MagicMock(), collection_strategy=_WorldCollection(w.collection))
     # The entity-vector side of an attach (the taxonomy points), not the record search under test.
     processor._sync_entities_for_attached_copy = AsyncMock()  # type: ignore[method-assign]
     return processor
