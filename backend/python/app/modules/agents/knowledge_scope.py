@@ -460,7 +460,7 @@ async def _refused_sources(
         return []
     lookup = graph_provider.get_user_connector_instances(
         collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_id, team_scope=ConnectorScope.TEAM.value,
-        personal_scope=ConnectorScope.PERSONAL.value, apply_access_limit=True,
+        personal_scope=ConnectorScope.PERSONAL.value, apply_access_limit=True, raise_on_error=strict,
     )
     if strict:
         listed = await read_or_503(lookup) or []
@@ -503,7 +503,10 @@ async def keep_hidden_titles(
         if not isinstance(saved, dict):
             incoming[cid]["filters"] = raw  # unreadable: what is stored stays
             continue
-        titles = {n["id"]: n for n in saved.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str) and n.get("name")}
+        saved_nodes = saved.get("nodes")
+        if not isinstance(saved_nodes, list):  # stored before nodes were checked: no titles to keep, the editor's choices stand
+            continue
+        titles = {n["id"]: n for n in saved_nodes if isinstance(n, dict) and isinstance(n.get("id"), str) and n.get("name")}
         if not titles:
             continue
         filters = incoming[cid]["filters"]

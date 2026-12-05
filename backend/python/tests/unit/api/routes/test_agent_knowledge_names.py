@@ -396,7 +396,11 @@ def _put_as_bob(graph: InMemoryGraph, edit: Any, *, fail_lookup: bool = False) -
     body = [{"connectorId": k["connectorId"], "filters": k.get("filters") or {}} for k in knowledge]
     edit(body)
     if fail_lookup:
-        graph.get_user_connector_instances = AsyncMock(side_effect=RuntimeError("graph down"))
+        async def down(*_a: object, raise_on_error: bool = False, **_k: object) -> list:
+            if raise_on_error:  # as the providers do: a failed read is [] unless asked to raise
+                raise RuntimeError("graph down")
+            return []
+        graph.get_user_connector_instances = down
     return client.put("/api/v1/agent/shared", headers=as_user(user), json={"name": "Renamed agent", "knowledge": body}).status_code
 
 
@@ -414,6 +418,15 @@ def test_unreadable_saved_nodes_are_a_400_before_anything_is_written(graph: InMe
     assert _put_as_bob(graph, corrupt) == 400
     assert graph.nodes[AGENTS]["shared"].get("name") != "Renamed agent"
     assert _titles(_stored_filters(graph, "byAlice")) == {"rg-board": TITLE}
+
+
+async def test_stored_nodes_that_are_not_a_list_keep_no_titles_and_the_editors_choices_stand() -> None:
+    graph = AsyncMock()
+    graph.get_user_connector_instances.return_value = []        # the limit refuses the editor
+    incoming = {"lim": {"connectorId": "lim", "filters": {"recordGroups": ["x"], "nodes": []}}}
+    stored = [{"connectorId": "lim", "accessLimit": "ORG", "filters": {"nodes": 5}}]
+    await keep_hidden_titles(graph, incoming, stored, "u-1", "org-1", is_admin=False)
+    assert incoming["lim"]["filters"] == {"recordGroups": ["x"], "nodes": []}
 
 
 async def test_a_stored_limit_that_cannot_be_read_stays_as_it_is() -> None:

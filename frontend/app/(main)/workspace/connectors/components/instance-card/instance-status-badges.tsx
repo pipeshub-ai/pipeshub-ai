@@ -209,7 +209,7 @@ export function InstanceLimitedBadge({ instance }: { instance: ConnectorInstance
 
   return (
     <Tooltip content={t('workspace.connectors.instanceStatus.limitedTooltip')}>
-      <Badge color="gray" variant="soft" size="1" style={{ flexShrink: 0, minHeight: 24 }}>
+      <Badge color="gray" variant="soft" size="1" tabIndex={0} style={{ flexShrink: 0, minHeight: 24 }}>
         <MaterialIcon name="lock" size={14} />
         {t('workspace.connectors.instanceStatus.limited')}
       </Badge>
