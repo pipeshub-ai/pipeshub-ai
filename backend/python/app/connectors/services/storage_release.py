@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -28,10 +27,17 @@ from app.connectors.core.base.user_access import (
     delete_all_connections,
     list_connections,
 )
+from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     exists_in_any_org,
     held_by_another_org,
+)
+from app.connectors.services.delete_notices import INTENT_FIELDS, DeleteNotices
+from app.connectors.services.paid_results_cleanup import (
+    connector_record_ids,
+    purge_paid_results,
+    purge_paid_results_of_gone,
 )
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
@@ -87,14 +93,15 @@ class StorageReleaseIntentError(Exception):
     """The intent could not be recorded; the deletion must not go ahead."""
 
 
-_STORE = ConnectorIntentStore(PENDING_DIRECTORY, StorageReleaseIntentError, "storage release")
+_STORE = ConnectorIntentStore(PENDING_DIRECTORY, StorageReleaseIntentError, "storage release", keep_first=INTENT_FIELDS)
 
 
 async def record_pending_storage_release(
     config_service: ConfigurationService, *, org_id: str, connector_id: str, now_ms: int | None = None,
+    **fields: Any,  # noqa: ANN401 - what the delete notices need once the app is gone (delete_notices.intent_fields)
 ) -> None:
     """Raises ``StorageReleaseIntentError`` when the KV store refuses the write."""
-    await _STORE.record(config_service, org_id=org_id, connector_id=connector_id, now_ms=now_ms)
+    await _STORE.record(config_service, org_id=org_id, connector_id=connector_id, now_ms=now_ms, **fields)
 
 
 async def clear_pending_storage_release(config_service: ConfigurationService, intent: dict[str, Any]) -> bool:
@@ -161,10 +168,12 @@ async def release_connector_storage(
     org_config_service: ConfigurationService | None = None,
     intent: dict[str, Any] | None = None,
     now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
+    notices: DeleteNotices | None = None,
 ) -> bool:
     """Run one release and settle its intent: cleared when it completed,
     rescheduled with backoff when it did not. ``org_config_service`` holds the
-    connector's credentials; None when it has none (a KB). Never raises."""
+    connector's credentials; None when it has none (a KB). ``notices`` tells
+    people when a long delete is done or keeps failing. Never raises."""
     unread = False
     if intent is None:
         # Read before the release: a delete recorded while it runs is not settled by it.
@@ -199,6 +208,8 @@ async def release_connector_storage(
         if completed:
             if not unread and (intent is None or await clear_pending_storage_release(config_service, intent)):
                 logger.info("Storage release intent cleared | org=%s connector=%s", org_id, connector_id)
+                if notices is not None and intent is not None:
+                    await notices.removed(intent, now_ms())
                 return True
             # Held back like a failed attempt: released again at once, it would keep every later intent waiting.
             logger.warning("Storage release intent not cleared | org=%s connector=%s", org_id, connector_id)
@@ -208,7 +219,8 @@ async def release_connector_storage(
         current = intent or {"orgId": org_id, "connectorId": connector_id, "requestedAt": now_ms()}
         attempts = int(current.get("attempts") or 0)
         wait = retry_delay_ms(attempts)
-        await _STORE.reschedule(config_service, current, next_attempt_at=now_ms() + wait)
+        if await _STORE.reschedule(config_service, current, next_attempt_at=now_ms() + wait) and notices is not None:
+            await notices.rescheduled(current)
         logger.warning(
             "Storage release kept for retry | org=%s connector=%s attempts=%d retry_in_s=%d",
             org_id, connector_id, attempts + 1, wait // 1000,
@@ -237,8 +249,10 @@ class StorageReleaseReconciler:
         finish_connector_delete: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
         lease_held: Callable[[str], Awaitable[bool]] | None = None,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
+        notices: DeleteNotices | None = None,
     ) -> None:
         self.logger = logger
+        self.notices = notices
         self.finish_kb_delete = finish_kb_delete
         self.finish_connector_delete = finish_connector_delete
         self.lease_held = lease_held
@@ -337,7 +351,7 @@ class StorageReleaseReconciler:
                     done = await release_connector_storage(
                         self.logger, helper, self.config_service,
                         org_id=org_id, connector_id=connector_id, org_config_service=org_config,
-                        intent=intent, now_ms=self.now_ms,
+                        intent=intent, now_ms=self.now_ms, notices=self.notices,
                     )
             finally:
                 await helper.close()
@@ -384,9 +398,10 @@ class StorageReleaseReconciler:
     async def _reschedule(self, intent: dict[str, Any], now: int) -> None:
         """An intent that cannot be updated stays as it is, and is tried again at the next tick."""
         try:
-            await _STORE.reschedule(
+            if await _STORE.reschedule(
                 self.config_service, intent, next_attempt_at=now + retry_delay_ms(int(intent.get("attempts") or 0)),
-            )
+            ) and self.notices is not None:
+                await self.notices.rescheduled(intent)
         except Exception:
             self.logger.warning("Storage release intent not updated | connector=%s", intent.get("connectorId"), exc_info=True)
 
@@ -408,15 +423,26 @@ def _connector_finisher(
     graph_provider: IGraphDBProvider,
     kafka_service: KafkaService,
     on_deleted: Callable[[str, str], Awaitable[None]] | None = None,
+    config_service: ConfigurationService | None = None,
 ) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
     """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
     and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
     async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
         try:
+            # As the delete event does, before the graph rows go: nothing can list the records after.
+            record_ids = (
+                await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id)
+                if config_service is not None else []
+            )
             try:
                 result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
             finally:
                 await notify_principals_changed(org_id)
+            if config_service is not None and result.get("success"):
+                await purge_paid_results(config_service, logger, org_id, record_ids)
+            elif config_service is not None:
+                # What a delete that stopped part way did delete: the next pass lists only what is left.
+                await purge_paid_results_of_gone(graph_provider, config_service, logger, org_id, record_ids)
             if result.get("success"):
                 events = build_connector_cleanup_events(
                     org_id=org_id, connector_id=connector_id,
@@ -463,8 +489,9 @@ async def run_storage_release_loop(
 ) -> None:
     logger = app_container.logger()
     await sleep(STARTUP_GRACE_SECONDS)
-    owner = f"storage-release:{uuid4().hex}"
+    owner = f"storage-release:{leader_owner_identity()}"
     lock: VectorMembershipBackfillLeaderLock | None = None
+    waiting = False  # logged once per wait, not every tick
     backoff = 1
     try:
         while True:
@@ -486,10 +513,18 @@ async def run_storage_release_loop(
                     ),
                     finish_connector_delete=_connector_finisher(
                         logger, graph_provider, app_container.kafka_service(), on_connector_deleted,
+                        app_container.config_service(),
                     ),
                     lease_held=lambda kb_id: lease_is_held(app_container.config_service(), kb_id),
+                    notices=DeleteNotices(app_container.kafka_service(), logger),
                 )
                 outcome = await reconciler.tick()
+                if outcome == "not_leader" and not waiting:
+                    logger.info(
+                        "Storage release waits for its leader lease (another holder, or the store is down) | ttl_s=%d",
+                        LEASE_TTL_SECONDS,
+                    )
+                waiting = outcome == "not_leader"
                 backoff = 1
                 if outcome in ("released", "dropped", "deleted"):
                     # More may be due; look again without waiting a full tick.

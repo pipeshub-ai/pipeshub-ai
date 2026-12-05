@@ -62,6 +62,7 @@ from app.modules.retrieval.record_query.model import (
 )
 from app.modules.retrieval.record_query.paging import page
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.record_query_rows import classification_pending
 
 if TYPE_CHECKING:
@@ -147,7 +148,7 @@ async def run_record_query(
             found = await graph_provider.get_record_query_candidates(
                 context.org_id, connector_ids=connector_ids, pushdown=pushed, scan_cap=candidate_cap,
                 timeout_seconds=deadline_seconds + _SERVER_GRACE_SECONDS,
-                within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+                within=candidate_filters(context.row_scopes),
             )
         except Exception as exc:
             logger.debug("record query %s: scan failed", qid)
