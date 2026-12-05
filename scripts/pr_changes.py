@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import sys
 from collections.abc import Iterable
@@ -380,7 +381,13 @@ def extra_connector_paths(path: str) -> dict[str, tuple[str, ...]]:
                     continue
                 if len(words) != 2 or words[0] not in out:
                     raise SystemExit(f"{path}:{n}: expected 'root <path>' or 'core <path>', got {line.strip()!r}")
-                out[words[0]].append(words[1].rstrip("/"))
+                folder = words[1]
+                if folder.startswith("/") or ".." in folder.split("/"):
+                    raise SystemExit(f"{path}:{n}: {folder!r} must be a repository-relative path without '..'")
+                folder = posixpath.normpath(folder)  # ./a/b/ and a//b are a/b
+                if folder == ".":
+                    raise SystemExit(f"{path}:{n}: {words[1]!r} names no folder")
+                out[words[0]].append(folder)
     return {kind: tuple(paths) for kind, paths in out.items()}
 
 
@@ -395,11 +402,14 @@ CONNECTOR_ROOTS = (
 )
 # Connector framework code, which starts every connector, so it may import any connector folder.
 CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
-# A framework folder inside a connector root (or a root inside one) would read as a connector named after it.
-for _core in CONNECTOR_CORE:
-    for _root in CONNECTOR_ROOTS:
-        if f"{_core}/".startswith(f"{_root}/") or f"{_root}/".startswith(f"{_core}/"):
-            raise SystemExit(f"extra-connector-roots.txt: core {_core} and root {_root} overlap; list folders that do not nest")
+# A folder inside a connector root (a framework folder or another root) would read as a connector named after it.
+_LISTED = [("root", r) for r in CONNECTOR_ROOTS] + [("core", c) for c in CONNECTOR_CORE]
+for _i, (_kind, _folder) in enumerate(_LISTED):
+    for _other_kind, _other in _LISTED[_i + 1:]:
+        if f"{_folder}/".startswith(f"{_other}/") or f"{_other}/".startswith(f"{_folder}/"):
+            raise SystemExit(
+                f"extra-connector-roots.txt: {_kind} {_folder} and {_other_kind} {_other} overlap; list folders that do not nest"
+            )
 # The markers whose tests exercise each connector folder's code, under any of
 # the roots. A change there runs those markers' shards and core, which starts
 # every connector and holds the agent tests that call the clients. A folder

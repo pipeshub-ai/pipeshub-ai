@@ -528,6 +528,27 @@ class TestExtraConnectorRoots(unittest.TestCase):
                 self._load(nested)
             self.assertIn("overlap", str(stopped.exception))
 
+    def test_listed_paths_are_normalised(self) -> None:
+        more = self._load("root ./tools/connectors/\ncore tools//framework\n")
+        self.assertEqual(more.CONNECTOR_ROOTS[3:], ("tools/connectors",))
+        self.assertEqual(more.CONNECTOR_CORE[1:], ("tools/framework",))
+
+    def test_a_path_that_leaves_the_repository_or_names_no_folder_stops_the_script(self) -> None:
+        for bad in ("root /tools/connectors\n", "root ../connectors\n", "core tools/../framework\n", "root ./\n", "core .\n"):
+            with self.subTest(line=bad), self.assertRaises(SystemExit):
+                self._load(bad)
+
+    def test_nested_connector_roots_stop_the_script(self) -> None:
+        for nested in (
+            "root tools/connectors\nroot tools/connectors/more\n",
+            "root backend/python/app/connectors/sources/more\n",
+            "root backend/python/app/sources\n",
+            "root tools/connectors\nroot ./tools/connectors/\n",
+        ):
+            with self.subTest(file=nested), self.assertRaises(SystemExit) as stopped:
+                self._load(nested)
+            self.assertIn("overlap", str(stopped.exception))
+
     def test_a_change_to_the_file_runs_everything(self) -> None:
         self.assertEqual(runs("scripts/extra-connector-roots.txt"), set(pc.NAMES))
         self.assertEqual(shards("scripts/extra-connector-roots.txt"), ALL_SHARDS)
