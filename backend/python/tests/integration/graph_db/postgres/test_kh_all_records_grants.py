@@ -23,7 +23,14 @@ from tests.permissions.scenario import load_all
 
 from . import test_kh_kg_grants as kgg
 from .pg_support import new_org
-from .test_conformance_kh_pg import CHUNK, KhPgLayer, _bad, _describe, check
+from .test_conformance_kh_pg import (
+    CHUNK,
+    KhPgLayer,
+    _bad,
+    _describe,
+    check,
+    own_node_elsewhere,
+)
 from .test_kg_derivation import ctx
 from .test_kg_read import _admin, _switch
 from .test_kh_listing_flat import prov
@@ -232,14 +239,16 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
 
 # ---- the permission corpus and the generated worlds ------------------------------------------------------------------------------------------------------------------------------
 
-async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any]:
-    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts. A viewer who is not a person of the org gets no pages."""
+async def _root(layer: KhPgLayer, world, viewer: str) -> list[Any] | None:
+    """Every page of All Records the viewer sees (``kh_layer.PAGE`` rows a page, by cursor): rows with their parent and arrow, the total and the counts.
+    None when the service refuses the viewer as not found (404 on the first page) and its own user node is not of this org (``own_node_elsewhere``,
+    RULE-L23 to L25); a 404 for a viewer with a node in the org fails."""
     ns = await layer._ns(world)
     svc, out, cursor = KnowledgeHubService(logging.getLogger("kh-all-records"), layer._provider, khl._Config()), [], None
     for _ in range(khl.MAX_PAGES):
         resp = await svc.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, include=["counts"], limit=khl.PAGE, sort_by="name", sort_order="asc", cursor=cursor)
-        if not resp.success and (resp.errorCode, resp.error) == (404, "User not found") and not out:
-            return out      # a viewer with no node of the world's org is not a person of it (since 4c77ad5833, 769eb118a4: RULE-L23-25) and lists nothing
+        if not resp.success and (resp.errorCode, resp.error) == (404, "User not found") and not out and own_node_elsewhere(world, viewer):
+            return None
         assert resp.success, resp.error
         out.append(([(ns.local(i.id), i.parentId and ns.local(i.parentId), i.hasChildren) for i in resp.items], resp.pagination.totalItems,
                     resp.counts.model_dump() if resp.counts else None))
@@ -285,6 +294,8 @@ async def _same(layer: KhPgLayer, worlds: list, tag: str) -> tuple[list[Any], li
                     old = await as_before(layer._provider, _root(layer, world, viewer))
                     if new != old:
                         diffs.append(f"{tag}-{start + offset} {viewer}: by kg keys {new} as before {old}")
+                    elif new is None and (rows := (await khl.listing(layer, world, viewer)).rows):      # refused as not found: the oracle's listing must be empty too
+                        diffs.append(f"{tag}-{start + offset} {viewer}: All Records refuses the viewer as not found, the listing has {[r['id'] for r in rows]}")
         await layer.release(chunk)
     return found, diffs
 
