@@ -81,6 +81,14 @@ def test_fallback_that_is_not_a_type_is_kept() -> None:
         ("text/plain; charset=\"a\r\nb\"", "text/plain"),
         ("text/plain; charset=", "text/plain"),
         ("application/pdf", "application/pdf"),
+        # A quoted value is one value: its ";" never starts a parameter.
+        ('text/plain; name="report; charset=utf-8; final.lic"; charset=iso-8859-1', "text/plain; charset=iso-8859-1"),
+        ('text/plain; name="a \\"q\\"; charset=utf-8"; charset=koi8-r', "text/plain; charset=koi8-r"),
+        ('text/plain; name="a; charset=utf-8"', "text/plain"),
+        # The first charset counts; a later one never replaces an invalid first one.
+        ("text/plain; charset=bad value; charset=utf-8", "text/plain"),
+        ("text/plain; charset=koi8-r; charset=utf-8", "text/plain; charset=koi8-r"),
+        ('text/plain; name="unterminated; charset=utf-8', "text/plain"),
     ],
 )
 def test_content_type_keeps_only_a_valid_charset(value: str, expected: str) -> None:

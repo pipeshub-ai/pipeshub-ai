@@ -1276,14 +1276,19 @@ def _model_failed(causes: Sequence[BaseException]) -> BaseException | None:
 
 
 def _is_bad_answer(exc: BaseException) -> bool:
+    """Only the error and what it was raised ``from``, every one of them a parse error.
+
+    ``__context__`` is not followed: a timeout or an outage on a reflection retry is raised
+    while the first answer's parse error is being handled, so that parse error is its context.
+    """
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if isinstance(current, _BAD_ANSWER_ERRORS):
-            return True
+        if not isinstance(current, _BAD_ANSWER_ERRORS):
+            return False
         seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return False
+        current = current.__cause__
+    return True
 
 
 async def enhance_tables_with_llm(

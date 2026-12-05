@@ -584,17 +584,53 @@ def sanitize_content_type(value: object) -> str | None:
     media_type = normalize_media_type(value)
     if media_type is None:
         return None
-    for param in str(value).split(";")[1:]:
-        name, sep, raw = param.strip().partition("=")
-        if not sep or name.strip().lower() != "charset":
-            continue
-        charset = raw.strip()
-        if len(charset) >= 2 and charset[0] == charset[-1] == '"':
-            charset = charset[1:-1]
-        if _CHARSET.fullmatch(charset):
-            return f"{media_type}; charset={charset}"
-        break
+    params = _media_type_parameters(str(value).split(";", 1)[1] if ";" in str(value) else "")
+    charset = params.get("charset")
+    if charset is not None and _CHARSET.fullmatch(charset):
+        return f"{media_type}; charset={charset}"
     return media_type
+
+
+def _media_type_parameters(text: str) -> dict[str, str]:
+    """``name=value`` pairs after a media type, lower-cased names, first one wins.
+
+    A quoted value is one value (RFC 9110): its ``;`` and ``\\"`` do not end it, so a
+    filename such as ``"a; charset=utf-8.lic"`` is never read as a parameter.
+    """
+    params: dict[str, str] = {}
+    i, n = 0, len(text)
+    while i < n:
+        end = i
+        while end < n and text[end] not in ";=":
+            end += 1
+        name = text[i:end].strip().lower()
+        i = end
+        value = ""
+        if i < n and text[i] == "=":
+            i += 1
+            while i < n and text[i] in " \t\r\n":
+                i += 1
+            if i < n and text[i] == '"':
+                i += 1
+                chars: list[str] = []
+                while i < n and text[i] != '"':
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 1
+                    chars.append(text[i])
+                    i += 1
+                i += 1
+                value = "".join(chars)
+                while i < n and text[i] != ";":
+                    i += 1
+            else:
+                start = i
+                while i < n and text[i] != ";":
+                    i += 1
+                value = text[start:i].strip()
+        if name and name not in params:
+            params[name] = value
+        i += 1
+    return params
 
 
 def get_mime_type_for_extension(
