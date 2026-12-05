@@ -1408,7 +1408,11 @@ class RecordEventHandler(BaseEventService):
         elif indexing_status == ProgressStatus.FAILED.value:
             # A refusal settled without raising: the next copy gets its own turn and its own admission decision. A
             # handoff that fails leaves the copies QUEUED, not FAILED: with this twin failed, the stranded sweep sends them.
-            await self._trigger_next_queued_duplicate(record_id, virtual_record_id, fail_copies_on_error=False)
+            # With the sweep off nothing would, so they are failed as before, where a reindex can see them.
+            await self._trigger_next_queued_duplicate(
+                record_id, virtual_record_id,
+                fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
+            )
 
     async def _publish_code_edges_event(
         self, *, org_id: str, connector_id: str, record_group_id: str

@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import aiohttp
 import pytest
@@ -4669,8 +4669,12 @@ class TestProcessEventErrors:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("broken", ["find_next_queued_duplicate", "publish"])
-    async def test_a_refused_primary_whose_handoff_fails_leaves_its_copies_queued(self, broken: str) -> None:
-        """Behind a refused (FAILED) primary, a failed handoff fails no copy: they stay QUEUED for the stranded sweep."""
+    @pytest.mark.parametrize("sweep_after_s", [3600.0, 0.0])
+    async def test_a_refused_primary_whose_handoff_fails_leaves_its_copies_queued(
+        self, broken: str, sweep_after_s: float,
+    ) -> None:
+        """Behind a refused (FAILED) primary, a failed handoff fails no copy: they stay QUEUED for the stranded sweep.
+        With the sweep off (0) nothing would send them, so they are failed, as for any other failed handoff."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         gp.get_document = AsyncMock(return_value={
@@ -4682,11 +4686,16 @@ class TestProcessEventErrors:
         gp.update_queued_duplicates_status = AsyncMock(return_value=0)
         if broken == "find_next_queued_duplicate":
             gp.find_next_queued_duplicate.side_effect = RuntimeError("store down")
-        with patch.object(handler, "_publish_reindex_event", new_callable=AsyncMock) as publish:
+        with patch.object(handler, "_publish_reindex_event", new_callable=AsyncMock) as publish, \
+             patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=sweep_after_s):
             if broken == "publish":
                 publish.side_effect = RuntimeError("broker down")
             await handler._release_queued_copies("r1")  # nothing to retry: the delivery is acked
-        gp.update_queued_duplicates_status.assert_not_awaited()
+        if sweep_after_s:
+            gp.update_queued_duplicates_status.assert_not_awaited()
+        else:
+            gp.update_queued_duplicates_status.assert_awaited_once_with("r1", ProgressStatus.FAILED.value, "vr1")
 
     @pytest.mark.asyncio
     async def test_finally_block_record_none_in_db_logs_warning(self):
