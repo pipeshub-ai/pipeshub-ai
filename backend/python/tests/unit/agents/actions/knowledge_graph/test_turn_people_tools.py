@@ -49,6 +49,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
 )
 from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
 from app.agents.actions.knowledge_graph.views import render_navigation_view_with_ids
+from app.core import org_context
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.allowed_scope import frozen_scope
@@ -560,6 +561,30 @@ class TestSharedGate:
         state["org_id"] = "org-2"
         await turn_people_scope(state)
         assert [args[1] for args, _ in state["retrieval_service"].calls] == ["org-1", "org-2"]
+
+    async def test_with_no_org_bound_the_scope_is_read_inside_the_runs_org(self) -> None:
+        state = _kg_state(DOMINIC)
+        bound: list[str | None] = []
+
+        async def allowed_scope(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            bound.append(org_context.bound_org_id())
+            return await FakeRecordFilter().allowed_scope(*args, **kwargs)
+
+        state["retrieval_service"] = SimpleNamespace(allowed_scope=allowed_scope)
+        assert org_context.bound_org_id() is None
+        scope = await turn_people_scope(state)
+        assert set(scope.records) == {DOM_REC}
+        assert bound == ["org-1"]
+
+    async def test_a_run_with_no_org_is_refused_not_unfiltered(self) -> None:
+        state = _kg_state(DOMINIC)
+        state["org_id"] = ""
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people_scope(state)
+        # A lookup by id answers nothing rather than everything.
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await ids_within_scope(state, state["graph_provider"], "ukey", "", [DOM_REC, ROB_REC])
+        assert state["retrieval_service"].calls == []
 
 
 # ---------------------------------------------------------------------------

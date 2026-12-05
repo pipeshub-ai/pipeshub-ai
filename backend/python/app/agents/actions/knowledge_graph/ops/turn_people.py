@@ -61,7 +61,12 @@ async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | No
     groups: dict[str, Any] = {**search_scope(state).to_filter_groups(), PEOPLE_FILTER_KEY: clauses}
     if (state.get("filters") or {}).get(STRICT_SCOPE_FILTER_KEY):
         groups[STRICT_SCOPE_FILTER_KEY] = True
-    org_id = str(state.get("org_id") or "")
+    # As every knowledge tool reads it (``people_args._org_of``); imported here, as people_args imports this module's users.
+    from app.agents.actions.knowledge_graph.ops.people_args import _org_bound, _org_of
+
+    org_id = _org_of(state)
+    if not org_id:
+        raise PermissionVerificationUnavailableError()
     reader = knowledge_user_id_of(state)
     caller = caller_user_id_of(state.get("user_info"))
     self_user = token_user_id_of(state)
@@ -73,9 +78,11 @@ async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | No
     retrieval = state.get("retrieval_service")
     if retrieval is None:
         raise PermissionVerificationUnavailableError()
-    scope = await retrieval.allowed_scope(
-        reader, org_id, groups, caller_user_id=caller, people_self_user_id=self_user,
-    )
+    # The tool may run with no org bound; on PostgreSQL every read the scope makes is scoped to the bound org.
+    with _org_bound(org_id):
+        scope = await retrieval.allowed_scope(
+            reader, org_id, groups, caller_user_id=caller, people_self_user_id=self_user,
+        )
     if scope.early is not None:
         if scope.early.get("status") not in _NOTHING_MATCHED:
             raise PermissionVerificationUnavailableError()
