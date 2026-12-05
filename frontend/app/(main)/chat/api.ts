@@ -45,6 +45,7 @@ import { hasAnyFilter } from './utils/tree-selection';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
 import { createAGUIEventHandler, type AGUIEventHandler, type AGUIStreamTracking } from './agui-event-handler';
 import { chatExtension } from '@/config';
+import { requestExtrasOf } from './utils/request-extras-of';
 import { durableStreamLog, followDurableRun, isRootTerminalFrame } from './durable-run-stream';
 import { DurableAdmissionError } from './harness-errors';
 import { sendFailureOf, type SendFailure } from './card-send';
@@ -279,6 +280,7 @@ function durableAdmissionInput(
     chatMode: request.agentId ? streamChatModeToAgentApiChatMode(request.chatMode) : request.chatMode,
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
+    ...requestExtrasOf(),
   };
 }
 
@@ -1140,6 +1142,7 @@ export const ChatApi = {
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
         ...chatExtension.agentStreamBodyFields(request),
+        ...requestExtrasOf(),
       };
     } else {
       endpoint = request.conversationId
@@ -1165,6 +1168,7 @@ export const ChatApi = {
         ...(agentStreamTools !== undefined ? { tools: agentStreamTools } : {}),
         ...buildFiltersPayload(reqFilters),
         ...(reqAttachments?.length ? { attachments: reqAttachments } : {}),
+        ...requestExtrasOf(),
       };
     }
 
@@ -1239,6 +1243,8 @@ export const ChatApi = {
     if (request.answers) {
       body.answers = request.answers;
     }
+    // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
+    Object.assign(body, requestExtrasOf());
 
     await runTurnStream(endpoint, body, undefined, callbacks);
   },
@@ -1305,6 +1311,8 @@ export const ChatApi = {
     if (model.answers) {
       agentRegenBody.answers = model.answers;
     }
+    // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
+    Object.assign(agentRegenBody, requestExtrasOf());
 
     await runTurnStream(endpoint, agentRegenBody, agentId, callbacks);
   },
@@ -1346,7 +1354,7 @@ export const ChatApi = {
   async search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
     const { data } = await apiClient.post<SearchResponse>(
       '/api/v1/search',
-      request,
+      { ...request, ...requestExtrasOf() },
       {
         signal,
         // Search errors are shown inline on the chat page; suppress avoids duplicate
