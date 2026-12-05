@@ -34,8 +34,8 @@ HOLDER_COLLS = [*PRINCIPALS, "sourceAccounts"]
 
 def app_of_org(a: str, org: str) -> str:
     """Whether app ``a`` (alias of a graph.nodes row) is org ``org``'s: its orgId names that org, or it has none (one the orgId backfill could
-    not stamp) and that org links it (an orgAppRelation edge), as the connector list reads it. An orgId naming another org never is. The one
-    definition, as ArangoDB's ``_aql_app_of_org`` and Neo4j's ``_cypher_app_of_org``."""
+    not stamp) and that org links it (an orgAppRelation edge), as the connector list reads it. An orgId naming another org never is. The
+    edge is read in the app's own org partition, so it plays the part of ``aql_app_in_org`` / ``cypher_app_in_org`` (org_scope.py)."""
     return (f"({a}.doc->>'orgId' = {org} OR (coalesce({a}.doc->>'orgId', '') = '' AND EXISTS (SELECT 1 FROM graph.edges kh_oa"
             f" WHERE kh_oa.org_id = {a}.org_id AND kh_oa.coll = 'orgAppRelation' AND kh_oa.from_coll = 'organizations' AND kh_oa.from_id = {org}"
             f" AND kh_oa.to_coll = 'apps' AND kh_oa.to_id = {a}.id)))")
