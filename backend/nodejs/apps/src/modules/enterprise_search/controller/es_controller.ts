@@ -264,6 +264,13 @@ import { regenerateQuery } from '../utils/chat-command';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { keepsTypedOnly } from '../../agent-harness/domain/commands';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import { envFlag } from '../../../libs/utils/env-flags';
+import {
+  assertNotTemporary,
+  isTemporarySession,
+} from '../utils/temporary-chat';
+import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 /** Node hand-builds the AI request body, so the protocol has to ride in it: a header alone never reaches Python. */
@@ -1706,6 +1713,61 @@ async function stopDeletedChatRun(
     });
   }
 }
+
+const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
+
+export const purgeTemporaryConversation =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next?: NextFunction,
+  ): Promise<void> => {
+    const requestId = req.context?.requestId;
+    const conversationId = req.params.conversationId ?? '';
+    try {
+      const userId = req.user?.userId as string | undefined;
+      const orgId = req.user?.orgId as string | undefined;
+      const actor = { orgId: String(orgId), userId: String(userId) };
+      const existing = await convRepo().findOwned(
+        { kind: 'chat' },
+        conversationId,
+        actor,
+      );
+      if (!existing) {
+        throw new NotFoundError('Conversation not found');
+      }
+      if (!isTemporarySession(existing)) {
+        throw new BadRequestError('Not a temporary chat');
+      }
+      // Artifacts first (strict); then this chat's attachment recordIds only
+      // (best-effort). A normal chat that uploaded the same file has a different
+      // recordId, so that copy is not touched.
+      await purgeTemporaryChatSideEffects(appConfig, conversationId, {
+        authorization:
+          typeof req.headers.authorization === 'string'
+            ? req.headers.authorization
+            : '',
+        orgId: orgId ?? '',
+        userId: userId ?? '',
+      });
+      const result = await unitOfWork.run((tx) =>
+        convRepo().hardDeleteTemporary(conversationId, actor, tx),
+      );
+      if (!result) {
+        throw new NotFoundError('Conversation not found');
+      }
+      res.status(HTTP_STATUS.NO_CONTENT).end();
+    } catch (error: unknown) {
+      logger.error('Error purging temporary conversation', {
+        requestId,
+        conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (next) next(error);
+      else throw error;
+    }
+  };
 
 const deleteConversation = async (
   appConfig: AppConfig,
@@ -4407,6 +4469,7 @@ const setConversationPinned =
 
       // The guard proves the caller can see the chat; this pin is its creator's.
       const grant = conversationGrantOf(req);
+      assertNotTemporary(grant.session);
       const updated = await convRepo().setPinned(
         String(grant.session._id),
         { orgId, userId },
@@ -4771,7 +4834,8 @@ export const search =
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
     try {
-      const { query, limit, filters, rewriteQuery, timeline } = req.body;
+      const { query, limit, filters, rewriteQuery, timeline, codeVectorScope } =
+        req.body;
       // Only the bounds the caller set, so a search without dates sends what it always did.
       const body = req.body as Record<string, unknown>;
       const dateBounds: Record<string, string> = {};
@@ -4808,6 +4872,7 @@ export const search =
           // Sent only when the caller set it, so other searches send what they always did.
           ...(typeof rewriteQuery === 'boolean' ? { rewriteQuery } : {}),
           ...(typeof timeline === 'string' ? { timeline } : {}),
+          ...(typeof codeVectorScope === 'string' ? { codeVectorScope } : {}),
         },
       });
 
@@ -4988,6 +5053,7 @@ export const retrieve =
         'limit',
         'maxChunksPerRecord',
         'rewriteQuery',
+        'codeVectorScope',
         ...SEARCH_DATE_BOUNDS,
       ]) {
         if (body[key] !== undefined) forwarded[key] = body[key];

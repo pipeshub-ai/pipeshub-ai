@@ -1061,6 +1061,24 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
+    it('refuses a sync toggle on a connector being deleted, without sending it on', async () => {
+      const handler = toggleConnectorInstance(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { type: 'sync', enabled: true }
+      const call = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { connector: { _key: 'c1', type: 'Web', isActive: false, status: 'DELETING' } },
+      })
+
+      await handler(req, res, next)
+
+      expect(call.calledOnce).to.be.true
+      expect(call.firstCall.args[1]).to.equal('GET')
+      const err = next.firstCall.args[0]
+      expect(err.statusCode).to.equal(409)
+      expect(err.message).to.equal('This connector is being deleted.')
+    })
+
     it('should toggle without fullSync when not boolean', async () => {
       const handler = toggleConnectorInstance(mockAppConfig)
       req.params = { connectorId: 'c1' }
