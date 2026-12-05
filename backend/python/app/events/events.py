@@ -95,9 +95,12 @@ from app.modules.parse_engine.inspection import (
     wants_inspection,
 )
 from app.modules.parsers.code_parser.routing import (
+    CodeFilePlan,
     CodeFileRoute,
+    has_grammar,
     plan_code_file,
-    repository_text_skip,
+    plan_reads_as_lines,
+    repository_skip,
 )
 from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
 from app.modules.parsers.encryption import raise_if_password_protected_office
@@ -407,13 +410,38 @@ class EventProcessor:
     @classmethod
     def _reads_as_lines(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
-        event_data: Mapping[str, Any], content: object,
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None,
     ) -> bool:
         """Whether a repository file is indexed as its own lines: no reader of the parsing service is involved."""
+        if record_type == "CODE_FILE" and not plan_reads_as_lines(record_name, code_ext, extension):
+            return False  # the code route reads this code file as code (a grammar, or line spans), whatever mime was stored
+        if has_grammar(record_name, code_ext, extension):
+            # Source the code route parses with a grammar is code. A mime that routes it elsewhere (text/html for a .cc) is the
+            # connector's mislabel and is not corrected here: that file keeps the reader its mime names.
+            return False
         return bool(content) and (
             reads_as_source_text(connector, route, record_name)
             or cls._repository_code_file_as_lines(connector, route, record_name, code_ext, extension, event_data, content)
         )
+
+    @classmethod
+    async def _lines_route_skip(
+        cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None, *, scans_for_secrets: bool = False,
+    ) -> tuple[CodeFilePlan, int] | None:
+        """``(skip, size)`` the lines route gives a repository file, else None: an LFS pointer, generated or binary content, or
+        over the size limit. It judges the bytes the route will judge: a code repository's file is redacted of its credentials
+        first (as ``_redact_code_secrets`` does, without its writes), and only bytes already in memory are read, so a spooled
+        file is not judged here."""
+        if not isinstance(content, (str, bytes, bytearray)):
+            return None
+        if not cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, content, record_type):
+            return None
+        raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        if scans_for_secrets:
+            raw = (await asyncio.to_thread(redact_secrets_bytes, raw))[0]
+        skip = repository_skip(record_name, event_data.get("filePath"), raw)
+        return None if skip is None else (skip, len(raw))
 
     @staticmethod
     def _repository_code_file_as_lines(
@@ -423,7 +451,7 @@ class EventProcessor:
         """Whether a repository file read on the code path (a CODE_FILE, which GitHub and GitLab store as ``text/plain``) is a data or
         text file with no grammar: it takes the lines route whatever its stored mime, as its parser label says.
 
-        Generated, LFS-pointer and line-delimited files stay on the code path, which skips them with their reason."""
+        Generated, LFS-pointer and line-delimited files are skipped with their reason here as on the code path."""
         if route is not Route.CODE or not is_repository_connector(connector) or is_document_name(record_name):
             return False
         data = content.encode("utf-8") if isinstance(content, str) else bytes(content)  # type: ignore[call-overload]
@@ -2736,12 +2764,18 @@ class EventProcessor:
             # The same bytes again (an update re-delivered, or queued behind one that already indexed
             # them): nothing to parse or embed. Decided before anything is written, so `reason` and the
             # statuses stay as they are.
+            # What the lines route would refuse of these bytes (judged as it will judge them), decided once for the two
+            # places that must not keep a copy of such a file: the same-bytes skip and the dedup's twin.
+            lines_skip = await self._lines_route_skip(
+                connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
+                code_ext, extension, event_data, file_content, doc.get("recordType"), scans_for_secrets=scans_for_secrets,
+            )
             if self._is_same_bytes_update(
                 event_type, event_data, record, content_rev, store_only=store_only,
                 is_code=is_code or reads_as_code_file or record_type == RecordTypes.CODE_FILE.value,
                 is_sql=mime_type in (MimeTypes.SQL_TABLE.value, MimeTypes.SQL_VIEW.value)
                 or (dispatch is not None and dispatch.route in (Route.SQL_TABLE, Route.SQL_VIEW)),
-            ) and (parser_ok := await self._parser_gate(
+            ) and lines_skip is None and (parser_ok := await self._parser_gate(
                 record, record_id,
                 event_labels=(mime_type, extension, record_name, record_type, event_data.get("filePath")),
             ))[0] and await self._skip_same_bytes(
@@ -2824,6 +2858,19 @@ class EventProcessor:
             skip_over_limit_twins = page_gate.skip_over_limit_twins
             late_page_limit = page_gate.late_check
 
+            # A repository file the lines route refuses is refused before a twin can be attached: a copy of the same bytes
+            # indexed earlier (or its label) must never make a refused file share an indexed copy.
+            if lines_skip is not None:
+                early_skip, skipped_size = lines_skip
+                async for event in self.processor._skip_code_file(
+                    record_name, record_id, skipped_size, early_skip.skip_cause.value, early_skip.skip_reason,
+                    org_id=org_id, virtual_record_id=virtual_record_id,
+                ):
+                    if event.event == IndexingEvent.PARSING_COMPLETE:
+                        file_content = content_bytes = None
+                    yield event
+                return
+
             rebuild_shared_vrid = False
             # Calculate MD5 hash and check for duplicates for ALL record types
             # A store-only run stands on its own: attaching to a finished twin would copy that
@@ -2904,7 +2951,7 @@ class EventProcessor:
             # A repository file indexed as its own lines never calls the parsing service, so its outage does not stop it.
             lines_route = self._reads_as_lines(
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
-                code_ext, extension, event_data, file_content,
+                code_ext, extension, event_data, file_content, doc.get("recordType"),
             )
             if self._use_service_pipeline() and not lines_route and self.parsing_client.circuit_open:
                 raise ServiceUnavailableError(
@@ -3249,11 +3296,14 @@ class EventProcessor:
                 # lines is kept whole (its line numbers are the file's) and held to the code size limit below instead.
                 file_content, _truncated = await bound_text(file_content)
 
-            if self._reads_as_lines(connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content):
+            if self._reads_as_lines(
+                connector or doc.get("connectorName"), route, record_name, code_ext, extension, event_data, file_content,
+                doc.get("recordType"),
+            ):
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
-                if (skip := repository_text_skip(lines_bytes)) is not None:
+                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)) is not None:
                     async for event in self.processor._skip_code_file(
                         record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,
