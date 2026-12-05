@@ -5082,6 +5082,7 @@ export const getWebSearchProviders =
           status: 'success',
           providers: [],
           configured: false,
+          enabled: true,
           settings: DEFAULT_WEB_SEARCH_SETTINGS,
           message: 'No web search providers found',
         });
@@ -5112,11 +5113,14 @@ export const getWebSearchProviders =
           : p,
       );
       const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      const enabled = webSearchConfig.enabled !== false;
 
       res.status(200).json({
         status: 'success',
         providers,
-        configured: isWebSearchConfigured(storedProviders),
+        // Chat reads this to allow its web search switch, so a disabled search is not configured.
+        configured: enabled && isWebSearchConfigured(storedProviders),
+        enabled,
         settings,
         message: 'Web search providers retrieved successfully',
       });
@@ -5129,7 +5133,7 @@ export const updateWebSearchSettings =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { includeImages, maxImages } = req.body;
+      const { includeImages, maxImages, enabled } = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
 
       // Use Compare-and-Set (CAS) pattern with retries to prevent race conditions
@@ -5161,7 +5165,10 @@ export const updateWebSearchSettings =
           webSearchConfig.settings,
         );
         normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
+          includeImages:
+            typeof includeImages === 'boolean'
+              ? includeImages
+              : existingSettings.includeImages,
           maxImages:
             typeof maxImages === 'number'
               ? maxImages
@@ -5169,6 +5176,7 @@ export const updateWebSearchSettings =
         });
 
         webSearchConfig.settings = normalizedSettings;
+        if (typeof enabled === 'boolean') webSearchConfig.enabled = enabled;
 
         const encryptedUpdatedConfig = EncryptionService.getInstance(
           configManagerConfig.algorithm,

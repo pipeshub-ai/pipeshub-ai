@@ -201,7 +201,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
-from app.web.config import resolve_web_search
+from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
     pass
@@ -3676,7 +3676,12 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("connector_cfg")
                 # Capabilities can only narrow, never expand beyond what the agent is configured with.
                 if web_search_tool_config is None:
-                    web_search_off = "not_configured"
+                    # Off by an admin is not "never set up": the prompt must not tell the user to set it up.
+                    web_search_off = (
+                        "switched_off"
+                        if web_search_coro is not None and await web_search_switched_off(config_service)
+                        else "not_configured"
+                    )
                 elif not _is_web_search_enabled(
                     chat_query.tools, is_universal_agent=agent_id == UNIVERSAL_AGENT_ID,
                 ):
