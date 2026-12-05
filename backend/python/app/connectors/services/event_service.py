@@ -54,8 +54,14 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
+from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
+from app.connectors.services.paid_results_cleanup import (
+    connector_record_ids,
+    purge_paid_results,
+    purge_paid_results_of_gone,
+)
 from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
 from app.connectors.services.storage_release import (
     record_pending_storage_release,
@@ -78,7 +84,10 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.models.entities import FileRecord, Record
 from app.modules.indexing import refresh_intent
 from app.modules.pipeline.models import RETRYABLE_STAGES, HeadlineField, stage_state_rev
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.cache.invalidation_hooks import (
+    notify_connector_deleted,
+    notify_principals_changed,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
@@ -1856,6 +1865,9 @@ class EventService:
                     break
         self.logger.info(f"Re-ran {stages} for {total} records of connector {connector_id}")
 
+    def _delete_notices(self) -> DeleteNotices:
+        return DeleteNotices(self.app_container.kafka_service(), self.logger)
+
     async def _release_storage(
         self,
         cleanup_helper: StorageCleanupHelper,
@@ -1868,6 +1880,7 @@ class EventService:
                 self.logger, cleanup_helper, config_service,
                 org_id=org_id, connector_id=connector_id,
                 org_config_service=self._config_service_for(org_id),
+                notices=self._delete_notices(),
             )
         finally:
             await cleanup_helper.close()
@@ -1893,6 +1906,31 @@ class EventService:
                 f"for connector {connector_id}"
             )
         await free_lane_of_deleted_connector(self.logger, connector_id)
+
+    async def _run_connector_deleted_hook(self, org_id: str, connector_id: str) -> None:
+        """The edition's cleanup once a connector's graph rows are gone. A failure is logged, never raised:
+        the next connector delete of the org heals what it would have cleaned."""
+        # Imported when used: the edition module loads every service of the edition.
+        from app.edition_services import connector_deleted_hook
+        try:
+            hook = connector_deleted_hook(self.app_container)
+            if hook is not None:
+                await hook(org_id, connector_id)
+        except Exception as e:
+            self.logger.error(f"connector_deleted_hook failed for connector {connector_id}: {e}")
+
+    def _cancel_token_refresh(self, connector_id: str) -> None:
+        """Stop this process's token refresh timer; a timer on another process finds the connector DELETING and saves nothing."""
+        # Imported when used: the startup service loads every token service, which this module does not otherwise need.
+        from app.connectors.core.base.token_service.startup_service import (
+            startup_service,
+        )
+        try:
+            refresh_service = startup_service.get_token_refresh_service()
+            if refresh_service is not None:
+                refresh_service.cancel_connector_refresh(connector_id)
+        except Exception as e:
+            self.logger.warning(f"Could not cancel the token refresh of connector {connector_id}: {e}")
 
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
@@ -1968,6 +2006,7 @@ class EventService:
                 await coordinator.cancel_and_wait(connector_id)
             await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
             await self._await_remote_sync_stop(connector_id)
+            self._cancel_token_refresh(connector_id)
 
             # The pushed files are the connector's own data and go with it, BEFORE the graph rows: once those are gone nothing could say
             # whose files they were. A removal that fails fails the delete here (logged), which puts the connector back from DELETING so the
@@ -1994,12 +2033,19 @@ class EventService:
             )
             await record_pending_storage_release(
                 config_service, org_id=org_id, connector_id=connector_id,
+                **intent_fields(current, payload.get("initiatedBy")),
             )
             await record_pending_late_write_sweep(
                 config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
             )
             self.logger.info(
                 f"Storage release intent recorded | org={org_id} connector={connector_id}"
+            )
+
+            # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
+            # during the graph delete; that handful of keys lives out its 7-day TTL.
+            paid_result_record_ids = await connector_record_ids(
+                self.graph_provider, config_service, self.logger, org_id, connector_id,
             )
 
             # Delete from graph DB
@@ -2013,6 +2059,10 @@ class EventService:
                 await notify_principals_changed(org_id)
 
             if not result.get("success"):
+                # What this attempt did delete: the retry lists only what is left.
+                await purge_paid_results_of_gone(
+                    self.graph_provider, config_service, self.logger, org_id, paid_result_record_ids,
+                )
                 # The intent stays either way: the reconciler drops it once stale
                 # if the connector does still exist.
                 if await self.graph_provider.get_document(
@@ -2031,6 +2081,8 @@ class EventService:
                     await self._send_cleanup_events(connector_id, build_gone_connector_cleanup_events(
                         org_id=org_id, connector_id=connector_id, connector_name=(current or {}).get("type"),
                     ))
+                    await notify_connector_deleted(connector_id, org_id)
+                    await self._run_connector_deleted_hook(org_id, connector_id)
                     return True
                 if result.get("partial"):
                     # Part of it is gone and the app's grants with it: reverting the status would show an active connector nobody can open.
@@ -2069,6 +2121,9 @@ class EventService:
                 virtual_record_ids=result.get("virtual_record_ids", []),
             )
             await self._send_cleanup_events(connector_id, events)
+            await notify_connector_deleted(connector_id, org_id)
+            await self._run_connector_deleted_hook(org_id, connector_id)
+            await purge_paid_results(config_service, self.logger, org_id, paid_result_record_ids)
 
             # Shared content is handed over before the connector's storage goes,
             # and its credentials go with it; an unfinished release keeps its
@@ -2114,6 +2169,7 @@ class EventService:
                 )
                 self.logger.info(f"Reverted status for connector {connector_id}")
                 await self._clear_cache_marks(org_id, connector_id)
+                await self._delete_notices().reverted(org_id, app, payload.get("initiatedBy"))
             except Exception as revert_err:
                 self.logger.error(
                     f"Failed to revert status for connector {connector_id}: {revert_err}. "

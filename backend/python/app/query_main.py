@@ -18,6 +18,7 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
 from app.api.routes.records import router as records_router
 from app.core.envelope import configure_from_config as configure_envelope
@@ -478,6 +479,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     start_cleanup_task()
 
+    # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
+
     # Admin alerts when code runs keep waiting for a sandbox; one worker of
     # the container evaluates, the others wait to take over.
     from app.services.sandbox_alerts.loop import graph_org_ids, run_sandbox_alert_loop
@@ -567,6 +576,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await warmup_task
             except (asyncio.CancelledError, Exception):
                 pass
+
+    try:
+        # The record query's role-carrier backfill worker; its connector goes back to the queue as it stops.
+        from app.modules.retrieval.record_query.role_carriers import (
+            stop_role_carrier_backfills,
+        )
+
+        await stop_role_carrier_backfills()
+    except Exception as e:
+        logger.error(f"Error stopping the role-carrier backfill: {type(e).__name__}")
 
     try:
         from app.agent_loop_lib.sandbox.live_limit import get_live_limit
@@ -659,6 +678,10 @@ configure_app(app, "query")
 EXCLUDE_PATHS = ["/health", "/api/v1/harness/"]
 
 
+def _is_open(path: str) -> bool:
+    return any(path.startswith(open_path) for open_path in EXCLUDE_PATHS)
+
+
 class AuthenticateRequests:
     """Authenticates every request outside EXCLUDE_PATHS.
 
@@ -675,7 +698,7 @@ class AuthenticateRequests:
             await self.app(scope, receive, send)
             return
         request = Request(scope, receive)
-        if any(request.url.path.startswith(path) for path in EXCLUDE_PATHS):
+        if _is_open(request.url.path):
             await self.app(scope, receive, send)
             return
         try:
@@ -689,6 +712,7 @@ class AuthenticateRequests:
 
 
 app.add_middleware(AuthenticateRequests)
+app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=_is_open)
 
 
 # Trace context and the request line — outside auth, so both see every request.

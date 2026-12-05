@@ -40,6 +40,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -136,6 +137,7 @@ from app.connectors.core.base.token_service.startup_service import startup_servi
 from app.connectors.utils.html_utils import embed_html_images_as_base64
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.oauth_config import normalize_salesforce_instance_url
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -933,6 +935,8 @@ class SalesforceConnector(BaseConnector):
         # it was asked to (a full sync that skipped a record must not unlink it).
         self._problems = SyncProblems()
         self._read_everything = True
+        # A user whose access could not be read kept stored grants: the licence gate must not lift on this run.
+        self.kept_unread_access = False
         # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
         self._soql_cut = False
         # This run's user listing, for the authenticator's link; None until the user sync builds one.
@@ -1173,6 +1177,13 @@ class SalesforceConnector(BaseConnector):
             if not instance_url:
                 self.logger.error("Salesforce instance URL not found in configuration.")
                 return False
+            # API calls go only to the saved Instance URL host, which must be a Salesforce
+            # host. Apps saved before this check are checked again here.
+            try:
+                instance_url = normalize_salesforce_instance_url(instance_url)
+            except ValueError:
+                self.logger.error("Salesforce instance URL is not a Salesforce host; refusing to connect.")
+                return False
 
             # Initialize Salesforce client
             self.api_version = config.get("apiVersion", DEFAULT_API_VERSION)
@@ -1223,6 +1234,8 @@ class SalesforceConnector(BaseConnector):
                 return False
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Salesforce connection test failed: {e}", exc_info=True)
             return False
 
@@ -2649,6 +2662,7 @@ class SalesforceConnector(BaseConnector):
         org admins why, then raises; one that finished with problems sends one warning."""
         self._problems = SyncProblems()
         self._read_everything = True
+        self.kept_unread_access = False
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
         try:
@@ -2688,6 +2702,8 @@ class SalesforceConnector(BaseConnector):
             "be read. Syncs fail until this is fixed; sign in to Salesforce again from the "
             "connector's settings.",
         ))
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a record it could not read did not see all of Salesforce:
@@ -6534,6 +6550,9 @@ class SalesforceConnector(BaseConnector):
         Products are not shared record by record: the product group's readers are the
         users whose permission sets grant Read on Product2 (``_sync_product_readers``).
         """
+        # These edges are written straight to the store, so the processor's licence gate is asked here.
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return
         # 1. Users who can sign in: active, not frozen and of a type that is someone's account.
         sf_users: List[Dict[str, str]] = []
         async for page in self._soql_query_paginated(api_version=api_version, q=READERS_SOQL):
@@ -6673,6 +6692,7 @@ class SalesforceConnector(BaseConnector):
                 len(unknown_users),
             )
             self._problems.note(ACCESS_KEPT)
+            self.kept_unread_access = True
         org_by_node_id: dict[str, str | None] = {
             (n.get("id") or n.get("_key")): n.get("orgId")
             for n in salesforce_records + salesforce_record_groups
@@ -6806,9 +6826,10 @@ class SalesforceConnector(BaseConnector):
     ) -> None:
         """Grant the product group to the users who may read Product2 in Salesforce: an
         exact list that replaces the stored one. When it cannot be read, the stored
-        grants stay."""
+        grants stay, and the sync may not lift a licence limit (``kept_unread_access``)."""
         readers = await eligibility.product_reader_ids()
         if readers is None:
+            self.kept_unread_access = True
             return
         permissions = [
             Permission(email=u["Email"], type=PermissionType.READ, entity_type=EntityType.USER)
@@ -6896,6 +6917,7 @@ class SalesforceConnector(BaseConnector):
                 entity_type=EntityType.USER,
             )
             await self.data_entities_processor.upsert_permission_edge(
+                connector_id=self.connector_id,
                 from_id=user.id,
                 from_collection=CollectionNames.USERS.value,
                 to_id=record_group.id,
@@ -6938,6 +6960,7 @@ class SalesforceConnector(BaseConnector):
                 entity_type=EntityType.USER,
             )
             await self.data_entities_processor.upsert_permission_edge(
+                connector_id=self.connector_id,
                 from_id=user.id,
                 from_collection=CollectionNames.USERS.value,
                 to_id=record.id,

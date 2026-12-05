@@ -129,6 +129,7 @@ from app.connectors.sources.slack.common.token_renewal import (
     RENEWABLE_ERRORS,
     RenewingSlackDataSource,
     SlackTokenRenewal,
+    source_outage,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
@@ -607,6 +608,8 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         FilterOperator.LAST_180_DAYS: 180 * 86400,
         FilterOperator.LAST_365_DAYS: 365 * 86400,
     }
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
@@ -3863,6 +3866,31 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
             return bool(fd.get("is_deleted") or fd.get("is_tombstoned"))
         return getattr(resp, "error", None) == "file_deleted"
 
+    async def current_shared_groups(self, file_ids: list[str]) -> dict[str, list[str]]:
+        """The conversations each file is shared into now, by ``files.info``: asked before the licence access limit
+        lifts, for files older than the sync window that hold a share (``settle_shares_outside_window``). A deleted
+        file is shared nowhere. A file Slack does not answer for, or answers without its shares, is left out, so its
+        shares are dropped."""
+        current: dict[str, list[str]] = {}
+        for fid in file_ids:
+            try:
+                await self.rate_limiter.acquire(Tier.T4)
+                ds = await self._fresh_datasource()
+                resp = await ds.files_info(file=fid)
+            except Exception as exc:
+                self.logger.warning(f"files.info({fid}) failed; its shares into other channels are dropped: {exc}")
+                continue
+            if not resp or not resp.success:
+                if getattr(resp, "error", None) == "file_deleted":
+                    current[fid] = []
+                continue
+            fd = (resp.data or {}).get("file") or {}
+            if fd.get("is_deleted") or fd.get("is_tombstoned"):
+                current[fid] = []
+            elif isinstance(fd.get("shares"), dict):
+                current[fid] = self._shared_conversation_ids(fd)
+        return current
+
     def _apply_indexing_filters(
         self, records: list[tuple[Record, list[Permission]]], message_filter: IndexingFilterKey,
     ) -> None:
@@ -5456,6 +5484,11 @@ class SlackConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
         if not resp or not resp.success:
             error = getattr(resp, "error", "no response")
             self.logger.error(f"Slack connection test failed: {error}")
+            outage = source_outage(resp)
+            if outage is not None:
+                raise ConnectorInitError(
+                    f"Slack did not answer the connection test (HTTP {outage.status_code}). Try again in a few minutes."
+                ) from outage
             if error in SLACK_AUTH_ERRORS:
                 raise ConnectorInitError(self._token_refused_message(error))
             raise ConnectorInitError(

@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { ConflictError, ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
 import {
@@ -127,8 +128,30 @@ describe('copySessionUpToMessage', () => {
 
     const result = await copySessionUpToMessage(source, String(theirs._id), String(reader), String(orgId), { sessionType: 'chat' })
 
+    // Its question is another person's and goes only with an answer of its turn: it stays behind too.
     const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
-    expect(forked).to.deep.equal(['What does the board say?'])
+    expect(forked).to.deep.equal([])
+  })
+
+  it("the owner's fork never copies what a collaborator picked on a card when their answer names them only by sender", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
+    store.addMessage(source, { messageType: 'bot_response', content: 'Pick one.', requestedBy: owner })
+    // A collaborator's turn as the harness stores it: by `senderId` alone.
+    const picks = store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → CANARY-BOARD', senderId: bob })
+
+    const result = await copySessionUpToMessage(source, String(picks._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
+    expect(forked).to.have.length(3)
+    expect(JSON.stringify(forked)).to.not.include('CANARY-BOARD')
+    // The fork keeps only the stub of another person's turn; the row the fork judged is withheld before that too.
+    expect(forked[2]).to.equal('[A turn by another participant in this shared conversation is not shown to you.]')
   })
 
   it("a copied answer keeps its label, bound to the copy's own version and text", async () => {
@@ -187,9 +210,10 @@ describe('copySessionUpToMessage', () => {
 
       const result = await copySessionUpToMessage(source, String(bobs._id), String(bob), String(orgId), { sessionType: 'chat' })
 
+      // The forker's own question is copied; the other person's goes only with its answer, which stays behind.
       const copied = store.messagesOf(result.conversation._id)
-      expect(copied.map((m) => m.messageType)).to.deep.equal(['user_query', 'user_query'])
-      expect(result.messageCount).to.equal(2)
+      expect(copied.map((m) => m.messageType)).to.deep.equal(['user_query'])
+      expect(result.messageCount).to.equal(1)
     })
 
     it('decided by the closures the row writer kept: a new process forks from them and leaves the same answers behind', async () => {
@@ -233,7 +257,7 @@ describe('copySessionUpToMessage', () => {
 
       const result = await copySessionUpToMessage(source, String(bobs._id), String(bob), String(orgId), { sessionType: 'chat' })
 
-      expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query', 'user_query'])
+      expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query'])
       expect(kept.counts.gets, 'the fork read the kept closures').to.be.greaterThan(gets)
       expect(kept.counts.kept, 'and made none again').to.equal(2)
     })
@@ -297,8 +321,9 @@ describe('copySessionUpToMessage', () => {
 
       const { rows, shown } = await w.fork()
 
-      expect(rows.map((r) => r.messageType)).to.deep.equal(['user_query'])
-      expect(shown).to.deep.equal(['visible'])
+      // The question is the uploader's, not the forker's: it goes only with its answer.
+      expect(rows.map((r) => r.messageType)).to.deep.equal([])
+      expect(shown).to.deep.equal([])
     })
 
     it('stays behind when the forker may not read that chat', async () => {
@@ -306,7 +331,7 @@ describe('copySessionUpToMessage', () => {
 
       const { rows } = await w.fork()
 
-      expect(rows.map((r) => r.messageType)).to.deep.equal(['user_query'])
+      expect(rows.map((r) => r.messageType)).to.deep.equal([])
     })
   })
 
@@ -378,6 +403,8 @@ describe('copySessionUpToMessage', () => {
     store.install()
     const { source, rows, owner, orgId } = seed(store, FORK_COPY_BATCH_SIZE + 5)
     ;(ChatSessionMessage.insertMany as unknown as sinon.SinonStub).onSecondCall().rejects(new InternalServerError('disk full'))
+    // Discarding the fork also drops its answers' closures, which the in-memory store does not hold.
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
     // The harness already stubs these writes; read its stubs rather than wrapping them again.
     const deleteMessages = ChatSessionMessage.deleteMany as unknown as sinon.SinonStub
     const deleteSession = ChatSession.deleteOne as unknown as sinon.SinonStub
@@ -572,7 +599,7 @@ describe('copySessionUpToMessage with artifacts', () => {
     const artifacts = await copyArtifactsForFork(
       source,
       String(forkPoint._id),
-      new Types.ObjectId(),
+      new Types.ObjectId().toHexString(),
       copyArtifacts as never,
     )
     return copySessionUpToMessage(
@@ -694,7 +721,7 @@ describe('copySessionUpToMessage with artifacts', () => {
       return { copies: [copied], failed: [] }
     })
 
-    const artifacts = await copyArtifactsForFork(seeded.source, String(seeded.forkPoint._id), new Types.ObjectId(forkId), copyArtifacts as never)
+    const artifacts = await copyArtifactsForFork(seeded.source, String(seeded.forkPoint._id), forkId, copyArtifacts as never)
     const result = await copySessionUpToMessage(
       seeded.source,
       String(seeded.forkPoint._id),
@@ -717,7 +744,7 @@ describe('copySessionUpToMessage with artifacts', () => {
     const copyArtifacts = sinon.stub()
 
     try {
-      await copyArtifactsForFork(seeded.source, String(new Types.ObjectId()), new Types.ObjectId(), copyArtifacts as never)
+      await copyArtifactsForFork(seeded.source, String(new Types.ObjectId()), new Types.ObjectId().toHexString(), copyArtifacts as never)
       expect.fail('expected a 404')
     } catch (error) {
       expect(error).to.be.instanceOf(NotFoundError)

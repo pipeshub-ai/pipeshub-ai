@@ -74,12 +74,13 @@ from app.agents.mcp.url_guard import (
 )
 from app.agents.mcp.www_authenticate import challenge_scopes
 from app.api.middlewares.auth import (
+    confirmed_role,
     refuse_delegated_caller,
     require_interactive_session,
     require_interactive_session_except,
     require_scopes,
 )
-from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
+from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -213,23 +214,12 @@ async def _check_user_is_admin(
     user_id: str,
     request: Request,
     config_service: ConfigurationService,
-    *,
-    require_known: bool = False,
 ) -> bool:
     """Admin gate for MCP routes: the live role Node reports for the caller's own token,
     never a client- or proxy-supplied flag. ``user_id`` is kept for existing callers.
-
-    An unconfirmed role counts as "not an administrator", which is the safe answer for a gate.
-    With ``require_known`` it is an error instead, for callers where "not an administrator"
-    would quietly do something else."""
+    No answer from Node is the sign-in 503."""
     del user_id
-    role = await fetch_caller_role(request, config_service)
-    if require_known and role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
-        )
-    return role.is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 def _get_config_service(request: Request) -> ConfigurationService:
@@ -274,11 +264,13 @@ _UPSTREAM_CLASSES = frozenset({"unavailable", "timeout", "upstream_5xx"})
 
 def _hand_over_mcp_failure(
     request: Request, e: BaseException, *, status: int, detail: str, reason: str, error_class: str | None = None,
+    coded: bool = False,
 ) -> HTTPException:
     """The HTTPException to raise ``from e`` for an MCP server's or OAuth provider's failure, marked for the
     request's line with what only this route knows: the MCP class, the reason, and that the cause's text (the
-    server's or provider's answer) stays off the line."""
-    http_exc = HTTPException(status_code=status, detail=detail)
+    server's or provider's answer) stays off the line. `coded`: the body carries the reason as `reasonCode`,
+    so a client can tell the server's failure from one of our own (an uncoded 5xx)."""
+    http_exc = HTTPException(status_code=status, detail={"reasonCode": reason, "message": detail} if coded else detail)
     mark_request_failure(request, http_exc, error_class=error_class or mcp_error_class(e), reason=reason,
                          include_error_text=False)
     return http_exc
@@ -778,7 +770,7 @@ async def create_instance(
     if payload.scope == mcp_service.SCOPE_PERSONAL:
         scope = mcp_service.SCOPE_PERSONAL
     else:
-        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service, require_known=True)
+        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service)
         scope = mcp_service.SCOPE_ORG if is_admin else mcp_service.SCOPE_PERSONAL
 
     registry = _get_mcp_registry(request)
@@ -2427,7 +2419,7 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
         # A typed refusal names its reason code; the runner or the hub logged it once.
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=_discovery_error(e), reason="refused",
-            error_class="forbidden",
+            error_class="forbidden", coded=True,
         ) from e
     except MCPConnectionError as e:
         reason = _failure_reason(instance, e)
@@ -2441,7 +2433,7 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
         # A typed refusal names its reason code; anything else gets fixed text, never the exception's (#3819).
         detail = _discovery_error(e) if typed_refusal(e) is not None else action_failed("load this MCP server's tools")
         raise _hand_over_mcp_failure(
-            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=detail, reason=reason.value,
+            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=detail, reason=reason.value, coded=True,
         ) from e
     except (mcp_token_refresh.MCPTokenRefreshError, oauth_client_module.MCPOAuthError) as e:
         reason = classify_mcp_failure(e)
@@ -2451,7 +2443,7 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
             ) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=action_failed("load this MCP server's tools"),
-            reason=reason.value,
+            reason=reason.value, coded=True,
         ) from e
 
     return {"tools": await _listed_tools(config_service, instance_id, tools), "syncedAt": get_epoch_timestamp_in_ms()}

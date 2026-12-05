@@ -99,6 +99,13 @@ class TokenScopes(Enum):
     PRINCIPAL_ERASE = "principal:erase"
     # query -> connectors: write a brand-new caller's graph user before its userAdded event arrives.
     USER_NODE_ENSURE = "entity:user:ensure"
+    # connectors' abandoned-upload sweep -> Node: which chat attachments a message carries. Never accepted here.
+    CONVERSATION_ATTACHMENT_REFS = "conversation:attachment-refs"
+    # connectors' janitor -> Node: mark or look up the org's conversations for their lifecycle. Never accepted here.
+    CONVERSATION_PURGE = "conversation:purge"
+    # The project purge -> Node: remove the token's org's projects deleted longer ago than the grace window.
+    # Never accepted by the Python services.
+    PROJECT_PURGE = "project:purge"
 
 
 class OAuthScopes(str, Enum):
@@ -147,6 +154,9 @@ class OAuthScopes(str, Enum):
     # Data explorer
     DATA_EXPLORER_READ = "data_explorer:read"
 
+    # Configuration (only reading: config:write is retired)
+    CONFIG_READ = "config:read"
+
     # Teams
     TEAM_READ = "team:read"
     TEAM_WRITE = "team:write"
@@ -179,6 +189,8 @@ class Routes(Enum):
     # Storage paths
     STORAGE_PLACEHOLDER = "/api/v1/document/internal/placeholder"
     STORAGE_DIRECT_UPLOAD = "/api/v1/document/internal/{documentId}/directUpload"
+    STORAGE_ABANDON_UNSTORED = "/api/v1/document/internal/{documentId}/abandonUnstored"
+    STORAGE_UPLOADS_PAGE = "/api/v1/document/internal/uploads/page"
     STORAGE_UPLOAD = "/api/v1/document/internal/upload"
     STORAGE_UPLOAD_NEXT_VERSION = "/api/v1/document/internal/{documentId}/uploadNextVersion"
     STORAGE_DOWNLOAD = "/api/v1/document/internal/{documentId}/download"
@@ -192,6 +204,7 @@ class Routes(Enum):
     STORAGE_MOVE_TREE = "/api/v1/document/internal/move-tree"
     STORAGE_DELETE_CONNECTOR = "/api/v1/document/internal/connector/{connector_id}"
     STORAGE_CONNECTOR_VIRTUAL_RECORDS = "/api/v1/document/internal/connector/{connector_id}/virtual-records"
+    STORAGE_CONNECTOR_DOCUMENTS = "/api/v1/document/internal/connector/{connector_id}/documents"
     STORAGE_RELOCATE_RECORDS = "/api/v1/document/internal/records/relocate"
     STORAGE_MISSING_DOCUMENTS = "/api/v1/document/internal/missing"
     # Artifact sets: one storage document per content revision of a virtual record.

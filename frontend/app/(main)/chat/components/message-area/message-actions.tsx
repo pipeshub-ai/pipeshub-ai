@@ -216,7 +216,8 @@ export function MessageActions({
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
   const ownsChat = useChatStore((s) => (answerSlotId ? s.slots?.[answerSlotId]?.isOwner : undefined) !== false);
-  const canFork = allowFork ?? ownsChat;
+  const isTemporaryChat = useChatStore((s) => Boolean(answerSlotId && s.slots?.[answerSlotId]?.isTemporaryChat));
+  const canFork = (allowFork ?? ownsChat) && !isTemporaryChat;
   // Only the owner may rate or regenerate an agent chat (the server refuses a recipient with 404),
   // so a recipient of a shared agent chat is not offered those buttons.
   const isAgentThread = useChatStore((s) => Boolean(answerSlotId && s.slots?.[answerSlotId]?.threadAgentId));
@@ -444,6 +445,7 @@ export function MessageActions({
           setCopiedTooltipOpen(false);
         }, 2000);
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         toast.error(
           t('chat.copyFailed', { defaultValue: "Couldn't copy. Select the text and copy it manually." }),
         );

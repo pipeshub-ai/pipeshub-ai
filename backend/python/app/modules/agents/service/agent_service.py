@@ -13,6 +13,9 @@ from fastapi import HTTPException
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -40,6 +43,7 @@ from app.modules.agents.service.builders import (
     _finish_removing_old_knowledge,
     _finish_unlinking_old,
     _format_web_search_for_response,
+    _in_org,
     _mcp_attachments_unreadable,
     _names_an_instance,
     _parse_default_reasoning_effort,
@@ -242,6 +246,7 @@ class AgentService:
             await _assert_service_account_knowledge(
                 knowledge_sources, graph_provider, org_key, user_context["userId"],
                 bound=bool(service_account_binding),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
@@ -296,7 +301,7 @@ class AgentService:
             transaction_id = tx_store.txn
 
             # Step 1: Create agent node
-            ensure_written(await graph_provider.batch_upsert_nodes([agent], CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
+            ensure_written(await graph_provider.batch_upsert_nodes(_in_org([agent]), CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
 
             # Step 2: Create permission edge(s)
             # share_with_org already validated above before starting transaction
@@ -370,7 +375,7 @@ class AgentService:
 
                 # Batch create toolset nodes
                 if toolset_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(toolset_nodes, CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(toolset_nodes), CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
 
                 # Create agent -> toolset edges
                 agent_toolset_edges = [
@@ -426,7 +431,7 @@ class AgentService:
 
                 # Batch create tool nodes
                 if tool_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
 
                 # Batch create toolset -> tool edges
                 if toolset_tool_edges:
@@ -483,7 +488,7 @@ class AgentService:
 
                 # Batch create knowledge nodes
                 if knowledge_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(knowledge_nodes, CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(knowledge_nodes), CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
 
                 # Create agent -> knowledge edges
                 agent_knowledge_edges = [
@@ -718,6 +723,7 @@ class AgentService:
                 org_key,
                 user_context["userId"],
                 bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
         api_actions_as_agent = (

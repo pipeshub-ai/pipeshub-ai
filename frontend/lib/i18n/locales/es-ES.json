@@ -879,6 +879,7 @@
     "clearSearch": "Borrar búsqueda",
     "rowActions": {
       "open": "Abrir",
+      "details": "Details",
       "preview": "Vista previa",
       "goToParent": "Ir a la carpeta superior",
       "goToNamed": "Ir a {{name}}",
@@ -1148,6 +1149,14 @@
     "failedToLoad": "Error al cargar",
     "generatingTitle": "Generando chat…",
     "newChat": "Nuevo chat",
+    "temporaryChat": "Chat temporal",
+    "temporaryChatToggleAria": "Iniciar un chat temporal o de incógnito",
+    "temporaryChatTooltip": "Inicia un chat temporal. No se guarda en tu historial ni en la búsqueda.",
+    "temporaryChatClose": "Cerrar chat temporal",
+    "temporaryChatDeleted": "Chat temporal eliminado",
+    "temporaryChatNoticeSaved": "No aparecerá en tu historial ni en la búsqueda, y no se puede compartir, fijar ni bifurcar.",
+    "temporaryChatNoticeDeleted": "Se elimina al cerrarlo y, en cualquier caso, a las 24 horas. Si actualizas la página, se mantiene.",
+    "temporaryChatPlaceholder": "Pregunta lo que quieras. Este chat no se guardará",
     "startChat": "Iniciar un chat",
     "backToAgents": "Todos los agentes",
     "agentSidebarLabel": "Agente",
@@ -1392,6 +1401,7 @@
     "sidebarRunning": "Procesando en segundo plano",
     "sidebarRunningOpen": "Procesando",
     "pinFailed": "No se pudo fijar el chat",
+    "answerInProgressSidebar": "Espera a que termine la respuesta o pulsa Detener primero.",
     "unpinFailed": "No se pudo desfijar el chat",
     "export": {
       "menuItem": "Exportar",
@@ -1561,7 +1571,7 @@
         "failed": "No se pudo eliminar el proyecto",
         "filesDeleted": "Los archivos subidos al proyecto se eliminan de forma permanente.",
         "membersLoseAccess": "Todas las personas con las que se comparte pierden el acceso.",
-        "chatsKept": "Los chats se conservan, pero ya no forman parte de un proyecto."
+        "chatsDeleted": "Los chats de todos los miembros en el proyecto también se eliminan."
       },
       "roles": {
         "owner": "Propietario",
@@ -2311,6 +2321,8 @@
         "removeUserThisOrg": "esta organización",
         "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
         "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
+        "removeUserDeleteData": "Eliminar también sus datos",
+        "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
         "cancelButton": "Cancelar",
         "removeSuccess": "Usuario eliminado exitosamente",
@@ -2589,6 +2601,15 @@
           "alerts": "Configure alertas y exporte los registros para revisiones de cumplimiento"
         }
       },
+      "agentActivity": {
+        "heading": "La actividad de agentes está disponible en Enterprise Edition",
+        "message": "Vea cada llamada que los agentes y las integraciones hacen con los tokens de acceso de su espacio de trabajo.",
+        "benefits": {
+          "everyCall": "Cada llamada con su persona, token, ruta o herramienta MCP, estado y duración",
+          "filters": "Filtre por tipo de token y estado, y detecte llamadas rechazadas por falta de un ámbito",
+          "retention": "Lecturas correctas agrupadas por minuto y entradas conservadas durante 30 días"
+        }
+      },
       "usage": {
         "heading": "Uso y facturación está disponible en Enterprise Edition",
         "message": "Vea y controle el gasto en IA. Sígalo por usuario, agente, conector y modelo, fije cuánto puede gastar cada usuario y gestione créditos y facturas.",
@@ -2722,6 +2743,10 @@
           "auditLogs": {
             "name": "Registros de auditoría",
             "description": "Siga cada acción por autor, hora, dirección IP y resultado. Filtre, reciba alertas y exporte."
+          },
+          "agentActivity": {
+            "name": "Actividad de agentes",
+            "description": "Vea las llamadas que hacen los agentes con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio."
           },
           "usage": {
             "name": "Uso y facturación",
@@ -3760,11 +3785,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Idioma de respuesta",
+        "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
+        "default": "Igual que la pregunta (predeterminado)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Idioma de respuesta guardado",
+        "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -3897,8 +3929,11 @@
       "refreshAllInstances": "Actualizar todo",
       "refreshInstance": "Actualizar detalles de la instancia",
       "saveConfig": "Guardar configuración",
-      "continueToConfiguration": "Continuar a la configuración →",
+      "continueToConfiguration": "Continuar a la configuración",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Termine de iniciar sesión con su proveedor…",
+      "oauthNotConfirmed": "No pudimos confirmar el inicio de sesión. Si cerró la ventana, seleccione Iniciar sesión para volver a intentarlo. Si terminó de iniciar sesión, cierre este panel y vuelva a abrirlo para comprobar si indica Conectado.",
+      "oauthTimedOut": "El inicio de sesión caducó después de 5 minutos. Seleccione Iniciar sesión para volver a intentarlo.",
       "authRequiredBeforeConfig": "Complete la autorización OAuth antes de configurar la sincronización y los filtros",
       "backToCredentials": "Volver a credenciales",
       "backFromConfigure": "Atrás",
@@ -4021,7 +4056,11 @@
         "confirm": "Eliminar conector",
         "alreadyRemovingTitle": "Ya se está eliminando",
         "alreadyRemovingDescription": "Este conector ya está siendo eliminado.",
-        "successTitle": "Conector eliminado",
+        "startedTitle": "Quitando {{name}}",
+        "startedDescription": "Se están eliminando sus registros. Un conector grande puede tardar varios minutos.",
+        "removedTitle": "{{name}} eliminado",
+        "revertedTitle": "No se pudo quitar {{name}}",
+        "revertedDescription": "Se ha restaurado tal como estaba. Intenta quitarlo de nuevo.",
         "errorTitle": "Error al eliminar el conector",
         "errorDescription": "Inténtelo de nuevo. Si sigue ocurriendo, póngase en contacto con el administrador de su espacio de trabajo."
       },
@@ -4230,6 +4269,10 @@
         "lastSynced": "Última sincronización",
         "syncEnabled": "Sincronización activada",
         "removing": "Este conector se está quitando.",
+        "removalStarted": "Iniciado {{time}}",
+        "removalProgress": "Registros restantes: {{records}} · iniciado {{time}}",
+        "removalRetrying": "Está tardando más de lo habitual. Se reintentará automáticamente a las {{time}}.",
+        "removalRetryingSoon": "Está tardando más de lo habitual. Se reintentará automáticamente.",
         "configureFirst": "Termine la configuración para poder activar la sincronización.",
         "authenticateFirst": "Autentique este conector para poder activar la sincronización.",
         "selected": "{{field}} seleccionados",
@@ -4317,7 +4360,9 @@
         "title": "Filtros de indexación y sincronización",
         "description": "Los filtros de indexación se aplican siempre: active o desactive los booleanos o ajuste los valores según necesite. En los filtros de sincronización, añada solo los que necesite; los filtros de lista y de fecha usan un operador y un valor, y puede borrar un filtro de sincronización cuando no quiera esa restricción.",
         "syncTitle": "Filtros de sincronización",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtros de indexación",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Añadir filtro",
         "incomplete": "Complete el operador y el valor de cada filtro de abajo para ver aquí un resumen.",
         "empty": "Aún no hay filtros. Use \"Añadir filtro\" para elegir uno de los filtros admitidos.",
@@ -4355,6 +4400,7 @@
         "loadingOptions": "Cargando opciones…",
         "noResults": "No se han encontrado resultados",
         "optionsLoadFailed": "No se han podido cargar las opciones de este filtro. Cierre esta lista y vuelva a abrirla para reintentarlo.",
+        "savedValueNotFound": "{{value}} (no encontrado)",
         "loadingMore": "Cargando más…",
         "folderPaths": {
           "help": "Las rutas empiezan en el nivel superior. * coincide con cualquier carácter dentro de un nombre de carpeta, ** con cualquier número de carpetas y ? con un solo carácter. Se incluye todo lo que hay dentro de una carpeta que coincide. Un patrón que no coincide con nada se indica en la tarjeta del conector.",
@@ -4417,6 +4463,12 @@
         "typePrompt": "Escriba {{token}} para confirmar."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Empresa de prueba completa",
+            "help": "Añade varios cientos de registros más (trabajo de ingeniería, ventas, soporte y de toda la empresa, y más personas) para probar el grafo de conocimiento con más volumen. La sincronización y la indexación tardan varias veces más."
+          }
+        },
         "web": {
           "url": {
             "label": "URL de inicio",
@@ -5327,6 +5379,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "No se pudieron cargar los prompts guardados"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -6459,29 +6514,6 @@
         "write": "pide confirmación al usuario primero",
         "destructive": "bloqueada salvo que las reglas de acción del agente lo permitan"
       }
-    },
-    "agentActivity": {
-      "title": "Actividad de agentes",
-      "subtitle": "Llamadas hechas en este espacio de trabajo con tokens de acceso personal, tokens de aplicaciones OAuth y tokens de servicio, las más recientes primero. Las lecturas correctas se agrupan por minuto. Las llamadas desde el panel con sesión iniciada no se registran, y las entradas se conservan 30 días.",
-      "filterKind": "Tipo de token",
-      "filterStatus": "Estado",
-      "allKinds": "Todos los tipos de token",
-      "allStatuses": "Todos los estados",
-      "kindPat": "Token de acceso personal",
-      "kindOauth": "Aplicación OAuth",
-      "kindDelegated": "Token de servicio",
-      "columnUser": "Usuario",
-      "columnToken": "Token",
-      "columnRequest": "Solicitud",
-      "columnStatus": "Estado",
-      "columnTime": "Hora",
-      "scopeDenied": "Falta un ámbito",
-      "rolledUp": "{{calls}} llamadas",
-      "loadMore": "Cargar más",
-      "retry": "Reintentar",
-      "loadError": "No se pudo cargar la actividad de agentes.",
-      "emptyTitle": "Aún no hay llamadas",
-      "emptyDescription": "Aquí aparecen las llamadas hechas con tokens de acceso."
     }
   },
   "filePreview": {
@@ -7053,6 +7085,7 @@
     "chatLabelNoName": "Versión del agente {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Su navegador no permitió la pantalla completa.",
     "sections": {
       "documentSummary": "Resumen",
       "documentFields": "Documento",
@@ -7243,6 +7276,9 @@
       "confirmPasswordPlaceholder": "Confirma tu contraseña",
       "passwordHint": "Al menos 8 caracteres: minúscula, mayúscula, número, símbolo.",
       "continueButton": "Continuar",
+      "telemetryNotice": "PipesHub Community Edition es gratuita. A cambio, al crear este espacio de trabajo recibimos tu nombre y tu correo electrónico, junto con datos de uso, y nuestro equipo puede enviarte correos sobre PipesHub. Puedes darte de baja de estos correos en cualquier momento, sin coste.",
+      "telemetryOptOut": "No quiero recibir correos",
+      "telemetryLearnMore": "Más información",
       "savingToast": "Guardando detalles...",
       "savingToastDescription": "Esto tomará unos segundos",
       "successToast": "¡Cuenta creada exitosamente!",
@@ -7323,7 +7359,9 @@
       "showPassword": "Mostrar contraseña",
       "hidePassword": "Ocultar contraseña",
       "accountDisabled": "Su cuenta se ha deshabilitado.",
-      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces"
+      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Inicio de sesión enviado a PipesHub",
@@ -7780,7 +7818,17 @@
     "preconditionFailed": "Esto ha cambiado desde que lo abriste. Actualiza e inténtalo de nuevo.",
     "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
     "notImplemented": "El servidor aún no admite esta acción.",
-    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador."
+    "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador.",
+    "stream": {
+      "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
+      "forbidden": "No tienes acceso a esto. Pídeselo a un administrador del espacio de trabajo si lo necesitas.",
+      "offline": "No se pudo conectar con PipesHub. Comprueba tu conexión a internet y vuelve a intentarlo.",
+      "interrupted": "La conexión con PipesHub se cortó antes de que esto terminara. Inténtalo de nuevo.",
+      "unavailable": "PipesHub tiene problemas en este momento. Inténtalo de nuevo en un minuto.",
+      "chatInterrupted": "La respuesta se interrumpió antes de terminar. Haz clic en Regenerar o vuelve a enviar tu mensaje.",
+      "chatUnavailable": "PipesHub no pudo responder en este momento. Inténtalo de nuevo en un minuto.",
+      "uploadStalled": "PipesHub dejó de responder antes de que terminara esta subida. Vuelve a subir estos archivos."
+    }
   },
   "errorToast": {
     "reconnecting": "Reconectando…",
@@ -7829,6 +7877,8 @@
     "loadingOptions": "Cargando opciones…",
     "refreshingOptions": "Actualizando opciones…",
     "loadingMore": "Cargando más…",
+    "loadMore": "Cargar más",
+    "nothingYet": "Aún no hay coincidencias. Queda más por revisar.",
     "clear": "Borrar filtro {{label}}"
   },
   "moveFolder": {
@@ -7967,12 +8017,12 @@
       },
       "people": {
         "title": "Personas",
-        "description": "Empleados de ejemplo. Sus nombres figuran como autores de los registros; solo dos pueden iniciar sesión.",
+        "description": "Empleados de ejemplo. Sus nombres figuran como autores de los registros; solo algunos pueden iniciar sesión.",
         "canSignIn": "Puede iniciar sesión"
       },
       "restricted": {
         "title": "Quién ve qué",
-        "description": "Quien añadió el conector Demo puede leer casi todo, y Alice y Bob pueden leer lo que sus equipos pueden leer. Nadie más en tu organización puede leer nada; mostrar la demo en tus respuestas no da acceso. Cada registro siguiente solo lo pueden leer los miembros de su grupo, así que la misma pregunta recibe otra respuesta según quién la haga.",
+        "description": "Quien añadió el conector Demo puede leer casi todo, y cada cuenta de ejemplo puede leer lo que su equipo puede leer. Nadie más en tu organización puede leer nada; mostrar la demo en tus respuestas no da acceso. Cada registro siguiente solo lo pueden leer los miembros de su grupo, así que la misma pregunta recibe otra respuesta según quién la haga.",
         "readers": "Pueden abrirlos: {{names}}",
         "noReaders": "Ninguna cuenta de ejemplo puede abrirlos."
       },
@@ -7981,7 +8031,7 @@
       },
       "accounts": {
         "title": "Cuentas de ejemplo para iniciar sesión",
-        "description": "Inicia sesión como Alice o Bob en otro navegador para ver la misma pregunta respondida con otros permisos.",
+        "description": "Inicia sesión con una de estas cuentas de ejemplo en otro navegador para ver la misma pregunta respondida con otros permisos.",
         "state": {
           "checking": "Comprobando…",
           "active": "Puede iniciar sesión",
@@ -7991,7 +8041,7 @@
         },
         "password": "Usan la contraseña inicial elegida al instalar PipesHub (PIPESHUB_DEMO_PASSWORD). PipesHub solo guarda una versión cifrada, así que no se puede mostrar aquí.",
         "lostPassword": "Si nadie la tiene, ¿Olvidaste tu contraseña? no sirve, porque las direcciones .example no reciben correo. Quien administra el servidor puede obtener un enlace para elegir una contraseña nueva ejecutando esto en el contenedor de PipesHub:",
-        "missing": "Las cuentas de ejemplo solo se crean al instalar, cuando se define PIPESHUB_DEMO_PERSONAS=1. La demo funciona sin ellas; simplemente no puedes iniciar sesión como Alice o Bob.",
+        "missing": "Las cuentas de ejemplo solo se crean al instalar, cuando se define PIPESHUB_DEMO_PERSONAS=1. La demo funciona sin ellas; simplemente no puedes iniciar sesión con las cuentas de ejemplo.",
         "retry": "Reintentar"
       },
       "close": "Cerrar"
@@ -8021,27 +8071,26 @@
       "unexpected": "Algo salió mal.",
       "ambiguous": "Hay más de un repositorio con ese nombre. Elige el repositorio en el cuadro de búsqueda.",
       "full": "Esta vista está llena. Abre un nodo para empezar otra.",
-      "revoked": "El elemento que estabas viendo ya no está disponible."
+      "revoked": "El elemento que estabas viendo ya no está disponible.",
+      "partial": "Algunos grupos de enlaces no se pudieron cargar. Inténtalo de nuevo."
     },
     "title": "Grafo de código",
     "ui": {
       "back": "Atrás",
       "forward": "Adelante",
       "fit": "Ajustar a la vista",
-      "showTable": "Mostrar como tabla",
+      "showTable": "Mostrar como lista",
       "showGraph": "Mostrar como grafo",
       "direction": {
         "any": "Ambos",
-        "inbound": "Llamantes",
-        "outbound": "Llamados"
+        "inbound": "Usado por",
+        "outbound": "Usa"
       },
       "includeTests": "Incluir pruebas",
-      "showMore": "Mostrar más",
-      "expand": "Expandir",
-      "open": "Abrir",
+      "expand": "Mostrar sus enlaces",
+      "open": "Centrar aquí",
       "nothingSelected": "Selecciona un nodo para ver sus detalles.",
       "details": "Detalles",
-      "links": "Enlaces: {{n}}",
       "table": {
         "caption": "Nodos de esta vista",
         "name": "Nombre",
@@ -8049,13 +8098,12 @@
         "file": "Archivo",
         "actions": "Acciones",
         "moreRows": "Mostrar más filas",
-        "callersShown": "Llamantes mostrados",
-        "calleesShown": "Llamados mostrados",
-        "focus": "Centro"
+        "focus": "Centro",
+        "relationship": "Relación"
       },
       "emptyPrompt": "Busca arriba una función, método o clase para ver qué la llama y a qué llama.",
       "disclosure": "Solo muestra lo que puedes consultar.",
-      "legendInferred": "Las líneas discontinuas son enlaces inferidos por el nombre.",
+      "legendInferred": "Discontinua: enlace inferido",
       "disabled": "El grafo de código no está habilitado.",
       "search": {
         "repo": "Repositorio",
@@ -8065,6 +8113,7 @@
         "results": "Resultados de búsqueda",
         "noRepos": "No hay repositorios de código que puedas leer.",
         "noMatches": "Sin coincidencias.",
+        "noneShown": "Ninguna de las primeras coincidencias buscadas se puede abrir. Escribe más del nombre para acotar la búsqueda.",
         "chooseFirst": "Elige primero un repositorio",
         "minChars": "Escribe al menos 2 caracteres.",
         "more": "Se muestran las primeras coincidencias. Escribe más para acotar la búsqueda."
@@ -8076,20 +8125,27 @@
       "loading": "Cargando…",
       "legend": {
         "functions": "Funciones y métodos",
-        "classes": "Clases e interfaces",
-        "focus": "Centro de esta vista"
+        "classes": "Clases e interfaces"
       },
-      "openHint": "Abrir: convierte esto en el centro de una vista nueva.",
-      "expandHint": "Expandir: muestra sus vecinos aquí, conservando lo que hay en pantalla.",
+      "openHint": "Centrar aquí: lo convierte en el centro de una vista nueva.",
+      "expandHint": "Muestra sus enlaces aquí y conserva lo que ya está en pantalla.",
       "announce": {
         "opened": "Se muestran {{n}} elementos.",
         "added": "Se añadieron {{n}} elementos."
       },
-      "canvasHint": "La imagen del grafo no está disponible para lectores de pantalla. Usa el botón «Mostrar como tabla» para leer y usar cada nodo.",
+      "canvasHint": "La imagen del grafo no está disponible para lectores de pantalla. Usa el botón «Mostrar como lista» para leer y usar cada nodo.",
       "selectionGone": "El elemento que seleccionaste ya no está disponible.",
       "viewGraph": "Ver grafo",
       "viewGraphOf": "Ver grafo de {{repo}}",
-      "fillerNode": "{{kind}} en {{file}}"
+      "fillerNode": "{{kind}} en {{file}}",
+      "topLevelNode": "{{file}} · nivel superior",
+      "line": "línea {{n}}",
+      "relationships": "Relaciones",
+      "relationshipsHint": "Haz clic en una para mostrar solo esos enlaces.",
+      "familiesLabel": "Enlaces mostrados",
+      "moreRow": "Mostrar más",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "La imagen muestra solo una parte de esta vista. La tabla lo lista todo.",
     "crowded": "Esta vista se está llenando. Acótala con filtros.",
@@ -8097,7 +8153,107 @@
       "testsOff": "Los archivos de prueba están ocultos. Si el elemento está en código de prueba, activa «Incluir pruebas»."
     },
     "nothingNew": "No hay nada más que mostrar para este nodo.",
-    "tableOnly": "Se muestra solo la tabla para mantener la fluidez."
+    "tableOnly": "Se muestra solo la tabla para mantener la fluidez.",
+    "edge": {
+      "title": "Enlace",
+      "found": "Encontrado",
+      "where": "Dónde",
+      "inferredNote": "Los enlaces inferidos se relacionan por tipo o nombre, no por una referencia resuelta. Suelen ser correctos; revisa el código para confirmarlo."
+    },
+    "confidence": {
+      "EXTRACTED": "Leído del código",
+      "INFERRED": "Inferido de tipos o nombres",
+      "none": "De la estructura del archivo"
+    },
+    "family": {
+      "calls": "Llamadas",
+      "types": "Herencia",
+      "imports": "Importaciones",
+      "members": "Miembros"
+    },
+    "group": {
+      "in": {
+        "calls": "Llamado por",
+        "types": "Subtipos y sobrescrituras",
+        "imports": "Importado por",
+        "members": "Pertenece a"
+      },
+      "out": {
+        "calls": "Llama a",
+        "types": "Extiende, implementa, sobrescribe",
+        "imports": "Importa",
+        "members": "Miembros"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "llama a",
+        "in": "llamado por"
+      },
+      "INDIRECT_CALL": {
+        "out": "llama indirectamente a",
+        "in": "llamado indirectamente por"
+      },
+      "INHERITS": {
+        "out": "extiende",
+        "in": "extendido por"
+      },
+      "IMPLEMENTS": {
+        "out": "implementa",
+        "in": "implementado por"
+      },
+      "OVERRIDES": {
+        "out": "sobrescribe",
+        "in": "sobrescrito por"
+      },
+      "IMPORTS": {
+        "out": "importa",
+        "in": "importado por"
+      },
+      "IMPORTS_FROM": {
+        "out": "importa de",
+        "in": "importado por"
+      },
+      "EXPORTS": {
+        "out": "exporta",
+        "in": "exportado por"
+      },
+      "RE_EXPORTS": {
+        "out": "reexporta",
+        "in": "reexportado por"
+      },
+      "METHOD": {
+        "out": "tiene el método",
+        "in": "método de"
+      },
+      "DEFINES": {
+        "out": "define",
+        "in": "definido en"
+      },
+      "CONTAINS": {
+        "out": "contiene",
+        "in": "dentro de"
+      }
+    },
+    "code": {
+      "title": "Código",
+      "loading": "Cargando el código…",
+      "failed": "No se pudo cargar el código.",
+      "open": "Abrir en el repositorio",
+      "atLine": "El código en la línea {{n}}"
+    },
+    "path": {
+      "start": "Ver cómo se conecta",
+      "startHint": "Ver cómo este símbolo llega a otro.",
+      "picking": "Buscando cómo se conecta {{name}}. Busca el otro símbolo arriba o selecciónalo en el grafo.",
+      "cancel": "Cancelar",
+      "toHere": "Buscar camino hasta aquí",
+      "title": "Cómo {{from}} llega a {{to}}",
+      "reversed": "{{to}} no llega a {{from}}, así que este camino va en sentido contrario.",
+      "none": "Ningún camino de hasta 6 pasos une estos dos en el código que puedes ver.",
+      "limited": "La búsqueda se detuvo antes de revisar todos los enlaces y no encontró ningún camino en lo que revisó. Puede que los dos estén unidos más allá.",
+      "back": "Volver al grafo"
+    }
   },
   "accessNotice": {
     "permissions_updating": "Algunas fuentes están actualizando permisos, por lo que pueden faltar algunos resultados durante unos minutos.",

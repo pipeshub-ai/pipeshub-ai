@@ -34,12 +34,14 @@ def test_supported_mime_types_include_office_formats():
     assert _is_supported_attachment_mime("text/csv")
     assert _is_supported_attachment_mime("text/tab-separated-values")
 
+    assert _is_supported_attachment_mime(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+
     # Legacy formats remain unsupported in phase 1.
     assert not _is_supported_attachment_mime("application/msword")
     assert not _is_supported_attachment_mime("application/vnd.ms-excel")
-    assert not _is_supported_attachment_mime(
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    )
+    assert _is_supported_attachment_mime("application/vnd.ms-powerpoint")
 
     assert _attachment_extension(
         "x.docx",
@@ -418,8 +420,11 @@ async def test_an_xlsx_parse_worker_that_overran_or_died_is_too_heavy_not_unread
 @pytest.mark.asyncio
 async def test_upload_docx_dispatches_to_docling():
     from app.api.routes.chatbot import upload_chat_attachments
+    from app.modules.parsers.chat_docling import docx_to_blocks
+    from app.services.chat_attachments import documents
+    from tests.unit.modules.parsers.real_files.samples import make_docx
 
-    docx_bytes = b"PK\x03\x04fake"
+    docx_bytes = make_docx("Brief", ["A paragraph"])
     payload = {
         "attachments": [
             {
@@ -453,10 +458,12 @@ async def test_upload_docx_dispatches_to_docling():
         "app.api.routes.chatbot.TransformContext",
         MagicMock(side_effect=lambda **_: MagicMock()),
     ), patch(
-        "app.api.routes.chatbot._build_docx_blocks",
+        "app.services.chat_attachments.documents.parse_pool.submit_dedicated",
         new_callable=AsyncMock,
         return_value=fake_blocks,
-    ) as mock_docx:
+    ) as mock_docx, patch(
+        "app.services.chat_attachments.documents.parse_pool.parse_pool_workers", return_value=1,
+    ):
         bs = AsyncMock()
         bs.save_binary_to_storage = AsyncMock(return_value=("ext", None))
         mock_bs_cls.return_value = bs
@@ -466,6 +473,9 @@ async def test_upload_docx_dispatches_to_docling():
         out = await upload_chat_attachments(req, gp, AsyncMock())
 
     mock_docx.assert_awaited_once()
+    spec, fn, content, caps = mock_docx.await_args.args
+    assert (spec, fn, content, caps) == (documents._POOL, docx_to_blocks, docx_bytes, documents.CAPS)
+    assert 0 < mock_docx.await_args.kwargs["timeout"] <= 50
     assert out["attachments"][0]["extension"] == "docx"
     assert out["attachments"][0]["parseMode"] == "docling"
     assert out["attachments"][0]["ocrMode"] == "docling"
@@ -552,20 +562,22 @@ async def test_failed_sink_rolls_back_the_records_it_already_wrote():
         orch.index = AsyncMock(side_effect=RuntimeError("sink exploded"))
         mock_sink_cls.return_value = orch
 
-        with pytest.raises(RuntimeError, match="sink exploded"):
+        with pytest.raises(HTTPException) as raised:
             await upload_chat_attachments(req, gp, AsyncMock())
+    assert raised.value.status_code == 500 and str(raised.value.__cause__) == "sink exploded"
 
     # Both collections cleaned, each with the same single record key. FILES goes
     # through delete_nodes_and_edges too, so Arango drops the isOfType edge.
-    collections = [c.args[1] for c in gp.delete_nodes_and_edges.await_args_list]
-    assert collections == ["records", "files"]
-    keys = {tuple(c.args[0]) for c in gp.delete_nodes_and_edges.await_args_list}
-    assert len(keys) == 1 and len(next(iter(keys))) == 1
+    calls = [(c.args[1], tuple(c.args[0])) for c in gp.delete_nodes_and_edges.await_args_list]
+    assert [collection for collection, _ in calls] == ["records", "files", "virtualRecordToDocIdMapping"]
+    record_keys = {keys for collection, keys in calls if collection != "virtualRecordToDocIdMapping"}
+    assert len(record_keys) == 1 and len(next(iter(record_keys))) == 1
     gp.delete_nodes.assert_not_awaited()
-    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too.
+    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too, and the mapping node last.
     bs.purge_document.assert_awaited_once_with("org-1", "ext")
     [(org, virtual_record_id)] = [c.args for c in bs.purge_virtual_record_documents.await_args_list]
     assert org == "org-1" and virtual_record_id
+    assert calls[-1] == ("virtualRecordToDocIdMapping", (virtual_record_id,))
 
 
 @pytest.mark.asyncio

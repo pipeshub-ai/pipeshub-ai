@@ -29,6 +29,10 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
+      - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
@@ -153,8 +157,6 @@ jobs:
         env:
           MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
           REDIS_IT_URL: redis://127.0.0.1:6379
-          # Known exceptions until the repository port: the chat files that still call Mongoose (the seam ratchet adds them).
-          SEAM_BASELINE_DIRS: tests/libs/repositories/known-exceptions
         run: npm run test:coverage-gate
 
       - name: Generate Node.js coverage reports
@@ -397,16 +399,18 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-test.lock
           pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
 
-      # The real odt and rtf conversions run again with a report of their own, so a LibreOffice the
-      # runner lost fails the build instead of skipping them.
+      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
+      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
         if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
+            tests/unit/modules/parsers/real_files/test_chat_ppt.py \
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
@@ -820,8 +824,6 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
-          # As in nodejs-unit-tests: the known exceptions until the repository port.
-          SEAM_BASELINE_DIRS: tests/libs/repositories/known-exceptions
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs

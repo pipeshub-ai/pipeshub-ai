@@ -1,0 +1,146 @@
+"""Paid results of a deleted connector's or knowledge base's records: listed before the graph delete, purged after it."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import fakeredis.aioredis
+import pytest
+
+from app.connectors.services import paid_results_cleanup as mod
+from app.modules.indexing import replay_set
+from app.services.graph_db.common.record_visibility import RecordVisibility
+
+
+class _Graph:
+    def __init__(self, ids: list[str]) -> None:
+        self.ids, self.calls = sorted(ids), []
+
+    async def get_records_by_status(self, org_id: str, connector_id: str, status: object, *, limit: int, after_key: str | None = None,
+                                    visibility: RecordVisibility = RecordVisibility.LIVE) -> list:
+        self.calls.append((org_id, connector_id, after_key, visibility))
+        rest = [i for i in self.ids if after_key is None or i > after_key]
+        return [SimpleNamespace(id=i) for i in rest[:limit]]
+
+
+@pytest.fixture(autouse=True)
+def redis(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    client.aclose = AsyncMock()
+    monkeypatch.setattr(mod, "redis_from_config_service", AsyncMock(return_value=client))
+    return client
+
+
+async def _indexed(redis: Any, *record_ids: str) -> None:  # noqa: ANN401
+    for record_id in record_ids:
+        await replay_set.record_delivery(redis, record_id, event_id="e1", delivery_id=None, flags="", completed_at_ms=1)
+
+
+@pytest.mark.asyncio
+async def test_lists_every_record_in_pages_trashed_included(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+    monkeypatch.setattr(mod, "PAGE_SIZE", 2)
+    graph = _Graph(["a", "b", "c", "d", "e"])
+    assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == ["a", "b", "c", "d", "e"]
+    assert [c[2] for c in graph.calls] == [None, "b", "d"]
+    assert all(c[3] is RecordVisibility.ALL for c in graph.calls)
+
+
+@pytest.mark.asyncio
+async def test_writes_off_keeps_no_id_but_every_page_forgets_its_replay_set(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
+    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setattr(mod, "PAGE_SIZE", 2)
+    await _indexed(redis, "a", "b", "c", "other-connector")
+    graph = _Graph(["a", "b", "c"])
+
+    assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == []
+
+    assert len(graph.calls) == 2
+    assert sorted(await redis.keys("messaging:indexed:*")) == [
+        replay_set.hash_key("other-connector"), replay_set.order_key("other-connector"),
+    ]
+    redis.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_redis_failure_stops_the_forgetting_not_the_listing(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+    monkeypatch.setattr(mod, "PAGE_SIZE", 2)
+    forget = AsyncMock(side_effect=ConnectionError("down"))
+    monkeypatch.setattr(mod.replay_set, "forget_records", forget)
+    logger = MagicMock()
+
+    assert await mod.connector_record_ids(_Graph(["a", "b", "c"]), MagicMock(), logger, "o1", "kb1") == ["a", "b", "c"]
+
+    forget.assert_awaited_once()
+    logger.warning.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_no_redis_still_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+    monkeypatch.setattr(mod, "redis_from_config_service", AsyncMock(side_effect=OSError("no redis")))
+    assert await mod.connector_record_ids(_Graph(["a"]), MagicMock(), MagicMock(), "o1", "kb1") == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listing_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+    graph = MagicMock(get_records_by_status=AsyncMock(side_effect=ConnectionError("down")))
+    assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == []
+
+
+@pytest.mark.asyncio
+async def test_purge_hands_the_ids_to_the_cache_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = MagicMock(purge_records=AsyncMock(return_value={"a": None, "b": OSError("x")}))
+    monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
+    logger = MagicMock()
+    await mod.purge_paid_results(MagicMock(), logger, "o1", ["a", "b"])
+    cache.purge_records.assert_awaited_once_with("o1", ["a", "b"])
+    logger.warning.assert_called_once()
+
+    cache.purge_records = AsyncMock(side_effect=RuntimeError("storage down"))
+    await mod.purge_paid_results(MagicMock(), logger, "o1", ["a"])
+
+    cache.purge_records = AsyncMock()
+    await mod.purge_paid_results(MagicMock(), logger, "o1", [])
+    cache.purge_records.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_after_a_partial_delete_the_results_of_the_records_already_gone_are_purged(monkeypatch: pytest.MonkeyPatch) -> None:
+    purge = AsyncMock()
+    monkeypatch.setattr(mod, "purge_paid_results", purge)
+    graph = MagicMock(get_existing_keys=AsyncMock(return_value={"b"}))
+    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a", "b", "c"])
+    purge.assert_awaited_once()
+    assert purge.await_args.args[2:] == ("o1", ["a", "c"])
+
+    purge.reset_mock()
+    graph.get_existing_keys = AsyncMock(side_effect=ConnectionError("down"))
+    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a"])
+    purge.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_knowledge_base_delete_lists_with_its_config_service_before_the_graph_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    from app.connectors.sources.localKB.handlers import kb_service as kb_module
+
+    svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
+    svc.logger, svc.config_service = MagicMock(), MagicMock()
+    svc.graph_provider = MagicMock(delete_connector_instance=AsyncMock(side_effect=RuntimeError("stop here")))
+    svc._schedule_upload_removal = AsyncMock(return_value=None)
+    listed = AsyncMock(return_value=[])
+    monkeypatch.setattr(kb_module, "connector_record_ids", listed)
+    monkeypatch.setattr(kb_module, "hold_delete_lease", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(kb_module, "notify_principals_changed", AsyncMock())
+    monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        await svc._run_delete("kb1", "o1", restore_status=kb_module._KEEP_STATUS)
+
+    listed.assert_awaited_once_with(svc.graph_provider, svc.config_service, svc.logger, "o1", "kb1")

@@ -294,7 +294,8 @@ class GitFailure:
     detail: str | None = None
 
 
-_SIGXFSZ: Final = int(signal.SIGXFSZ)
+# Windows has no SIGXFSZ, and the module must still import there; 25 is its number on Linux and macOS.
+_SIGXFSZ: Final = int(getattr(signal, "SIGXFSZ", 25))
 
 
 def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_limit: bool = False) -> GitFailure:

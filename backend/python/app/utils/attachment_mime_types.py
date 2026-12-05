@@ -8,6 +8,8 @@ instead of re-declaring the allowlist so they can't drift.
 """
 from __future__ import annotations
 
+from app.config import file_types
+
 PDF_MIME_TYPE = "application/pdf"
 DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -16,6 +18,11 @@ TEXT_ATTACHMENT_MIME_TYPES: frozenset[str] = frozenset({"text/plain", "text/mark
 DOCX_MIME_TYPES: frozenset[str] = frozenset({DOCX_MIME_TYPE})
 SPREADSHEET_MIME_TYPES: frozenset[str] = frozenset({XLSX_MIME_TYPE})
 DELIMITED_MIME_TYPES: frozenset[str] = frozenset({"text/csv", "text/tab-separated-values"})
+# PowerPoint decks, from the file-type registry (``chat_max_bytes``): read by ``chat_attachments.presentations``.
+PRESENTATION_MIME_TYPES: frozenset[str] = frozenset(
+    mime.lower() for ft in file_types.chat_attachment_types()
+    if ft.route in (file_types.Route.PPTX, file_types.Route.PPT) for mime in ft.mimes
+)
 
 # All non-image "document" attachment types, resolved via record_to_message_content.
 DOC_ATTACHMENT_MIME_TYPES: frozenset[str] = (
@@ -24,6 +31,7 @@ DOC_ATTACHMENT_MIME_TYPES: frozenset[str] = (
     | DOCX_MIME_TYPES
     | SPREADSHEET_MIME_TYPES
     | DELIMITED_MIME_TYPES
+    | PRESENTATION_MIME_TYPES
 )
 
 IMAGE_UPLOAD_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/jpg", "image/png"})
