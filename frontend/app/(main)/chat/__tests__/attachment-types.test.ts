@@ -6,6 +6,7 @@ import {
   SUPPORTED_FILE_TYPES,
   attachmentMaxBytes,
   isFileTypeSupported,
+  pasteFallbackExtension,
 } from '../utils/attachment-file-types';
 
 function makeFile(name: string, type: string): Pick<File, 'type' | 'name'> {
@@ -87,5 +88,23 @@ describe('attachmentMaxBytes', () => {
     expect(attachmentMaxBytes(makeFile('deck', 'application/vnd.ms-powerpoint'))).toBe(25 * 1024 * 1024);
     expect(attachmentMaxBytes(makeFile('report.pdf', 'application/pdf'))).toBe(5 * 1024 * 1024);
     expect(attachmentMaxBytes(makeFile('notes.txt', ''))).toBe(5 * 1024 * 1024);
+  });
+});
+
+describe('pasteFallbackExtension', () => {
+  it('names an unnamed paste of every accepted type with an extension the composer accepts', () => {
+    for (const type of Object.keys(ACCEPTED_MIME_TYPES)) {
+      for (const name of ['', 'image']) {
+        const ext = pasteFallbackExtension(makeFile(name, type));
+        expect((ACCEPTED_EXTENSIONS as readonly string[]).includes(ext), `${type} "${name}" -> ${ext}`).toBe(true);
+        expect(isFileTypeSupported(makeFile(`pasted-1.${ext}`, type)), `${type} -> pasted-1.${ext}`).toBe(true);
+      }
+    }
+  });
+
+  it('names an unnamed PowerPoint paste under any alias a .ppt', () => {
+    for (const type of ['application/x-mspowerpoint', 'application/powerpoint', 'application/x-ppt']) {
+      expect(pasteFallbackExtension(makeFile('', type)), type).toBe('ppt');
+    }
   });
 });
