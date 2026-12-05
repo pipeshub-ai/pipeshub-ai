@@ -7,7 +7,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
-from app.exceptions.indexing_exceptions import DocumentProcessingError
+from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
+    DocumentProcessingError,
+)
 from app.services.ai_models.decision import DecisionModel, get_decision_model
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.aimodels import (
@@ -145,6 +148,21 @@ async def load_ai_models(config_service: ConfigurationService, *, raise_on_error
         config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=raise_on_error
     ))
     return cast(dict[str, Any], config) if isinstance(config, dict) else {}
+
+
+AI_SETTINGS_UNREADABLE = (
+    "The workspace's AI settings could not be read just now, so nothing was sent to the AI model. "
+    "Try again in a moment."
+)
+
+
+async def _read_ai_models(config_service: ConfigurationService) -> dict[str, Any]:
+    """The saved AI settings, ``{}`` only when none are saved: a store that cannot be read is an outage, never
+    "no AI model is set up" (``LLMNotConfiguredError`` is final)."""
+    try:
+        return await load_ai_models(config_service, raise_on_error=True)
+    except Exception as e:  # each KV backend (Redis, etcd, PostgreSQL) raises its own type
+        raise AISettingsUnavailableError(AI_SETTINGS_UNREADABLE) from e
 
 
 def indexing_model_identity(ai_models: dict[str, Any], role: str = "indexing") -> str:
@@ -364,9 +382,12 @@ async def get_llm(
     reasoning_effort: str | None = None,
     sdk_retries: int | None = None,
 ) -> Tuple[BaseChatModel, dict[str, Any]]:
+    """The default LLM from ``llm_configs``, or from the saved AI settings when none are passed.
+
+    Raises ``AISettingsUnavailableError`` when the AI settings cannot be read.
+    """
     if not llm_configs:
-        ai_models = await load_ai_models(config_service)
-        llm_configs = ai_models.get("llm")
+        llm_configs = (await _read_ai_models(config_service)).get("llm")
     return await _instantiate_llm_from_configs(
         config_service, llm_configs, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
     )
@@ -394,9 +415,11 @@ async def get_llm_for_role(
 
     This ensures full backward compatibility: existing deployments without
     ``modelRoles`` in their config are unaffected.
+
+    Raises ``AISettingsUnavailableError`` when the AI settings cannot be read.
     """
+    ai_models = await _read_ai_models(config_service)
     try:
-        ai_models = await load_ai_models(config_service)
         resolved = await _try_resolve_role_llm(
             config_service, ai_models, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries
         )

@@ -160,7 +160,10 @@ from app.modules.transformers.blob_storage import (
 )
 from app.schedules.firing import scheduled_turn
 from app.schema.node_validator import SchemaValidationError
-from app.services.featureflag.platform_settings import is_agent_harness_on
+from app.services.featureflag.platform_settings import (
+    is_agent_harness_on,
+    response_language,
+)
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
@@ -3751,6 +3754,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "systemPrompt": agent.get("systemPrompt"),
                     "instructions": agent.get("instructions"),
                     "custom_instructions": custom_instructions,
+                    # Labs' answer language is for the global agent only; Agent Builder agents keep their own prompt.
+                    "response_language": await response_language(config_service) if is_placeholder else None,
                     "projectInstructions": chat_query.projectInstructions,
                     "projectId": chat_query.projectId,
                     "projectToolsSelected": chat_query.strictScope and chat_query.tools is not None,

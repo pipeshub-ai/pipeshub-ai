@@ -3729,11 +3729,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "उत्तर की भाषा",
+        "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
+        "default": "प्रश्न की भाषा के अनुसार (डिफ़ॉल्ट)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
+        "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
