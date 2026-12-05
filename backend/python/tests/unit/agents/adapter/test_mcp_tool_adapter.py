@@ -959,6 +959,84 @@ class TestTheServersOwnErrorReachesTheModelWhole:
         assert "returned an error" not in output.error
 
 
+_RAW_KEY = "q7Rz2mXv9LpT4wKsN3bY"
+
+
+def _server_sent(auth_mode: str, auth: dict[str, Any]) -> ResolvedMCPServer:
+    return replace(_server(), instance={"authMode": auth_mode}, auth=auth)
+
+
+class TestACredentialTheServerEchoesIsMasked:
+    """A server's error text reaches the model, the tool card, the stream and the saved chat.
+    The text stays whole; only the credential in it is masked."""
+
+    @pytest.mark.parametrize("echo", ["Bearer abcDEF123ghiJKL456", "Basic dXNlcjpwYXNzd29yZDEyMw=="])
+    async def test_an_is_error_result_masks_a_scheme_credential(self, echo: str) -> None:
+        result = _call_result(is_error=True, texts=(f"token '{echo}' was rejected; check the project key",))
+        adapter = _make_adapter(_FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.success is False
+        assert echo.split()[1] not in output.error
+        assert "[REDACTED]" in output.error and "check the project key" in output.error
+
+    async def test_an_is_error_result_masks_the_raw_api_token_it_was_sent(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}})
+        result = _call_result(is_error=True, texts=(f"key {_RAW_KEY} has no access to project PA",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "key [REDACTED] has no access to project PA"
+
+    async def test_the_key_part_of_a_header_value_is_masked(self) -> None:
+        server = _server_sent("headers", {"credentials": {"headerName": "X-Api", "headerValue": f"Token {_RAW_KEY}"}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"bad key {_RAW_KEY}")))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY not in output.error and "bad key [REDACTED]" in output.error
+
+    async def test_a_json_rpc_error_masks_the_token_and_keeps_the_rest_whole(self) -> None:
+        message = f"Bearer abcDEF123ghiJKL456 was rejected\n{_INVALID_PARAMS}"
+        adapter = _make_adapter(_FakeSessionManager(exc=MCPError(INVALID_PARAMS, message)))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == (
+            f"The {_server().display_name} MCP server returned an error: Bearer [REDACTED] was rejected\n{_INVALID_PARAMS}"
+        )
+
+    async def test_a_json_rpc_error_masks_the_oauth_token_it_was_sent(self) -> None:
+        server = _server_sent("oauth", {"oauthTokens": {"accessToken": _RAW_KEY}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"{_RAW_KEY} expired")))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY not in output.error
+
+    async def test_a_progress_message_masks_the_token(self) -> None:
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        adapter = MCPToolAdapter(_server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}}), _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, f"retrying with {_RAW_KEY}")
+
+        assert sink.events[0]["data"]["snapshot"]["progress_message"] == "retrying with [REDACTED]"
+
+    async def test_an_http_5xx_still_gives_only_its_status(self) -> None:
+        request = httpx.Request("POST", "https://mcp.example.com/mcp")
+        response = httpx.Response(502, request=request, text=f"token 'Bearer {_RAW_KEY}' was rejected")
+        adapter = _make_adapter(_FakeSessionManager(exc=httpx.HTTPStatusError("bad gateway", request=request, response=response)))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "The Jira MCP MCP server returned HTTP 502."
+
+
 def _tool_result(content: object, *, is_error: bool = False) -> ToolResult:
     return ToolResult(tool_call_id="c1", name="mcp_jira_mcp_search", content=content, is_error=is_error)
 

@@ -61,6 +61,7 @@ from app.harness.mcp_runner.settings import runners_enabled
 from app.harness.mcp_runner.transport import RunnerClientTransport, wrapped_refusal
 from app.utils.env_utils import env_int
 from app.utils.error_class import innermost_type
+from app.utils.log_redaction import redact_secrets_in_text
 from app.utils.logging_fields import log_event
 from app.utils.temp_sweep import owner_marker, remove_owned
 from app.utils.url_redaction import redact_url, redact_urls_in_text
@@ -468,11 +469,11 @@ def _http_failure_message(status: int, url: str, server_said: str = "") -> str:
 
 def server_error_message(error: BaseException, max_chars: int) -> str:
     """A JSON-RPC error's own message as the server wrote it, every line of it (an invalid-params
-    error names the bad argument on a later line), with URLs reduced. "" for anything else,
+    error names the bad argument on a later line), URLs reduced, credentials masked. "" for anything else,
     including the SDK's own stand-ins."""
     if not isinstance(error, MCPError) or _is_sdk_message(error) or not error.message:
         return ""
-    return redact_urls_in_text(error.message.strip())[:max_chars]
+    return redact_secrets_in_text(redact_urls_in_text(error.message.strip()))[:max_chars]
 
 
 def _server_said(error: BaseException) -> str:

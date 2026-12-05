@@ -63,9 +63,10 @@ from app.agents.mcp.failure import (
     misconfigured_level,
 )
 from app.agents.mcp.oauth_client import MCPOAuthError
-from app.agents.mcp.service import uses_shared_credential
+from app.agents.mcp.service import credentials_to_discovery_dict, uses_shared_credential
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
 from app.modules.agents.privacy.ledger import note_shared_sign_in
+from app.utils.log_redaction import REDACTED, redact_secrets_in_text
 from app.utils.url_redaction import redact_urls_in_text
 from harness_core.effects.failures import tool_error_code
 from harness_core.mcp_hub.annotations import declared_hints, hint_tags
@@ -104,6 +105,7 @@ _MAX_SERVER_ERROR_CHARS = 4_000
 # A server's progress on the activity row: at most this often, this long.
 _PROGRESS_INTERVAL_SECONDS = 0.5
 _MAX_PROGRESS_MESSAGE_CHARS = 200
+_MIN_MASKED_SECRET_CHARS = 8
 
 
 def _plural(count: int, noun: str) -> str:
@@ -312,7 +314,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             )
         except Exception as exc:
             reason = classify_mcp_failure(exc)
-            error = self._error_message(exc)
+            error = self._masked(self._error_message(exc))
             if note_sign_in_needed(self._context, self._server, exc):
                 error = f"{error} {BUTTON_HINT}"
             # The executor logs it once, by class: no stack for a timeout, a dead server or an
@@ -323,7 +325,10 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
                 "status": getattr(first_leaf(exc), "status_code", None),
                 "level": misconfigured_level(self._server.instance_id, cls),
             })
-        return await mcp_result_to_tool_output(raw_result, self._context)
+        output = await mcp_result_to_tool_output(raw_result, self._context)
+        if output.error:
+            output.error = self._masked(output.error)
+        return output
 
     async def _call_unless_stopped(self, arguments: dict[str, Any]) -> Any:  # noqa: ANN401
         """The call, raced against the run's Stop. The loop only checks for Stop between tool
@@ -364,13 +369,27 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             if now - last_shown < _PROGRESS_INTERVAL_SECONDS:
                 return
             last_shown = now
-            text = " ".join(message.split())[:_MAX_PROGRESS_MESSAGE_CHARS] if message else ""
+            text = self._masked(" ".join(message.split())[:_MAX_PROGRESS_MESSAGE_CHARS]) if message else ""
             for event in context.formatter.tool_progress(
                 context, tool=self.name, progress=progress, total=total, message=text or None,
             ):
                 await sink.write(event)
 
         return report
+
+    def _masked(self, text: str) -> str:
+        """`text` from the server, with the credential it was sent masked. A server can echo it in an
+        error, and that text reaches the model, the tool card, the stream and the saved chat."""
+        sent = credentials_to_discovery_dict(self._server.instance.get("authMode", ""), self._server.auth or {})
+        env = sent.get("env")
+        values = [sent.get(k) for k in ("apiToken", "headerValue", "accessToken")]
+        values += list(env.values()) if isinstance(env, dict) else []
+        # A header value can be "Bearer <key>"; the server may echo only the key.
+        secrets = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:])}
+        # Short values (a team id, a scheme word) would mask ordinary words.
+        for secret in sorted((s for s in secrets if len(s) >= _MIN_MASKED_SECRET_CHARS), key=len, reverse=True):
+            text = text.replace(secret, REDACTED)
+        return redact_secrets_in_text(text)
 
     def _error_message(self, exc: BaseException) -> str:
         """What the model and the tool card see. Token-endpoint bodies, request URLs (which
