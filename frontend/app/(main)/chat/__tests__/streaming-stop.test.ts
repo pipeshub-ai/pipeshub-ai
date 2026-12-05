@@ -66,6 +66,7 @@ const {
 } = await import('../streaming');
 const { streamSSERequest } = await import('@/lib/api');
 const { chatExtension } = await import('@/config');
+const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
 
 const SLOT_ID = 'slot-under-test';
 
@@ -383,6 +384,62 @@ describe('cancelStreamForSlot — an acknowledgement for the client run id after
 
     expect(mockedCancelStream.mock.calls.length).toBeGreaterThan(2);
     expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+  });
+});
+
+describe('cancelStreamForSlot — a Stop while the route is pending, after the stream adopted the server run id', () => {
+  type RouteCallbacks = {
+    onRunId?: (id: string) => void;
+    onLegacyTurn?: () => void;
+    onDurableRunAccepted?: (run: unknown) => void;
+  };
+  let callbacks: RouteCallbacks = {};
+  let streamSpy: ReturnType<typeof vi.spyOn>;
+  let beginSpy: ReturnType<typeof vi.spyOn>;
+  let durableCancelSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    callbacks = {};
+    streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: RouteCallbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    beginSpy = vi.spyOn(chatExtension.stream, 'begin').mockReturnValue({ adoptServerRunId: true } as never);
+    durableCancelSpy = vi.spyOn(ChatApi, 'cancelCurrentDurableRun').mockResolvedValue(undefined as never);
+    useFeatureFlagsStore.setState({ agentHarness: { useHarness: true } } as never);
+    seedSlot({ isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'follow-up', { query: 'follow-up' } as never);
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+  });
+
+  afterEach(() => {
+    streamSpy.mockRestore();
+    beginSpy.mockRestore();
+    durableCancelSpy.mockRestore();
+    useFeatureFlagsStore.setState({ agentHarness: null } as never);
+  });
+
+  it("cancels today's loop by the server run id once the route is known", async () => {
+    callbacks.onLegacyTurn?.();
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-1', 'server-run', undefined);
+    expect(useChatStore.getState().slots[SLOT_ID]?.routePending).toBe(false);
+  });
+
+  it('cancels the durable run once the route is known', () => {
+    const run = { agentId: 'agent-1', sessionId: 'session-1', runId: 'durable-run' };
+    callbacks.onDurableRunAccepted?.(run);
+
+    expect(durableCancelSpy).toHaveBeenCalledWith('agent-1', 'session-1', 'durable-run');
+  });
+
+  it('settles the UI at the grace timeout when no route arrives', async () => {
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(useChatStore.getState().slots[SLOT_ID]?.isStreaming).toBe(false);
+    expect(useChatStore.getState().slots[SLOT_ID]?.stopping).toBe(false);
   });
 });
 

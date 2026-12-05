@@ -1572,7 +1572,7 @@ export async function streamMessageForSlot(
   }
 
   try {
-    const route = turnRouteCallbacks(slotId, streamRunId, newChatEngine);
+    const route = turnRouteCallbacks(slotId, () => streamRunId, newChatEngine);
     const callbacks: StreamMessageCallbacks = {
       onDurableRunAccepted: (durableRun) => {
         settleSend({ sent: true });
@@ -2530,7 +2530,7 @@ export async function streamRegenerateForSlot(
   const reloadViaAgentId = threadAgentId;
 
   const regenerateCallbacks: StreamMessageCallbacks = {
-    ...turnRouteCallbacks(slotId, streamRunId),
+    ...turnRouteCallbacks(slotId, () => streamRunId),
     onRunId: adoptServerRunId,
     onConnected: (data) => {
       // Before the slot guard: a Stop that already settled the slot must still cancel the server's id.
@@ -3053,9 +3053,15 @@ export function cancelStreamForSlot(slotId: string): void {
     // Aborting now would leave a durable run going unseen (LAT1): the turn's
     // first frame says which run to stop, and its callbacks stop it.
     const pendingRunId = slot.runId;
+    // The stream, not the run id: the server's `X-Run-Id` can replace the run id before the route is known.
+    const stream = slot.abortController;
     store.updateSlot(slotId, { stopping: true });
     debugLog.flush('stream-stop-requested', { slotId, runId: pendingRunId, route: 'pending' });
-    commitStoppedAfterGrace(slotId, (cur) => cur.runId === pendingRunId, DURABLE_STOP_GRACE_MS);
+    commitStoppedAfterGrace(
+      slotId,
+      (cur) => cur.runId === pendingRunId || (stream !== null && cur.abortController === stream),
+      DURABLE_STOP_GRACE_MS,
+    );
     return;
   }
 
@@ -3096,7 +3102,8 @@ export function cancelStreamForSlot(slotId: string): void {
  */
 function turnRouteCallbacks(
   slotId: string,
-  streamRunId: string | null,
+  /** The stream's run id now: the server's `X-Run-Id` can replace the client one before the route is known. */
+  currentRunId: () => string | null,
   /** The engine the turn's request named for the chat it creates (CMDUI2): read back once the route is known. */
   newChatEngine: string | null = null,
 ): Pick<StreamMessageCallbacks, 'onDurableRunAccepted' | 'onLegacyTurn'> {
@@ -3109,7 +3116,7 @@ function turnRouteCallbacks(
           newChatEngine,
         );
       }
-      if (!slotIsOnRun(slotId, streamRunId)) return;
+      if (!slotIsOnRun(slotId, currentRunId())) return;
       const stopped = useChatStore.getState().slots[slotId]?.stopping === true;
       useChatStore
         .getState()
@@ -3118,13 +3125,14 @@ function turnRouteCallbacks(
     },
     onLegacyTurn: () => {
       if (newChatEngine !== null) void confirmNewChatEngine(slotId, null, newChatEngine);
-      if (!slotIsOnRun(slotId, streamRunId)) return;
+      const runId = currentRunId();
+      if (!slotIsOnRun(slotId, runId)) return;
       const current = useChatStore.getState().slots[slotId];
       useChatStore.getState().updateSlot(slotId, { routePending: false });
       // A Stop that waited for the route (`cancelStreamForSlot`) is today's loop's Stop from here on.
-      if (current?.routePending && current.stopping && streamRunId) {
+      if (current?.routePending && current.stopping && runId) {
         const convId = current.convId ?? null;
-        const cancel = postCancelUntilAcknowledged(slotId, streamRunId, current.threadAgentId ?? null, convId);
+        const cancel = postCancelUntilAcknowledged(slotId, runId, current.threadAgentId ?? null, convId);
         commitLegacyStopAfterGrace(slotId, cancel);
       }
     },
