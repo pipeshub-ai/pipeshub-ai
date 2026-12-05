@@ -180,6 +180,6 @@ class TestSalesforceIdentity:
             for tx in (first, second):
                 try:
                     await graph_provider.rollback_transaction(tx)
-                except Exception:  # noqa: BLE001 - already committed
-                    pass
+                except Exception as e:  # noqa: BLE001 - a committed transaction has nothing to roll back
+                    logger.debug("rollback of %s: %s", tx, e)
             await _cypher(graph_provider, "MATCH (u:User {email: $e}) DETACH DELETE u", e=mail)
