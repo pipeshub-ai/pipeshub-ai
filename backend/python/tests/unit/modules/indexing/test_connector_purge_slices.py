@@ -130,3 +130,18 @@ async def test_past_its_time_bound_the_purge_raises_instead_of_acking(world: Wor
 
     assert world.points_of("vr-a")
     assert "vr-a" in world.graph.mapping
+
+
+async def test_a_store_that_pages_a_records_points_together_still_fills_its_slices(world: World) -> None:
+    """Point ids here sort record by record, as Redis returns them: a page of 500 shows only 10 records of 50 points. A slice is
+    gathered across pages, not from one page, or the purge takes ten times the slices."""
+    vrids = [f"vr-{i:04d}" for i in range(250)]
+    for vrid in vrids:
+        await world.add_virtual_record(vrid, points=50)
+    slices = _record_slices(world)
+
+    await _purge(world)
+
+    assert world.db.collections[COLL] == {}
+    assert world.graph.mapping.isdisjoint(vrids)
+    assert [len(ids) for ids, _ in slices] == [100, 100, 50], [len(ids) for ids, _ in slices]
