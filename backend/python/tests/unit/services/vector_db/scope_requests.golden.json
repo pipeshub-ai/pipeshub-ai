@@ -932,6 +932,7 @@
    "(only | words) @metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa}",
    "DIALECT",
    "2",
+   "WITHSCORES",
    "LIMIT",
    "0",
    "4"
