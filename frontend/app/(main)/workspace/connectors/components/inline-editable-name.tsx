@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useId } from 'react';
+import React, { useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -53,8 +53,14 @@ export function InlineEditableName({
     saveRename,
     handleKeyDown,
     handleChange,
+    cancelEditing,
   } = useInlineRename({ connectorId, currentName: name });
   const errorId = useId();
+
+  // A rename open when the connector starts being removed is dropped, not saved: the server refuses it now.
+  useEffect(() => {
+    if (disabledReason && isEditing) cancelEditing();
+  }, [disabledReason, isEditing, cancelEditing]);
 
   return (
     <Flex align="center" style={{ position: 'relative', minWidth: 0, ...style }}>

@@ -5,9 +5,16 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
-vi.mock('../../api', () => ({ ConnectorsApi: { getDeletionStatus: () => new Promise(() => {}) } }));
+const rename = vi.fn();
+vi.mock('../../api', () => ({
+  ConnectorsApi: {
+    getDeletionStatus: () => new Promise(() => {}),
+    updateConnectorInstanceName: (...a: unknown[]) => rename(...a),
+  },
+}));
 vi.mock('@/config', async () => ({
   PermissionLockIcon: () => <span data-testid="permission-lock" />,
   useUserPermission: () => true,
@@ -83,5 +90,25 @@ describe('InstanceCard of a connector that is not being removed', () => {
     expect(handlers.onChevronClick).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByText('Team Drive'));
     expect(screen.getByRole('textbox')).toBeTruthy();
+  });
+});
+
+
+describe('InstanceCard when the removal starts during a rename', () => {
+  it('drops the open rename without saving it', () => {
+    rename.mockReset();
+    const instance = makeInstance({ _key: 'c1', name: 'Team Drive', status: null, isActive: true });
+    const { rerender } = renderInTheme(<InstanceCard instance={instance} onChevronClick={vi.fn()} />);
+    fireEvent.click(screen.getByText('Team Drive'));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'New name' } });
+
+    rerender(
+      <Theme>
+        <InstanceCard instance={{ ...instance, status: 'DELETING' }} onChevronClick={vi.fn()} />
+      </Theme>
+    );
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(rename).not.toHaveBeenCalled();
   });
 });
