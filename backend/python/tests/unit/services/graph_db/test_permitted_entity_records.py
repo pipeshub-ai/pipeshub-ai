@@ -337,3 +337,39 @@ class TestNeo4jEntityTypesRunConcurrently:
         p.client.execute_query = AsyncMock(side_effect=_query)
         with pytest.raises(RuntimeError):
             await p.get_permitted_entity_records([TOPIC_REF, RECORD_REF], "org1", "ukey", **KWARGS)
+
+
+PERSON_REF = {"id": "users:u1", "type": "person", "connectorIds": ["c1"], "userIds": ["u1"], "personIds": [],
+              "outTypes": ["AUTHORED_BY"], "inTypes": []}
+
+
+async def test_listed_records_only_in_a_person_existence_window() -> None:
+    """``listed`` (the Knowledge listing's records, indexed or not) is read for person refs in an any-order
+    window only: anywhere else it raises before any query."""
+    from app.services.graph_db.common.utils import check_window_mode
+
+    check_window_mode([PERSON_REF], offset=0, any_order=True, listed=True)
+    with pytest.raises(ValueError):
+        check_window_mode([PERSON_REF], offset=0, any_order=False, listed=True)
+    with pytest.raises(ValueError):
+        check_window_mode([TOPIC_REF], offset=0, any_order=True, listed=True)
+    for provider in (_neo4j([]), _arango([])):
+        with pytest.raises(ValueError):
+            await provider.get_permitted_entity_records([TOPIC_REF], "org", "u", app_level_connector_ids=[],
+                                                        any_order=True, listed=True)
+
+
+async def test_listed_window_reads_no_indexing_gate_and_skips_placeholders() -> None:
+    """The listed window's query keeps the listing's rule (no placeholder, no internal record) in place of the
+    indexing gate; Arango is then given no ``completed`` bind, which it would reject as unused."""
+    neo = _neo4j([])
+    await neo.get_permitted_entity_records([PERSON_REF], "org", "u", app_level_connector_ids=[], window=5,
+                                           any_order=True, listed=True)
+    cypher = neo.client.execute_query.await_args.args[0]
+    assert "isPlaceholder" in cypher and "isInternal" in cypher and "$completed" not in cypher
+    arango = _arango([])
+    await arango.get_permitted_entity_records([PERSON_REF], "org", "u", app_level_connector_ids=[], window=5,
+                                              any_order=True, listed=True)
+    call = arango.execute_query.await_args
+    aql, binds = call.args[0], call.kwargs["bind_vars"]
+    assert "isPlaceholder" in aql and "isInternal" in aql and "@completed" not in aql and "completed" not in binds

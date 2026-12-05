@@ -313,6 +313,48 @@ async def check_no_match_unreadable_and_other_org_alike(store: Store, rounds: in
     return medians
 
 
+UNA, PIA, IVO = "p-una", "p-pia", "p-ivo"
+
+
+def unindexed_world() -> World:
+    """``lookup_world`` plus three outsiders, each the author of one record that is not indexed:
+
+    - Una Indexless: U1, a file whose indexing is off (``AUTO_INDEX_OFF``, as an unindexed connector attachment), that
+      only Arjun reads (a grant of his own);
+    - Pia Stub: U2, a placeholder (not indexed), read org-wide;
+    - Ivo Hidden: U3, an internal record (indexing off), read org-wide.
+    """
+    world = lookup_world()
+    for pid, name, email in ((UNA, "Una Indexless", "una@outside.test"), (PIA, "Pia Stub", "pia@outside.test"),
+                             (IVO, "Ivo Hidden", "ivo@outside.test")):
+        world.person_nodes[pid] = {**_user(pid, ORG_A, email), "name": name}
+    world.records["U1"] = {**_rec("U1", ORG_A, "FILE", 6200, 6200), "status": "AUTO_INDEX_OFF"}
+    world.records["U2"] = {**_rec("U2", ORG_A, "FILE", 6300, 6300), "status": "NOT_STARTED", "placeholder": True}
+    world.records["U3"] = {**_rec("U3", ORG_A, "FILE", 6400, 6400), "status": "AUTO_INDEX_OFF", "internal": True}
+    world.edges += [Edge("records", "U1", "person", UNA, "AUTHORED_BY"), Edge("records", "U2", "person", PIA, "AUTHORED_BY"),
+                    Edge("records", "U3", "person", IVO, "AUTHORED_BY")]
+    world.grants += [{"kind": "user", "user": ARJUN, "record": "U1"},
+                     {"kind": "org", "org": ORG_A, "record": "U2"}, {"kind": "org", "org": ORG_A, "record": "U3"}]
+    return world
+
+
+async def check_unindexed_record_author_offered(store: Store) -> None:
+    """The picker offers a person exactly when the Knowledge listing's Author filter finds a record of
+    theirs the caller reads, and that listing shows records whether or not they are indexed. Una (only U1, indexing
+    off) is offered to Arjun, who reads U1, and to no one else. Records the listing never shows decide nothing: Pia (a
+    placeholder) and Ivo (an internal record) are offered to no one, though everyone reads their record."""
+    world = unindexed_world()
+    await _load(store, world)
+    una = [{"id": UNA, "name": "Una Indexless", "isCurrentUser": False}]
+    assert await lookup(store, world, ORG_A, ARJUN, "una", AUTHOR) == una
+    assert await lookup(store, world, ORG_A, ARJUN, "una@outside.test", AUTHOR) == una
+    assert await lookup(store, world, ORG_A, MEI, "una", AUTHOR) == []
+    assert await lookup(store, world, ORG_A, PRIYA, "una indexless", AUTHOR) == []
+    for user in (ARJUN, MEI):
+        for q in ("pia", "pia stub", "ivo", "ivo hidden"):
+            assert await lookup(store, world, ORG_A, user, q, AUTHOR) == [], (user, q)
+
+
 async def check_connector_ids_narrow(store: Store) -> None:
     """The Knowledge listing's Author filter sends the open source as ``connectorIds``: Xavier (X2, second connector)
     is listed inside the second connector only, Priya (P1, first connector) inside the first only; an unknown id lists

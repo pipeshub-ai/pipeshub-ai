@@ -84,7 +84,7 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
     async def permitted(refs: list[dict], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                         record_types: list[str] | None = None, within: Any = None, limit_per_entity: int = 20,  # noqa: ANN401
                         offset: int = 0, window: int = 200, timeout_seconds: float | None = None,
-                        any_order: bool = False) -> dict:
+                        any_order: bool = False, listed: bool = False) -> dict:
         out = {}
         for ref in refs:
             ids = {("users", i) for i in ref.get("userIds") or ()} | {("person", i) for i in ref.get("personIds") or ()}

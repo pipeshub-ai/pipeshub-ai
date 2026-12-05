@@ -372,6 +372,7 @@ async def _fetch_permitted(
     window: int,
     deadline: float,
     any_order: bool = False,
+    listed: bool = False,
 ) -> dict[tuple[str, str], PermittedEntityRows]:
     """The first ``limit_per_entity`` rows the access check admits in one
     candidate window per ref (``any_order``: the store's first ``window``
@@ -392,6 +393,7 @@ async def _fetch_permitted(
             window=window,
             timeout_seconds=timeout,
             **({"any_order": True} if any_order else {}),
+            **({"listed": True} if listed else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc
@@ -1256,7 +1258,10 @@ async def probe_any_readable(
     records it has. Every row that round finds is decided by the same access check, so a ref is found only through a
     record the user can read, and a ref whose candidates all fit in the window (fewer came back) and none passed has
     none. Every other ref goes to :func:`probe_first_readable`, which decides it as before. ``found`` holds offsets
-    only for the refs the ordered probe decided; callers use it as a set."""
+    only for the refs the ordered probe decided; callers use it as a set.
+
+    The first round's candidates are the records the Knowledge listing shows, indexed or not (``listed``): a person is
+    offered by the same records the listing's Author filter finds, never only by those search has indexed."""
     deadline = time.monotonic() + max(0.0, deadline_seconds)
     pending: dict[tuple[str, str], dict[str, Any]] = {}
     for ref in refs:
@@ -1271,7 +1276,7 @@ async def probe_any_readable(
     try:
         by_entity = await _within(deadline, _fetch_permitted(
             graph_provider, context, list(pending.values()), record_types=record_types,
-            limit_per_entity=1, offset=0, window=window, deadline=deadline, any_order=True,
+            limit_per_entity=1, offset=0, window=window, deadline=deadline, any_order=True, listed=True,
         ))
     except TimeoutError:
         return ReadableProbe(found={}, complete=False)

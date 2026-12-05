@@ -286,6 +286,7 @@ from app.services.graph_db.common.utils import (
     ancestor_chain_rows,
     build_connector_stats_response,
     check_records_matching_ids,
+    check_window_mode,
     collapse_repeated_records,
     decode_agent_json_fields,
     dedupe_agents_by_id,
@@ -24075,18 +24076,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     def _entity_candidate_scan_aql(
         self, entity_type: str, *, filter_record_types: bool, filter_within: bool = False,
+        listed: bool = False,
     ) -> tuple[str, str]:
         """``(scope, scan_expr)`` for a non-record entity type: ``scope``
         binds per-ref variables, ``scan_expr`` evaluates to at most
         ``@scan_cap`` candidate record documents of ``ref``. ``filter_within``
-        narrows by ``@within`` before the cap."""
+        narrows by ``@within`` before the cap. ``listed``: the records the
+        Knowledge listing shows, indexed or not, in place of the indexed ones
+        (no ``@completed``)."""
         records = CollectionNames.RECORDS.value
         record_type_filter = (
             "FILTER rec.recordType IN @record_types" if filter_record_types else ""
         )
         within_filter = f"FILTER {self._entity_within_aql('rec')}" if filter_within else ""
         record_filter = f"""FILTER rec != null AND rec.orgId == @org_id AND rec.isDeleted != true
-                        FILTER {aql_searchable_record("rec", "completed")}
+                        FILTER {"rec.isPlaceholder != true AND rec.isInternal != true" if listed
+                                else aql_searchable_record("rec", "completed")}
                         FILTER rec.connectorId IN ref.connectorIds
                         {record_type_filter}
                         {within_filter}
@@ -24209,7 +24214,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
 
     def _permitted_entity_records_aql(
-        self, entity_type: str, *, filter_record_types: bool
+        self, entity_type: str, *, filter_record_types: bool, listed: bool = False,
     ) -> str:
         """Walk each ref's candidate window in order, keeping up to ``@limit``
         rows the user ``u`` may read, each with its position in the window.
@@ -24232,7 +24237,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 LET capped = false"""
         else:
             scope, scan_expr = self._entity_candidate_scan_aql(
-                entity_type, filter_record_types=filter_record_types, filter_within=True,
+                entity_type, filter_record_types=filter_record_types, filter_within=True, listed=listed,
             )
             window = f"""
                 {scope}
@@ -24380,10 +24385,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         any_order: bool = False,
+        listed: bool = False,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
-        if any_order and offset:
-            raise ValueError("an any-order window starts at offset 0")
+        check_window_mode(refs, offset=offset, any_order=any_order, listed=listed)
         if not refs or not org_id or not user_key:
             return {}
 
@@ -24403,11 +24408,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "app_level_connector_ids": list(app_level_connector_ids),
                 "within": within_param(within),
             }
-            if ref_type != EntityType.RECORD.value:
+            if ref_type != EntityType.RECORD.value and not listed:
                 bind_vars["completed"] = ProgressStatus.COMPLETED.value
             if record_types:
                 bind_vars["record_types"] = list(record_types)
-            query = self._permitted_entity_records_aql(ref_type, filter_record_types=bool(record_types))
+            query = self._permitted_entity_records_aql(
+                ref_type, filter_record_types=bool(record_types), listed=listed,
+            )
             for key, rows in (await self._walk_permitted_windows(
                 query, bind_vars, query_refs, ref_type,
                 offset=max(0, offset), window=max(1, window), limit=limit,

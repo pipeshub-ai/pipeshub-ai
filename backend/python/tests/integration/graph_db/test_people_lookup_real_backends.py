@@ -114,6 +114,11 @@ async def test_no_cap_exact_hit_or_namesake_decides(store: Store) -> None:
 async def test_agent_scope(store: Store) -> None:
     await cases.check_agent_scope(store)
 
+async def test_unindexed_record_author_offered(store: Store) -> None:
+    """A person whose only readable record is not indexed is offered, as the Author filter finds it."""
+    await cases.check_unindexed_record_author_offered(store)
+
+
 async def test_connector_ids_narrow(store: Store) -> None:
     await cases.check_connector_ids_narrow(store)
 

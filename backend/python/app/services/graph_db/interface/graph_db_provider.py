@@ -9959,6 +9959,7 @@ class IGraphDBProvider(ABC):
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         any_order: bool = False,
+        listed: bool = False,
     ) -> "dict[tuple[str, str], PermittedEntityRows]":
         """One window of each entity's candidate records, filtered inside the
         query by connector or permission role. Not the access decision: the
@@ -10007,6 +10008,12 @@ class IGraphDBProvider(ABC):
                 entity has. Only ``offset`` 0 is allowed. For an existence
                 check: a row found is a candidate, and a ``window_size`` below
                 ``window`` means every candidate was read. ``capped`` is False.
+            listed: Person refs in an ``any_order`` window only (else
+                ``ValueError``). The candidates are the records the Knowledge
+                listing shows (live, never a placeholder or an internal
+                record) whether or not their content is indexed, in place of
+                the indexed records: the people filter's picker offers a
+                person by the records the listing's Author filter finds.
 
         Returns:
             ``{(entity_type, entity_id): PermittedEntityRows}`` for every ref

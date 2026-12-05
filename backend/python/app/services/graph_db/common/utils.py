@@ -449,6 +449,19 @@ def is_full_address(text: str) -> bool:
     return _FULL_ADDRESS.fullmatch(text) is not None
 
 
+def check_window_mode(refs: list[dict[str, Any]], *, offset: int, any_order: bool, listed: bool = False) -> None:
+    """The window modes of ``get_permitted_entity_records`` the stores serve alike: ``any_order`` starts at offset 0, and
+    ``listed`` takes person refs in an ``any_order`` window only.
+
+    Raises:
+        ValueError: any other combination.
+    """
+    if any_order and offset:
+        raise ValueError("an any-order window starts at offset 0")
+    if listed and (not any_order or any(ref.get("type") != PERSON_ENTITY_TYPE for ref in refs)):
+        raise ValueError("listed records are read for person refs in an any-order window only")
+
+
 def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
     """The person fields of a ``person`` ref as a candidate query reads them:
     its user and person node ids, and its edge types kept to the person

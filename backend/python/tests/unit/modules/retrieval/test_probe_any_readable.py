@@ -104,3 +104,15 @@ async def test_no_time_left_is_undecided_never_no_one() -> None:
     world = World(users=[node("u-p", "P", "p@acme.test")], links={"u-p": authored("a")}, readable={"a"})
     probe = await ep.probe_any_readable(graph_of(world), context(world), _refs(world), deadline_seconds=0)
     assert not probe.complete
+
+
+async def test_the_any_order_read_asks_for_the_records_the_listing_shows() -> None:
+    """A person is offered when a record of theirs the Knowledge listing shows is readable, indexed or not, so the
+    any-order read asks the store for the listing's records (``listed``)."""
+    keys = [f"r{j}" for j in range(5)]
+    world = World(users=[node("u-few", "Few", "few@acme.test")], links={"u-few": authored(*keys)}, readable={keys[2]})
+    graph = graph_of(world)
+    probe = await ep.probe_any_readable(graph, context(world), _refs(world), deadline_seconds=60)
+    assert probe.complete and len(probe.found) == 1
+    calls = graph.get_permitted_entity_records.await_args_list
+    assert calls and all(c.kwargs.get("listed") is True for c in calls[:1])

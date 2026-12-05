@@ -246,6 +246,7 @@ from app.services.graph_db.common.utils import (
     PermittedEntityRows,
     build_connector_stats_response,
     check_records_matching_ids,
+    check_window_mode,
     cleans_taxonomy_points,
     collapse_repeated_records,
     decode_agent_json_fields,
@@ -26395,6 +26396,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 AND {cypher_searchable_record("rec", "completed")}
                 AND rec.connectorId IN ref.connectorIds
                 AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
+    # ``listed``: the records the Knowledge listing shows, indexed or not (`_KH_AUTHOR_CYPHER`).
+    _ENTITY_LISTED_RECORD_FILTER = """rec.orgId = $org_id
+                AND coalesce(rec.isDeleted, false) = false
+                AND NOT coalesce(rec.isPlaceholder = true, false) AND NOT coalesce(rec.isInternal = true, false)
+                AND rec.connectorId IN ref.connectorIds
+                AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
     # The turn's limit, as ``check_access`` rows are admitted by a selection:
     # app selected whole, record selected (or under a selected folder), or a
     # direct BELONGS_TO to a selected group. Narrowing before the scan cap
@@ -26524,8 +26531,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN collect({{pos: pos, row: {projection}}}) AS hits
               }}"""
 
-    def _permitted_entity_records_cypher(self, entity_type: str, *, role_test: bool = True, any_order: bool = False) -> str:
+    def _permitted_entity_records_cypher(
+        self, entity_type: str, *, role_test: bool = True, any_order: bool = False, listed: bool = False,
+    ) -> str:
         walk = self._permitted_entity_walk_cypher(role_test=role_test)
+        record_filter = self._ENTITY_LISTED_RECORD_FILTER if listed else self._ENTITY_CANDIDATE_RECORD_FILTER
         if entity_type == KnowledgeGraphEntityType.RECORD.value:
             return f"""
             MATCH (u:User {{id: $user_key}})
@@ -26551,7 +26561,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             CALL {{
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
-              WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+              WHERE {record_filter}
                 AND {self._ENTITY_WITHIN_FILTER}
               WITH DISTINCT rec, u
               LIMIT $window
@@ -26570,7 +26580,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             CALL {{
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
-              WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+              WHERE {record_filter}
                 AND {self._ENTITY_WITHIN_FILTER}
               WITH DISTINCT rec, u
               LIMIT $scan_cap
@@ -26734,10 +26744,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         any_order: bool = False,
+        listed: bool = False,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
-        if any_order and offset:
-            raise ValueError("an any-order window starts at offset 0")
+        check_window_mode(refs, offset=offset, any_order=any_order, listed=listed)
         if not refs or not org_id or not user_key:
             return {}
         if not self.client:
@@ -26752,7 +26762,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # every one of those is app-level the role test cannot drop a row.
             role_test = any(not app_level.issuperset(ref["connectorIds"]) for ref in typed_refs)
             return await self.client.execute_query(
-                self._permitted_entity_records_cypher(entity_type, role_test=role_test, any_order=any_order),
+                self._permitted_entity_records_cypher(
+                    entity_type, role_test=role_test, any_order=any_order, listed=listed,
+                ),
                 parameters={
                     "refs": typed_refs,
                     "org_id": org_id,

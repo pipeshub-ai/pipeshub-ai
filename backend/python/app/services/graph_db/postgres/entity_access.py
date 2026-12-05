@@ -23,6 +23,7 @@ from app.services.graph_db.common.utils import (
     EntityCandidateRows,
     PermittedEntityRows,
     check_records_matching_ids,
+    check_window_mode,
     people_param,
     person_query_ref,
     within_param,
@@ -138,15 +139,25 @@ _PERSON_ANY_ORDER_SQL = """/* pipeshub:graph.get_entity_candidate_records_person
                 LIMIT $6"""
 
 
+# ``listed``: the same read over the records the Knowledge listing shows, indexed or not (no placeholder, no internal
+# record), in place of the indexed ones.
+_INDEXED_RECORD = "AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))"
+_LISTED_RECORD = ("AND r.doc->'isPlaceholder' IS DISTINCT FROM 'true'::jsonb "
+                  "AND r.doc->'isInternal' IS DISTINCT FROM 'true'::jsonb")
+_PERSON_ANY_ORDER_LISTED_SQL = _PERSON_ANY_ORDER_SQL.replace(_INDEXED_RECORD, _LISTED_RECORD).replace(
+    "get_entity_candidate_records_person_any */", "get_entity_candidate_records_person_any_listed */")
+
+
 class EntityAccessMixin(PgBase):
     # ---- the records of an entity ------------------------------------------------------------------------------
     async def _scan(self, tx: Tx, org: str, org_id: str, typ: str, ref: dict, record_types: list[str] | None, within: list | None, offset: int, limit: int,
-                    *, any_order: bool = False) -> tuple[list, bool]:
+                    *, any_order: bool = False, listed: bool = False) -> tuple[list, bool]:
         """One page of the live records of the org that ``ref`` links to, newest first, from at most ``ENTITY_CANDIDATE_SCAN_CAP`` found; whether the cap was reached.
         A record found by its own name is shown whether or not its content is indexed, the others only when it is. ``any_order``: the first ``limit`` candidates
-        in no set order from offset 0, never capped (see ``get_permitted_entity_records``)."""
+        in no set order from offset 0, never capped (see ``get_permitted_entity_records``). ``listed``: the listing's records,
+        indexed or not (``check_window_mode`` admits it only with a person ref in an any-order window)."""
         if any_order and typ == PERSON_ENTITY_TYPE:
-            rows = await tx.fetch(_PERSON_ANY_ORDER_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
+            rows = await tx.fetch(_PERSON_ANY_ORDER_LISTED_SQL if listed else _PERSON_ANY_ORDER_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
                                   _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"])
             return [(r["id"], _doc(r["doc"])) for r in rows if r["id"]], False
         # Another type in any order: the first ``limit`` by id, which reads every candidate but answers the same.
@@ -221,11 +232,10 @@ class EntityAccessMixin(PgBase):
     async def get_permitted_entity_records(self, refs: list[dict[str, Any]], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                                            record_types: list[str] | None = None, limit_per_entity: int = 20, offset: int = 0, window: int = 200,
                                            timeout_seconds: float | None = None, within: list[dict[str, list[str]]] | None = None,
-                                           any_order: bool = False) -> dict[tuple[str, str], PermittedEntityRows]:
+                                           any_order: bool = False, listed: bool = False) -> dict[tuple[str, str], PermittedEntityRows]:
         """The window ``[offset, offset + window)`` of each entity's candidates, walked in order for up to ``limit_per_entity`` rows the user may read: one in a
         connector of ``app_level_connector_ids``, or one the user holds a permission role on. A user the graph does not know gets no rows. ``timeout_seconds`` is not applied."""
-        if any_order and offset:
-            raise ValueError("an any-order window starts at offset 0")
+        check_window_mode(refs, offset=offset, any_order=any_order, listed=listed)
         org = current_org_id()
         if not refs or not org_id or not user_key:
             return {}
@@ -239,7 +249,8 @@ class EntityAccessMixin(PgBase):
                 async def go(tx: Tx, ref: dict = ref, typ: str = typ) -> PermittedEntityRows | None:
                     if not await tx.fetchval("/* pipeshub:graph.get_permitted_entity_records_user */ SELECT count(*) FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key):
                         return None
-                    found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window), any_order=any_order)
+                    found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window), any_order=any_order,
+                                                    listed=listed)
                     hits = []
                     roles: dict[str, Any] = {}
                     for pos, (rid, doc) in enumerate(found):
