@@ -314,7 +314,10 @@ CONNECTOR_SHARDS = {
         "zammad_sim",
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
+    "connectors-4": (
+        "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim",
+        "rss_sim",
+    ),
     "connectors-5": ("google_drive_workspace", "s3"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
@@ -410,7 +413,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
     "nextcloud": ("nextcloud",),
-    "rss": ("rss",),
+    "rss": ("rss", "rss_sim"),
     "salesforce": ("salesforce",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "smb": ("smb",),
@@ -424,6 +427,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "rss": ("rss", "rss_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
@@ -441,6 +445,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
+    # The RSS simulator suite uses the web folder's simulator helpers; web_sim runs on dispatch, which counts as core.
+    "web": ("connectors-4", "core"),
     "gmail": ("connectors-3",),
     "google_drive_workspace": ("connectors-2", "connectors-4"),
     "jira": ("connectors-1", "connectors-4"),
