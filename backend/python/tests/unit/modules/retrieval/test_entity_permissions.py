@@ -2072,3 +2072,16 @@ async def test_a_person_listing_keeps_a_member_and_an_outsider_of_one_id_apart()
 
     ref = graph.get_permitted_entity_records.await_args.args[0][0]
     assert (ref["userIds"], ref["personIds"]) == (["same", "u-ann-zd"], ["same"])
+
+
+def test_every_graph_provider_takes_the_grants_read_timeout() -> None:
+    """A search reads the grants with ``timeout=``: a provider that refused it would fail every entity search."""
+    import inspect
+
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    for provider in (IGraphDBProvider, Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+        assert "timeout" in inspect.signature(provider.get_knowledge_hub_access_v3).parameters, provider.__name__
