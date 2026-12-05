@@ -52,7 +52,9 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   // An edition may also tell a person who left the tab, not only the chat (a desktop notice).
   // Its failure must not cost the person the unread mark or the toast below.
   try {
-    chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+    const told: unknown = chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+    // An async hook fails by rejecting, not throwing: it gets the same warning, never an unhandled rejection.
+    if (told instanceof Promise) told.catch((error: unknown) => console.warn('onAnswerReady failed', error));
   } catch (error) {
     console.warn('onAnswerReady failed', error);
   }
