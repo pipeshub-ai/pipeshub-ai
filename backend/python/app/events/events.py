@@ -445,7 +445,7 @@ class EventProcessor:
     async def _judge_before_dedup(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
         event_data: Mapping[str, Any], content: object, record_type: str | None = None, *,
-        scans_for_secrets: bool = False, reads_as_code_file: bool = False, service: bool = False,
+        scans_for_secrets: bool = False, reads_as_code_file: bool = False, service: bool = False, bounds_text: bool = False,
     ) -> PreDedupJudgement:
         """The refusal a repository file gets on its bytes, decided once, before the same-bytes skip and the dedup.
 
@@ -456,7 +456,8 @@ class EventProcessor:
         ``repository_skip``, the code route by ``plan_code_file``, as each does when it reads the file. The code planner judges a
         file only where it will run: in process that is a file whose dispatch route is the code route (a mime that routes it
         elsewhere, ``text/html`` for a ``.py``, keeps its reader and its own limits), and through the parsing service every
-        file read as a code file (the service path plans it whatever its mime)."""
+        file read as a code file (the service path plans it whatever its mime). ``bounds_text`` says the event caps the text of a
+        ``.log``/``.cfg`` before any reader sees it (``bound_text``): a file the lines route does not read is judged as capped."""
         if not isinstance(content, (str, bytes, bytearray)):
             return PreDedupJudgement()
         code_planned = route is Route.CODE or (service and reads_as_code_file)
@@ -473,16 +474,22 @@ class EventProcessor:
         file_path = event_data.get("filePath")
         if cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, redacted, record_type):
             skip = repository_skip(record_name, file_path, redacted)
+            size = len(redacted)
         elif code_planned:
+            planned = redacted
+            if bounds_text:
+                planned = (await bound_text(redacted))[0]
+                planned = planned.encode("utf-8") if isinstance(planned, str) else bytes(planned)
+            size = len(planned)
             plan = plan_code_file(
-                record_name, file_path, code_ext, redacted,
+                record_name, file_path, code_ext, planned,
                 repository_file=record_type == RecordTypes.CODE_FILE.value,
                 repository_connector=is_repository_connector(connector),
             )
             skip = plan if plan.route is CodeFileRoute.SKIP else None
         else:
-            skip = None
-        judgement.skip = None if skip is None else (skip, len(redacted))
+            skip, size = None, 0
+        judgement.skip = None if skip is None else (skip, size)
         return judgement
 
     @staticmethod
@@ -2818,6 +2825,8 @@ class EventProcessor:
                 code_ext, extension, event_data, file_content, doc.get("recordType"),
                 scans_for_secrets=scans_for_secrets, reads_as_code_file=reads_as_code_file,
                 service=self._use_service_pipeline(),
+                bounds_text=dispatch is not None and dispatch.route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext)
+                and not needs_preparing(dispatch.file_type),
             )
             lines_skip = judged.skip
             if self._is_same_bytes_update(

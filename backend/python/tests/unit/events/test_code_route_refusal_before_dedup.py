@@ -257,3 +257,27 @@ async def test_the_code_planner_judges_a_file_only_where_it_will_run(
         name, name, ext, content, repository_file=rtype == "CODE_FILE", repository_connector=conn != "DRIVE",
     ).route is CodeFileRoute.SKIP
     assert ("skip" in reached) is (code_planned_here and refused_by_planner), reached
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize(("extension", "refused"), [("log", False), ("py", True)])
+async def test_a_bounded_text_file_is_judged_as_capped_and_other_oversized_source_keeps_the_code_limit(
+    monkeypatch: pytest.MonkeyPatch, extension: str, refused: bool, service: str,
+) -> None:
+    """The event caps a ``.log``/``.cfg`` before any reader (or the planner) sees it, so one the cap brings under the code limit is
+    indexed, not refused for its whole size. An oversized file without a bounded-text label is still refused."""
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    monkeypatch.setenv("USE_PARSING_SERVICE", service)
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 300 * 1024)
+    content = b"def f():\n    return 1\n" * (400 * 1024 // 22)
+    assert len(content) > 300 * 1024
+    world = _repo_world("DRIVE", "FILE", mime="text/x-python", ext=extension, name="a.py")
+    world.state.update({"contentRev": "older", "indexingStatus": "NOT_STARTED"})
+    world.ep._redact_code_secrets = AsyncMock(side_effect=lambda _d, _n, c, **_k: c)
+    reached: list[str] = []
+    _record_skips(world, reached)
+    _wire_readers(world, reached)
+    await world.run(_event(world, "DRIVE", mime="text/x-python", ext=extension, name="a.py", buffer=content, event_type="newRecord",
+                           filePath="a.py"))
+    assert ("skip" in reached) is refused, reached
