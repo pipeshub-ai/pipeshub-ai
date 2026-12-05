@@ -1337,6 +1337,7 @@ class KnowledgeHubService:
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
                 "indexingStatus": doc.get("indexingStatus"),
+                "reason": doc.get("reason"),
                 "uploadedBy": doc.get("uploadedBy"),
                 "embedDone": doc.get("embedDone"),
                 "embedTotal": doc.get("embedTotal"),

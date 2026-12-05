@@ -598,7 +598,7 @@ _NAMED_FIELDS = {
     ],
     CollectionNames.RECORDS.value: [
         "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
-        "indexingStatus", "uploadedBy", "sizeInBytes", "extension", *_DATES,
+        "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }
 

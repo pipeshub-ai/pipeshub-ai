@@ -671,7 +671,7 @@ def test_a_row_says_who_added_it(neo4j: Neo4jProvider, arango: ArangoHTTPProvide
 
 @pytest.mark.asyncio
 async def test_a_file_under_a_named_root_says_who_added_it() -> None:
-    """Files a connection-limited root names are listed from their stored doc, which must carry uploadedBy."""
+    """Files a connection-limited root names are listed from their stored doc, which must carry uploadedBy and reason."""
     from unittest.mock import AsyncMock, MagicMock
 
     from app.config.constants.arangodb import CollectionNames
@@ -680,10 +680,11 @@ async def test_a_file_under_a_named_root_says_who_added_it() -> None:
     )
     from app.modules.retrieval.selection_scope import _NAMED_FIELDS, NamedNode
 
-    assert "uploadedBy" in _NAMED_FIELDS[CollectionNames.RECORDS.value]
+    assert {"uploadedBy", "reason"} <= set(_NAMED_FIELDS[CollectionNames.RECORDS.value])
     service = KnowledgeHubService.__new__(KnowledgeHubService)
     service.graph_provider = MagicMock()
     service._resolve_user = AsyncMock(return_value=None)
-    named = [NamedNode(key="records", id="r1", doc={"recordName": "a.pdf", "uploadedBy": "u-7"})]
+    named = [NamedNode(key="records", id="r1", doc={"recordName": "a.pdf", "uploadedBy": "u-7", "reason": "Indexing failed."})]
     [item] = await service.named_node_items("u-1", "o-1", named)
     assert item.uploadedBy == "u-7"
+    assert item.reason == "Indexing failed."
