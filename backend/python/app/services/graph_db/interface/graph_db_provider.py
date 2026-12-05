@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
+from app import edition as _edition
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -28,6 +29,9 @@ from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.core.org_context import instrument_org_methods
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import Person
+from app.services.graph_db.common.record_group_stamp import (
+    stamp_generic_record_group_writes,
+)
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -87,6 +91,16 @@ class MoveDestinationMissing(RuntimeError):
             f"Record {record_id} was not moved: its new parent {parent_record_id} "
             "is not in the graph or is in the trash"
         )
+
+
+@dataclass
+class ScopeCursor:
+    """Where ``backfill_code_path_scope`` resumes its walk of the code files, by key: ``after`` is the last key (``org``'s, on a store that
+    walks org by org) a batch examined, ``exhausted`` is set when none is left. A batch with a cursor reads only keys past it, so the whole walk
+    reads each code file once instead of re-reading the filled ones in front of the pending ones."""
+    org: str | None = None
+    after: str | None = None
+    exhausted: bool = False
 
 
 @dataclass(frozen=True)
@@ -232,15 +246,38 @@ CONNECTION_BOUND_FILTER_KEYS = {
     "connectionRecordGroups": "recordGroups",
     "connectionRecords": "records",
 }
+#: One more family a build may add (``app.edition``), in the same shape; empty here.
+EXTRA_BOUND_FILTER_KEYS: dict[str, str] = dict(_edition.EXTRA_BOUND_FILTER_KEYS)
 ALLOWED_FILTER_KEYS = {
     **AGENT_BOUND_FILTER_KEYS, **PROJECT_BOUND_FILTER_KEYS, **CONNECTION_BOUND_FILTER_KEYS,
+    **EXTRA_BOUND_FILTER_KEYS,
 }
+#: Every server-set key that limits a turn's rows and must survive each hop from the turn to ``check_access``: the bounds above and the keys a
+#: build adds (``app.edition.EXTRA_REQUEST_FILTER_KEYS``). A hop that copies only ``ALLOWED_FILTER_KEYS`` loses an added filter silently.
+SCOPE_CARRIED_FILTER_KEYS = (*ALLOWED_FILTER_KEYS, *_edition.EXTRA_REQUEST_FILTER_KEYS)
 
 
 class RowScope(Protocol):
-    """Decides whether a ``check_access`` row lies inside a selection."""
+    """Decides whether a ``check_access`` row lies inside a selection.
+
+    A scope may also set ``needs_ancestors = True``. Its rows then carry ``ancestorIds``, the ids above the row
+    (``edition_services.row_ancestors``, asked once for the batch); none when this build looks them up for nobody.
+    A scope that does not set it sees the row as the store returned it."""
 
     def admits(self, row: Mapping[str, Any]) -> bool: ...
+
+
+async def with_ancestors(
+    graph_provider: "IGraphDBProvider", org_id: str, rows: list[dict[str, Any]], scopes: Iterable[RowScope],
+) -> list[dict[str, Any]]:
+    """``rows`` with ``ancestorIds`` added, in one lookup for the batch, when any of ``scopes`` needs them; ``rows``
+    as they are otherwise (and then nothing is looked up)."""
+    if not rows or not any(getattr(scope, "needs_ancestors", False) for scope in scopes):
+        return rows
+    from app import edition_services
+
+    found = await edition_services.row_ancestors(graph_provider, org_id, rows)
+    return [{**row, "ancestorIds": list(found.get(row.get("id"), ()))} for row in rows]
 
 #: Set on a record by ``update_queued_duplicates_status`` in the same write
 #: that promotes its queued duplicates, and cleared by the indexing handler once
@@ -442,7 +479,9 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
+    from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
+    from app.services.graph_db.common.record_query_rows import RecordCandidates
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
         PermittedEntityRows,
@@ -561,9 +600,14 @@ class IGraphDBProvider(ABC):
     #: entity index's pass marker, so a pass saved under another order starts over instead of resuming a cursor that could skip rows.
     ENTITY_INDEX_PAGE_ORDER: str = ""
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        """Give the record groups a generic write named the ``repoKey`` their name derives (see ``common/record_group_stamp``). A provider overrides it."""
+        raise NotImplementedError(f"{type(self).__name__} does not stamp the repoKey of a group a generic write names")
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         instrument_org_methods(cls)  # shadow/enforce check of every org_id argument
+        stamp_generic_record_group_writes(cls)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
 
 
     # ==================== Methods callers use that were once only on the concrete providers ====================
@@ -693,8 +737,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_user_app_ids(self, user_key: str, transaction: str | None=None) -> list[str]:
-        """Get list of app IDs the user has access to."""
+    async def get_user_app_ids(self, user_key: str, transaction: str | None=None, *, org_id: str | None=None) -> list[str]:
+        """Get list of app IDs the user has access to, all of ``org_id`` (else the request's bound org; none gives an empty list)."""
         pass
 
     @abstractmethod
@@ -846,6 +890,13 @@ class IGraphDBProvider(ABC):
         all-or-nothing transaction. True unless the caller asked for False;
         Neo4j also consults its own setting."""
         return explicit is not False
+
+    def serves(self, method: str) -> bool:
+        """Whether this store answers the interface method named ``method``.
+        True unless the store refuses it (PostgreSQL raises
+        ``NotImplementedInPostgres`` for some): a feature that needs a method
+        asks here before it is offered, instead of naming a store."""
+        return True
 
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         """Whether *error* means a rolled-back transaction block can simply
@@ -3701,6 +3752,20 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def sample_record_ids_in_group(
+        self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
+    ) -> list[str]:
+        """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
+        particular order. An override raises on a failed read rather than answering ``[]``.
+
+        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, which answers ``[]`` on a
+        failed read) and keeps the ones of ``record_type``. PostgreSQL overrides it with a read that stops at ``limit``.
+        """
+        records = await self.get_records_by_record_group(
+            record_group_id=record_group_id, connector_id=connector_id, org_id=org_id, depth=0, limit=limit,
+        ) or []
+        return [r.id for r in records if getattr(r, "record_type", None) == record_type]
+
     @abstractmethod
     async def get_records_by_parent_record(
         self,
@@ -4281,7 +4346,7 @@ class IGraphDBProvider(ABC):
 
 
     @abstractmethod
-    async def _validate_folder_creation(self, kb_id: str, user_id: str) -> dict:
+    async def _validate_folder_creation(self, kb_id: str, user_id: str, org_id: str | None = None) -> dict:
         """Shared validation logic for folder creation."""
         pass
 
@@ -4391,8 +4456,11 @@ class IGraphDBProvider(ABC):
         kb_id: str,
         user_id: str,
         transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> str | None:
-        """Get user's permission role on a KB (direct or via team)."""
+        """Get user's permission role on a KB (direct or via team). The user, the KB and any team must be of ``org_id`` (else the
+        request's bound org); with none the answer is None."""
         pass
 
 
@@ -5956,7 +6024,7 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Copy ``connectorId`` and ``recordGroupId`` from each code file's record onto up to ``limit`` ``codeFiles`` lacking ``connectorId``
         (one whose record has a connector), and set ``repoKey`` (``entities.repo_key`` of ``groupName``) on record groups lacking it.
         With ``org_id``, only that org's rows (under an org context it must be the bound org). Without it, every org's under a system context;
@@ -5964,6 +6032,11 @@ class IGraphDBProvider(ABC):
 
         Returns how many rows this batch updated. 0 does not mean none is left (a writer may have filled the rows the batch picked): ask
         ``code_path_scope_pending``. Idempotent, and safe beside writers: a row a writer gave the fields is not touched.
+
+        With a ``cursor``, a batch examines the next ``limit`` code files lacking ``connectorId`` past it in key order, moves the cursor, and sets
+        ``exhausted`` when the code files are all walked (the record groups are then filled, ``limit`` at a time, as without one). A batch may
+        update 0 rows while the walk goes on: stop on ``exhausted``, not on a count. ``exhausted`` ends only the code-file walk; the record groups are
+        filled ``limit`` at a time, so keep calling, and stop only when ``code_path_scope_pending`` is false.
         """
         pass
 
@@ -6318,6 +6391,17 @@ class IGraphDBProvider(ABC):
     ) -> int:
         """
         Batch create entity relation edges.
+
+        A person-role edge also adds its record's type and role to the
+        connector's set that ``get_role_carriers`` reads. The pair is noted
+        before the edge is written, in ``transaction`` where it can write the
+        connector, otherwise on its own before the call returns: a rollback or
+        a stop in between can leave an extra pair but never an edge whose pair
+        is missing. Noting only adds the pair it was given, so concurrent writers
+        of one connector never lose each other's pairs. Where the store would
+        write an edge for a record it cannot read (ArangoDB), such a
+        person-role edge fails the call (``GraphWriteError``) before any edge
+        of the batch is written, since its pair could not be noted.
 
         Args:
             edges (List[Dict]): List of edge data
@@ -7274,6 +7358,7 @@ class IGraphDBProvider(ABC):
         personal_scope: str,
         transaction: str | None = None,
         *,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> list[dict]:
         """
@@ -7287,6 +7372,9 @@ class IGraphDBProvider(ABC):
             team_scope: Team scope value (e.g., "team")
             personal_scope: Personal scope value (e.g., "personal")
             transaction: Optional transaction ID
+            apply_access_limit: Leave out a limited connector (``accessLimit`` set) unless it is
+                of ``org_id`` and its limit admits the user, as the team list for a member does.
+                A connectors page for a member sets it; an admin's leaves it off.
 
         Returns:
             List[Dict]: List of connector instance documents
@@ -7315,6 +7403,7 @@ class IGraphDBProvider(ABC):
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
@@ -7346,6 +7435,9 @@ class IGraphDBProvider(ABC):
             allowed_connector_types: When set, only connectors whose type is in
                 this list are counted and returned
             transaction: Optional transaction ID
+            apply_access_limit: Leave out a limited connector (``accessLimit`` set), in the
+                count too, unless it is of ``org_id`` and its limit admits the user, whatever
+                ``scope``. Independent of ``is_admin``, which only widens past edges.
 
         Returns:
             Tuple of (documents, total_count):
@@ -7785,7 +7877,8 @@ class IGraphDBProvider(ABC):
     async def _validate_folder_creation(
         self,
         kb_id: str,
-        user_id: str
+        user_id: str,
+        org_id: str | None = None,
     ) -> dict:
         """
         Validate user permissions for folder creation.
@@ -8337,6 +8430,15 @@ class IGraphDBProvider(ABC):
         linked from several organizations is left alone and counted."""
         raise NotImplementedError
 
+    async def relink_classified_departments(self, org_id: str, batch_size: int = 500) -> dict:
+        """Write the ``belongsToDepartment`` edges the org's classified records lack, from the department names their current
+        revision's classification kept, for records classified while the org had no departments. Returns ``{"linked": n, "pending": m}``:
+        ``pending`` counts the edges it wrote whose record is being classified again, which a later call settles; the relink is
+        complete when it is zero.
+        Only PostgreSQL ever classified without them (it seeded none before ``app.services.graph_db.departments``); the
+        other stores seed them in ``ensure_schema``, so their callers catch NotImplementedError and skip."""
+        raise NotImplementedError
+
     async def split_link_edges(self, batch_size: int = 1000) -> dict:
         """Move link edges off the hierarchy edge type. Returns
         ``{"migrated": n}``."""
@@ -8541,6 +8643,7 @@ class IGraphDBProvider(ABC):
                 backend without it must fail loudly rather than deny or admit
                 everything.
         """
+        scopes = tuple(scopes)
         asked_nodes = set(node_ids)
         # An empty scope cites nothing, so its virtual record ids need no query.
         asked_vrids = set(virtual_record_ids) if connector_ids != frozenset() else set()
@@ -8553,6 +8656,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set, so a backend written before the limit still answers the rest.
                 **({"timeout": timeout} if timeout is not None else {}),
             )
+            # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
+            rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
         except Exception as exc:
@@ -9816,6 +9921,143 @@ class IGraphDBProvider(ABC):
         Raises:
             Exception: on any query failure.
         """
+        pass
+
+    @abstractmethod
+    async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
+        """The person nodes of ``org_id`` (members in ``users``, outsiders in
+        ``person``) that are one of ``ids`` or share an email, compared
+        case-insensitively, with one that is: every node of the people the
+        ids name. An id is looked up in both collections, so a member and an
+        outsider sharing an id both come back, told apart by ``collection``.
+        An id of another org, or of no person node, names no one. No
+        permission check: as ``find_users``.
+
+        Returns:
+            At most ``limit`` ``{"id", "collection", "name", "email"}``,
+            ordered by id then collection; ``collection`` is ``users`` or
+            ``person`` and ``name`` the node's full name.
+
+        Raises:
+            Exception: on any query failure.
+        """
+        pass
+
+    @abstractmethod
+    async def get_record_query_candidates(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        pushdown: "Pushdown",
+        scan_cap: int = 20_000,
+        timeout_seconds: float | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+    ) -> "RecordCandidates":
+        """The candidate records of a record query, as keys
+        (``docs/record-query.md``). Not an access decision: the caller decides
+        every one with ``check_access``, then reads the admitted ones with
+        :meth:`get_record_query_rows`.
+
+        Candidates are the records of ``org_id`` whose ``connectorId`` is in
+        ``connector_ids``, passing the entity-candidate record filter (not
+        deleted, not a placeholder) and ``within`` exactly as
+        ``get_permitted_entity_records`` applies it, and every condition in
+        ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
+        only classification satisfies also passes a record not classified
+        yet (``record_query_rows.classification_pending``). The scan stops at
+        ``scan_cap`` candidates and ``capped`` says it did. One query per call:
+        the keys come back ordered as entity candidates are (newest first,
+        then id), each with the timestamp it is ordered by.
+
+        The query is built from fixed fragments and parameters only.
+
+        Returns:
+            ``RecordCandidates(keys, capped)``, ``keys`` a list of
+            ``CandidateKey(id, sort_ts)``.
+
+        Raises:
+            Exception: on any query failure, including the timeout.
+        """
+        pass
+
+    @abstractmethod
+    async def get_record_query_rows(
+        self,
+        org_id: str,
+        *,
+        record_ids: list[str],
+        pushdown: "Pushdown",
+        timeout_seconds: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """The record query rows of ``record_ids`` in ``org_id``, in no
+        particular order; an id that is not a live record of the org is left
+        out. The caller has already decided access for every id.
+
+        Each row is a dict:
+          ``_key``, ``recordName``, ``recordType``, ``connectorName``,
+          ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
+          (``sourceCreatedAtTimestamp``), ``updatedAt``
+          (``sourceLastModifiedTimestamp``);
+          ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt}``
+          from the Ticket node the record IS_OF_TYPE, or None;
+          ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
+          node, or None;
+          ``people``: ``[{role, id, name}]``, one per person edge, ``role``
+          the edge's ``edgeType`` and ``id`` the id ``search_entities``
+          returns for that person;
+          ``organizations``: ``[{id, name}]`` over ``FOR_ACCOUNT`` and
+          ``MENTIONS`` edges;
+          ``links``: ``[{id, relation}]`` over record links in either
+          direction, ``relation`` the link's ``relationshipType``;
+          ``extractionStatus``, ``indexingStatus``, ``virtualRecordId``,
+          ``contentRev``, ``mimeType`` as stored;
+          ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
+          ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
+          scan also passes records not classified yet.
+        A value the graph does not hold is None, never a default.
+
+        Raises:
+            Exception: on any query failure, including the timeout.
+        """
+        pass
+
+    @abstractmethod
+    async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        """Which record types of each connector in ``app_ids`` carry which
+        person role, as ``"RECORD_TYPE:EDGE_TYPE"`` strings.
+
+        The set is exact once ``backfill_role_carriers`` has paged through
+        the connector under the current person-role edge types and writer
+        protocol (``common.utils.role_carriers_version``, kept on the
+        connector as ``roleCarriersVersion``): the writers add a pair the first
+        time an edge of that type reaches a record of that type, and nothing
+        removes one. Before that, and whenever the stored version is not the
+        current one (a connector completed under other edge types), the value
+        is None (not known); a connector with no node is left out.
+        """
+        pass
+
+    @abstractmethod
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """One page of the backfill: add the pairs the person edges of the
+        connector's next ``limit`` records carry (by id, after the cursor its
+        node keeps, which belongs to the version it was read for), then move
+        the cursor, or, once a page comes back short, clear it and mark the
+        set exact for the current version. Returns True when the set is
+        exact (True too for a connector with no node), False when more pages
+        remain, and None when another process holds the connector's backfill
+        (a claim with an owner and a time limit on the connector node, taken
+        at the first page and renewed with each): ask again later.
+
+        One page is one bounded read, so a connector of any size is
+        backfilled in steps that each fit a store timeout, and a backfill
+        stopped anywhere resumes where it stopped (the claim of a stopped
+        process runs out). Safe beside concurrent writes and beside another
+        process backfilling the same connector: the writers and the backfill
+        only add pairs, each as a write of its own that never replaces
+        another's, and the cursor is written only by the claim's owner and
+        only forward."""
         pass
 
     @abstractmethod

@@ -14,6 +14,7 @@ from app.connectors.services.kafka_service import KafkaService
 from app.containers.container import BaseAppContainer
 from app.containers.utils.utils import ContainerUtils
 from app.core.celery_app import CeleryApp
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 from app.edition_services import bootstrap_guard
@@ -25,6 +26,7 @@ from app.migrations.artifact_deleted_at_backfill import run_artifact_deleted_at_
 from app.migrations.dangling_team_edges_migration import (
     run_dangling_team_edges_migration,
 )
+from app.migrations.departments_migration import run_departments_migration
 from app.migrations.service_account_kind_migration import (
     run_service_account_kind_migration,
 )
@@ -232,6 +234,19 @@ async def _kh_graph_migrations(
         delay = min(delay * 2, KH_MIGRATION_RETRY_MAX_SECONDS)
 
 
+async def _departments_background(
+    graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
+) -> None:
+    """Every org's departments, and the one-time relink of the records classified without them, retried until it succeeds. A task of its
+    own: nothing else waits on it, so an org it keeps failing on holds back no other start-up work."""
+    delay = KH_MIGRATION_RETRY_SECONDS
+    while not await _migrated(
+        "Departments", run_departments_migration, logger, graph_provider=graph_provider, config_service=config_service,
+    ):
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, KH_MIGRATION_RETRY_MAX_SECONDS)
+
+
 async def _kh_listing_background(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
     *,
@@ -251,7 +266,7 @@ async def _kh_listing_background(
 
     while True:
         try:
-            await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger, external=True)
+            await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger)
         except Exception as e:
             logger.error(f"❌ Knowledge hub scope keeper failed: {e}")
         await asyncio.sleep(KH_SCOPE_KEEPER_SECONDS)
@@ -525,6 +540,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     publish_membership=functools.partial(container.kafka_service().publish_events, Topic.RECORD_EVENTS.value))))
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
                 _kh_plan_keeper(data_store.graph_provider, config_service, logger)))
+            _kh_scope_tasks.add(spawn_detached(
+                _departments_background(data_store.graph_provider, config_service, logger), name="departments"))
 
             return True
 

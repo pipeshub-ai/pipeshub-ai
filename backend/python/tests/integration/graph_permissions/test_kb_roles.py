@@ -189,7 +189,7 @@ async def test_the_role_filter_uses_the_role_as_read(store) -> None:
     ("Alpha team only", "WRITER"),
 ])
 async def test_the_single_collection_role_matches_the_listing(store, name, expected) -> None:
-    assert await store.provider.get_user_kb_permission(_kb_id(name), USER) == expected
+    assert await store.provider.get_user_kb_permission(_kb_id(name), USER, org_id=ORG) == expected
 
 
 async def _load_odd(store, nodes: list[dict], edges: list[dict]) -> bool:
@@ -225,7 +225,7 @@ async def test_an_unrecognised_direct_role_is_no_access(store, role, team_reader
     if not await _load_odd(store, *_odd_graph(role, team_reader)):
         return
     expected = "READER" if team_reader else None
-    assert await store.provider.get_user_kb_permission("kbr-odd", USER) == expected
+    assert await store.provider.get_user_kb_permission("kbr-odd", USER, org_id=ORG) == expected
     roles, _, _ = await _listed(store.provider)
     if expected is None:
         assert "odd" not in roles

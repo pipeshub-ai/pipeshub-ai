@@ -138,6 +138,9 @@ export interface TokenRequest {
   redirect_uri?: string;
   client_id: string;
   client_secret?: string;
+  /** RFC 7523 client authentication (private_key_jwt): the assertion's type and the signed JWT. */
+  client_assertion_type?: string;
+  client_assertion?: string;
   refresh_token?: string;
   scope?: string;
   code_verifier?: string;
@@ -371,6 +374,9 @@ export interface OpenIDConfiguration {
   response_types_supported: string[];
   grant_types_supported: string[];
   token_endpoint_auth_methods_supported: string[];
+  token_endpoint_auth_signing_alg_values_supported?: string[];
+  revocation_endpoint_auth_methods_supported: string[];
+  introspection_endpoint_auth_methods_supported: string[];
   subject_types_supported: string[];
   id_token_signing_alg_values_supported: string[];
   claims_supported: string[];
