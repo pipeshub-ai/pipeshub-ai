@@ -332,9 +332,10 @@ def redact_secrets_in_text(text: str) -> str:
     return text
 
 
-# A value shorter than this is masked only where it stands alone: inside words it would mask letters
-# all over the text, and so few characters keep nothing secret anyway.
+# A value shorter than this is masked only where it stands alone: inside words it would cut letters
+# all through the text. A text that has one inside a word is withheld whole (`WITHHELD`).
 _MIN_UNBOUNDED_VALUE_CHARS = 4
+WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
 
 def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
@@ -377,7 +378,8 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
     (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone. A value is
     also found as a JSON string holds it (quotes and backslashes escaped), and overlapping matches
-    are masked as one, so no part of either survives."""
+    are masked as one, so no part of either survives. A value under 4 characters is masked where it
+    stands alone; if one is also inside a word, the whole text is ``WITHHELD``."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
     if not text or not found:
@@ -401,7 +403,11 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     for start, end in merged:
         pieces += [text[copied_to:start], REDACTED]
         copied_to = end
-    return "".join(pieces) + text[copied_to:]
+    masked = "".join(pieces) + text[copied_to:]
+    unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
+    if any(v in unmasked for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS):
+        return WITHHELD
+    return masked
 
 
 

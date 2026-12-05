@@ -275,6 +275,8 @@ async def test_the_listing_masks_a_token_refreshed_for_its_retry() -> None:
 
     new_token = "q7Rz2mXv9LpT4wKsN3bY"
     store = _oauth_store()
+    # A realistic old token: one under 4 characters would withhold the whole text (`WITHHELD`).
+    store.data["/services/mcp/credentials/inst-1/admin-1"]["oauthTokens"]["accessToken"] = "old-access-token-1"
 
     async def refresh(*_args: Any, **_kwargs: Any) -> OAuthTokens:  # noqa: ANN401
         path = "/services/mcp/credentials/inst-1/admin-1"

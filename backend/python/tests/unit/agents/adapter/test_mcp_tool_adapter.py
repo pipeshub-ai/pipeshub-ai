@@ -32,6 +32,7 @@ from app.agents.mcp.oauth_client import MCPOAuthError
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
 from app.utils import logging_fields
 from app.utils.credential_refresh_log import MISCONFIGURED_REPEAT_S
+from app.utils.log_redaction import WITHHELD
 from app.utils.logger import log_record_fields
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.mcp.refresh_failures import (
@@ -1037,14 +1038,27 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert output.error == "[REDACTED] rejected for project x[REDACTED]y"
 
-    async def test_a_value_under_four_characters_is_masked_only_where_it_stands_alone(self) -> None:
-        server = _server_sent("api_token", {"credentials": {"apiToken": "k9z"}})
+    @pytest.mark.parametrize("auth", [
+        {"credentials": {"apiToken": "k9z"}},  # saved before the API refused one this short
+        {"credentials": {"env": {"ACME_KEY": "k9z"}}},
+    ])
+    async def test_a_value_under_four_characters_is_masked_only_where_it_stands_alone(self, auth: dict[str, Any]) -> None:
+        result = _call_result(is_error=True, texts=("k9z rejected; check the project key",))
+        adapter = MCPToolAdapter(_server_sent("api_token", auth), _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "[REDACTED] rejected; check the project key"
+
+    async def test_a_text_with_a_short_value_inside_a_word_is_withheld(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
         result = _call_result(is_error=True, texts=("k9z rejected; see ok9zz",))
         adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
 
         output = await adapter.execute(query="PA")
 
-        assert output.error == "[REDACTED] rejected; see ok9zz"
+        assert output.error == WITHHELD
+        assert "k9z" not in output.error
 
     async def test_a_progress_message_masks_a_header_value_with_runs_of_spaces(self) -> None:
         sink = _Sink()
@@ -1060,21 +1074,21 @@ class TestACredentialTheServerEchoesIsMasked:
 
     async def test_a_structured_error_masks_a_short_env_value_after_a_newline(self) -> None:
         server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
-        result = _call_result(is_error=True, structured={"message": "Rejected:\nk9z", "hint": "ok9zz"})
+        result = _call_result(is_error=True, structured={"message": "Rejected:\nk9z", "hint": "retry later"})
         adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
 
         output = await adapter.execute(query="PA")
 
-        assert json.loads(output.error) == {"message": "Rejected:\n[REDACTED]", "hint": "ok9zz"}
+        assert json.loads(output.error) == {"message": "Rejected:\n[REDACTED]", "hint": "retry later"}
 
     async def test_a_text_error_written_as_json_masks_a_short_value_after_an_escape(self) -> None:
         server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
-        result = _call_result(is_error=True, texts=('{"message": "Rejected:\\nk9z; see ok9zz"}',))
+        result = _call_result(is_error=True, texts=('{"message": "Rejected:\\nk9z; retry later"}',))
         adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
 
         output = await adapter.execute(query="PA")
 
-        assert output.error == '{"message": "Rejected:\\n[REDACTED]; see ok9zz"}'
+        assert output.error == '{"message": "Rejected:\\n[REDACTED]; retry later"}'
 
     async def test_a_structured_error_masks_a_token_its_json_escapes(self) -> None:
         token = 'q7Rz"2mXv9\\LpT4'
