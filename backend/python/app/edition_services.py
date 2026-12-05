@@ -432,4 +432,3 @@ async def admit_reindex(
 ) -> None:
     """Called once a reindex has passed the caller's access checks, before it is queued. Raises
     ``HTTPException`` to refuse it. OSS: admits every one."""
-    return None
