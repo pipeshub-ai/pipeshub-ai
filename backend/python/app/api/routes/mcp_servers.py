@@ -1118,11 +1118,26 @@ def _filter_stdio_env(
     return filtered
 
 
+# A server can echo the credential in its errors, and a sent value this short is masked there only
+# where it stands alone (log_redaction.redact_values), so it is refused here.
+_MIN_CREDENTIAL_CHARS = 4
+
+
+def _refuse_short_credential(field: str, value: Optional[str]) -> None:
+    """For a header value, its last word: the key part of ``Token <key>``, which may be echoed alone."""
+    if value and len((value.split() or [""])[-1]) < _MIN_CREDENTIAL_CHARS:
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail=f"{field} must be at least {_MIN_CREDENTIAL_CHARS} characters.",
+        )
+
+
 def _build_credential_record(instance: dict[str, Any], payload: AuthenticateRequest, user_id: str, org_id: str) -> dict[str, Any]:
     auth_mode = instance.get("authMode")
     credentials: dict[str, Any] = {}
     if auth_mode == MCPAuthMode.API_TOKEN.value:
         filtered_env = _filter_stdio_env(instance, payload.env)
+        _refuse_short_credential("apiToken", payload.api_token)
         if payload.api_token:
             credentials["apiToken"] = payload.api_token
         if filtered_env:
@@ -1147,6 +1162,7 @@ def _build_credential_record(instance: dict[str, Any], payload: AuthenticateRequ
     elif auth_mode == MCPAuthMode.HEADERS.value:
         if not payload.header_value:
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="headerValue is required for this instance.")
+        _refuse_short_credential("headerValue", payload.header_value)
         credentials = {
             "headerName": instance.get("headerName") or "Authorization",
             "headerValue": payload.header_value,

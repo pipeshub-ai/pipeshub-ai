@@ -331,15 +331,23 @@ def redact_secrets_in_text(text: str) -> str:
     return text
 
 
+# A value shorter than this is masked only where it stands alone: inside words it would mask letters
+# all over the text, and so few characters keep nothing secret anyway.
+_MIN_UNBOUNDED_VALUE_CHARS = 4
+
+
 def redact_values(text: str, values: Iterable[object]) -> str:
     """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
-    a server can echo with no shape ``redact_secrets_in_text`` knows. Every occurrence is masked,
-    inside a word too, so no part of a short value survives. A value with spaces
+    a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
     (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     if not text or not found:
         return text
-    return re.sub("|".join(map(re.escape, sorted(found, key=len, reverse=True))), REDACTED, text)
+    pieces = [
+        re.escape(v) if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS else rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])"
+        for v in sorted(found, key=len, reverse=True)
+    ]
+    return re.sub("|".join(pieces), REDACTED, text)
 
 
 
