@@ -437,6 +437,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
     "snowflake": (),
+    # Marked confluence_dc_sim, which no shard selects: it runs on dispatch only (about 60 min a graph leg).
+    "confluence_dc": (),
     # Marked slack_sim, which no shard selects: it runs on dispatch only.
     "slack": (),
 }

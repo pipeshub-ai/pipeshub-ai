@@ -1,0 +1,42 @@
+# Confluence Data Center simulator for the confluence_dc_sim suite
+# (integration-tests/connectors/confluence_dc/confluence_dc_sim_*_test.py). An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.confluencedc-sim.yml up -d
+#
+# Confluence Data Center is self-hosted: the connector takes a base URL and a personal access token, so it reaches the
+# simulator by its service name (http://confluencedc-sim) with no host aliases or certificates. That name resolves to a
+# private address, which PipesHub accepts for a source an admin configures unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is
+# on. The image is pipeshub-ai/connectors-simulator (connsim/sources/confluencedc). It generates its site from the seed
+# and knobs below (no content pack, no secret): five shared spaces (one archived, one a team's only), two personal
+# spaces, nested groups, unlicensed, disabled, deleted and re-created accounts, accounts without an e-mail, view
+# restrictions, comments and attachments. The suite picks spaces and people from what the site holds, so another seed
+# still works, but these are the values it was measured on. The test process drives the control API
+# (/_sim/confluencedc/...) on the published port (integration-tests/connectors/confluence_dc_sim.env).
+services:
+  confluencedc-sim:
+    image: ${CONFLUENCEDC_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["confluencedc"]
+    environment:
+      CONNSIM_SOURCES: confluencedc
+      CONNSIM_WORKERS: "1"
+      CONNSIM_PRESET: qa
+      CONNSIM_PAGES: "600"
+      CONNSIM_PEOPLE: "40"
+      CONNSIM_SEED: "13"
+      CONNSIM_ATTACHMENTS: "on"
+      CONNSIM_CONFLUENCEDC_NESTED_GROUP_SHARE: "0.3"
+      CONNSIM_CONFLUENCEDC_CAN_USE_GROUP_SHARE: "0.2"
+      CONNSIM_CONFLUENCEDC_UNLICENSED_SHARE: "0.1"
+      CONNSIM_CONFLUENCEDC_DIRECT_CAN_USE_SHARE: "0.5"
+      CONNSIM_CONFLUENCEDC_ANONYMOUS_SPACE_SHARE: "0.3"
+      CONNSIM_CONFLUENCEDC_ARCHIVED_SPACE_SHARE: "0.2"
+      CONNSIM_CONFLUENCEDC_RECREATED_SHARE: "0.5"
+      CONNSIM_CONFLUENCEDC_NO_EMAIL_SHARE: "0.05"
+      CONNSIM_CONFLUENCEDC_BLOG_RESTRICTION_SHARE: "0.3"
+      CONNSIM_CONFLUENCEDC_EDGE_TITLE_SHARE: "0.05"
+    # 8124, the simulator's own port for Confluence Data Center: 8089-8098, 8101-8103, 8106-8110, 8112 and 8118 are
+    # the stack's other services'.
+    ports:
+      - "127.0.0.1:8124:80"
+    mem_limit: 1g
