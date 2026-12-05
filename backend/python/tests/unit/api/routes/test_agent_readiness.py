@@ -54,6 +54,7 @@ class TestReadinessRoute:
             "unavailableTools": [{
                 "kind": "toolset", "instanceId": "inst-ts-y", "displayName": "Gmail", "name": "gmail",
                 "problem": "not_configured", "authMode": None, "sharedCredential": False, "userCanConnect": True,
+                "scope": "org",
             }],
         }
         assert "s3cret" not in response.text
@@ -156,6 +157,7 @@ class TestReadinessRoute:
         assert body["unavailableTools"] == [{
             "kind": "mcp", "instanceId": "inst-ln", "displayName": "Linear", "name": "linear",
             "problem": "not_authenticated", "authMode": "oauth", "sharedCredential": False, "userCanConnect": True,
+            "scope": "org",
         }]
         assert "s3cret" not in response.text
 
@@ -320,3 +322,50 @@ class TestComputeAgentReadiness:
             {"mcpServers": [{"instanceId": "m1"}]}, {"userId": "u"}, config_service=FakeConfigService(),
         )
         assert result.unavailable_tools == [] and result.configured_mcp_servers is None
+
+    async def test_a_one_to_one_offers_an_unconnected_org_action_as_a_connectable_stub(self) -> None:
+        """A 1:1 chat (`stubs=False`) is not hard-blocked by an org action the caller has not
+        connected: it is offered as a stub the caller can connect (a "Connect" CTA in the UI)."""
+        agent = {"toolsets": [{"instanceId": "i-org", "name": "jira"}]}
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=FakeConfigService(), agent_id="a", stubs=False,
+        )
+        assert result.can_send is True
+        (item,) = result.unavailable_tools
+        assert item.scope == "org" and item.user_can_connect is True
+        assert item.problem == "not_configured"
+
+    async def test_a_one_to_one_is_blocked_by_someone_elses_personal_action(self) -> None:
+        """A personal action belongs to one user; nobody else can connect it, so a 1:1 run stops
+        with an honest message that does not tell the caller to connect it themselves."""
+        from app.agents.constants.toolset_constants import get_toolset_personal_owner_path
+
+        agent = {"toolsets": [{"instanceId": "i-pers", "name": "jira", "instanceName": "Jira"}]}
+        config = FakeConfigService(
+            {get_toolset_personal_owner_path("i-pers"): {"orgId": "org-1", "userId": "u-alice"}},
+        )
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="a", stubs=False,
+        )
+        assert result.can_send is False
+        (item,) = result.unavailable_tools
+        assert item.scope == "personal" and item.user_can_connect is False
+        assert result.blocked_message == (
+            "This agent uses personal actions that only their owner can use — 'Jira'. "
+            "Ask the agent's owner to switch them to organization actions, or to have an administrator add one."
+        )
+
+    async def test_the_caller_can_connect_their_own_personal_action(self) -> None:
+        """A personal action the caller owns is connectable by them (they sign in to it)."""
+        from app.agents.constants.toolset_constants import get_toolset_personal_owner_path
+
+        agent = {"toolsets": [{"instanceId": "i-mine", "name": "jira"}]}
+        config = FakeConfigService(
+            {get_toolset_personal_owner_path("i-mine"): {"orgId": "org-1", "userId": "u-bob"}},
+        )
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="a", stubs=False,
+        )
+        assert result.can_send is True
+        (item,) = result.unavailable_tools
+        assert item.scope == "personal" and item.user_can_connect is True
