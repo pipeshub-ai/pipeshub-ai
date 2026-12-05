@@ -109,7 +109,8 @@ export interface SemanticSearchRepository {
     viewerId: string,
     id: string,
     opts?: {
-      archived?: boolean;
+      /** Live searches by default; `true` archived ones only; `'any'` both. */
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       /** The request's own narrowing (`search`, dates, `shared`) applies to a read by id too. */
       query?: SearchQuery;
@@ -158,7 +159,7 @@ export interface SemanticSearchRepository {
     tx?: Tx,
   ): Promise<SemanticSearchDto | null>;
 
-  /** Deletes one visible search and its hits; null when none matched. */
+  /** Deletes one visible search, archived or not, and its hits; null when none matched. */
   delete(
     orgId: string,
     viewerId: string,
@@ -167,7 +168,7 @@ export interface SemanticSearchRepository {
     tx?: Tx,
   ): Promise<SemanticSearchDto | null>;
 
-  /** Deletes every visible search matching `q` and their hits; returns how many searches went. */
+  /** Deletes every visible search matching `q`, archived ones included, and their hits; returns how many searches went. */
   deleteVisible(
     orgId: string,
     viewerId: string,

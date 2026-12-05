@@ -215,7 +215,7 @@ class TestCreateKbConnectorAppInstance:
 
         mock_connector = MagicMock()
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+            "app.connectors.core.factory.connector_factory.ConnectorFactory"
         ) as mock_factory:
             mock_factory.create_and_start_sync = AsyncMock(
                 return_value=mock_connector
@@ -360,7 +360,7 @@ class TestGetOrCreateKbAppForOrg:
             ):
                 mock_connector = MagicMock()
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(
                         return_value=mock_connector

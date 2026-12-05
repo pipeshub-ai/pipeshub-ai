@@ -1,5 +1,6 @@
 'use client';
 
+import { AuthenticationSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation, Trans } from 'react-i18next';
@@ -13,7 +14,6 @@ import {
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EnterpriseFeatureNotice } from '@/config';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -248,9 +248,7 @@ export default function AuthenticationPage() {
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.authentication.loading')} />
-      </Flex>
+      <AuthenticationSkeleton label={t('workspace.authentication.loading')} />
     );
   }
 

@@ -92,6 +92,7 @@ export function getElectronDeviceInfo(): Promise<ElectronDeviceInfoResult | null
       .getDeviceInfo()
       .catch((error: unknown): ElectronDeviceInfoResult => ({
         ok: false,
+        // eslint-disable-next-line api-errors/no-error-message-fallback -- an Electron IPC rejection, not an API failure
         error: error instanceof Error ? error.message : String(error),
       }));
     deviceInfoRequest = request;

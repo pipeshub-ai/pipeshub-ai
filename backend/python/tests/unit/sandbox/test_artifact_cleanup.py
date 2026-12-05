@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -268,8 +269,90 @@ class TestCleanupLoop:
 
         assert len(local_calls) >= 1
 
+    @pytest.mark.asyncio
+    async def test_first_sweep_runs_before_sleep(self, monkeypatch) -> None:
+        """A restarted process clears what the previous one left without waiting an interval."""
+        import app.sandbox.artifact_cleanup as mod
+
+        monkeypatch.setattr(mod, "_get_interval_seconds", lambda: 3600)
+        order: list[str] = []
+        slept = asyncio.Event()
+
+        def _sweep(ttl: int) -> int:
+            order.append("sweep")
+            return 0
+
+        async def _sleep(seconds: float) -> None:
+            order.append(f"sleep {seconds}")
+            slept.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(mod, "_sweep_roots", _sweep)
+        monkeypatch.setattr(mod, "asyncio", SimpleNamespace(sleep=_sleep, CancelledError=asyncio.CancelledError))
+        task = asyncio.get_running_loop().create_task(mod._cleanup_loop())
+        try:
+            await settle(slept.wait())
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        assert order == ["sweep", "sleep 3600"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_pass_waits_an_interval_before_the_next(self, monkeypatch) -> None:
+        import app.sandbox.artifact_cleanup as mod
+
+        monkeypatch.setattr(mod, "_get_interval_seconds", lambda: 3600)
+        slept = asyncio.Event()
+
+        async def _sleep(seconds: float) -> None:
+            slept.set()
+            await asyncio.Event().wait()
+
+        def _sweep(ttl: int) -> int:
+            raise OSError("disk")
+
+        monkeypatch.setattr(mod, "_sweep_roots", _sweep)
+        monkeypatch.setattr(mod, "asyncio", SimpleNamespace(sleep=_sleep, CancelledError=asyncio.CancelledError))
+        task = asyncio.get_running_loop().create_task(mod._cleanup_loop())
+        try:
+            await settle(slept.wait())
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+class TestSweepRoots:
+    def test_sweep_removes_only_old_dirs(self, tmp_path, monkeypatch) -> None:
+        import app.sandbox.artifact_cleanup as mod
+        import app.sandbox.docker_executor as docker
+        import app.sandbox.local_executor as local
+
+        old_time = time.time() - 7200
+        dirs = {}
+        for kind in ("local", "docker", "broker"):
+            root = tmp_path / kind
+            (root / "old").mkdir(parents=True)
+            (root / "new").mkdir()
+            os.utime(str(root / "old"), (old_time, old_time))
+            dirs[kind] = root
+        monkeypatch.setattr(local, "_sandbox_root", lambda: str(dirs["local"]))
+        monkeypatch.setattr(docker, "_sandbox_root", lambda: str(dirs["docker"]))
+        monkeypatch.setattr(mod.roots, "sandbox_root", lambda _kind: str(dirs["broker"]))
+
+        assert mod._sweep_roots(3600) == 3
+        for root in dirs.values():
+            assert not (root / "old").exists()
+            assert (root / "new").exists()
+
 
 class TestStartStopCleanupTask:
+    @pytest.fixture(autouse=True)
+    def _no_real_sweep(self, monkeypatch) -> None:
+        import app.sandbox.artifact_cleanup as mod
+        monkeypatch.setattr(mod, "_sweep_roots", lambda ttl: 0)
+
     @pytest.mark.asyncio
     async def test_start_returns_task(self, monkeypatch):
         # Keep the real loop from churning in tests: slow interval.

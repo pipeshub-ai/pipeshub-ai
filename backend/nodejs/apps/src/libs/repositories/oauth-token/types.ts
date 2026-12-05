@@ -321,6 +321,11 @@ export interface OAuthTokenRepository {
   deleteExpiredCodes(): Promise<number>;
   deleteUnusedCodesForUser(userId: string): Promise<void>;
   deleteUnusedCodesForClient(clientId: string): Promise<void>;
+  /**
+   * Whether the client holds any access token, refresh token, authorization code or device authorization that is
+   * unexpired or was created after `since`: the retention purge keeps such an app.
+   */
+  hasGrantRowsSince(clientId: string, since: Date): Promise<boolean>;
 
   // device authorizations (not tied to an org until approved)
   createDevice(input: NewDeviceCode): Promise<void>;

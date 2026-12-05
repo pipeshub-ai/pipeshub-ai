@@ -12,6 +12,7 @@ on:
       - 'backend/nodejs/apps/tests/libs/db/**'
       - 'backend/nodejs/apps/package.json'
       - 'backend/db/**'
+      - 'scripts/assert_no_skips.py'
       - '.github/workflows/node-pg-runtime.yml'
   schedule:
     - cron: '10 10 * * *'
@@ -71,4 +72,9 @@ jobs:
           PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer
           PG_TEST_MIGRATE_PYTHON: ${{ runner.temp }}/migrate-venv/bin/python
           PG_TEST_WORK: ${{ runner.temp }}
-        run: npm run test:pg
+        run: npm run test:pg -- --reporter xunit --reporter-option output="$RUNNER_TEMP/node-pg-junit.xml"
+
+      # A suite without PostgreSQL, PgBouncer or the migration tool skips itself; here that means the workflow is broken.
+      - name: No unexpected skips
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/node-pg-junit.xml"

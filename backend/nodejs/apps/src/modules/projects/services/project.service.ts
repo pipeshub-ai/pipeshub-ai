@@ -1,5 +1,7 @@
-import { QueryFilter, Types } from 'mongoose';
-import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  getConversationRepository,
+  type ListScope,
+} from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
@@ -13,6 +15,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  NotImplementedError,
 } from '../../../libs/errors/http.errors';
 import {
   IProject,
@@ -25,9 +28,6 @@ import {
   ProjectRole,
 } from '../types/project.interfaces';
 import { envFlag } from '../../../libs/utils/env-flags';
-import { Project } from '../schema/project.schema';
-import { ChatSession } from '../../enterprise_search/schema/chat.session.schema';
-import { IChatSession } from '../../enterprise_search/types/conversation.interfaces';
 import {
   ConversationAclExtension,
   conversationExtensions,
@@ -86,8 +86,12 @@ export interface ListProjectsOptions {
   scope: 'mine' | 'shared' | 'all';
   includeArchived: boolean;
   isArchived?: boolean;
-  /** Conversations the caller may list; each project's count covers only these. */
-  visibleConversations: QueryFilter<IChatSession>;
+  /**
+   * Under an access policy of its own, the conversations the caller may list (its condition, in the document store's
+   * terms); each project's count covers only these. Absent, the store's own rule: the caller's chats and those shared
+   * to the project.
+   */
+  visibleConversations?: ListScope;
 }
 
 const ROLE_RANK: Record<ProjectRole, number> = {
@@ -112,14 +116,28 @@ const keepsAclVersions = (): boolean =>
  * who reaches a project's chats must move it. Called after the change, so no reader caches the old state under the
  * new version.
  */
+/**
+ * A change that must move access versions is refused before it is made where the store keeps none, as a chat's is:
+ * refused after the change, the change would stand with its cached decisions keyed on an unmoved version.
+ */
+function refuseUnkeptAclVersions(): void {
+  if (keepsAclVersions() && getProjectRepository().refusesAclVersions) {
+    // A deliberate refusal: this install cannot keep what the access policy needs, so nothing is changed.
+    throw new NotImplementedError(
+      "This change to the project's access isn't available on this install.",
+    );
+  }
+}
+
 async function bumpAclVersions(
   kind: 'project' | 'chat',
-  filter: Record<string, unknown>,
+  orgId: string,
+  ids: string[],
 ): Promise<void> {
   if (!keepsAclVersions()) return;
-  const bump = acl().versionBump();
-  if (kind === 'project') await Project.updateMany(filter, bump).exec();
-  else await ChatSession.updateMany(filter, bump).exec();
+  const repo =
+    kind === 'project' ? getProjectRepository() : getConversationRepository();
+  await repo.bumpAclVersion(orgId, ids);
 }
 
 /**
@@ -284,24 +302,11 @@ export class ProjectService {
     // Counts only the chats this caller can open, the same rows
     // GET /:projectId/conversations returns: their own, plus chats shared to
     // the project. Counting every chat leaked how many private chats exist.
-    const counts = projectIds.length
-      ? await ChatSession.aggregate<{ _id: unknown; count: number }>([
-          {
-            // `$match` skips the casting `find` does, so string ids would match nothing.
-            $match: ChatSession.where({
-              $and: [
-                opts.visibleConversations,
-                { projectId: { $in: projectIds } },
-                // A Compare models branch is opened by its id, never listed.
-                { compareOf: { $exists: false } },
-              ],
-            }).cast() as QueryFilter<IChatSession>,
-          },
-          { $group: { _id: '$projectId', count: { $sum: 1 } } },
-        ])
-      : [];
-    const countByProject = new Map<string, number>(
-      counts.map((c) => [String(c._id), c.count]),
+    const countByProject = await getConversationRepository().countByProject(
+      orgId,
+      userId,
+      projectIds.map(String),
+      opts.visibleConversations,
     );
 
     const enriched: ProjectListItem[] = projects.map((p) => ({
@@ -364,12 +369,12 @@ export class ProjectService {
     if (patch.chatSharing !== undefined)
       changes.chatSharing = patch.chatSharing;
 
+    const movesAccess =
+      patch.visibility !== undefined && patch.visibility !== project.visibility;
+    if (movesAccess) refuseUnkeptAclVersions();
     const saved = await this.write(projectId, changes);
-    if (
-      patch.visibility !== undefined &&
-      patch.visibility !== project.visibility
-    ) {
-      await bumpAclVersions('project', { _id: projectId });
+    if (movesAccess) {
+      await bumpAclVersions('project', orgId, [projectId]);
     }
     return extension ? extension.afterSave(saved) : saved;
   }
@@ -490,22 +495,80 @@ export class ProjectService {
     if (!found) {
       return;
     }
-    const project = found;
-    // Read before the unlink, which takes `projectId` off them.
+    await this.markDeletedFor(orgId, found._id, userId);
+  }
+
+  /**
+   * Deletes a live project of the org with its chats, recorded as by `deletedBy`; no access check (the caller decided,
+   * as a user purge does for a removed owner's private projects). False when it was not live.
+   */
+  static async markDeletedFor(
+    orgId: string,
+    projectId: string,
+    deletedBy: string,
+  ): Promise<boolean> {
+    refuseUnkeptAclVersions();
+    const project = { _id: projectId };
+    let marked = false;
+    // shortcut: no org check on the project id; callers pass ids listed in `orgId`. Check it here if that changes.
+    // Read before the delete, so the bump below reaches every chat it took.
     const chatIds = keepsAclVersions()
-      ? (
-          await ChatSession.find({ projectId: project._id }, { _id: 1 })
-            .lean()
-            .exec()
-        ).map((c) => c._id)
+      ? await getConversationRepository().liveSessionIdsOfProject(
+          orgId,
+          projectId,
+        )
       : [];
 
     await unitOfWork.run(async (tx) => {
-      await getConversationRepository().unlinkProject(project._id, tx);
-      await getProjectRepository().markDeleted(project._id, userId, tx);
+      await getConversationRepository().softDeleteByProject(
+        orgId,
+        project._id,
+        deletedBy,
+        tx,
+      );
+      marked = !!(await getProjectRepository().markDeleted(
+        project._id,
+        deletedBy,
+        tx,
+      ));
     });
-    await bumpAclVersions('chat', { _id: { $in: chatIds } });
-    await bumpAclVersions('project', { _id: project._id });
+    await bumpAclVersions('chat', orgId, chatIds);
+    await bumpAclVersions('project', orgId, [project._id]);
+    return marked;
+  }
+
+  /**
+   * One page of the organisation's projects deleted within the window, removed for good. Their chats are soft-deleted
+   * again first (the delete did it; this catches one written since), so the chat purge takes them after its own grace
+   * window. A dry run only counts. Projects deleted before deletes recorded their time are never purged undated: only a
+   * live run that takes them (`deletedSince` null) dates them now, so they go one grace window after that.
+   */
+  static async purgeDeleted(
+    orgId: string,
+    window: {
+      deletedBefore: Date;
+      deletedSince: Date | null;
+      limit: number;
+      dryRun: boolean;
+    },
+  ): Promise<{ found: number; purged: number; more: boolean }> {
+    if (window.deletedSince === null && !window.dryRun)
+      await getProjectRepository().dateUndatedDeletes(orgId, new Date());
+    const ids = await getProjectRepository().listPurgeable(
+      orgId,
+      window.deletedBefore,
+      window.deletedSince,
+      window.limit,
+    );
+    if (window.dryRun) {
+      return { found: ids.length, purged: 0, more: false };
+    }
+    let purged = 0;
+    for (const id of ids) {
+      await getConversationRepository().softDeleteByProject(orgId, id, null);
+      if (await getProjectRepository().purge(orgId, id)) purged += 1;
+    }
+    return { found: ids.length, purged, more: ids.length === window.limit };
   }
 
   /** Assembled once per AI call site by `applyProjectScope`. Returns undefined fields rather than throwing on an empty project. */
@@ -600,6 +663,7 @@ export class ProjectService {
       throw new ForbiddenError('Only the project owner can manage members');
     }
     this.assertNotArchived(project);
+    refuseUnkeptAclVersions();
 
     const saved = await getProjectRepository().upsertMembers(
       projectId,
@@ -613,7 +677,7 @@ export class ProjectService {
     if (!saved) {
       throw new NotFoundError('Project not found');
     }
-    await bumpAclVersions('project', { _id: projectId });
+    await bumpAclVersions('project', orgId, [projectId]);
     return saved;
   }
 
@@ -655,6 +719,7 @@ export class ProjectService {
     if (!matched) {
       return { project, removed: false };
     }
+    refuseUnkeptAclVersions();
     await beforeSave?.(project);
     const saved = await getProjectRepository().removeMember(
       projectId,
@@ -664,7 +729,7 @@ export class ProjectService {
     if (!saved) {
       throw new NotFoundError('Project not found');
     }
-    await bumpAclVersions('project', { _id: projectId });
+    await bumpAclVersions('project', orgId, [projectId]);
     return { project: saved, removed: true };
   }
 
@@ -700,28 +765,20 @@ export class ProjectService {
     orgId: string,
     userId: string,
   ): Promise<void> {
-    // Read before the pull, which takes the user off them.
-    const memberOf = keepsAclVersions()
-      ? (
-          await Project.find(
-            {
-              orgId: new Types.ObjectId(orgId),
-              // `principalId` is Mixed (a team's id is a string), so a user's id is not cast for us.
-              members: {
-                $elemMatch: {
-                  principalType: 'user',
-                  principalId: new Types.ObjectId(userId),
-                },
-              },
-            },
-            { _id: 1 },
-          )
-            .lean()
-            .exec()
-        ).map((p) => p._id)
-      : [];
-    await getProjectRepository().removeUserFromAll(orgId, userId);
-    await bumpAclVersions('project', { _id: { $in: memberOf } });
+    // Each removal commits on its own: one that committed before a later one failed still moves its project's version,
+    // since a retry no longer finds that membership.
+    refuseUnkeptAclVersions();
+    const removed: string[] = [];
+    let memberOf: string[] | undefined;
+    try {
+      memberOf = await getProjectRepository().removeUserFromAll(
+        orgId,
+        userId,
+        (id) => removed.push(id),
+      );
+    } finally {
+      await bumpAclVersions('project', orgId, memberOf ?? removed);
+    }
   }
 
   /**

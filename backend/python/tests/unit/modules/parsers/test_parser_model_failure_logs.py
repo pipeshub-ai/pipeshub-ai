@@ -14,6 +14,7 @@ import pytest
 
 import app.modules.parsers.pdf.vlm_ocr_strategy as vlm_module
 from app.config.constants.ai_models import OCRProvider
+from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
@@ -135,4 +136,17 @@ async def test_the_ocr_handler_re_raises_without_a_line_of_its_own(caplog) -> No
 
     assert raised.value is error
     assert not [r for r in caplog.records if r.name == "test.ocr_handler" and r.levelno >= logging.WARNING]
+    assert_text_free(caplog.records, *SENTINELS)
+
+
+async def test_a_failed_indexing_role_lookup_is_logged_before_the_scan(caplog, monkeypatch) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(vlm_module, "get_llm_for_role", AsyncMock(side_effect=openai_error(401)))
+    monkeypatch.setattr(vlm_module, "load_ai_models", AsyncMock(return_value={}))
+    strategy = VLMOCRStrategy(logging.getLogger("test.vlm"), MagicMock())
+
+    with pytest.raises(MultimodalModelNotConfiguredError):
+        await strategy._get_multimodal_llm()
+
+    failure_line(caplog.records, "vlm_ocr.indexing_role_unresolved", "misconfigured", logging.WARNING, *SENTINELS)
     assert_text_free(caplog.records, *SENTINELS)

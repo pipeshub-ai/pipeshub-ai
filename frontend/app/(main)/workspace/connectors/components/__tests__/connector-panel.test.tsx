@@ -62,7 +62,7 @@ import {
 
 const SECRET = 'tok_live_do_not_log';
 
-const nextButton = () => screen.getByRole('button', { name: 'Next' });
+const nextButton = () => screen.getByRole('button', { name: /^(Next|Create connector)$/ });
 const saveButton = () => screen.getByRole('button', { name: 'Save configuration' });
 
 function startCreate(connector = makeConnector()) {
@@ -683,7 +683,7 @@ describe('ConnectorPanel: OAuth instance not yet signed in', () => {
     expect(screen.getByText('Sign in with your provider')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Configure records/ }).hasAttribute('disabled')).toBe(true);
     expect(
-      screen.getByRole('button', { name: 'Continue to configuration →' }).hasAttribute('disabled')
+      screen.getByRole('button', { name: /^Continue to configuration/ }).hasAttribute('disabled')
     ).toBe(true);
   });
 });

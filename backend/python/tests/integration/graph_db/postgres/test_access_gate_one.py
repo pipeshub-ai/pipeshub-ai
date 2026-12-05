@@ -40,6 +40,10 @@ class _Reference:
 
         via = await tx.fetch("""/* pipeshub:graph.access_grantee_edges */ SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
             AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')""", org, user_key)
+        # the user's own row must be of the org (its orgId names it): otherwise the user is nobody here
+        own = await tx.fetch("SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2 AND doc->>'orgId' = $1", org, user_key)
+        if not own:
+            return None
         grantees = sorted(await exist("users", [user_key]))
         for coll in ("groups", "roles", "teams"):
             grantees += sorted(await exist(coll, [r["to_id"] for r in via if r["coll"] == "permission" and r["to_coll"] == coll and r["t"] == "USER"]))
@@ -110,6 +114,14 @@ async def _world(w: World) -> None:  # noqa: F811
     await w.edge("authenticatedAs", ("users", "u"), ("users", "src4"), connectorId="")
     await w.member("src1", "sg1")
     await w.member("src1", "nogroup")
+    # rows of this partition whose own orgId names another org, or none, with u's links: they gate nothing (``__USER_OF_ORG__``)
+    await w.nodes("users", {"_key": "stranger", "orgId": "0" * 24}, {"_key": "blank", "orgId": ""})
+    for who in ("stranger", "blank"):
+        await w.member(who, "g1")
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org))
+        await w.edge("userAppRelation", ("users", who), ("apps", "app3"))
+        await w.edge("permission", ("users", who), ("apps", "kb_owner"), type="USER", role="OWNER")
+        await w.edge("authenticatedAs", ("users", who), ("users", "src1"), connectorId="app2")
 
 
 def _shape(gate: tuple | None) -> Any:  # noqa: ANN401
@@ -119,7 +131,7 @@ def _shape(gate: tuple | None) -> Any:  # noqa: ANN401
     return grantees, sorted(gated), sorted((lk["to_id"], lk["cid"]) for lk in links)
 
 
-@pytest.mark.parametrize("user", ["u", "other", "src1", "nobody"])
+@pytest.mark.parametrize("user", ["u", "other", "src1", "nobody", "stranger", "blank"])
 async def test_the_one_statement_reads_the_gate_the_separate_reads_read(w: World, pg_db, org_ctx, user) -> None:  # noqa: F811
     await _world(w)
     ref = _Reference()
@@ -139,6 +151,8 @@ async def test_the_one_statement_reads_the_gate_the_separate_reads_read(w: World
         gated = set(mine[1])
         assert {"kb_owner", "kb_reader", "kb_others", "kb_commenter", "kb_team", "app2", "app3", APP} <= gated, gated      # OTHERS is a retired role, read as READER
         assert not gated & {"kb_empty", "kb_bogus", "kb_team2", "foreign"}, gated
+    if user in ("stranger", "blank"):
+        assert mine is None, mine           # no grantee, no link, no gated app: check_access reads _NO_ACCESS
 
 
 async def test_a_checks_gate_is_one_statement(w: World, pg_db, org_ctx, monkeypatch) -> None:  # noqa: F811

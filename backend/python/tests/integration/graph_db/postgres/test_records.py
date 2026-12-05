@@ -95,6 +95,18 @@ async def test_a_record_is_written_with_its_type_document_and_read_back_typed(pg
     assert list(got) == ["r1"]                                          # what will not build is left out
 
 
+async def test_a_typed_read_keeps_a_hidden_link_hidden_and_a_save_back_stores_it_hidden(pg_db) -> None:
+    p = bound(pg_db)
+    await p.batch_upsert_records([FileRecord(**{**COMMON, "id": "r1", "org_id": p.org, "record_type": RecordType.FILE, "external_record_id": "ext-r1",
+                                                "is_file": True, "weburl": "https://console.example.com/r1", "hide_weburl": True})])
+    got = await p.get_record_by_id("r1")
+    assert got.hide_weburl is True
+    got.record_name = "renamed"
+    await p.batch_upsert_records([got])
+    assert (await p.get_document("r1", "records"))["hideWeburl"] is True
+    assert (await p.get_record_by_id("r1")).hide_weburl is True
+
+
 async def test_an_upsert_merges_clears_a_null_and_applies_a_repeat_in_order(pg_db) -> None:
     p = bound(pg_db)
     await p.batch_upsert_records([code(p.org, "r1", weburl="http://x")])

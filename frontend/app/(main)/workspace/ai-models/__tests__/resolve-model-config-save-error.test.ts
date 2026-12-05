@@ -174,7 +174,7 @@ describe('resolveModelConfigSaveError: the reason the model check gave, for ever
       400,
       'The gateway refused the test call because its usage limit has been reached. The key, model and endpoint are fine: raise the limit or try again later. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"',
     ],
-    ['an invalid key', 400, 'The API key was rejected. OpenAI said: "Incorrect API key provided: sk-****6789."'],
+    ['an invalid key', 400, 'The API key was rejected. OpenAI said: "Incorrect API key provided."'],
     ['an unknown model', 400, 'The model was not found. OpenAI said: "The model `gpt-6-luna` does not exist."'],
     ['a provider fault', 502, 'OpenAI had a problem answering the test call. This is usually temporary.'],
     ['a timeout', 504, 'OpenAI did not answer the test call in time. Try again.'],
@@ -182,6 +182,13 @@ describe('resolveModelConfigSaveError: the reason the model check gave, for ever
 
   it.each(reasons)('shows the server reason for %s (HTTP %#) as written', (_name, status, message) => {
     expect(resolveModelConfigSaveError(failed(status, message), t)).toBe(message);
+  });
+
+  it('shows the reason for an invalid key without the key fragment the provider echoed', () => {
+    const message = 'The API key was rejected. OpenAI said: "Incorrect API key provided: sk-****6789."';
+    expect(resolveModelConfigSaveError(failed(400, message), t)).toBe(
+      'The API key was rejected. OpenAI said: "Incorrect API key provided."',
+    );
   });
 
   it('keeps the fixed text only when the server sent no reason at all', () => {

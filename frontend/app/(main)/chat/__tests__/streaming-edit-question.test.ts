@@ -13,6 +13,7 @@ import {
   sseResponse,
 } from '@/lib/api/__tests__/sse-response';
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, withTestAdminRefusals } from '@/lib/api/__tests__/admin-refusals-double';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 import type { ConversationMessage } from '../types';
 
 installMemoryStorage();
@@ -41,6 +42,7 @@ const { StreamError } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
 const { toast } = await import('@/lib/store/toast-store');
+const { i18n } = await import('@/lib/i18n');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
@@ -225,6 +227,42 @@ describe('regenerating with an edited question', () => {
     const errors = useToastStore.getState().toasts.filter((t) => t.variant === 'error');
     expect(errors.map((t) => t.title)).toEqual(["Your edit wasn't saved. Try again."]);
     expect(questionOf(slotId)).toBe('Old question');
+  });
+
+  describe("in the reader's language, the toast is picked by the error's kind, not its words", () => {
+    async function editToasts(...responses: Response[]): Promise<string[]> {
+      const { useToastStore } = await import('@/lib/store/toast-store');
+      useToastStore.getState().clearAll();
+      const slotId = newSlot();
+      for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+      await i18n.changeLanguage('de-DE');
+      try {
+        await streamRegenerateForSlot(slotId, 'a1', MODEL, undefined, { query: 'Edited question' });
+      } finally {
+        await i18n.changeLanguage('en-US');
+      }
+      return useToastStore.getState().toasts.filter((t) => t.variant === 'error').map((t) => t.title);
+    }
+
+    it('a refusal with no readable words says the edit was not saved', async () => {
+      expect(await editToasts(jsonResponse(404, { error: { code: 'CONVERSATION_NOT_FOUND' } }))).toEqual([
+        deDE.chat.editNotSaved,
+      ]);
+    });
+
+    it('a 403 with no words gives the no-access line, not "edit not saved"', async () => {
+      expect(await editToasts(jsonResponse(403, {}))).toEqual([deDE.apiError.stream.forbidden]);
+    });
+
+    // The resumed run's stream builds its errors from the generic table; its "trouble" line says no more than the
+    // chat one, so an edit refused there is also reported as not saved.
+    it('a durable run whose resumed stream is refused with no words says the edit was not saved', async () => {
+      const opened = sseResponse([
+        frame('CUSTOM', { name: 'conversation_created', value: { conversationId: 'conv-1', runId: 'run-1' } }),
+      ]);
+      expect(await editToasts(opened, jsonResponse(400, {}))).toEqual([deDE.chat.editNotSaved]);
+      expect(String(fetchMock.mock.calls[1][0])).toContain('/runs/run-1/stream');
+    });
   });
 
   describe('the words of an edit that was not taken go back to the box', () => {

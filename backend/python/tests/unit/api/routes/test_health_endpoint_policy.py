@@ -173,13 +173,14 @@ class TestProviderErrorsStayInTheLog:
             response = await health.health_check(_request(), "llm", _config("https://api.example/v1"))
 
         assert response.status_code == 500
-        assert _body(response)["error"] == "Health check failed: RuntimeError"
+        assert _body(response)["message"] == health.HEALTH_CHECK_FAILED_MESSAGE
+        assert "RuntimeError" not in response.body.decode()
 
-    async def test_failure_without_a_message_still_names_what_failed(self, default_mode: None) -> None:
+    async def test_failure_without_a_message_still_says_what_failed(self, default_mode: None) -> None:
         with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock, side_effect=RuntimeError()):
             response = await health.health_check(_request(), "llm", _config("https://api.example/v1"))
 
-        assert _body(response)["error"] == "Health check failed: RuntimeError"
+        assert _body(response)["error"] == health.HEALTH_CHECK_FAILED_MESSAGE
 
     async def test_vision_probe_returns_fixed_text(self) -> None:
         long_error = RuntimeError("image input is not supported\n" + "x" * 5000)

@@ -194,6 +194,12 @@ export class MongoNotificationRepository implements NotificationRepository {
     }
   }
 
+  invalidPaths(row: NewNotification): string[] {
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- a synchronous schema check, without middleware
+    const invalid = new Notifications(row).validateSync();
+    return invalid ? Object.keys(invalid.errors) : [];
+  }
+
   async deleteByIds(orgId: string, ids: readonly string[]): Promise<number> {
     const valid = ids.filter((id) => HEX_ID.test(id));
     if (valid.length === 0 || !HEX_ID.test(orgId)) {

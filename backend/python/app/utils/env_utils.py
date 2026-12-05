@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import overload
 
 
 def hf_hub_offline() -> bool:
@@ -77,6 +78,10 @@ def accuracy_feature_enabled(name: str) -> bool:
     return raw.strip().lower() == "true"
 
 
+@overload
+def env_int(name: str, default: int, *, lo: int | None = None, hi: int | None = None) -> int: ...
+@overload
+def env_int(name: str, default: None = None, *, lo: int | None = None, hi: int | None = None) -> int | None: ...
 def env_int(
     name: str,
     default: int | None = None,

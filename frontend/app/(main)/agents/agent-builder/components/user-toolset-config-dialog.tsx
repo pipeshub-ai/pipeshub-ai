@@ -47,6 +47,8 @@ import {
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 
 export interface UserToolsetConfigDialogProps {
+  /** False while it closes, kept mounted so it closes with its animation. Default true. */
+  open?: boolean;
   toolset: BuilderSidebarToolset;
   instanceId: string;
   onClose: () => void;
@@ -68,6 +70,7 @@ export function UserToolsetConfigDialog({
   onSuccess,
   onNotify,
   embedded = false,
+  open = true,
 }: UserToolsetConfigDialogProps) {
   const { t } = useTranslation();
   const authType = (toolset.authType || 'NONE').toUpperCase();
@@ -545,7 +548,7 @@ export function UserToolsetConfigDialog({
       {embedded ? (
         mainBody
       ) : (
-        <Dialog.Root open onOpenChange={handleMainOpenChange}>
+        <Dialog.Root open={open} onOpenChange={handleMainOpenChange}>
           <Dialog.Content style={{ ...toolsetDialogPanelStyle, maxHeight: 'min(90vh, 44rem)', overflow: 'auto' }}>
             {mainBody}
           </Dialog.Content>

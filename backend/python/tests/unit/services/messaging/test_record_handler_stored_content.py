@@ -202,3 +202,41 @@ class TestStorageFailuresAreNeverDropped:
 
         pipeline.purge_stored_documents.assert_not_awaited()
         assert handler.producer.send_event.await_args.kwargs["payload"]["documentIds"] == [DOC_ID]
+
+
+class TestARetryForAnErasedOrgEnds:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("org", [None, {"_key": "org-1", "isActive": False}])
+    async def test_a_failed_removal_for_an_erased_or_deleted_org_is_not_retried(self, org) -> None:
+        """The erase removes the org's files and, once done, its storage settings: a retry could only fail."""
+        handler, pipeline = _handler()
+        pipeline.purge_stored_documents = AsyncMock(return_value=[DOC_ID])
+        handler.event_processor.graph_provider.get_document = AsyncMock(return_value=org)
+
+        events = await _run(handler, EventTypes.DELETE_STORED_DOCUMENTS.value, {"orgId": "org-1", "documentIds": [DOC_ID]})
+
+        assert len(events) == 2
+        handler.producer.send_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("org", [{"_key": "org-1", "isActive": True}, RuntimeError("graph down")])
+    async def test_a_live_org_or_an_unreadable_one_keeps_retrying(self, org) -> None:
+        handler, pipeline = _handler()
+        pipeline.purge_stored_documents = AsyncMock(return_value=[DOC_ID])
+        handler.event_processor.graph_provider.get_document = AsyncMock(
+            **({"side_effect": org} if isinstance(org, Exception) else {"return_value": org})
+        )
+
+        await _run(handler, EventTypes.DELETE_STORED_DOCUMENTS.value, {"orgId": "org-1", "documentIds": [DOC_ID]})
+
+        assert handler.producer.send_event.await_args.kwargs["payload"]["documentIds"] == [DOC_ID]
+
+    @pytest.mark.asyncio
+    async def test_a_removal_that_works_never_reads_the_org(self) -> None:
+        handler, pipeline = _handler()
+        handler.event_processor.graph_provider.get_document = AsyncMock(side_effect=AssertionError("not read"))
+
+        await _run(handler, EventTypes.DELETE_STORED_DOCUMENTS.value, {"orgId": "org-1", "documentIds": [DOC_ID]})
+
+        pipeline.purge_stored_documents.assert_awaited_once_with("org-1", [DOC_ID])
+        handler.producer.send_event.assert_not_awaited()

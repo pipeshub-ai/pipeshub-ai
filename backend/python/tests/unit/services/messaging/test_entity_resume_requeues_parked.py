@@ -407,3 +407,19 @@ async def test_the_enable_still_succeeds_when_the_requeue_fails() -> None:
     )
     await _requeue_finished()
     assert producer.sent == []
+
+
+@pytest.mark.asyncio
+async def test_parked_requeue_skipped_when_indexing_change_full_sync_owed() -> None:
+    graph, producer = FakeGraph(), FakeProducer()
+    svc = _service(graph, producer)
+    _set_active(graph, True)
+    graph.docs[CollectionNames.APPS.value][CONNECTOR_ID].update(
+        {"pendingFullSync": True, "indexingFiltersChangedAt": 5}
+    )
+    graph.records()["parked"] = _record("parked", ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+
+    assert await svc._requeue_records_parked_while_off(CONNECTOR_ID) == 0
+
+    assert producer.sent == []
+    assert graph.records()["parked"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value

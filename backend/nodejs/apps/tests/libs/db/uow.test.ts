@@ -287,6 +287,30 @@ describe('libs/db unit of work', () => {
       }
     })
 
+    it('awaits an async after-commit hook before the unit returns, and logs a rejected one without raising it', async () => {
+      const pool = new FakePool()
+      const records = captureLogRecords()
+      const id = newRequestId('uow-async-hook')
+      const ran: string[] = []
+      try {
+        const out = await inRequestContext(id, () => inOrg('o', () => rtFor(pool).withUow({ write: true }, async (tx) => {
+          await tx.query('INSERT INTO t VALUES (1)')
+          tx.afterCommit(async () => { await new Promise((r) => setTimeout(r, 5)); ran.push('slow') })
+          tx.afterCommit(async () => { throw new RangeError('secret-value') })
+          tx.afterCommit(async () => { ran.push('last') })
+          return 'ok'
+        })))
+        expect(out).to.equal('ok')
+        expect(ran).to.deep.equal(['slow', 'last'])
+        const logged = recordsOf(records, id).filter((r) => r.message === 'uow.after_commit_failed')
+        expect(logged).to.have.length(1)
+        expect(logged[0]?.error_type).to.equal('RangeError')
+        expect(JSON.stringify(recordsOf(records, id))).to.not.contain('secret-value')
+      } finally {
+        sinon.restore()
+      }
+    })
+
     it('drops the after-commit hooks of a savepoint that rolls back, and keeps those of one that is released', async () => {
       const ran: string[] = []
       await inOrg('o', () => rtFor(new FakePool()).withUow({ write: true }, async (tx) => {

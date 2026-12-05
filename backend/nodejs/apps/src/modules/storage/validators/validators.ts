@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CONNECTOR_DOCUMENT_PAGE_MAX,
   CONNECTOR_VRID_PAGE_MAX,
   MAX_SIGNED_URL_TTL_SECONDS,
   RELOCATE_MAX_MOVES,
@@ -257,6 +258,24 @@ export const ConnectorVirtualRecordsSchema = z.object({
   headers: Headers,
 });
 
+export const ConnectorDocumentsSchema = z.object({
+  params: z.object({
+    connectorId: connectorIdSchema,
+  }),
+  query: z.object({
+    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    limit: z.coerce
+      .number()
+      .check(integerCheck())
+      .min(1)
+      .max(CONNECTOR_DOCUMENT_PAGE_MAX)
+      .optional(),
+    // The folder the documents were uploaded to, as the uploader named it (below the org's root).
+    path: treePath.optional(),
+  }),
+  headers: Headers,
+});
+
 // Ids are not checked for shape: one that is not an ObjectId cannot exist, and is answered missing.
 export const MissingDocumentsSchema = z.object({
   headers: Headers,
@@ -266,6 +285,44 @@ export const MissingDocumentsSchema = z.object({
       .min(1)
       .max(MAX_MISSING_DOCUMENT_IDS),
   }),
+});
+
+export const UPLOADS_PAGE_SCAN_MAX = 2000;
+const epochMs = z.coerce.number().check(integerCheck()).min(0);
+
+// Only knowledge-base areas can be listed: the route answers with ids of rows the caller did not name.
+export const UploadsPageSchema = z.object({
+  query: z
+    .object({
+      prefix: z
+        .string()
+        .max(512)
+        .regex(
+          /^PipesHub\/KnowledgeBase\/([^/]+\/)*$/,
+          'Not a knowledge base folder',
+        )
+        .refine(
+          (p) => !p.split('/').includes('..'),
+          'Not a knowledge base folder',
+        ),
+      createdAfter: epochMs,
+      createdBefore: epochMs,
+      afterPath: z.string().max(2048).optional(),
+      afterId: z
+        .string()
+        .regex(OBJECT_ID_REGEX, 'Not a document id')
+        .optional(),
+      scan: z.coerce
+        .number()
+        .check(integerCheck())
+        .min(1)
+        .max(UPLOADS_PAGE_SCAN_MAX)
+        .optional(),
+    })
+    .refine((q) => (q.afterPath === undefined) === (q.afterId === undefined), {
+      message: 'afterPath and afterId go together',
+    }),
+  headers: Headers,
 });
 
 export const DocumentIdParamsWithVersion = z.object({

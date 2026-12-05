@@ -1,5 +1,8 @@
 """``progressive_entity_tools``: POST_TOOL_USE hook that grants
 ``knowledgegraph__find_records_by_entity`` once ``search_entities`` has run.
+With the record-query flag it grants nothing: ``knowledgegraph__find_records``
+takes that tool's place and is granted from the first turn
+(``factory._initial_entity_tool_grant``, ``docs/record-query.md``).
 
 ``find_records_by_entity`` needs an entityId, and ``search_entities`` is the
 only tool that produces one, so its schema is left out of the initial grant
@@ -28,9 +31,10 @@ logger = logging.getLogger(__name__)
 
 SEARCH_ENTITIES_TOOL_NAME = "knowledgegraph__search_entities"
 PROGRESSIVE_FIND_RECORDS_TOOL_NAME = "knowledgegraph__find_records_by_entity"
-PROGRESSIVE_TOOL_NAMES: frozenset[str] = frozenset({PROGRESSIVE_FIND_RECORDS_TOOL_NAME})
+RECORD_QUERY_TOOL_NAME = "knowledgegraph__find_records"
+PROGRESSIVE_TOOL_NAMES: frozenset[str] = frozenset({PROGRESSIVE_FIND_RECORDS_TOOL_NAME, RECORD_QUERY_TOOL_NAME})
 ENTITY_TOOL_NAMES: frozenset[str] = frozenset(
-    {SEARCH_ENTITIES_TOOL_NAME, PROGRESSIVE_FIND_RECORDS_TOOL_NAME}
+    {SEARCH_ENTITIES_TOOL_NAME, PROGRESSIVE_FIND_RECORDS_TOOL_NAME, RECORD_QUERY_TOOL_NAME}
 )
 # `resolve_tool_name` falls back to a single-underscore join when the path
 # is not registered (see `_tool_naming.py`), so both spellings trigger.
@@ -38,8 +42,17 @@ _ENTITY_SEARCH_TRIGGER_NAMES = frozenset(
     {SEARCH_ENTITIES_TOOL_NAME, "knowledgegraph_search_entities"}
 )
 _ENTITY_HISTORY_NAMES = ENTITY_TOOL_NAMES | _ENTITY_SEARCH_TRIGGER_NAMES | {
-    "knowledgegraph_find_records_by_entity"
+    "knowledgegraph_find_records_by_entity", "knowledgegraph_find_records"
 }
+
+
+def progressive_tool_name(tool_state: "dict[str, Any] | None") -> str:
+    """The one listing tool this request grants progressively."""
+    from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+
+    return RECORD_QUERY_TOOL_NAME if knowledge_graph_policy_in(tool_state).record_query else (
+        PROGRESSIVE_FIND_RECORDS_TOOL_NAME
+    )
 
 
 def entity_tools_used_in_history(previous_conversations: list[dict[str, Any]] | None) -> bool:
@@ -48,14 +61,13 @@ def entity_tools_used_in_history(previous_conversations: list[dict[str, Any]] | 
     return bool(tool_names_used_in_history(previous_conversations) & _ENTITY_HISTORY_NAMES)
 
 
-def _grant(spec: "AgentSpec | None") -> None:
+def _grant(spec: "AgentSpec | None", name: str) -> None:
     """``tool_schemas_for_turn`` binds exactly ``spec.tool_names`` once it is
     non-empty, so a tool left out of the initial grant must be appended."""
     if spec is None or not spec.tool_names:
         return
-    for name in PROGRESSIVE_TOOL_NAMES:
-        if name not in spec.tool_names:
-            spec.tool_names.append(name)
+    if name not in spec.tool_names:
+        spec.tool_names.append(name)
 
 
 def progressive_entity_tools(context: "AgentContext") -> "Middleware[ToolResultContext]":
@@ -66,7 +78,8 @@ def progressive_entity_tools(context: "AgentContext") -> "Middleware[ToolResultC
 
         from app.agents.agent_loop.hooks._tool_naming import resolve_tool_name
 
-        if resolve_tool_name(ctx) not in _ENTITY_SEARCH_TRIGGER_NAMES:
+        name = progressive_tool_name(context.tool_state)
+        if name == RECORD_QUERY_TOOL_NAME or resolve_tool_name(ctx) not in _ENTITY_SEARCH_TRIGGER_NAMES:
             return
         # A failed or empty search leaves no entityId to pass it.
         if not context.tool_state.get(ENTITY_INDEX_CACHE_KEY):
@@ -74,14 +87,14 @@ def progressive_entity_tools(context: "AgentContext") -> "Middleware[ToolResultC
 
         run_scope = ctx.scope.turn.run if ctx.scope is not None else None
         if run_scope is not None:
-            _grant(run_scope.spec)
+            _grant(run_scope.spec, name)
             if getattr(run_scope, "visible_tools", None) is not None:
-                run_scope.visible_tools.update(PROGRESSIVE_TOOL_NAMES)
+                run_scope.visible_tools.add(name)
         # Hooks are shared with sub-agents; only grant to the root when it
         # can call search_entities itself (never deep mode's orchestrator).
         root_spec = context.root_agent_spec
         if root_spec is not None and SEARCH_ENTITIES_TOOL_NAME in (root_spec.tool_names or []):
-            _grant(root_spec)
+            _grant(root_spec, name)
 
     return _middleware
 
@@ -90,7 +103,9 @@ __all__ = [
     "ENTITY_TOOL_NAMES",
     "PROGRESSIVE_FIND_RECORDS_TOOL_NAME",
     "PROGRESSIVE_TOOL_NAMES",
+    "RECORD_QUERY_TOOL_NAME",
     "SEARCH_ENTITIES_TOOL_NAME",
     "entity_tools_used_in_history",
     "progressive_entity_tools",
+    "progressive_tool_name",
 ]

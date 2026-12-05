@@ -12,8 +12,8 @@ import { DemoSourceBadge } from '../components/demo-source-badge';
 import { DemoDataRemovalNotice } from '../components/demo-data-removal-notice';
 import { findSampleAccounts, removeDemoData } from '../remove-demo-data';
 
-vi.mock('react-i18next', () => ({
-  initReactI18next: { type: '3rdParty', init: () => undefined },
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;

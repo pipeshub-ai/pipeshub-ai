@@ -49,7 +49,7 @@ const chain = (result: unknown) => {
 };
 
 const session = (userId: string, role: 'admin' | 'member') =>
-  jwt.sign({ userId, orgId: ORG, email: `${userId}@example.invalid`, role, iat: now() - 3600 }, JWT_SECRET, { expiresIn: '3h' });
+  jwt.sign({ userId, orgId: ORG, email: `${userId}@example.invalid`, role, iat: now() - 3600, sst: (now() - 3600) * 1000 }, JWT_SECRET, { expiresIn: '3h' });
 
 const oauthAccess = (userId: string, scope: string) =>
   jwt.sign(

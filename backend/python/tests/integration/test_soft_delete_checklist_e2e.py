@@ -90,6 +90,7 @@ from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import RecordNotFoundError
 from app.utils.chat_helpers import enrich_virtual_record_id_to_result_with_fk_children
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.test_record_visibility_e2e import _ids_anywhere
 from tests.integration.test_soft_delete_e2e import _connect_arango, _connect_neo4j
 from tests.integration.test_trash_purge_e2e import _KV, DAY_MS, _Broker, _Lease
@@ -406,6 +407,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             kb_id=f"kb-chk-{suffix}", drive_id=f"drive-chk-{suffix}",
         )
         processor.org_id = w.org_id
+        bound_to_org(service, w.org_id)
         monkeypatch.setattr(TrashPurger, "_org_ids", AsyncMock(return_value=[w.org_id]))
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)

@@ -25,6 +25,7 @@ from app.services.llm_gateway.embedding_gateway import (
 )
 from app.services.llm_gateway.wire import refused_by_allowance
 from app.utils.aimodels import vetted_model_configuration
+from app.utils.error_class import failure_reason
 from app.utils.image_utils import get_mime_type_from_base64
 
 _CONCURRENCY_LIMIT = 5
@@ -124,9 +125,10 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
                 except Exception as e:
                     if refused_by_allowance(e):
                         raise  # the job's send allowance is spent: not one image's failure
+                    reason = failure_reason(e)
                     if self.logger:
-                        self.logger.warning(f"Gemini image embed failed for index {i}: {e}")
-                    return ImageEmbeddingResult(index=i, error=str(e))
+                        self.logger.warning(f"Gemini image embed failed for index {i}: {reason}")
+                    return ImageEmbeddingResult(index=i, error=reason)
 
         return await gather_or_cancel(
             [embed_single(i, ref) for i, ref in enumerate(image_base64s)]

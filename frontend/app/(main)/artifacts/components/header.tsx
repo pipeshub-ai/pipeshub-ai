@@ -111,14 +111,19 @@ export function ArtifactsHeader({
         )}
         <SegmentedControl.Root
           size="1"
+          data-icon-only=""
           value={viewMode}
           onValueChange={(value) => onViewModeChange(value as ArtifactsViewMode)}
         >
           <SegmentedControl.Item value="grid" aria-label={t('artifacts.gridView')} title={t('artifacts.gridView')}>
-            <MaterialIcon name="grid_on" size={16} />
+            <Flex align="center" justify="center">
+              <MaterialIcon name="grid_on" size={16} />
+            </Flex>
           </SegmentedControl.Item>
           <SegmentedControl.Item value="list" aria-label={t('artifacts.listView')} title={t('artifacts.listView')}>
-            <MaterialIcon name="view_list" size={16} />
+            <Flex align="center" justify="center">
+              <MaterialIcon name="view_list" size={16} />
+            </Flex>
           </SegmentedControl.Item>
         </SegmentedControl.Root>
       </Flex>

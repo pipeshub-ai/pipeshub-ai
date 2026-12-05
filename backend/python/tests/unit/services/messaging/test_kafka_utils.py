@@ -331,7 +331,7 @@ class TestCreateSyncMessageHandler:
     async def test_success_connector_from_event_type(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             mock_svc = AsyncMock()
             mock_svc.process_event = AsyncMock(return_value=True)
             MockSvc.return_value = mock_svc
@@ -344,7 +344,7 @@ class TestCreateSyncMessageHandler:
     async def test_success_connector_from_payload(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             mock_svc = AsyncMock()
             mock_svc.process_event = AsyncMock(return_value=True)
             MockSvc.return_value = mock_svc
@@ -374,7 +374,7 @@ class TestCreateSyncMessageHandler:
     async def test_no_connector_is_skipped(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             handler = await KafkaUtils.create_sync_message_handler(container, graph_provider)
             # event_type has no dot and payload has no connector: not addressed to this consumer
             result = await handler(StreamMessage(eventType="start", payload={}))
@@ -393,7 +393,7 @@ class TestCreateSyncMessageHandler:
     async def test_exception_reaches_the_consumer(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             mock_svc = AsyncMock()
             error = RuntimeError("error")
             mock_svc.process_event = AsyncMock(side_effect=error)
@@ -926,7 +926,7 @@ class TestCreateSyncMessageHandlerCoverage:
     async def test_success_connector_from_event_type(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             mock_svc = AsyncMock()
             mock_svc.process_event = AsyncMock(return_value=True)
             MockSvc.return_value = mock_svc
@@ -939,7 +939,7 @@ class TestCreateSyncMessageHandlerCoverage:
     async def test_success_connector_from_payload(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             mock_svc = AsyncMock()
             mock_svc.process_event = AsyncMock(return_value=True)
             MockSvc.return_value = mock_svc
@@ -968,7 +968,7 @@ class TestCreateSyncMessageHandlerCoverage:
     async def test_no_connector_is_skipped(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             handler = await KafkaUtils.create_sync_message_handler(container, graph_provider)
             result = await handler(StreamMessage(eventType="start", payload={}))
         assert result is True
@@ -978,7 +978,7 @@ class TestCreateSyncMessageHandlerCoverage:
     async def test_exception_reaches_the_consumer(self):
         container = _make_app_container()
         graph_provider = MagicMock()
-        with patch("app.services.messaging.kafka.utils.utils.EventService") as MockSvc:
+        with patch("app.edition_services.EventService") as MockSvc:
             mock_svc = AsyncMock()
             error = RuntimeError("error")
             mock_svc.process_event = AsyncMock(side_effect=error)

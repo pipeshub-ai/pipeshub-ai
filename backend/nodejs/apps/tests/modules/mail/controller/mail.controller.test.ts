@@ -3,7 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { MailController } from '../../../../src/modules/mail/controller/mail.controller'
 import { SmtpSettingsUnreadableError } from '../../../../src/modules/mail/services/mail.sender.service'
-import { NotFoundError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError } from '../../../../src/libs/errors/http.errors'
 import { isReaderWritten } from '../../../../src/libs/errors/reader-friendly'
 import { SMTP_PROBLEM_MESSAGES } from '../../../../src/modules/mail/types/mail-event.types'
 
@@ -113,7 +113,7 @@ describe('mail/controller/mail.controller', () => {
   })
 
   describe('sendMail', () => {
-    it('should throw NotFoundError when smtp is not configured', async () => {
+    it('answers 400 smtp_not_configured when smtp is not configured', async () => {
       mockSender.getSmtpConfig.resolves(null)
       const req: any = { body: {} }
       const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
@@ -122,7 +122,8 @@ describe('mail/controller/mail.controller', () => {
       await controller.sendMail(req, res, next)
 
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError)
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+      expect(next.firstCall.args[0].metadata).to.include({ reasonCode: 'smtp_not_configured' })
     })
 
     it('answers 503 when the stored SMTP settings cannot be read', async () => {
