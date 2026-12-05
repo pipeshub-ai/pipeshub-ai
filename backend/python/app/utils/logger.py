@@ -370,6 +370,9 @@ class Neo4jRecoveredConnectionFilter(logging.Filter):
         if record.levelno >= logging.ERROR and "<CONNECTION> error" in str(record.msg):
             record.levelno = logging.WARNING
             record.levelname = logging.getLevelName(logging.WARNING)
+            # The logger let the record through as an ERROR; at its new level it must
+            # still clear the configured threshold (LOG_LEVEL=ERROR drops it).
+            return logging.getLogger(record.name).isEnabledFor(logging.WARNING)
         return True
 
 

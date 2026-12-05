@@ -253,3 +253,27 @@ async def test_a_refused_private_endpoint_says_so_instead_of_unreachable() -> No
     assert body["details"]["error_code"] == "endpoint_not_allowed"
     assert "private or internal address" in body["message"]
     assert "Couldn't reach" not in body["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,level",
+    [
+        # The admin is told what to fix; nothing for whoever runs PipesHub to act on.
+        (_status_error(openai.AuthenticationError, 401, {"error": {"message": "bad key"}}), "warning"),
+        (_status_error(openai.RateLimitError, 429, {"error": {"message": "slow down"}}), "warning"),
+        # An unexplained failure is answered with a 500 and stays an ERROR.
+        (RuntimeError("boom"), "error"),
+    ],
+)
+async def test_only_a_failure_of_pipeshubs_own_is_logged_as_an_error(error: Exception, level: str) -> None:
+    logger = MagicMock()
+    model = MagicMock()
+    model.ainvoke = AsyncMock(side_effect=error)
+    with patch(f"{MODULE}.get_generator_model", return_value=model), \
+         patch(f"{MODULE}._probe_outbound_connectivity", new_callable=AsyncMock, return_value=True):
+        await perform_llm_health_check(_llm_config(), logger)
+
+    other = "error" if level == "warning" else "warning"
+    assert any("LLM health check failed" in str(c) for c in getattr(logger, level).call_args_list)
+    assert not any("LLM health check failed" in str(c) for c in getattr(logger, other).call_args_list)

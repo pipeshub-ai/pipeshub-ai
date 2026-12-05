@@ -93,7 +93,7 @@ from app.config.constants.arangodb import (
     MimeTypes,
     OriginTypes,
     ProgressStatus,
-    normalize_media_type,
+    sanitize_content_type,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
@@ -424,7 +424,7 @@ def get_mime_type_from_record(record: Record) -> str:
         str: The MIME type
     """
     # Try to get mime_type from record
-    stored = normalize_media_type(getattr(record, 'mime_type', None))
+    stored = sanitize_content_type(getattr(record, 'mime_type', None))
     if stored:
         return stored
 

@@ -725,6 +725,15 @@ class TestStreamResponseContentType:
         assert "\r" not in content_type and "\n" not in content_type
         assert content_type.startswith("text/plain")
 
+    def test_a_declared_charset_reaches_the_header(self) -> None:
+        from app.utils.streaming import create_stream_record_response
+
+        # Without it the server would declare these ISO-8859-1 bytes as UTF-8.
+        response = create_stream_record_response(
+            self._chunks(), "a.txt", mime_type="text/plain;\r\n name=a.txt; charset=iso-8859-1"
+        )
+        assert response.headers["content-type"] == "text/plain; charset=iso-8859-1"
+
     def test_unusable_mime_type_falls_back_to_octet_stream(self) -> None:
         from app.utils.streaming import create_stream_record_response
 

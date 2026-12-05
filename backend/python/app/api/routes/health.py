@@ -158,10 +158,11 @@ def _llm_health_check_needs_outbound(provider: str, configuration: dict[str, Any
     return True
 
 
-def _health_failure_level(exc: BaseException) -> int:
+def _log_health_failure(logger: logging.Logger, exc: BaseException, msg: str, *args: object) -> None:
     """A provider that is busy or down, or settings the admin has to fix, is answered to the admin
     and logged as a WARNING; a failure classed as PipesHub's own stays an ERROR."""
-    return logging.ERROR if classify_error(exc) == "internal" else logging.WARNING
+    log = logger.error if classify_error(exc) == "internal" else logger.warning
+    log(msg, *args)
 
 
 def _refused_endpoint(exc: BaseException) -> EndpointRefused | None:
@@ -1818,9 +1819,8 @@ async def perform_llm_health_check(
         return _http_exception_response(he)
     except Exception as e:
         # The admin who ran the check is shown why; only a failure of PipesHub's own is an ERROR.
-        logger.log(
-            _health_failure_level(e),
-            "LLM health check failed for %s model %s (%s): %s",
+        _log_health_failure(
+            logger, e, "LLM health check failed for %s model %s (%s): %s",
             provider, model_string, friendly_name, e,
         )
         return await _model_setup_failed_response("chat model", llm_config, model_name or model_string, e)
@@ -1923,7 +1923,7 @@ async def _probe_vision(llm_model: BaseChatModel, logger: Logger) -> str | None:
         # Rate limit, gateway 5xx, auth: says nothing about vision support, so
         # reporting "no vision" here would tell the admin to disable a
         # capability the model may well have.
-        logger.log(_health_failure_level(image_error), "Image probe failed for a reason unrelated to vision: %s", image_error)
+        _log_health_failure(logger, image_error, "Image probe failed for a reason unrelated to vision: %s", image_error)
         raise
 
     if not _response_text(response):

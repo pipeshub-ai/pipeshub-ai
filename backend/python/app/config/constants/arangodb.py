@@ -552,22 +552,49 @@ def normalize_file_extension(extension: str | None) -> str:
     return extension.lower().lstrip(".")
 
 
-_MEDIA_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*")
+# RFC 9110 token characters: a type and a subtype are each one token.
+_TOKEN = r"[A-Za-z0-9!#$%&'*+\-.^_`|~]+"
+_MEDIA_TYPE = re.compile(rf"{_TOKEN}/{_TOKEN}")
+_CHARSET = re.compile(_TOKEN)
 
 
-def normalize_media_type(value: str | None) -> str | None:
+def normalize_media_type(value: object) -> str | None:
     """The bare ``type/subtype`` of a MIME type a source reported, or None.
 
     Sources hand back what an email client wrote, such as
     ``'text/plain;\\r\\n name=a.lic; charset=utf-8'``: a folded header whose line break
     makes it an illegal HTTP header value, so a response carrying it is dropped
-    after it has started. Parameters are not kept; nothing downstream reads them.
-    Case is kept: stored types are compared exactly (``macroEnabled.12``).
+    after it has started. A value that is not one whole ``type/subtype`` before its
+    parameters is None, never a truncated type. Case is kept: stored types are
+    compared exactly (``macroEnabled.12``).
     """
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
-    match = _MEDIA_TYPE.match(value.split(";", 1)[0].strip())
+    match = _MEDIA_TYPE.fullmatch(value.split(";", 1)[0].strip())
     return match.group(0) if match else None
+
+
+def sanitize_content_type(value: object) -> str | None:
+    """A MIME type safe to store and send as ``Content-Type``: its bare type plus its
+    ``charset``, if that is a valid token; every other parameter is dropped.
+
+    The charset is kept because the bytes are served as they are: without it the
+    server declares ``text/*`` as UTF-8, which misreads an ISO-8859-1 file.
+    """
+    media_type = normalize_media_type(value)
+    if media_type is None:
+        return None
+    for param in str(value).split(";")[1:]:
+        name, sep, raw = param.strip().partition("=")
+        if not sep or name.strip().lower() != "charset":
+            continue
+        charset = raw.strip()
+        if len(charset) >= 2 and charset[0] == charset[-1] == '"':
+            charset = charset[1:-1]
+        if _CHARSET.fullmatch(charset):
+            return f"{media_type}; charset={charset}"
+        break
+    return media_type
 
 
 def get_mime_type_for_extension(
@@ -584,7 +611,7 @@ def get_mime_type_for_extension(
     mapped = FILE_MIME_TYPES.get(f".{normalized}") if normalized else None
     if mapped is not None:
         return mapped.value
-    return normalize_media_type(fallback) or fallback
+    return sanitize_content_type(fallback) or fallback
 
 
 RECONCILIATION_ENABLED_MIME_TYPES = file_types.RECONCILED_MIMES
