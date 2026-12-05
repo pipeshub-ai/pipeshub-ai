@@ -61,7 +61,7 @@ from app.harness.mcp_runner.settings import runners_enabled
 from app.harness.mcp_runner.transport import RunnerClientTransport, wrapped_refusal
 from app.utils.env_utils import env_int
 from app.utils.error_class import innermost_type
-from app.utils.log_redaction import redact_secrets_in_text
+from app.utils.log_redaction import redact_secrets_in_text, redact_values
 from app.utils.logging_fields import log_event
 from app.utils.temp_sweep import owner_marker, remove_owned
 from app.utils.url_redaction import redact_url, redact_urls_in_text
@@ -476,9 +476,10 @@ def server_error_message(error: BaseException, max_chars: int) -> str:
     return redact_secrets_in_text(redact_urls_in_text(error.message.strip()))[:max_chars]
 
 
-def _server_said(error: BaseException) -> str:
-    """A JSON-RPC error's own message, when the server sent one: its first line, for a status line."""
-    said = server_error_message(error, max_chars=10_000)
+def _server_said(error: BaseException, sent: tuple[str, ...] = ()) -> str:
+    """A JSON-RPC error's own message, when the server sent one: its first line, for a status line.
+    `sent` (the credential values this client sent) is masked before the cut, which could split one."""
+    said = redact_values(server_error_message(error, max_chars=10_000), sent)
     return said.splitlines()[0][:300] if said else ""
 
 
@@ -760,8 +761,9 @@ class MCPClientManager:
         elif (from_wire := _wire_failure(record, what="the handshake")) is not None:
             error = from_wire
             if isinstance(from_wire, MCPHttpStatusError):
+                said = _server_said(leaf, (*self.headers.values(), *self.env.values()))
                 error = MCPHttpStatusError(
-                    from_wire.status_code, _http_failure_message(from_wire.status_code, url, _server_said(leaf)),
+                    from_wire.status_code, _http_failure_message(from_wire.status_code, url, said),
                     challenge=from_wire.challenge,
                 )
         elif isinstance(leaf, MCPError) and _is_refused_redirect(leaf):

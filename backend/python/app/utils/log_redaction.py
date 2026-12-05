@@ -331,6 +331,24 @@ def redact_secrets_in_text(text: str) -> str:
     return text
 
 
+# A known value shorter than this is masked only where it stands alone, so it can't cut into a word.
+_MIN_UNBOUNDED_VALUE_CHARS = 8
+
+
+def redact_values(text: str, values: Iterable[object]) -> str:
+    """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
+    a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
+    (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone."""
+    found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
+    if not text or not found:
+        return text
+    pieces = [
+        re.escape(v) if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS else rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])"
+        for v in sorted(found, key=len, reverse=True)
+    ]
+    return re.sub("|".join(pieces), REDACTED, text)
+
+
 
 URL_PATTERN = re.compile(r"https?://\S+")
 # OpenAI-style organization/project/account ids (org-abc123, proj_x9...). A digit is required and
