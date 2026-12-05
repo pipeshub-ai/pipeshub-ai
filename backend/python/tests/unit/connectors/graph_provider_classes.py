@@ -22,6 +22,7 @@ READS = frozenset("""
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
     count_org_nodes
+    sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
