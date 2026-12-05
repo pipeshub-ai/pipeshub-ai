@@ -57,7 +57,8 @@ CAP_ADD = {
     "parsing": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "SETPCAP"},
     "mongodb": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
     # The stock PostgreSQL entrypoint owns its directories for the postgres user, then drops to it with gosu.
-    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
+    # KILL: the init stays root as PID 1 while the server runs as postgres (init: true, see stop_signal_gaps).
+    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "neo4j": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "redis": {"CHOWN", "DAC_READ_SEARCH", "SETUID", "SETGID"},
     # ADR-OPS-03: hands each etcd client its own certificate files; no network, read-only root.
