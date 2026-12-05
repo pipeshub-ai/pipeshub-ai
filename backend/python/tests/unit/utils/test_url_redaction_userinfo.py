@@ -8,10 +8,9 @@ whole URL is ``<redacted-url>``. Otherwise ``scheme://host[:port]`` and the path
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
+from app.utils import url_redaction
 from app.utils.url_redaction import redact_url, redact_urls_in_text
 
 REDACTED = "<redacted-url>"
@@ -113,10 +112,28 @@ def test_a_url_in_prose_keeps_its_host_when_punctuation_follows(text: str, shown
     assert redact_urls_in_text(text) == shown
 
 
+class _CountingSet(frozenset):
+    """A set that counts membership tests: one per character the trimming loop examines."""
+
+    tests = 0
+
+    def __contains__(self, item: object) -> bool:
+        type(self).tests += 1
+        return super().__contains__(item)
+
+
 @pytest.mark.parametrize("tail", ["!", "]", ".,;:!?]})>"])
-def test_trimming_trailing_punctuation_is_linear(tail: str) -> None:
-    text = "http://host/" + tail * 200_000 + "x"
-    started = time.perf_counter()
-    redact_urls_in_text(text)
-    redact_urls_in_text("http://host/" + tail * 200_000)
-    assert time.perf_counter() - started < 2.0
+def test_trimming_trailing_punctuation_does_work_linear_in_the_input(
+    tail: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counts the characters examined, not seconds: each trailing character is examined once."""
+    monkeypatch.setattr(url_redaction, "_SENTENCE_PUNCTUATION", _CountingSet(".,;:!?"))
+    work = {}
+    for n in (1_000, 4_000):
+        _CountingSet.tests = 0
+        url_redaction.redact_urls_in_text("http://host/" + tail * n + "x")  # ends in a letter: nothing to cut
+        url_redaction.redact_urls_in_text("http://host/" + tail * n)  # all of the run is examined
+        work[n] = _CountingSet.tests
+    assert work[1_000] >= 1_000, work  # the loop is what examines the run
+    assert work[1_000] <= 1_000 + 2 and work[4_000] <= 4_000 + 2 + 2, work
+    assert work[4_000] <= 4 * work[1_000] + 8, work
