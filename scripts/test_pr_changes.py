@@ -471,13 +471,21 @@ def _connector_folder(module_path: str) -> str | None:
     return None
 
 
+def _not_folders(roots: Path, repo: Path) -> list[str]:
+    """The paths a roots file lists that are not folders under ``repo``; none when there is no file."""
+    if not roots.is_file():
+        return []
+    listed = pc.extra_connector_paths(str(roots))
+    return [p for kind in ("root", "core") for p in listed[kind] if not (repo / p).is_dir()]
+
+
 class TestExtraConnectorRoots(unittest.TestCase):
     """scripts/extra-connector-roots.txt, when a build has one, adds connector roots and framework folders."""
 
     @staticmethod
-    def _load(roots: str | None, make_folders: bool = True, files: tuple[str, ...] = ()):
+    def _load(roots: str | None, make_folders: bool = True):
         """pr_changes.py loaded from a scratch repository's scripts/, with ``roots`` as its roots file. The folders it
-        lists are created there (unless ``make_folders`` is False), and ``files`` as empty files."""
+        lists are created there unless ``make_folders`` is False."""
         import importlib.util
         import shutil
 
@@ -492,9 +500,6 @@ class TestExtraConnectorRoots(unittest.TestCase):
                     words = line.split("#", 1)[0].split()
                     if make_folders and len(words) == 2 and not words[1].startswith("/") and ".." not in words[1].split("/"):
                         (repo / words[1]).mkdir(parents=True, exist_ok=True)
-            for file in files:
-                (repo / file).parent.mkdir(parents=True, exist_ok=True)
-                (repo / file).write_text("")
             spec = importlib.util.spec_from_file_location(f"pr_changes_{id(repo)}", scripts / "pr_changes.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -560,13 +565,26 @@ class TestExtraConnectorRoots(unittest.TestCase):
                 self._load(nested)
             self.assertIn("overlap", str(stopped.exception))
 
-    def test_a_listed_path_that_is_not_a_folder_stops_the_script(self) -> None:
-        with self.assertRaises(SystemExit) as missing:
-            self._load("root tools/connectors\n", make_folders=False)
-        self.assertIn("extra-connector-roots.txt:1: 'tools/connectors' is not a folder in the repository", str(missing.exception))
-        with self.assertRaises(SystemExit) as file:
-            self._load("core tools/framework.py\n", make_folders=False, files=("tools/framework.py",))
-        self.assertIn("extra-connector-roots.txt:1: 'tools/framework.py' is not a folder in the repository", str(file.exception))
+    def test_a_checkout_of_only_scripts_loads_and_classifies(self) -> None:
+        # The checks jobs check out scripts/ and .github/actions/ only: the listed folders are not on disk there.
+        sparse = self._load("root tools/connectors\ncore tools/framework\n", make_folders=False)
+        self.assertEqual(sparse.CONNECTOR_ROOTS[3:], ("tools/connectors",))
+        self.assertEqual(
+            sparse._integration_shards_for("tools/connectors/zendesk/x.py"),
+            sparse._integration_shards_for("backend/python/app/connectors/sources/zendesk/x.py"),
+        )
+
+    def test_the_committed_roots_file_names_only_existing_folders(self) -> None:
+        roots = ROOT / "scripts" / "extra-connector-roots.txt"
+        self.assertEqual(_not_folders(roots, ROOT), [])
+        with tempfile.TemporaryDirectory() as name:
+            repo = Path(name)
+            (repo / "scripts").mkdir()
+            (repo / "tools" / "connectors").mkdir(parents=True)
+            (repo / "tools" / "framework.py").write_text("")
+            listed = repo / "scripts" / "extra-connector-roots.txt"
+            listed.write_text("root tools/connectors\ncore tools/framework.py\nroot tools/gone\n")
+            self.assertEqual(sorted(_not_folders(listed, repo)), ["tools/framework.py", "tools/gone"])
 
     def test_every_workflow_filtered_on_the_script_also_lists_what_it_reads(self) -> None:
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
