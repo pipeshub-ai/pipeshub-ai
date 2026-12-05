@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.configuration_service import ConfigConflict
 from app.connectors.core.base.data_processor import (
     data_source_entities_processor as dsep,
 )
@@ -38,6 +39,7 @@ from app.connectors.core.registry.folder_id_scope import (
     remove_contents_first,
     remove_records_outside,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.unit.connectors.core.folder_id_world import (
     CONNECTOR_ID,
     ScopedConnector,
@@ -313,6 +315,40 @@ async def test_a_mark_that_cannot_be_saved_leaves_the_removal_to_run_again() -> 
     s = scope("not_in", "z")
     assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval(removed=2)
     assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval()
+
+
+_REFUSALS = [
+    pytest.param(lambda: ConfigConflict(APPLIED_PATH), id="kept-losing-to-another-writer"),
+    pytest.param(lambda: SecretUnavailable(APPLIED_PATH, "tag_failure"), id="stored-mark-unreadable"),
+]
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS)
+async def test_a_mark_the_store_refuses_to_clear_stops_the_sync_with_the_filter_error(refusal) -> None:
+    """Not the store's own error: the sync stops as for any mark that cannot be cleared, before anything is removed."""
+    world = tree_world()
+    config = config_service({APPLIED_PATH: {"applied": scope("not_in", "a").key()}})
+    config.update_config = AsyncMock(side_effect=refusal())
+
+    with pytest.raises(FilterSettingsUnavailableError):
+        await apply_scope(config, world.processor, CONNECTOR_ID, scope("not_in", "z"), world.ancestry, LOG)
+    with pytest.raises(FilterSettingsUnavailableError):
+        await folder_id_scope.forget_applied_scope(config, CONNECTOR_ID)
+    assert world.deleted == []
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS)
+async def test_a_mark_the_store_refuses_to_save_keeps_the_removal_and_runs_it_again(refusal, caplog) -> None:
+    """The removal is done and answered, the sync goes on, and the next run applies the filter again."""
+    world, config = tree_world(), config_service()
+    config.update_config = AsyncMock(side_effect=refusal())
+    s = scope("not_in", "z")
+
+    with caplog.at_level(logging.WARNING):
+        assert await apply_scope(config, world.processor, CONNECTOR_ID, s, world.ancestry, LOG) == ScopeRemoval(removed=2)
+
+    assert "folder_scope.applied_not_saved" in caplog.text
+    assert APPLIED_PATH not in config.stored
 
 
 async def test_a_forgotten_mark_makes_the_next_pass_remove_what_was_written_meanwhile() -> None:
