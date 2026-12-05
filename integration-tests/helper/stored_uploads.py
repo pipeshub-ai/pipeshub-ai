@@ -1,10 +1,12 @@
 """Chat attachments a test stored, removed when the test ends, including those a background upload stores.
 
 A test that sends an upload from a worker thread (to measure another request while that one is running) can fail
-before it waits for the worker: the other request raises, or an assertion fails first. The worker is a daemon, so a
-request that never answers cannot hold the run, and pytest may exit while it is still waiting. ``close`` therefore
-joins every worker ``start`` launched, within one bounded wait, before it removes what was registered. A worker
-still running after that wait removes its own upload when the answer arrives, while the process is still alive.
+before it waits for the worker: the other request raises, or an assertion fails first. ``close`` therefore joins every
+worker ``start`` launched, within one bounded wait, before it removes what was registered. A ``requests`` timeout is
+not a wall-clock deadline, so a worker can outlast that wait; it then removes its own upload when the answer arrives.
+The worker is not a daemon, so interpreter shutdown waits for it rather than killing it between the server storing
+the upload and the worker removing it. The wait is still bounded: the reply is a small JSON body, so it takes at most
+the connect timeout plus the read timeout plus the time to read that body.
 """
 
 from __future__ import annotations
@@ -31,8 +33,10 @@ def record_ids(resp: requests.Response | None) -> list[str]:
     except ValueError:
         return []
     items = body.get("attachments") if isinstance(body, dict) else None
+    if not isinstance(items, list):
+        return []
     return [
-        item["recordId"] for item in items or []
+        item["recordId"] for item in items
         if isinstance(item, dict) and isinstance(item.get("recordId"), str)
     ]
 
@@ -74,18 +78,18 @@ class StoredUploads:
         self._remove([(record_id, owner) for record_id in ids])
 
     def start(self, request: Callable[[], requests.Response], owner: Any = None) -> PendingUpload:  # noqa: ANN401
-        """Send ``request`` from a daemon worker that registers its answer itself, before anything reads it."""
+        """Send ``request`` from a worker that registers its answer itself, before anything reads it."""
 
         def run() -> None:
             try:
                 resp = request()
+                self.add(resp, owner)
             except Exception as exc:  # noqa: BLE001 - kept for the test to report; the thread has no caller
                 pending.error = exc
                 return
-            self.add(resp, owner)
             pending.response = resp
 
-        pending = PendingUpload(threading.Thread(target=run, daemon=True, name="stored-upload"))
+        pending = PendingUpload(threading.Thread(target=run, daemon=False, name="stored-upload"))
         with self._lock:
             if self._closed:
                 raise RuntimeError("StoredUploads is closed")
