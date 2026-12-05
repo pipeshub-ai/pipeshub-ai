@@ -1145,6 +1145,7 @@ const labsDecision = (save: {
   notices?: unknown;
   agentHarness?: unknown;
   dataRetention?: unknown;
+  responseLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1176,6 +1177,7 @@ export const setPlatformSettings =
         notices,
         agentHarness,
         dataRetention,
+        responseLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1216,6 +1218,7 @@ export const setPlatformSettings =
         notices,
         agentHarness,
         dataRetention,
+        responseLanguage,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1229,6 +1232,7 @@ export const setPlatformSettings =
                 notices,
                 agentHarness,
                 dataRetention,
+                responseLanguage,
                 expected,
               }),
             ),
