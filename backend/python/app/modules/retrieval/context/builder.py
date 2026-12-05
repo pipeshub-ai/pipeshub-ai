@@ -26,9 +26,9 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
     from app.modules.retrieval.context.units import Unit
-    from app.utils.chat_helpers import AdmitIds
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 
 @dataclass

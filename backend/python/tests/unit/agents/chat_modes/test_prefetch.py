@@ -430,7 +430,7 @@ class TestAConnectedAppsLimit:
 class TestThePeopleScope:
     @pytest.mark.parametrize("with_scope", [True, False])
     async def test_the_turns_people_scope_reaches_the_graph_context(self, with_scope) -> None:
-        async def admit(ids):
+        async def admit(ids: list[str]) -> set[str]:
             return set(ids)
 
         scope = admit if with_scope else None

@@ -313,7 +313,9 @@ class GroundingGate:
     async def _probe(self, subject: str) -> PrefetchResult | None:
         """One search for the subject alone, within the turn's own knowledge filters. Its results are read here and
         not added to the run's citation state: the model never saw them."""
-        from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_turn_people,
+        )
         from app.agents.chat_modes.prefetch import prefetch_retrieval
         from app.harness.knowledge.caller import caller_user_id_of
         from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY

@@ -610,7 +610,7 @@ class TestFetchMultipleRecordsImpl:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("admit", [None, AsyncMock(return_value={"x"})])
-    async def test_the_turns_people_reach_the_links_named_beside_a_record(self, admit):
+    async def test_the_turns_people_reach_the_links_named_beside_a_record(self, admit) -> None:
         from app.utils.fetch_full_record import _fetch_multiple_records_impl
 
         records_map = {"vr1": {"id": "r1", "record_name": "test1"}}
@@ -631,18 +631,18 @@ class TestFetchMultipleRecordsImpl:
         (AsyncMock(return_value=None), True),
         (None, True),
     ])
-    async def test_a_not_indexed_records_header_names_only_what_the_people_admit(self, admit, named):
+    async def test_a_not_indexed_records_header_names_only_what_the_people_admit(self, admit, named) -> None:
         from app.utils.fetch_full_record import _fetch_multiple_records_impl
 
         class _Resolver:
-            def __init__(self, **_kwargs):
+            def __init__(self, **_kwargs: object) -> None:
                 self.waiting = []
                 self.not_indexed = {"r1": {"status": "queued", "context": "Record ID: r1\n* Linked Record ID: out-chip"}}
 
-            async def decide(self, record_ids):
+            async def decide(self, record_ids: list[str]) -> None:
                 return None
 
-            async def resolve(self, record_id):
+            async def resolve(self, record_id: str) -> tuple[str, None, str]:
                 return record_id, None, "not indexed yet"
 
         with patch("app.utils.fetch_full_record._RecordResolver", _Resolver):
@@ -653,8 +653,11 @@ class TestFetchMultipleRecordsImpl:
         assert ("out-chip" in result["not_indexed_records"]["r1"]["context"]) is named
 
     @pytest.mark.asyncio
-    async def test_the_read_hands_the_turns_people_to_its_resolver(self):
-        from app.utils.fetch_full_record import _fetch_multiple_records_impl, _RecordResolver
+    async def test_the_read_hands_the_turns_people_to_its_resolver(self) -> None:
+        from app.utils.fetch_full_record import (
+            _fetch_multiple_records_impl,
+            _RecordResolver,
+        )
 
         admit = AsyncMock(return_value=None)
         spy = MagicMock(wraps=_RecordResolver)
@@ -668,7 +671,7 @@ class TestFetchMultipleRecordsImpl:
         assert spy.call_args.kwargs["admit_ids"] is admit
 
     @pytest.mark.asyncio
-    async def test_the_fetch_tool_hands_the_turns_people_to_the_read(self):
+    async def test_the_fetch_tool_hands_the_turns_people_to_the_read(self) -> None:
         from app.utils.fetch_full_record import create_fetch_full_record_tool
 
         admit = AsyncMock(return_value=None)

@@ -6332,7 +6332,7 @@ class TestEnrichRecordsWithGraphContext:
     # --- The turn's people scope ---
 
     @staticmethod
-    def _admit(kept):
+    def _admit(kept: set[str]) -> AsyncMock:
         """A people scope that admits ``kept`` (and every id it is not asked to judge)."""
         return AsyncMock(side_effect=lambda ids: set(ids) & set(kept))
 
@@ -6411,7 +6411,7 @@ class TestEnrichRecordsWithGraphContext:
 
     @pytest.mark.asyncio
     async def test_without_people_the_graph_is_asked_the_same_questions(self) -> None:
-        def run(admit):
+        def run(admit: AsyncMock) -> tuple:
             rec = self._ticket_record()
             gp = self._make_graph_provider(
                 incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},

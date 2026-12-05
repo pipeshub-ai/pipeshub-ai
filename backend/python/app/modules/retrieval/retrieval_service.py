@@ -662,7 +662,10 @@ def _links_admission(
         return None
 
     async def admit(ids: set[str]) -> set[str] | None:
-        from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_people_scope, people_scope_of_checked
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_people_scope,
+            people_scope_of_checked,
+        )
 
         held = scope.accessible if scope.people_filtered else scope.checked
         if held is None:

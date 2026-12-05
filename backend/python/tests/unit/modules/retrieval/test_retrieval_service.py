@@ -2354,7 +2354,9 @@ class TestSearchWithFilters:
 
     @pytest.mark.asyncio
     async def test_a_people_scope_that_holds_no_check_names_no_link(self) -> None:
-        from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
         from app.modules.retrieval.allowed_scope import Scope
         from app.modules.retrieval.retrieval_service import _links_admission
 
