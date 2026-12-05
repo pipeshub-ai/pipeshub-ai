@@ -33,12 +33,15 @@ def _label_cell(text: str) -> Optional[tuple[list[int], str]]:
     return nums, (m.group(3) or "").strip()
 
 
-def _parse(labels: list[tuple[int, int]], fields: list[tuple[str, int]]) -> Optional[list[list[int]]]:
+def _parse(
+    labels: list[tuple[int, int]], fields: list[tuple[str, int]], shared: list[bool]
+) -> Optional[list[list[int]]]:
     """Each field's labels (one for a single bit, msb and lsb for a range), or None unless exactly one reading fits.
 
     Labels mark field edges, so consecutive fields must be contiguous (next msb = previous lsb - 1). The
     grid's columns can put an edge label over the neighbouring field ("11 10" over MDT when 11 closes the
-    field before it), so a label may move to an adjacent field at a cost; the cheapest reading wins only
+    field before it), so a label that shares its cell with another label (``shared``) may move to an adjacent
+    field at a cost; a label alone in its cell stays with its column's field. The cheapest reading wins only
     when it is the only one at that cost.
     """
     starts = [col for _, col in fields]
@@ -69,7 +72,7 @@ def _parse(labels: list[tuple[int, int]], fields: list[tuple[str, int]]) -> Opti
                 for i in taken:
                     if k in label_owners[i]:
                         continue
-                    if not label_owners[i] & {k - 1, k + 1}:
+                    if not shared[i] or not label_owners[i] & {k - 1, k + 1}:
                         cost = float("inf")
                         break
                     cost += 1
@@ -98,6 +101,7 @@ def pair_text(label_row: Sequence[str], name_row: Sequence[str]) -> Optional[str
         columns.append(cell)
 
     labels: list[tuple[int, int]] = []
+    shared: list[bool] = []
     fields: list[tuple[str, int]] = []
     label_cells = 0
     for c, (label, name) in enumerate(columns):
@@ -110,6 +114,7 @@ def pair_text(label_row: Sequence[str], name_row: Sequence[str]) -> Optional[str
             if len(nums) == 2 and nums[0] <= nums[1]:
                 return None
             labels.extend((n, c) for n in nums)
+            shared.extend([len(nums) > 1] * len(nums))
         # Two names in one cell ("VTVM WPRI") means the grid merged boxes, so the bits can't be split between them.
         if len(merged_name.split()) > 1 or len(name.split()) > 1:
             return None
@@ -131,7 +136,7 @@ def pair_text(label_row: Sequence[str], name_row: Sequence[str]) -> Optional[str
     ):
         return None
 
-    spans = _parse(labels, fields)
+    spans = _parse(labels, fields, shared)
     if spans is None:
         return None
     return "; ".join(

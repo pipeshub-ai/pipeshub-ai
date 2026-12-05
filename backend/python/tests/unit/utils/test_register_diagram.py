@@ -170,3 +170,8 @@ def test_fields_spanning_two_labels_each_still_pair() -> None:
     assert pair_text(["15", "14", "13", "12", "11", "10", "9", "8"], ["SXL", "", "UXL", "", "MBE", "", "SBE", ""]) == (
         "SXL: bits 15:14; UXL: bits 13:12; MBE: bits 11:10; SBE: bits 9:8"
     )
+
+
+def test_a_label_alone_in_its_cell_stays_with_its_field() -> None:
+    # B spans 13 and 12 (its continuation cell is empty); the only full reading moves 13 onto A.
+    assert pair_text(["15", "13", "12", "11", "10", "9", "8"], ["A", "B", "", "C", "D", "E", "F"]) is None
