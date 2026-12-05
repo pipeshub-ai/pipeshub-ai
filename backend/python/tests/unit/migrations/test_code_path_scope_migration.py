@@ -502,6 +502,7 @@ _GROUP_METHODS_THAT_SET_NO_RECORD_GROUP = {
     "reindex_record_group_records": "queues records for indexing: status fields only",
     "replace_record_permissions": "permission edges of a record",
     "sweep_deleted_connector_writes": "deletes the writes of a removed connector",
+    "sample_record_ids_in_group": "reads a sample of a group's record ids",
 }
 
 
