@@ -558,6 +558,10 @@ async def execute_list_files(
                 # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
                 return False, _NOT_THIS_LISTING_CURSOR
 
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            admits_record,
+            turn_people_scope,
+        )
         from app.modules.agents.context.named_sources import nameable_source_ids
         from app.modules.agents.privacy.ledger import note_shown
         from app.modules.agents.qna.chat_state import remember_record_ids
@@ -571,6 +575,14 @@ async def execute_list_files(
             ]
             unnamed_sources = len(response.items) - len(kept)
             response.items = kept
+        people = await turn_people_scope(state)
+        if people is not None and response.items:
+            # The turn's people hold for each file; the folders and sources that lead to them stay.
+            response.items = [
+                item for item in response.items
+                if getattr(item.nodeType, "value", item.nodeType) != NodeType.RECORD.value
+                or admits_record(people, item.id)
+            ]
         fetchable = _record_ids_in_items(response.items)
         remember_record_ids(
             state,

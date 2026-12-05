@@ -79,6 +79,7 @@ from .ops.scope import (
 )
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import time_range_to_kh_filters
+from .ops.turn_people import admits_record, turn_people_scope
 from .resolver import RecordResolver
 from .views import (
     render_lookup_result_with_ids,
@@ -224,6 +225,15 @@ def _label_ids_in_view(view: NavigationView) -> dict[str, list[str]]:
         "records": [n.id for n in named if n.id and n.is_record],
         "nodes": [n.id for n in named if n.id and not n.is_record],
     }
+
+
+async def _within_scope_and_people(
+    state: ChatState, graph_provider: Any, user_key: str, org_id: str, ids: list[str],  # noqa: ANN401
+) -> set[str]:
+    """Of ``ids``, those inside the turn's limit and, when the turn names people, by them."""
+    inside = await ids_within_scope(state, graph_provider, user_key, org_id, ids)
+    people = await turn_people_scope(state)
+    return inside if people is None else {i for i in inside if admits_record(people, i)}
 
 
 def _nameable_rows(state: ChatState, rows: list[NodeRow]) -> tuple[list[NodeRow], int]:
@@ -675,6 +685,15 @@ class KnowledgeGraph:
                 view.breadcrumbs = [crumb for crumb in view.breadcrumbs if crumb.id in ancestors]
             view.rows = [row for row in view.rows if row.id in rows]
             view.related = [row for row in view.related if row.id in related]
+            people = await turn_people_scope(state)
+            if people is not None:
+                # The turn's people hold for every record the view names, on top of the tool's own people. A
+                # record outside them reads as one that does not exist; folders and sources lead on to the rest.
+                if view.current and view.current.node_type == "record" and not admits_record(people, view.current.id):
+                    return False, NODE_NOT_FOUND_MESSAGE
+                view.breadcrumbs = [c for c in view.breadcrumbs if c.node_type != "record" or admits_record(people, c.id)]
+                view.rows = [r for r in view.rows if r.node_type != "record" or admits_record(people, r.id)]
+                view.related = [r for r in view.related if r.node_type != "record" or admits_record(people, r.id)]
             view.rows, unnamed_sources = _nameable_rows(state, view.rows)
             limit_sources = connection_sources_of(state.get("filters"))
             await keep_context_blocks_inside_connection(
@@ -843,7 +862,7 @@ class KnowledgeGraph:
             frontend_url=await resolve_frontend_url(state.get("config_service")),
             excluded_app_ids=excluded_app_ids(state),
             # A match outside what the turn is limited to is not a match, and must not end the search.
-            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids),
+            within_scope=lambda ids: _within_scope_and_people(state, graph_provider, user_key, org_id, ids),
         )
 
         try:

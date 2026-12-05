@@ -15,6 +15,10 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import (
+    admits_record,
+    turn_people_scope,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
@@ -221,6 +225,14 @@ def _not_read_note(
 
 async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> list[str]:
     state = context.tool_state or {}
+    outside = await _ids_outside_place_scope(context, state, record_ids)
+    people = await turn_people_scope(context.tool_state)
+    if people is None:
+        return outside
+    return [*outside, *(rid for rid in record_ids if rid not in outside and not admits_record(people, rid))]
+
+
+async def _ids_outside_place_scope(context: "AgentContext", state: dict, record_ids: list[str]) -> list[str]:
     outside = await ids_outside_scope(state, context.graph_provider, context.user_id, context.org_id, record_ids)
     if not outside:
         return outside
@@ -378,8 +390,8 @@ async def execute_fetch_record(
         ),
     )
     try:
-        # A record outside what the turn is limited to is answered like one
-        # that does not exist.
+        # A record outside what the turn is limited to (its sources or its
+        # people) is answered like one that does not exist.
         outside = await _ids_outside_scope(context, record_ids)
         readable = [record_id for record_id in record_ids if record_id not in outside]
         result = (

@@ -91,6 +91,32 @@ async def test_assistant_turn_people_reach_search() -> None:
 
 
 @pytest.mark.asyncio
+async def test_assistant_turn_people_reach_the_tools_that_open_records_by_id() -> None:
+    """The turn's people also hold for ``fetch_record`` (and every tool reading ``turn_people``): the state built
+    from the route asks the record-filter engine with them, for the token user, and a record they did not write
+    reads as one that does not exist."""
+    from app.agents.actions.knowledge_graph.ops.fetch import _ids_outside_scope
+    from app.modules.retrieval.allowed_scope import frozen_scope
+
+    query_dict = await _assistant_query_dict(filters={"people": _PEOPLE})
+    retrieval = AsyncMock()
+    mine = {"v-mine": "rec-mine"}
+    retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True))
+    state = build_initial_state(
+        query_dict, {"userId": "user-1", "orgId": "org-1"}, MagicMock(), logging.getLogger("test"), retrieval,
+        AsyncMock(), None, MagicMock(), "", "", {}, "react", has_sql_connector=False,
+    )
+    context = MagicMock()
+    context.tool_state, context.graph_provider = state, AsyncMock()
+    context.user_id, context.org_id = "user-1", "org-1"
+
+    assert await _ids_outside_scope(context, ["rec-mine", "rec-theirs"]) == ["rec-theirs"]
+    args, kwargs = retrieval.allowed_scope.await_args
+    assert args[2]["people"] == _PEOPLE
+    assert kwargs["people_self_user_id"] == "user-1"
+
+
+@pytest.mark.asyncio
 async def test_assistant_turn_without_dates_has_no_turn_range() -> None:
     query_dict = await _assistant_query_dict(filters={"apps": ["app-1"]})
     assert query_dict.get(TURN_TIME_RANGE_KEY) is None
