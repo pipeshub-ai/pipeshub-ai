@@ -155,14 +155,24 @@ def _eval_marker(tree: _Marker, env: dict[str, bool]) -> bool:
     return left or right if kind == "or" else left and right
 
 
+def _conjuncts(tree: _Marker) -> list[_Marker]:
+    """The terms of a top-level ``and`` chain (the tree itself when it is not one)."""
+    if tree[0] == "and":
+        return _conjuncts(tree[1]) + _conjuncts(tree[2])
+    return [tree]
+
+
 def _always_excludes(expression: str, name: str) -> bool:
     """True when no marker assignment that includes ``name`` can match."""
     try:
         tree = _parse_marker_expr(expression)
     except ValueError:
         return False
+    # `... and not name and ...` excludes it whatever the rest says; core lines are such chains.
+    if ("not", ("id", name)) in _conjuncts(tree):
+        return True
     others = sorted(_marker_names(tree) - {name})
-    # A core line names a handful of markers. Past this, fail closed.
+    # Anything else is checked by trying every assignment, so past a handful of markers, fail closed.
     if len(others) > 12:
         return False
     for mask in range(1 << len(others)):
