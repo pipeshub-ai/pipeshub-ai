@@ -471,6 +471,9 @@ class TestStderrHelpers:
         ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L#pT4wKsN3bY"),
         ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L%3FpT4wKsN3bY"),
         ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L%23pT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4w[KsN3bY", "q7Rz2mXv9L%3FpT4w[KsN3bY"),
+        ("q7Rz2mXv9L?pT4w|KsN3bY", "q7Rz2mXv9L%3FpT4w|KsN3bY"),
+        ("q7Rz2mXv9L%?pT4wKsN3bY", "q7Rz2mXv9L%%3FpT4wKsN3bY"),
     ])
     def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self, key: str, in_path: str) -> None:
         import httpx

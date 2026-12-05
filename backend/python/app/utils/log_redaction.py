@@ -339,9 +339,9 @@ def redact_secrets_in_text(text: str) -> str:
 # all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
-# How a URL can hold a value: every character encoded, `quote`'s default, and every character
-# RFC 3986 lets a path keep (what httpx keeps). A server can echo any of them.
-_URL_SAFE_CHARS = ("", "/", "!$&'()*+,;=:@/")
+# How a URL can hold a value: every character encoded, `quote`'s default, every character RFC 3986
+# lets a path keep, and what httpx's (WHATWG) path encoder keeps. A server can echo any of them.
+_URL_SAFE_CHARS = ("", "/", "!$&'()*+,;=:@/", "!$%&'()*+,;=:@/[\\]^|")
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-F]{2}")
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
