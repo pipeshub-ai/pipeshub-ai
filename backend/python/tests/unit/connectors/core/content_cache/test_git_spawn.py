@@ -22,6 +22,7 @@ from app.connectors.core.base.content_cache.git_spawn import (
 )
 from harness_core.repos.git_cli import GitFailure
 from harness_core.repos.git_cli import classify_failure as classify
+from tests.support.eventually import until
 from tests.support.setpriv import needs_setpriv
 
 
@@ -335,6 +336,35 @@ async def test_a_daemon_holding_the_pipes_does_not_hold_run_git_and_the_transpor
             run_git(["-c", script], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", tick_s=0.05, **limits), 20  # type: ignore[arg-type]
         )
         assert result.stalled == (tail != "exit 0")
+        assert processes[0]._transport.is_closing(), "run_git left the transport to its destructor"  # type: ignore[attr-defined]
+    finally:
+        _reap(await asyncio.wait_for(_daemon_pid(pidfile), 10))
+
+
+async def test_a_command_reaped_before_run_git_first_waits_is_still_bounded_while_a_daemon_holds_its_pipes(
+    tmp_path, monkeypatch
+) -> None:
+    """On Python 3.12 ``process.wait()`` returns at once when the exit was reaped before it is first awaited, even while a
+    daemon still holds the pipes, so the run cannot rely on it to mean the pipes closed. A loaded host reaps a quick
+    command that early; here the spawn returns only once the exit is reaped, so the ordering does not depend on timing."""
+    pidfile = tmp_path / "daemon.pid"
+    processes: list[asyncio.subprocess.Process] = []
+    original = asyncio.create_subprocess_exec
+
+    async def reaped_first(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        process = await original(*args, **kwargs)
+        processes.append(process)
+        assert await until(lambda: process.returncode is not None)
+        return process
+
+    monkeypatch.setattr(git_spawn.asyncio, "create_subprocess_exec", reaped_first)
+    script = f"(setsid sh -c 'echo $$ > {pidfile}; exec sleep 60' &); exit 0"
+    try:
+        # the daemon lives 60 s: a run_git that waits for its pipes is still running at 20 s
+        result = await asyncio.wait_for(
+            run_git(["-c", script], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", tick_s=0.05, deadline_s=0.5), 20
+        )
+        assert result.returncode == 0 and not result.stalled
         assert processes[0]._transport.is_closing(), "run_git left the transport to its destructor"  # type: ignore[attr-defined]
     finally:
         _reap(await asyncio.wait_for(_daemon_pid(pidfile), 10))

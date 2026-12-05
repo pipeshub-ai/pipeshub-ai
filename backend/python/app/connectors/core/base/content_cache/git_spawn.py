@@ -362,8 +362,9 @@ async def run_git(
             kill_group(process.pid)
             await asyncio.shield(waiter)
         feeding.cancel()
-    # A straggler outside the session that still holds the pipes must not hold us.
-    done, _ = await asyncio.wait({out, tail}, timeout=grace if (stopped or stalled or straggler) else None)
+    # A straggler outside the session that still holds the pipes must not hold us. That includes a clean exit: when the
+    # exit was reaped before the first look, ``process.wait()`` returns at once while the pipes may still be open.
+    done, _ = await asyncio.wait({out, tail}, timeout=grace)
     data = out.result() if out in done else b""
     text = tail.result().text() if tail in done else ""
     for task in (out, tail):
