@@ -94,10 +94,10 @@ def succeeded(outcome: str | None) -> bool:
 
 
 def _get(url: str, **kwargs: Any) -> requests.Response:
-    """requests.get, waiting out PipesHub's rate limit."""
+    """requests.get, waiting out PipesHub's rate limit and a busy stack's passing 502/503s."""
     for _ in range(RATE_RETRIES):
         resp = requests.get(url, **kwargs)
-        if resp.status_code != 429:
+        if resp.status_code not in (429, 502, 503):
             return resp
         time.sleep(RATE_WAIT_SEC)
     return resp
