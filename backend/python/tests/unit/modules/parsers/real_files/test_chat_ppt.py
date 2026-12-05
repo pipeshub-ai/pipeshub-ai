@@ -90,7 +90,7 @@ async def test_a_second_ppt_reuses_the_kept_profile(pool: None) -> None:
 
 
 @needs_libreoffice
-async def test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe(
+async def test_a_damaged_ppt_is_refused_with_what_to_do_once_a_known_good_ppt_converts(
     pool: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     damaged = decks.ole2("PowerPoint Document", "Current User")
@@ -102,20 +102,74 @@ async def test_a_damaged_ppt_is_refused_with_what_to_do_and_starts_no_probe(
 
     assert refused.value.status == 400
     assert "It may be damaged or password-protected" in refused.value.message
-    assert libreoffice_convert._format_probe_results == {}
-    assert not libreoffice_convert._probes_in_flight
+    assert libreoffice_convert._format_probe_results[("ppt", "pptx")][0] is True
 
 
-async def test_a_ppt_load_failure_runs_libreoffice_once(
+async def test_a_ppt_load_failure_is_blamed_on_the_file_once_a_known_good_ppt_converts_probing_once(
     pool: None, fake_libreoffice: Callable[..., None], tmp_path: Path,
+) -> None:
+    fake_libreoffice()
+
+    for record_id in ("r-1", "r-2"):
+        with pytest.raises(PresentationAttachmentError) as refused:
+            await read_presentation(
+                decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id=record_id,
+            )
+        assert refused.value.status == 400
+        assert refused.value.message == presentations.legacy_unreadable("old.ppt")
+
+    # Two decks plus one probe of two runs: the second deck reuses the probe's answer.
+    assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 4
+
+
+async def test_a_ppt_load_failure_where_a_known_good_ppt_fails_too_is_a_server_failure(
+    pool: None, fake_libreoffice: Callable[..., None],
+) -> None:
+    fake_libreoffice(probe_ok=False)
+
+    with pytest.raises(PresentationAttachmentError) as refused:
+        await read_presentation(decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id="r")
+
+    assert refused.value.status == 503
+    assert refused.value.message == presentations.unavailable("old.ppt")
+
+
+async def test_a_ppt_load_failure_whose_probe_outlasts_the_deadline_is_a_server_failure_keeping_the_profile(
+    pool: None, fake_libreoffice: Callable[..., None], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(presentations, "_CONVERT_MIN_S", 1.0)
+    fake_libreoffice()
+    released = asyncio.Event()
+
+    async def never_answers(*_args: object) -> bool:
+        await released.wait()
+        return True
+
+    monkeypatch.setattr(libreoffice_convert, "_probe_format", never_answers)
+    try:
+        with pytest.raises(PresentationAttachmentError) as refused:
+            await read_presentation(
+                decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(8.0), record_id="r",
+            )
+    finally:
+        released.set()
+
+    assert refused.value.status == 503
+    assert refused.value.message == presentations.unavailable("old.ppt")
+    assert presentations._Profile.current() is not None
+
+
+async def test_a_ppt_libreoffice_could_not_load_keeps_the_profile(
+    pool: None, fake_libreoffice: Callable[..., None],
 ) -> None:
     fake_libreoffice()
 
     with pytest.raises(PresentationAttachmentError) as refused:
         await read_presentation(decks.ole2("PowerPoint Document"), "old.ppt", deadline=_deadline(), record_id="r")
 
-    assert "It may be damaged or password-protected" in refused.value.message
-    assert (tmp_path / "libreoffice-args.log").read_text().count("---") == 1
+    assert refused.value.status == 400
+    # LibreOffice exited by itself, so nothing can hold the profile's lock.
+    assert presentations._Profile.current() is not None
 
 
 async def test_a_libreoffice_killed_mid_conversion_is_a_server_failure_not_a_damaged_file(
@@ -128,6 +182,7 @@ async def test_a_libreoffice_killed_mid_conversion_is_a_server_failure_not_a_dam
 
     assert refused.value.status == 503
     assert refused.value.message == presentations.unavailable("old.ppt")
+    assert presentations._Profile.current() is None  # a killed run may leave its profile locked
 
 
 async def test_a_hung_conversion_is_killed_at_the_deadline_with_no_process_left(
