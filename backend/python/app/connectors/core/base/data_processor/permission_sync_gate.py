@@ -10,13 +10,16 @@ either way, and personal connectors are owner-only in both editions.
 
 import time
 import weakref
+from collections import defaultdict
+from collections.abc import Iterable
+from datetime import datetime, timezone
 from typing import Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.connector_builder import ConnectorScope
 
-# Written by the Node backend once it has checked the licence key: {"allowed": bool}.
+# Written by the Node backend once it has checked the licence key: {"allowed": bool, "until": ISO time or null, ...}.
 PERMISSION_SYNC_LICENCE_KEY = "/services/licence/permissionSync"
 LICENCE_MAX_AGE_SECONDS = 300
 # The answer per config service, with when it was read. The config cache keeps no entry for a missing key, so without
@@ -32,10 +35,37 @@ OPEN_CONNECTOR_TYPES = frozenset(c.value for c in (
 ))
 
 
+# Connectors this process limited since the licence watcher last looked (``note_limited``, ``take_limited``).
+# shortcut: in memory, per process; every connectors process runs its own watcher, so the process that limited queues.
+# A process that dies before its next check leaves it to the first check after a restart, which scans in full.
+_limited_since_last_check: set[str] = set()
+
+
+def note_limited(connector_id: str) -> None:
+    """A connector was limited: the watcher (``licence_lift.watch_licence``) looks again even while the install stays
+    licensed, and gives it its queued full syncs back. Without it, a connector limited by a run that ended after a
+    licensed one took over was never queued for the full sync that lifts it."""
+    _limited_since_last_check.add(connector_id)
+
+
+def take_limited() -> set[str]:
+    """The connectors limited since the last call, and forget them."""
+    taken = set(_limited_since_last_check)
+    _limited_since_last_check.difference_update(taken)
+    return taken
+
+
+class AccessLimitOwed(RuntimeError):
+    """A permission write was skipped inside a store transaction on a connector whose limit is not set yet (its licence
+    lapsed during the run). The limit is not written there, which would hold a second connection; the write fails, and
+    the limit is set before the next transaction or at the end of the run."""
+
+
 async def permission_sync_licensed(config_service: ConfigurationService) -> bool:
     """Whether the install is licensed, read at most once per ``LICENCE_MAX_AGE_SECONDS`` (a missing key included).
-    A failed read raises and is not remembered: answered as "no key", it would count as licensed and copy source
-    access again."""
+    Licensed means no key at all, or ``{"allowed": true}``; any other stored value (not a dict, or ``allowed`` not
+    exactly ``true``) is not licensed. A failed read raises and is not remembered: answered as "no key", it would
+    count as licensed and copy source access again. An ``until`` already behind the clock is not licensed either."""
     now = time.monotonic()
     answer = _licence_answers.get(config_service)
     if answer is not None and now - answer[0] <= LICENCE_MAX_AGE_SECONDS:
@@ -43,11 +73,25 @@ async def permission_sync_licensed(config_service: ConfigurationService) -> bool
     value = await config_service.get_config(
         PERMISSION_SYNC_LICENCE_KEY, use_cache=True, raise_on_error=True, max_age_seconds=LICENCE_MAX_AGE_SECONDS
     )
-    # shortcut: no key means licensed, so nothing changes before licence keys exist; the major release
-    # that turns the check on makes a missing key mean "not licensed".
-    licensed = not isinstance(value, dict) or value.get("allowed") is True
+    # shortcut: only a missing key means licensed, so nothing changes before licence keys exist; the major release
+    # that turns the check on makes a missing key mean "not licensed". A value that is there but malformed is not.
+    licensed = value is None or (
+        isinstance(value, dict) and value.get("allowed") is True and not _until_passed(value.get("until"))
+    )
     _licence_answers[config_service] = (now, licensed)
     return licensed
+
+
+def _until_passed(until: object) -> bool:
+    """Whether the answer's ``until`` is behind the clock, so an answer left by a Node that stopped checking lapses on
+    its own. ``None`` (no end given) has not passed; anything that is not an ISO time with a zone counts as passed."""
+    if until is None:
+        return False
+    try:
+        at = datetime.fromisoformat(until) if isinstance(until, str) else None
+    except ValueError:
+        return True
+    return at is None or at.tzinfo is None or at <= datetime.now(timezone.utc)
 
 
 def gated(app: dict[str, Any] | None) -> bool:
@@ -101,3 +145,35 @@ def personal_cap_reached(created_by: str, apps_of_type: list[dict]) -> bool:
         if (app.get("scope") or "").lower() == ConnectorScope.PERSONAL.value and app.get("createdBy")
     }
     return created_by not in owners and len(owners) >= PERSONAL_CONNECTOR_CAP
+
+
+# Written at connectors start-up for the Node licence check (N1): whether this install uses what a licence key pays
+# for. Once licence enforcement is on, Node keeps the first answer and gives the install its upgrade grace when it is.
+INSTALL_AFFECTED_KEY = "/services/licence/affected"
+
+
+def install_affected(apps_by_org: Iterable[list[dict[str, Any]]]) -> dict[str, Any]:
+    """Whether the install uses paid features, from each org's connector documents: a company-wide connector that copies
+    access from its source (``gated``), or more people than ``PERSONAL_CONNECTOR_CAP`` with their own connector to one
+    source, counted per org and including inactive connectors, as the cap counts them."""
+    # shortcut: a gated connector counts whether or not it has copied any access yet; reading its stored permissions
+    # would be exact, but the grace costs nothing for an install that turns out not to need it.
+    team_connectors = 0
+    over_cap: set[str] = set()
+    for apps in apps_by_org:
+        team_connectors += sum(1 for app in apps if gated(app))
+        owners: dict[str, set[str]] = defaultdict(set)
+        for app in apps:
+            connector_type = str(app.get("type") or "")
+            if (
+                (app.get("scope") or "").lower() == ConnectorScope.PERSONAL.value
+                and app.get("createdBy")
+                and personal_cap_applies(connector_type)
+            ):
+                owners[connector_type.upper()].add(app["createdBy"])
+        over_cap |= {connector_type for connector_type, people in owners.items() if len(people) > PERSONAL_CONNECTOR_CAP}
+    return {
+        "affected": bool(team_connectors or over_cap),
+        "teamConnectors": team_connectors,
+        "personalSourcesOverCap": sorted(over_cap),
+    }
