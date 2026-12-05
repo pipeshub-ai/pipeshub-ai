@@ -7,9 +7,9 @@ the estimate fits, and watches it while it loads (``guard``). This test reads th
 anything but those two modules names the resident build, or when ``bounded_build`` calls it without a guard.
 """
 import ast
-from pathlib import Path
 
-APP = Path(__file__).resolve().parents[4] / "app"
+from tests.support.app_tree import APP, may_contain_name, sources
+
 RESIDENT = "build_code_graph_edges"
 ALLOWED = {APP / "modules" / "code_graph" / "edge_builder.py",      # defines it (and `__all__`)
            APP / "modules" / "code_graph" / "bounded_build.py"}      # the one caller: admitted and guarded
@@ -29,10 +29,10 @@ def _names_the_resident_build(tree: ast.AST) -> list[int]:
 
 def test_only_the_oracle_module_names_the_resident_build() -> None:
     offenders = {}
-    for path in APP.rglob("*.py"):
-        if path in ALLOWED:
+    for path, text in sources():              # the tree is read once per process, and only a file that can name it is parsed
+        if path in ALLOWED or not may_contain_name(text, RESIDENT):
             continue
-        found = _names_the_resident_build(ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path)))
+        found = _names_the_resident_build(ast.parse(text, filename=str(path)))
         if found:
             offenders[str(path.relative_to(APP))] = found
     assert not offenders, f"these files use the resident build, which is unbounded: {offenders}"
