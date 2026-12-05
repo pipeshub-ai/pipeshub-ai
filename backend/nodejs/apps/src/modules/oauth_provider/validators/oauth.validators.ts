@@ -243,7 +243,7 @@ export const revokeSchema = z.object({
   body: z.object({
     token: credential().min(1),
     token_type_hint: z.enum(['access_token', 'refresh_token']).optional(),
-    // Absent for the agent flow, whose tokens are their own credential.
+    // Absent for the agent flow, whose tokens are their own credential, and for client_secret_basic.
     client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
   }),
@@ -253,7 +253,8 @@ export const introspectSchema = z.object({
   body: z.object({
     token: credential().min(1),
     token_type_hint: z.enum(['access_token', 'refresh_token']).optional(),
-    client_id: credential().min(1),
+    // Absent for client_secret_basic, which sends it in the Authorization header.
+    client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
   }),
 });

@@ -2661,7 +2661,7 @@
 {"id":"createOAuthProviderRouter POST /introspect #0 combo@body.client_id+body","payload":{"body":"1e400"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
 {"id":"createOAuthProviderRouter POST /introspect #0 missing@body.client_secret","payload":{"body":{"token":"test","token_type_hint":"access_token","client_id":"test"}},"expected":{"ok":"febde1c740e87e35"}},
 {"id":"createOAuthProviderRouter POST /introspect #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
-{"id":"createOAuthProviderRouter POST /introspect #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Token is required.\nClient id is required.","errors":[["INVALID_TYPE","body.token","Token is required."],["INVALID_TYPE","body.client_id","Client id is required."]]}},
+{"id":"createOAuthProviderRouter POST /introspect #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Token is required.","errors":[["INVALID_TYPE","body.token","Token is required."]]}},
 {"id":"createOAuthProviderRouter POST /introspect #0 query-empty","derive":"query-empty","expected":{"ok":"695823c21a9d8fc4"}},
 {"id":"createOAuthProviderRouter POST /introspect #0 params-empty","derive":"params-empty","expected":{"ok":"695823c21a9d8fc4"}}
 ]},

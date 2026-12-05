@@ -16,6 +16,7 @@ import { ScopeValidatorService } from '../services/scope.validator.service';
 import {
   InvalidGrantError,
   InvalidClientError,
+  InvalidRequestError,
   UnsupportedGrantTypeError,
   UnauthorizedClientError,
   InvalidScopeError,
@@ -46,7 +47,7 @@ import {
   oauthErrorCode,
 } from '../utils/oauth-failure';
 import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
-import { NO_CONTROL_CHARACTERS } from '../validators/oauth.validators';
+import { clientCredentials } from '../utils/client-credentials';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getOrgRepository } from '../../../libs/repositories/org';
@@ -394,31 +395,9 @@ export class OAuthProviderController {
     try {
       const tokenRequest: TokenRequest = req.body;
 
-      // Extract client credentials from Authorization header or body
-      let clientId = tokenRequest.client_id;
-      let clientSecret = tokenRequest.client_secret;
-
-      const authHeader = req.headers.authorization;
-      if (authHeader?.startsWith('Basic ')) {
-        const credentials = Buffer.from(
-          authHeader.substring(6),
-          'base64',
-        ).toString('utf-8');
-        const colonIndex = credentials.indexOf(':');
-        if (colonIndex !== -1) {
-          clientId = credentials.substring(0, colonIndex);
-          clientSecret = credentials.substring(colonIndex + 1);
-          // The header is not schema-checked: refuse what the body schema refuses, before any store read.
-          if (
-            !NO_CONTROL_CHARACTERS.test(clientId) ||
-            !NO_CONTROL_CHARACTERS.test(clientSecret)
-          ) {
-            throw new InvalidClientError(
-              'Client credentials must not contain control characters',
-            );
-          }
-        }
-      }
+      const credentials = clientCredentials(req);
+      let clientId = credentials.clientId ?? '';
+      const clientSecret = credentials.clientSecret;
 
       // Token exchange is handled before the client_id requirement, and that
       // is not an oversight. Every other grant here is a registered client
@@ -611,12 +590,9 @@ export class OAuthProviderController {
     _next: NextFunction,
   ): Promise<void> {
     try {
-      const { token, token_type_hint, client_id, client_secret } = req.body as {
+      const { token, token_type_hint } = req.body as {
         token: string;
         token_type_hint?: 'refresh_token' | 'access_token';
-        client_id?: string;
-        // A JSON body can carry any type here, null included.
-        client_secret?: unknown;
       };
 
       // An agent's assertion or access token is its own credential: it has no client_id to authenticate.
@@ -624,6 +600,8 @@ export class OAuthProviderController {
         res.status(200).send();
         return;
       }
+      const { clientId: client_id, clientSecret: client_secret } =
+        clientCredentials(req);
       if (!client_id) {
         throw new InvalidClientError('client_id is required');
       }
@@ -656,7 +634,10 @@ export class OAuthProviderController {
       // RFC 7009: Always return 200 OK, even if token was invalid/already revoked
       res.status(200).send();
     } catch (error) {
-      if (error instanceof InvalidClientError) {
+      if (
+        error instanceof InvalidClientError ||
+        error instanceof InvalidRequestError
+      ) {
         this.answerRefusal(res, error);
         return;
       }
@@ -680,12 +661,17 @@ export class OAuthProviderController {
     _next: NextFunction,
   ): Promise<void> {
     try {
-      const { token, client_id, client_secret } = req.body;
+      const { token } = req.body;
+      const { clientId: client_id, clientSecret: client_secret } =
+        clientCredentials(req);
+      if (!client_id) {
+        throw new InvalidClientError('client_id is required');
+      }
 
       // RFC 7662: Verify client credentials
       await this.oauthAppService.verifyClientCredentials(
         client_id,
-        client_secret,
+        client_secret as string,
       );
 
       // RFC 7662: Introspect token with ownership verification
@@ -697,7 +683,10 @@ export class OAuthProviderController {
 
       res.json(result);
     } catch (error) {
-      if (error instanceof InvalidClientError) {
+      if (
+        error instanceof InvalidClientError ||
+        error instanceof InvalidRequestError
+      ) {
         this.answerRefusal(res, error);
         return;
       }
