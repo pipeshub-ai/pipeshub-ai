@@ -80,6 +80,20 @@ describe('node places while browsing as a service account', () => {
     expect(useChatStore.getState().collectionMetaCache['folder-404']?.unavailable).toBeUndefined();
   });
 
+  it('looks up as the account a node you could not open yourself, and keeps your mark', async () => {
+    hub.getNodeChildren.mockRejectedValueOnce({ statusCode: 404 });
+    renderHook(() => useNodePlaces([{ id: 'folder-1', nodeType: 'folder' }]));
+    await act(async () => {});
+    expect(useChatStore.getState().collectionMetaCache['folder-1']).toMatchObject({ ancestorIds: [], unavailable: true });
+
+    renderHook(() => useNodePlaces([{ id: 'folder-1', nodeType: 'folder' }]), { wrapper: asAccount });
+    await act(async () => {});
+
+    expect(hub.getNodeChildren).toHaveBeenCalledTimes(2);
+    expect(hub.getNodeChildren.mock.lastCall?.[2]).toMatchObject({ asServiceAccount: 'svc-1' });
+    expect(useChatStore.getState().collectionMetaCache['folder-1']).toMatchObject({ ancestorIds: ['kb-1'], unavailable: true });
+  });
+
   it('still marks one you cannot open yourself', async () => {
     hub.getNodeChildren.mockRejectedValue({ statusCode: 404 });
     renderHook(() => useNodePlaces([{ id: 'folder-405', nodeType: 'folder' }]));

@@ -50,6 +50,7 @@ import {
 } from '../../tokens_manager/utils/connector.utils';
 import { safeParsePagination } from '../../../utils/safe-integer';
 import {
+  BackendCallOptions,
   KB_BEING_DELETED_MESSAGE,
   unansweredKind,
 } from '../../../libs/errors/backend-error';
@@ -145,7 +146,7 @@ export function knowledgeHubSearchQuery(raw: unknown): string | undefined {
  * Supports browsing KBs, apps, folders, record groups, and records
  */
 export const getKnowledgeHubNodes =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, callOptions: BackendCallOptions = {}) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -222,6 +223,18 @@ export const getKnowledgeHubNodes =
         undefined,
         { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS },
       );
+      // handleConnectorResponse maps without the call options, so a refused
+      // credential Node minted is mapped here first.
+      if (
+        callOptions.credential !== undefined &&
+        (response.statusCode < 200 || response.statusCode >= 300)
+      ) {
+        throw handleBackendError(
+          response,
+          'get knowledge hub nodes',
+          callOptions,
+        );
+      }
 
       handleConnectorResponse(
         response,

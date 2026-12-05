@@ -26,7 +26,7 @@ import {
 } from '@/app/components/knowledge-limit';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, isRequestCancelledError } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceTokensApi } from '../api';
 import type {
@@ -127,6 +127,9 @@ export function ServiceAccountTokensPanel({
   const [accessTargetId, setAccessTargetId] = useState<string | null>(null);
   const [accessValue, setAccessValue] = useState<KnowledgeLimitValue>(null);
   const [isSavingAccess, setIsSavingAccess] = useState(false);
+  // A token whose save failed: the change may have landed while its follow-up
+  // did not, so the same choice can be saved again.
+  const [accessRetryId, setAccessRetryId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!account) return;
@@ -219,13 +222,18 @@ export function ServiceAccountTokensPanel({
         knowledgeLimitForApi(accessValue) ?? null
       );
       setTokens((current) => current.map((token) => (token.id === updated.id ? updated : token)));
-      setAccessTargetId(null);
+      // Another token's editor may have been opened while this one saved.
+      setAccessTargetId((current) => (current === updated.id ? null : current));
+      setAccessRetryId((current) => (current === updated.id ? null : current));
       addToast({
         variant: 'success',
         title: t('workspace.serviceAccounts.tokens.accessSavedTitle'),
         duration: 3000,
       });
     } catch (err: unknown) {
+      // Cancelled when the account changed: nothing to tell.
+      if (isRequestCancelledError(err)) return;
+      setAccessRetryId(accessTarget.id);
       addToast({
         variant: 'error',
         title: t('workspace.serviceAccounts.tokens.accessErrorTitle'),
@@ -736,7 +744,7 @@ export function ServiceAccountTokensPanel({
                     <Button
                       size="2"
                       style={{ cursor: 'pointer' }}
-                      disabled={!accessChanged || !isKnowledgeLimitValid(accessValue)}
+                      disabled={(!accessChanged && accessRetryId !== accessTargetId) || !isKnowledgeLimitValid(accessValue)}
                       loading={isSavingAccess}
                       onClick={() => void handleSaveAccess()}
                     >

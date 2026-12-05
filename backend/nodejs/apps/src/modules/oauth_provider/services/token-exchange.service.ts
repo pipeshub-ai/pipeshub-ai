@@ -17,6 +17,7 @@ import {
   SERVICE_TOKEN_PREFIX,
 } from '../constants/constants';
 import { KnowledgeLimit, TokenResponse } from '../types/oauth.types';
+import { isKnowledgeLimitWithin } from '../types/knowledge_limit';
 import { withoutRetiredScopes } from '../config/scopes.config';
 import { oauthPrincipalKind } from '../utils/principal-kind';
 
@@ -199,6 +200,27 @@ export class TokenExchangeService {
         knowledgeLimit: actor.knowledgeLimit,
       },
     );
+
+    // A limit change saved after resolveActor read the limit revokes the
+    // account's delegated tokens, but could run before this row existed. Read
+    // it again now the row is written: a change from here on revokes the row.
+    const now = await this.oauthTokenService
+      .verifyAccessToken(request.subjectToken)
+      .catch(() => undefined);
+    if (
+      !now ||
+      !isKnowledgeLimitWithin(actor.knowledgeLimit, now.knowledgeLimit)
+    ) {
+      await this.oauthTokenService.revokeToken(
+        tokens.accessToken,
+        app.clientId,
+        'access_token',
+      );
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The service token changed during the exchange. Exchange it again.',
+      );
+    }
 
     await this.delegationService.recordEvent({
       orgId: actor.orgId,

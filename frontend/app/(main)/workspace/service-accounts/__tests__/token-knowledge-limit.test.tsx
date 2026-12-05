@@ -254,4 +254,29 @@ describe("changing what an existing service token can see", () => {
     await waitFor(() => expect(updateKnowledgeLimit).toHaveBeenCalledWith(TOKEN.id, ACCOUNT.id, null));
     expect(await screen.findByText(limitCopy.serviceAccount.canSeeEverything)).toBeTruthy();
   });
+
+  it('can save the same limit again after a failed save that landed', async () => {
+    const limited = { apps: [OTHER_APP], recordGroups: [], records: [] };
+    listTokens.mockResolvedValueOnce({ tokens: [TOKEN] });
+    // The limit was stored, but what followed it failed.
+    listTokens.mockResolvedValue({ tokens: [{ ...TOKEN, knowledgeLimit: limited }] });
+    updateKnowledgeLimit.mockRejectedValueOnce(new Error('revocation failed'));
+    updateKnowledgeLimit.mockResolvedValue({ token: { ...TOKEN, knowledgeLimit: limited } });
+    renderPanel();
+
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: tokens.changeAccessAria.replace('{{name}}', TOKEN.name),
+      })
+    );
+    fireEvent.click(radio(`service-token-access-${TOKEN.id}`, 'only'));
+    fireEvent.click(screen.getByRole('button', { name: 'pick a source' }));
+    fireEvent.click(screen.getByRole('button', { name: tokens.accessSave }));
+    await waitFor(() => expect(listTokens).toHaveBeenCalledTimes(2));
+
+    const save = screen.getByRole('button', { name: tokens.accessSave }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(updateKnowledgeLimit).toHaveBeenCalledTimes(2));
+  });
 });

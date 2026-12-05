@@ -231,7 +231,9 @@ const NO_CHILDREN: ChildrenState = { items: [], nextCursor: null, status: 'loadi
 export function useNodeChildren(nodeType: string, nodeId: string) {
   const viewer = useKnowledgeHubViewer();
   const [state, setState] = useState<ChildrenState>(NO_CHILDREN);
-  const currentRef = useRef(nodeId);
+  // Node and viewer: a page asked as one viewer is not another viewer's.
+  const requestKey = `${viewer ?? ''}\u0000${nodeId}`;
+  const currentRef = useRef(requestKey);
 
   const load = useCallback(
     async (cursor: string | null) => {
@@ -247,7 +249,7 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           quiet: true,
           ...(viewer ? { asServiceAccount: viewer } : {}),
         });
-        if (currentRef.current !== nodeId) return;
+        if (currentRef.current !== requestKey) return;
         setState((s) => {
           const kept = cursor && s.loadedFor === nodeId ? s.items : [];
           const seen = new Set(kept.map((item) => item.id));
@@ -260,18 +262,18 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           };
         });
       } catch {
-        if (currentRef.current !== nodeId) return;
+        if (currentRef.current !== requestKey) return;
         setState((s) => (cursor ? { ...s, loadingMore: false } : { ...s, status: 'error' }));
       }
     },
-    [nodeType, nodeId, viewer]
+    [nodeType, nodeId, viewer, requestKey]
   );
 
   useEffect(() => {
-    currentRef.current = nodeId;
+    currentRef.current = requestKey;
     if (nodeId) void load(null);
     else setState(NO_CHILDREN);
-  }, [load, nodeId]);
+  }, [load, nodeId, requestKey]);
 
   const current = state.loadedFor === nodeId;
   return {
@@ -502,7 +504,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
   const setCollectionMetaCache = useChatStore((s) => s.setCollectionMetaCache);
   const [retryTick, setRetryTick] = useState(0);
   const unplaced = nodes
-    .filter(({ id }) => !metaCache[id]?.ancestorIds && !placeAsked.has(askedAs(id)))
+    // Your own refusal (unavailable, no place) does not answer for a service account.
+    .filter(({ id }) => (!metaCache[id]?.ancestorIds || (viewer && metaCache[id]?.unavailable)) && !placeAsked.has(askedAs(id)))
     .slice(0, MAX_PLACE_LOOKUPS)
     .map(({ id, nodeType }) => `${id}:${nodeType}`)
     .join(',');
@@ -545,6 +548,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
             nodeType: known?.nodeType || self.nodeType,
             connector: known?.connector ?? '',
             ancestorIds: path.slice(0, -1).map((crumb) => crumb.id),
+            // The mark is your own chat's; the account opening the node does not lift it.
+            ...(viewer && known?.unavailable ? { unavailable: true } : {}),
           };
           setCollectionMetaCache(update);
         })

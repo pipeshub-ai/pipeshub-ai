@@ -393,25 +393,28 @@ describe('ServiceTokenService', () => {
         expect(tokens.revokeDelegatedTokensForActor.calledOnce).to.equal(true);
       });
 
-      it('leaves them alone when the limit is lifted, since they see no more than before', async () => {
-        const { service, tokens } = makeService();
-        tokens.listAccessTokensForUser.resolves(listed(limit));
-        tokens.setAccessTokenKnowledgeLimit.resolves(saved(null));
-
-        await service.updateKnowledgeLimit(orgId, accountId, 't1', null);
-
-        expect(tokens.revokeDelegatedTokensForActor.called).to.equal(false);
-      });
-
-      it('leaves them alone when the limit only gains items', async () => {
+      // Every change revokes: a comparison with the limit read before the
+      // write would miss a concurrent change, and a retry must revoke again.
+      it('revokes them when the limit is lifted or only gains items', async () => {
         const { service, tokens } = makeService();
         const wider = { ...limit, apps: [...limit.apps, ...other.apps] };
         tokens.listAccessTokensForUser.resolves(listed(limit));
         tokens.setAccessTokenKnowledgeLimit.resolves(saved(wider));
 
         await service.updateKnowledgeLimit(orgId, accountId, 't1', wider);
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', null);
 
-        expect(tokens.revokeDelegatedTokensForActor.called).to.equal(false);
+        expect(tokens.revokeDelegatedTokensForActor.calledTwice).to.equal(true);
+      });
+
+      it('revokes them on a retry that saves the limit already stored', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves(listed(limit));
+        tokens.setAccessTokenKnowledgeLimit.resolves(saved(limit));
+
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', limit);
+
+        expect(tokens.revokeDelegatedTokensForActor.calledOnceWithExactly(accountId)).to.equal(true);
       });
 
       it('revokes nothing when the token is not found', async () => {

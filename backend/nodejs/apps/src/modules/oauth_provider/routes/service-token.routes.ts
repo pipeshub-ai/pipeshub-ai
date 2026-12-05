@@ -9,6 +9,7 @@ import { AppConfig } from '../../tokens_manager/config/config';
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
+import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   createServiceTokenSchema,
@@ -40,6 +41,8 @@ export function createServiceTokenRouter(container: Container): Router {
 
   router.use(authMiddleware.authenticate.bind(authMiddleware));
   router.use(rateLimiter);
+  // The browse-as routes paste these into the connector service's URL.
+  guardPathParams(router, 'parentType', 'parentId');
 
   // Admin-only throughout. A service token grants a machine its own view of
   // the organisation's documents, so minting one is an act of granting access
@@ -88,7 +91,7 @@ export function createServiceTokenRouter(container: Container): Router {
   // Picking what a token may see, from what its service account can see: the
   // knowledge hub's browse routes, answered as the account. In person only,
   // since it shows an administrator the account's view.
-  const browse = getKnowledgeHubNodes(appConfig);
+  const browse = getKnowledgeHubNodes(appConfig, { credential: 'service' });
   router.get(
     '/knowledge-hub/nodes',
     requireSessionAuth,

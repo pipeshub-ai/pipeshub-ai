@@ -41892,7 +41892,6 @@ paths:
         tokens, OAuth tokens and service tokens are refused.
       security:
         - bearerAuth: []
-        - oauth2: [user:read]
       parameters:
         - name: serviceAccountId
           in: query
@@ -41961,7 +41960,6 @@ paths:
         tokens, OAuth tokens and service tokens are refused.
       security:
         - bearerAuth: []
-        - oauth2: [user:read]
       parameters:
         - name: parentType
           in: path
@@ -42043,7 +42041,6 @@ paths:
       operationId: updateServiceTokenKnowledgeLimit
       security:
         - bearerAuth: []
-        - oauth2: [user:invite]
       parameters:
         - name: tokenId
           in: path

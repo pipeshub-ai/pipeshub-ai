@@ -22,10 +22,7 @@ import {
 } from '../constants/constants';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { KnowledgeLimit } from '../types/oauth.types';
-import {
-  isKnowledgeLimitWithin,
-  knowledgeLimitSize,
-} from '../types/knowledge_limit';
+import { knowledgeLimitSize } from '../types/knowledge_limit';
 import { audit } from '../../../libs/services/audit';
 import { userRefusal } from '../../user_management/utils/user-audit';
 
@@ -464,18 +461,17 @@ export class ServiceTokenService {
       );
     }
 
-    // What the token could see before, to tell a narrowing from a widening.
-    const before = (
+    const listed = (
       await this.oauthTokenService.listAccessTokensForUser(
         clientId,
         account.id,
         SERVICE_TOKEN_LIST_LIMIT,
       )
-    ).find((listed) => listed.id === tokenId);
+    ).some((token) => token.id === tokenId);
     // Not found comes before the limit is judged, so a token of another
     // account is 404 whatever the limit names. The listing is complete: an
     // account holds at most SERVICE_TOKEN_MAX_ACTIVE live tokens.
-    if (!before) {
+    if (!listed) {
       throw userRefusal(
         new NotFoundError('Service token not found'),
         'not_found',
@@ -503,11 +499,11 @@ export class ServiceTokenService {
     // above does not reach it. It lives five minutes, but a narrowing has to
     // hold now, so the account's delegated tokens are revoked; the integration
     // exchanges again and gets the new limit. They are not linked to the
-    // service token they came from, so all of the account's go. A widening
-    // leaves them alone: they see no more than they were given.
-    if (!isKnowledgeLimitWithin(before.knowledgeLimit, knowledgeLimit)) {
-      await this.revokeDelegatedTokensForServiceAccount(orgId, account.id);
-    }
+    // service token they came from, so all of the account's go. Every change
+    // revokes, widening included: comparing with the limit read earlier would
+    // miss a concurrent change, and a retry after a failed revocation saves
+    // the same limit again and must still revoke.
+    await this.revokeDelegatedTokensForServiceAccount(orgId, account.id);
 
     audit('service_account.token.access_change', {
       target: account.id,

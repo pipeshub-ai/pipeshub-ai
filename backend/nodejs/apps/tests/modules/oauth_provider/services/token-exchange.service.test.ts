@@ -65,6 +65,7 @@ function makeService(
       expiresIn: DELEGATED_TOKEN_LIFETIME_SECONDS,
       scope: 'kb:read semantic:write',
     }),
+    revokeToken: sinon.stub().resolves(true),
   };
   const delegations = {
     resolveSubject: sinon.stub().resolves(
@@ -176,6 +177,31 @@ describe('TokenExchangeService', () => {
       });
 
       expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.deep.equal(limit);
+    });
+
+    it('revokes the issued token and refuses when the limit changed during the exchange', async () => {
+      const limit = { apps: ['a'], recordGroups: [], records: [] };
+      const { service, tokens } = makeService({ payload: servicePayload() });
+      // Read again once the row is written: narrowed meanwhile.
+      tokens.verifyAccessToken.onSecondCall().resolves(servicePayload({ knowledgeLimit: limit }));
+
+      await expectRefusal(
+        () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+        { oauthError: 'invalid_grant', contains: 'Exchange it again' },
+      );
+      expect(tokens.revokeToken.calledOnce).to.equal(true);
+      expect(tokens.revokeToken.firstCall.args[0]).to.equal('header.payload.signature');
+      expect(tokens.verifyAccessToken.secondCall.calledAfter(tokens.generateTokens.firstCall)).to.equal(true);
+    });
+
+    it('keeps the issued token when the limit is unchanged or only widened', async () => {
+      const limit = { apps: ['a'], recordGroups: [], records: [] };
+      const { service, tokens } = makeService({ payload: servicePayload({ knowledgeLimit: limit }) });
+      tokens.verifyAccessToken.onSecondCall().resolves(servicePayload());
+
+      await service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' });
+
+      expect(tokens.revokeToken.called).to.equal(false);
     });
 
     it('leaves the delegated token unlimited when the service token is', async () => {
