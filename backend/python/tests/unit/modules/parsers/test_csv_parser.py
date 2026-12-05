@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.modules.parsers.csv.csv_parser import CSVParser
+from app.utils.indexing_helpers import deduplicate_headers
 from tests.support.table_model import keyed_answer
 
 
@@ -83,33 +84,33 @@ class TestParseValue:
 
 
 # ---------------------------------------------------------------------------
-# _deduplicate_headers
+# deduplicate_headers
 # ---------------------------------------------------------------------------
 class TestDeduplicateHeaders:
     def test_duplicates_get_suffix(self, parser):
         headers = ["A", "B", "A"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2"]
 
     def test_no_duplicates_unchanged(self, parser):
         headers = ["X", "Y", "Z"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["X", "Y", "Z"]
 
     def test_triple_duplicate(self, parser):
         headers = ["Col", "Col", "Col"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["Col", "Col_2", "Col_3"]
 
     def test_empty_list(self, parser):
-        assert parser._deduplicate_headers([]) == []
+        assert deduplicate_headers([]) == []
 
     def test_single_header(self, parser):
-        assert parser._deduplicate_headers(["Only"]) == ["Only"]
+        assert deduplicate_headers(["Only"]) == ["Only"]
 
     def test_multiple_different_duplicates(self, parser):
         headers = ["A", "B", "A", "B", "C"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2", "B_2", "C"]
 
 

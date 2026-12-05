@@ -69,7 +69,7 @@ from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
 from app.utils.error_class import log_failure
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
@@ -711,10 +711,11 @@ class ExcelParser:
                 self._output.release_cells(held_cells)
                 continue
 
-            col_names = [
+            # A repeated header is suffixed (Name, Name_2), as the CSV path does: keyed by it, a row kept one value.
+            col_names = deduplicate_headers([
                 str(h) if h is not None else f"col_{i}"
                 for i, h in enumerate(headers)
-            ]
+            ])
             # the sheet name is written into the sheet group, the table group and every block
             self._output.charge_text(sheet_name, sheet_name, *col_names)
             self._output.charge(2 * _GROUP_BYTES)
@@ -759,10 +760,7 @@ class ExcelParser:
             row_indices: list[int] = []
             for ri, row in enumerate(rows):
                 row_data = {
-                    (
-                        cell.get("header")
-                        or (col_names[ci] if ci < len(col_names) else f"col_{ci}")
-                    ): cell.get("value")
+                    (col_names[ci] if ci < len(col_names) else f"col_{ci}"): cell.get("value")
                     for ci, cell in enumerate(row)
                 }
                 bi = len(blocks)
@@ -824,14 +822,19 @@ class ExcelParser:
             self.logger.info(f"Processing sheet: {sheet.title}")
             sheet_data = {"headers": [], "data": []}
 
-            # Extract headers from first row
-            first_row = next(sheet.iter_rows(min_row=1, max_row=1))
+            # The header is the first row with a value: empty rows above a table are layout, not its header.
+            header_row, first_row = next(
+                (
+                    (number, row) for number, row in enumerate(sheet.iter_rows(), 1)
+                    if any(cell.value is not None and cell.value != "" for cell in row)
+                ),
+                (1, ()),
+            )
             sheet_data["headers"] = [cell.value for cell in first_row]
-            self.logger.info(f"Extracted {len(sheet_data['headers'])} headers from first row")
+            self.logger.info(f"Extracted {len(sheet_data['headers'])} headers from row {header_row}")
 
-            # Start from second row
             self._output.charge_cells(len(sheet_data["headers"]))
-            for row_idx, row in enumerate(sheet.iter_rows(min_row=2), 2):
+            for row_idx, row in enumerate(sheet.iter_rows(min_row=header_row + 1), header_row + 1):
                 if max_data_rows is not None and len(sheet_data["data"]) >= max_data_rows:
                     break
                 self._output.charge_cells(len(row))
