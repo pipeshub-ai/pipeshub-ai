@@ -13,10 +13,10 @@ import pytest_asyncio
 from app.core.org_context import for_org
 from app.exceptions.indexing_exceptions import EmbeddingDeletionError
 from app.modules.indexing import run as run_mod
-from app.services.vector_db.models import CollectionConfig
+from app.services.vector_db.models import CollectionConfig, VectorPoint
 from app.services.vector_db.strategy import DeleteAction, DeleteContext, DeleteScope
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
-from tests.support.vrid_race_world import COLL, CONN_X, ORG, World, bind_leases
+from tests.support.vrid_race_world import COLL, CONN_X, CONN_Y, ORG, World, bind_leases
 
 
 @pytest_asyncio.fixture
@@ -145,3 +145,75 @@ async def test_a_store_that_pages_a_records_points_together_still_fills_its_slic
     assert world.db.collections[COLL] == {}
     assert world.graph.mapping.isdisjoint(vrids)
     assert [len(ids) for ids, _ in slices] == [100, 100, 50], [len(ids) for ids, _ in slices]
+
+
+def _points_read_per_slice(world: World) -> list[int]:
+    """Points the purge's discovery scroll read before each slice's delete."""
+    reads: list[int] = []
+    since = 0
+    scroll, delete = world.db.scroll, world.db.delete_points
+
+    async def counting_scroll(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        nonlocal since
+        page = await scroll(*args, **kw)
+        if "connectorIds" in (kw.get("with_payload") or []) and "recordGroupIds" not in (kw.get("with_payload") or []):
+            since += len(page.points)
+        return page
+
+    async def counting_delete(collection_name: str, filter: Any, refresh: bool = False) -> None:  # noqa: A002, ANN401
+        nonlocal since
+        if any(c.key.endswith("virtualRecordId") and c.values for c in filter.must):
+            reads.append(since)
+            since = 0
+        await delete(collection_name=collection_name, filter=filter, refresh=refresh)
+
+    world.db.scroll = counting_scroll  # type: ignore[method-assign]
+    world.db.delete_points = counting_delete  # type: ignore[method-assign]
+    return reads
+
+
+@pytest.fixture
+def small_pages(monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
+    monkeypatch.setattr(run_mod, "PURGE_SCAN_PAGE_SIZE", 10)
+    monkeypatch.setattr(run_mod, "PURGE_SLICE_MAX_POINTS", 60)
+    return 10, 60
+
+
+async def test_a_record_spread_over_many_pages_is_deleted_once_its_pages_hold_the_cap(world: World, small_pages: tuple[int, int]) -> None:
+    """Its slice goes at the point cap, not after the walk has read every later point of it; what was read for a slice stays
+    within the cap and one page, however long the connector's points run."""
+    page, cap = small_pages
+    await world.add_virtual_record("vr-a", points=400)
+    small = [f"vr-b{i:03d}" for i in range(30)]
+    for vrid in small:
+        await world.add_virtual_record(vrid, points=2)
+    reads = _points_read_per_slice(world)
+    slices = _record_slices(world)
+
+    await _purge(world)
+
+    assert world.db.collections[COLL] == {}
+    assert world.graph.mapping.isdisjoint(["vr-a", *small])
+    assert slices[0][0] == ["vr-a"], slices[0]
+    assert max(reads) <= cap + page, reads
+
+
+async def test_a_long_run_of_shared_points_does_not_hold_back_a_slice(world: World, small_pages: tuple[int, int]) -> None:
+    """Five exclusive records, then 500 points shared with a live connector: the five go once the pages read hold the cap, not after
+    the whole shared run, and the shared points stay."""
+    page, cap = small_pages
+    exclusive = [f"vr-a{i}" for i in range(5)]
+    for vrid in exclusive:
+        await world.add_virtual_record(vrid, points=2)
+    await world.db.upsert_points(COLL, [
+        VectorPoint(id=f"vr-z-shared-p{i:03d}", dense_vector=[0.0, 1.0],
+                    payload={"metadata": {"orgId": ORG, "virtualRecordId": "vr-z-shared"}, "connectorIds": [CONN_X, CONN_Y], "recordGroupIds": []})
+        for i in range(500)
+    ])
+    reads = _points_read_per_slice(world)
+
+    await _purge(world)
+
+    assert world.graph.mapping.isdisjoint(exclusive)
+    assert len(world.points_of("vr-z-shared")) == 500
+    assert reads and reads[0] <= cap + page, reads
