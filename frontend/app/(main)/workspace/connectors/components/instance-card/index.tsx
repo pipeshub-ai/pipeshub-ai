@@ -21,6 +21,7 @@ import { DeletionProgress } from './deletion-progress';
 import {
   InstanceRemovingBadge,
   InstanceActionNeededBadge,
+  InstanceLimitedBadge,
   InstanceSyncOperationIndicator,
   InstanceSetupStatusRow,
 } from './instance-status-badges';
@@ -211,6 +212,7 @@ export function InstanceCard({
             disabledReason={removing ? removingReason : undefined}
           />
 
+          <InstanceLimitedBadge instance={instance} />
           {removing ? (
             <>
               <span id={removingReasonId} hidden>

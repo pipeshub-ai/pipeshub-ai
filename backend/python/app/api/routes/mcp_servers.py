@@ -16,7 +16,7 @@ import asyncio
 import logging
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, NamedTuple, Optional
 
@@ -45,7 +45,12 @@ from app.agents.mcp import service as mcp_service
 from app.agents.mcp import token_refresh as mcp_token_refresh
 from app.agents.mcp.client import MCPConnectionError, typed_refusal
 from app.agents.mcp.discovery import cached_tools_for_owner, discover_tools_for_owner
-from app.agents.mcp.errors import MCPUrlBlockedError, insufficient_scope
+from app.agents.mcp.errors import (
+    MCPHttpStatusError,
+    MCPInsufficientScopeError,
+    MCPUrlBlockedError,
+    insufficient_scope,
+)
 from app.agents.mcp.failure import (
     SIGN_IN_FAILURES,
     MCPFailureReason,
@@ -2176,12 +2181,29 @@ def _asks_for_sign_in_without_auth(instance: dict[str, Any], error: Exception) -
     return instance.get("authMode") == MCPAuthMode.NONE.value and _failure_reason(instance, error) in SIGN_IN_FAILURES
 
 
-def _connection_error_text(error: Exception, *, is_admin: bool) -> str:
+# Errors whose text never names the server's address. Exact types: a subclass can name it
+# (`ProxyNameRefusedError` names the host).
+_ADDRESS_FREE_ERRORS = (MCPInsufficientScopeError, MCPUrlBlockedError)
+
+
+def _connection_error_text(
+    error: Exception, *, is_admin: bool, shows_address: bool, mask: Callable[[str], str],
+) -> str:
     """A STDIO server's stderr is what an administrator needs to fix a broken instance, but
-    it can echo environment values, so nobody else gets it."""
+    it can echo environment values, so nobody else gets it. A personal server can't be STDIO,
+    so its owner has no stderr to miss.
+
+    The error's own text can name the server's address, path included, and a path can carry a
+    key. A member is not shown an org server's address (`_ADMIN_ONLY_CONNECTION_FIELDS`), so
+    without `shows_address` the text says only what went wrong. `mask` runs only on the server's
+    text: a short saved credential would otherwise be masked inside our own fixed wording."""
     if isinstance(error, MCPConnectionError) and is_admin:
-        return error.detail
-    return str(error)
+        return mask(error.detail)
+    if shows_address or type(error) in _ADDRESS_FREE_ERRORS:
+        return mask(str(error))
+    if isinstance(error, MCPHttpStatusError):
+        return f"The MCP server answered HTTP {error.status_code}. An administrator can see the details."
+    return "The MCP server couldn't be reached. An administrator can see the details."
 
 
 class _ListingDiscovery:
@@ -2293,8 +2315,11 @@ async def _discover_listing_tools(
             entry["toolsErrorCode"] = reason.value
             entry["toolsError"] = (
                 _SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e)
-                else mask_sent_credentials(
-                    _connection_error_text(e, is_admin=is_admin), instance.get("authMode", ""), effective_auth,
+                else _connection_error_text(
+                    e,
+                    is_admin=is_admin,
+                    shows_address=mcp_service.is_personal(instance),
+                    mask=lambda text: mask_sent_credentials(text, instance.get("authMode", ""), effective_auth),
                 )
             )
             _log_listing_failure(instance, e, reason)

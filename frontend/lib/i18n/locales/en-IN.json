@@ -1660,6 +1660,9 @@
       "uploadFailedNamedRetry": "Couldn't attach {{name}}. Please try again.",
       "unsupportedType": "Unsupported file type: {{names}}. Supported types: {{types}}.",
       "fileTooLarge": "File too large: {{names}}. Maximum size is {{maxMb}} MB per file.",
+      "filesTooLarge": "Files too large: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximum {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Maximum {{max}} attachments per message.",
       "pasteTruncated": "\n\n[Content truncated: pasted text exceeded the maximum attachment size.]",
       "uploading": "Uploading…",
@@ -3725,11 +3728,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Response language",
+        "description": "Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.",
+        "default": "Match the question (default)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Response language saved",
+        "languageSaveSuccessDescription": "New answers use it from the next message",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -4235,7 +4245,9 @@
           "queuedTooltip": "Waiting for a free sync slot. It will start automatically when one frees up.",
           "removing": "Removing",
           "removingTooltip": "This instance is being deleted."
-        }
+        },
+        "limited": "Limited",
+        "limitedTooltip": "Access to this connector is limited. Only the people its limit admits can see it or open its content. As an admin, you see it here so you can manage it."
       },
       "localFsDesktop": {
         "offlineToast": "Open the PipesHub desktop app on the machine that owns this folder to sync.",

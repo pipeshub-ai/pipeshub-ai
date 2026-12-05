@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 _STDERR = "server: EXA_API_KEY=sk-live-123 rejected"
+_UNREACHABLE_FOR_MEMBERS = "The MCP server couldn't be reached. An administrator can see the details."
 
 
 def _store() -> FakeConfigService:
@@ -56,8 +57,11 @@ async def test_tools_error_shows_stderr_to_admins_only(is_admin: bool, shows_std
         result = await get_my_mcp_servers(route_request(_store()), include_tools=True)
 
     tools_error = result["instances"][0]["toolsError"]
-    assert tools_error.startswith("Connection closed")
-    assert (_STDERR in tools_error) is shows_stderr
+    if shows_stderr:
+        assert tools_error.startswith("Connection closed")
+        assert _STDERR in tools_error
+    else:
+        assert tools_error == _UNREACHABLE_FOR_MEMBERS
 
 
 async def test_instance_tools_502_shows_nobody_the_stderr() -> None:
@@ -153,12 +157,12 @@ async def test_a_no_auth_server_asking_for_a_sign_in_says_so_in_the_listing(fail
     assert entry["toolsErrorCode"] in {"unauthorized", "needs_permission"}
 
 
-async def test_a_rejected_token_keeps_the_servers_own_error_in_the_listing() -> None:
+async def test_a_rejected_token_on_an_org_server_is_coded_without_its_address() -> None:
     with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=_unauthorized())), \
          patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
         result = await get_my_mcp_servers(route_request(_token_store()), include_tools=True)
 
-    assert result["instances"][0]["toolsError"] == "HTTP 401"
+    assert result["instances"][0]["toolsError"] == _UNREACHABLE_FOR_MEMBERS
     assert result["instances"][0]["toolsErrorCode"] == "unauthorized"
 
 
@@ -174,7 +178,8 @@ async def test_the_listing_masks_the_token_a_server_echoes(is_admin: bool) -> No
 
     tools_error = result["instances"][0]["toolsError"]
     assert raw_key not in tools_error
-    assert tools_error.startswith("key [REDACTED] has no access")
+    # A member of an org server gets only the fixed text, which has nothing to mask.
+    assert tools_error.startswith("key [REDACTED] has no access" if is_admin else _UNREACHABLE_FOR_MEMBERS)
 
 
 @pytest.mark.parametrize("failure", _ASKS_FOR_SIGN_IN)
@@ -212,6 +217,97 @@ async def test_a_healthy_listing_has_no_code() -> None:
         result = await get_my_mcp_servers(route_request(_store()), include_tools=True)
 
     assert result["instances"][0]["toolsErrorCode"] is None
+
+
+# An org server's address can carry a key in its path; members are never shown it.
+_KEYED_HOST = "mcp.keyed.example"
+_PATH_KEY = "key-in-path-SECRET123"
+_KEYED_URL = f"https://{_KEYED_HOST}/{_PATH_KEY}/mcp"
+
+
+def _keyed_store(*, scope: str = "org") -> FakeConfigService:
+    path = (
+        "/services/mcp/user-instances/org-1/admin-1/inst-1" if scope == "personal"
+        else "/services/mcp/instances/inst-1"
+    )
+    return FakeConfigService({
+        path: {
+            "_id": "inst-1", "orgId": "org-1", "createdBy": "admin-1", "name": "Keyed", "typeId": None,
+            "transport": "streamable_http", "url": _KEYED_URL, "authMode": "none", "scope": scope,
+            "isCustom": True, "createdAt": 1, "updatedAt": 1,
+        },
+    })
+
+
+_ADDRESS_NAMING_FAILURES = [
+    MCPHttpStatusError(403, f"The MCP server answered HTTP 403 at {_KEYED_URL}"),
+    MCPHttpStatusError(404, f"The MCP server answered 404 Not Found at {_KEYED_URL}. Check the URL."),
+    MCPConnectionError(f"HTTP 502 Bad Gateway from {_KEYED_URL}"),
+]
+
+
+async def _listing(store: FakeConfigService, failure: Exception, *, is_admin: bool) -> dict[str, Any]:
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=is_admin)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+    return result["instances"][0]
+
+
+@pytest.mark.parametrize("failure", _ADDRESS_NAMING_FAILURES)
+async def test_a_member_never_sees_an_org_servers_address(failure: Exception) -> None:
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert _KEYED_HOST not in entry["toolsError"]
+    assert _PATH_KEY not in entry["toolsError"]
+    assert "url" not in entry
+    assert entry["toolsErrorCode"] == "unreachable"
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_member_still_learns_the_http_status(status: int) -> None:
+    entry = await _listing(_keyed_store(), MCPHttpStatusError(status, f"HTTP {status} at {_KEYED_URL}"), is_admin=False)
+
+    assert entry["toolsError"] == f"The MCP server answered HTTP {status}. An administrator can see the details."
+
+
+@pytest.mark.parametrize("failure", _ADDRESS_NAMING_FAILURES)
+async def test_an_admin_still_sees_the_full_text(failure: Exception) -> None:
+    entry = await _listing(_keyed_store(), failure, is_admin=True)
+
+    assert entry["toolsError"] == str(failure)
+
+
+@pytest.mark.parametrize("failure", _ADDRESS_NAMING_FAILURES)
+async def test_the_owner_of_a_personal_server_still_sees_the_full_text(failure: Exception) -> None:
+    entry = await _listing(_keyed_store(scope="personal"), failure, is_admin=False)
+
+    assert entry["toolsError"] == str(failure)
+
+
+async def test_a_member_keeps_the_blocked_url_text() -> None:
+    failure = MCPUrlBlockedError("The MCP server URL is not allowed: it must be a public http(s) URL.")
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert entry["toolsError"] == str(failure)
+    assert entry["toolsErrorCode"] == "blocked"
+
+
+async def test_a_member_is_not_told_the_host_a_proxy_refused() -> None:
+    from app.agents.mcp.url_guard import ProxyNameRefusedError
+
+    failure = ProxyNameRefusedError(f"The server name {_KEYED_HOST!r} can't be looked up on this server.")
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert _KEYED_HOST not in entry["toolsError"]
+    assert entry["toolsError"] == _UNREACHABLE_FOR_MEMBERS
+
+
+async def test_a_member_keeps_the_insufficient_scope_text() -> None:
+    # An api_token server: on a No-authentication one, the listing asks for a sign-in instead.
+    failure = MCPInsufficientScopeError("needs repo:read. Reconnect it to grant it.", scopes=["repo:read"])
+    entry = await _listing(_token_store(), failure, is_admin=False)
+
+    assert entry["toolsError"] == str(failure)
 
 
 @pytest.fixture(autouse=True)
@@ -286,7 +382,7 @@ async def test_the_listing_masks_a_token_refreshed_for_its_retry() -> None:
     listing = AsyncMock(side_effect=[MCPHttpStatusError(401), retry_fails])
     with patch("app.agents.mcp.discovery.discover_tool_listing", new=listing), \
          patch("app.agents.mcp.discovery.refresh_credential_record", new=AsyncMock(side_effect=refresh)), \
-         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=True)):
         result = await get_my_mcp_servers(route_request(store), include_tools=True)
 
     assert listing.await_count == 2

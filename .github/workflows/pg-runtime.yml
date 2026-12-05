@@ -36,6 +36,8 @@ on:
       - 'backend/python/app/api/routes/skills.py'
       - 'backend/python/app/modules/pipeline/parser_identity.py'
       - 'backend/python/app/services/graph_db/**'
+      # The start-up backfill of a code path's scope runs on the PostgreSQL graph (graph_db/postgres/test_code_path_scope.py).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
