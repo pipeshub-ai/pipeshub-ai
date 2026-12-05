@@ -419,6 +419,31 @@ describe('ServiceTokenService', () => {
         expect(tokens.revokeDelegatedTokensForActor.callCount).to.equal(4);
       });
 
+      it('fails the change when the revocation after the write fails, and a retry revokes again', async () => {
+        const { service, tokens } = makeService();
+        tokens.listAccessTokensForUser.resolves(listed(limit));
+        tokens.setAccessTokenKnowledgeLimit.resolves(saved(other));
+        // The first sweep passes; one issued after it is caught only by the second, which fails.
+        tokens.revokeDelegatedTokensForActor.onFirstCall().resolves(0);
+        tokens.revokeDelegatedTokensForActor.onSecondCall().rejects(new Error('store unavailable'));
+
+        try {
+          await service.updateKnowledgeLimit(orgId, accountId, 't1', other);
+          expect.fail('expected the failed revocation to fail the change');
+        } catch (error) {
+          expect((error as Error).message).to.equal('store unavailable');
+        }
+        expect(tokens.setAccessTokenKnowledgeLimit.calledOnce).to.equal(true);
+
+        // The narrower limit is stored now; saving it again still sweeps twice.
+        tokens.listAccessTokensForUser.resolves(listed(other));
+        tokens.revokeDelegatedTokensForActor.resolves(1);
+        await service.updateKnowledgeLimit(orgId, accountId, 't1', other);
+
+        expect(tokens.revokeDelegatedTokensForActor.callCount).to.equal(4);
+        expect(tokens.revokeDelegatedTokensForActor.lastCall.args).to.deep.equal([accountId]);
+      });
+
       it('revokes them on a retry that saves the limit already stored', async () => {
         const { service, tokens } = makeService();
         tokens.listAccessTokensForUser.resolves(listed(limit));
