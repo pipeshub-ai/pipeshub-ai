@@ -79,6 +79,19 @@ async def test_failed_keeps_the_marker_and_removes_only_its_due_time() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_copy_shows_the_sentence_users_read_not_the_internal_reason_and_a_later_completion_clears_it() -> None:
+    """The stage state keeps the internal reason (it can quote the model's output); the record's `reason` is read by users, as the twin's is."""
+    from app.utils.user_errors import ENRICHMENT_FAILED
+    world = World(copies=1)
+    world.seed_state(ProgressStatus.FAILED, output=None, reason="validation error: input_value='the document says secret'")
+    await _settle(world)
+    assert _row(world)["reason"] == ENRICHMENT_FAILED and "secret" not in str(_row(world))
+    world.seed_state(ProgressStatus.COMPLETED, attempt=2)
+    assert await _settle(world) is SettleResult.SETTLED
+    assert "reason" not in _row(world)
+
+
+@pytest.mark.asyncio
 async def test_a_later_completed_outcome_settles_a_failed_kept_copy() -> None:
     world = World(copies=1)
     world.seed_state(ProgressStatus.FAILED, output=None)

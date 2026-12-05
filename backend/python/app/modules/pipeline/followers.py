@@ -70,7 +70,7 @@ from app.services.messaging.config import (
     StreamMessage,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 
 FOLLOWER_TOPIC = "pipeline-followers"
 FOLLOWER_GROUP = "pipeline_followers_group"
@@ -606,7 +606,13 @@ class FollowerEnrichment:
         if stage != "classify":
             return {}
         fields: dict[str, Any] = {"extractionStatus": status.value, "lastExtractionTimestamp": self._clock_ms()}
-        if reason is not None and status is not ProgressStatus.COMPLETED:
+        if status is ProgressStatus.FAILED:
+            # What the twin's record shows (`worker._failed_reason_for_users`): the stage state keeps the internal reason, which can quote the
+            # model's output, and the record's `reason` is read by users.
+            fields["reason"] = ENRICHMENT_FAILED
+        elif status is ProgressStatus.COMPLETED:
+            fields["reason"] = None      # a failure sentence an earlier settle wrote does not outlive the classification (a null drops the field)
+        elif reason is not None:
             fields["reason"] = reason
         return fields
 

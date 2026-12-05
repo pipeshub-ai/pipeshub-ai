@@ -109,7 +109,9 @@ class FakeGraph:
         if fence_due and row.get(due) != expected_due_ms:
             return False
         await self.world.write(f"settle_cas:{record_id}")
-        row.update(fields)
+        row.update({k: v for k, v in fields.items() if v is not None})      # the stores drop a field a write sets to null
+        for key in [k for k, v in fields.items() if v is None]:
+            row.pop(key, None)
         row.pop(due, None)
         if not keep_marker:
             row.pop(marker, None)
