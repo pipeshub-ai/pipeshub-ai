@@ -865,6 +865,7 @@
     "clearSearch": "Suche löschen",
     "rowActions": {
       "open": "Öffnen",
+      "details": "Details",
       "preview": "Vorschau",
       "goToParent": "Zum übergeordneten Ordner",
       "goToNamed": "Zu {{name}}",
@@ -1129,6 +1130,14 @@
     "failedToLoad": "Laden fehlgeschlagen",
     "generatingTitle": "Chat wird generiert…",
     "newChat": "Neuer Chat",
+    "temporaryChat": "Temporärer Chat",
+    "temporaryChatToggleAria": "Temporären oder Inkognito-Chat starten",
+    "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
+    "temporaryChatClose": "Temporären Chat schließen",
+    "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
+    "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
+    "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
     "startChat": "Chat starten",
     "backToAgents": "Alle Agenten",
     "agentSidebarLabel": "Agent",
@@ -1371,6 +1380,7 @@
     "sidebarRunning": "Wird im Hintergrund verarbeitet",
     "sidebarRunningOpen": "Wird verarbeitet",
     "pinFailed": "Der Chat konnte nicht angeheftet werden",
+    "answerInProgressSidebar": "Warten Sie, bis die Antwort fertig ist, oder drücken Sie zuerst auf Stopp.",
     "unpinFailed": "Der Chat konnte nicht gelöst werden",
     "export": {
       "menuItem": "Exportieren",
@@ -2537,6 +2547,15 @@
           "alerts": "Warnungen einrichten und Protokolle für Compliance-Prüfungen exportieren"
         }
       },
+      "agentActivity": {
+        "heading": "Agentenaktivität ist in der Enterprise Edition verfügbar",
+        "message": "Sehen Sie jeden Aufruf, den Agenten und Integrationen mit den Zugriffstokens Ihres Workspace machen.",
+        "benefits": {
+          "everyCall": "Jeder Aufruf mit Person, Token, Route oder MCP-Tool, Status und Dauer",
+          "filters": "Nach Tokentyp und Status filtern und Aufrufe erkennen, die wegen eines fehlenden Bereichs abgelehnt wurden",
+          "retention": "Erfolgreiche Lesezugriffe pro Minute zusammengefasst, Einträge 30 Tage aufbewahrt"
+        }
+      },
       "usage": {
         "heading": "Nutzung & Abrechnung ist in der Enterprise Edition verfügbar",
         "message": "KI-Ausgaben sehen und steuern. Nach Benutzer, Agent, Connector und Modell verfolgen, festlegen, wie viel jeder Benutzer ausgeben darf, und Guthaben und Rechnungen verwalten.",
@@ -2670,6 +2689,10 @@
           "auditLogs": {
             "name": "Audit-Protokolle",
             "description": "Jede Aktion nach Akteur, Zeit, IP-Adresse und Ergebnis verfolgen. Filtern, warnen und exportieren."
+          },
+          "agentActivity": {
+            "name": "Agentenaktivität",
+            "description": "Die Aufrufe sehen, die Agenten mit persönlichen Zugriffstokens, OAuth-App-Tokens und Service-Tokens machen."
           },
           "usage": {
             "name": "Nutzung & Abrechnung",
@@ -3852,8 +3875,11 @@
       "refreshAllInstances": "Alle aktualisieren",
       "refreshInstance": "Instanzdetails aktualisieren",
       "saveConfig": "Konfiguration speichern",
-      "continueToConfiguration": "Weiter zur Konfiguration →",
+      "continueToConfiguration": "Weiter zur Konfiguration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Schließen Sie die Anmeldung bei Ihrem Anbieter ab…",
+      "oauthNotConfirmed": "Die Anmeldung konnte nicht bestätigt werden. Wenn Sie das Fenster geschlossen haben, wählen Sie Anmelden, um es erneut zu versuchen. Wenn Sie die Anmeldung abgeschlossen haben, schließen Sie dieses Panel und öffnen Sie es erneut, um zu prüfen, ob Verbunden angezeigt wird.",
+      "oauthTimedOut": "Die Anmeldung ist nach 5 Minuten abgelaufen. Wählen Sie Anmelden, um es erneut zu versuchen.",
       "authRequiredBeforeConfig": "Schließen Sie die OAuth-Autorisierung ab, bevor Sie Synchronisierung und Filter konfigurieren",
       "backToCredentials": "Zurück zu den Anmeldedaten",
       "backFromConfigure": "Zurück",
@@ -4273,7 +4299,9 @@
         "title": "Indexierungs- und Synchronisierungsfilter",
         "description": "Indexierungsfilter gelten immer. Aktivieren oder deaktivieren Sie Optionen und passen Sie Werte nach Bedarf an. Fügen Sie nur die benötigten Synchronisierungsfilter hinzu. Listen- und Datumsfilter verwenden einen Operator und einen Wert. Entfernen Sie einen Synchronisierungsfilter, wenn Sie diese Einschränkung nicht benötigen.",
         "syncTitle": "Synchronisierungsfilter",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Indexierungsfilter",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Filter hinzufügen",
         "incomplete": "Vervollständigen Sie unten für jeden Filter den Operator und den Wert, um hier eine Zusammenfassung zu sehen.",
         "empty": "Noch keine Filter. Wählen Sie über „Filter hinzufügen“ einen der unterstützten Filter aus.",
@@ -4312,6 +4340,7 @@
         "noResults": "Keine Ergebnisse gefunden",
         "loadingMore": "Weitere Optionen werden geladen…",
         "optionsLoadFailed": "Die Optionen für diesen Filter konnten nicht geladen werden. Schließen Sie die Liste und öffnen Sie sie erneut, um es noch einmal zu versuchen.",
+        "savedValueNotFound": "{{value}} (nicht gefunden)",
         "folderPaths": {
           "help": "Pfade beginnen auf der obersten Ebene. * passt auf beliebige Zeichen innerhalb eines Ordnernamens, ** auf beliebig viele Ordner, ? auf genau ein Zeichen. Alles in einem passenden Ordner wird einbezogen. Ein Muster ohne Treffer wird auf der Connector-Karte gemeldet.",
           "examples": {
@@ -5276,6 +5305,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Die gespeicherten Prompts konnten nicht geladen werden"
+      },
       "label": "Systemprompt",
       "labelDescription": "Definieren Sie das Verhalten und die Persönlichkeit des KI-Assistenten",
       "title": "Benutzerdefinierter Systemprompt",
@@ -6387,29 +6419,6 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
-    },
-    "agentActivity": {
-      "title": "Agentenaktivität",
-      "subtitle": "Aufrufe in diesem Arbeitsbereich mit persönlichen Zugriffstoken, OAuth-App-Token und Diensttoken, die neuesten zuerst. Erfolgreiche Lesezugriffe werden pro Minute zusammengefasst. Aufrufe aus dem angemeldeten Dashboard werden nicht erfasst, und Einträge werden 30 Tage lang aufbewahrt.",
-      "filterKind": "Tokentyp",
-      "filterStatus": "Status",
-      "allKinds": "Alle Tokentypen",
-      "allStatuses": "Alle Status",
-      "kindPat": "Persönliches Zugriffstoken",
-      "kindOauth": "OAuth-App",
-      "kindDelegated": "Diensttoken",
-      "columnUser": "Benutzer",
-      "columnToken": "Token",
-      "columnRequest": "Anfrage",
-      "columnStatus": "Status",
-      "columnTime": "Zeit",
-      "scopeDenied": "Fehlender Scope",
-      "rolledUp": "{{calls}} Aufrufe",
-      "loadMore": "Mehr laden",
-      "retry": "Erneut versuchen",
-      "loadError": "Die Agentenaktivität konnte nicht geladen werden.",
-      "emptyTitle": "Noch keine Aufrufe",
-      "emptyDescription": "Hier erscheinen Aufrufe, die mit Zugriffstoken gemacht wurden."
     }
   },
   "filePreview": {
@@ -6979,6 +6988,7 @@
     "chatLabelNoName": "Agent-Version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Ihr Browser hat den Vollbildmodus nicht zugelassen.",
     "sections": {
       "documentSummary": "Überblick",
       "documentFields": "Dokument",
@@ -7169,6 +7179,9 @@
       "confirmPasswordPlaceholder": "Passwort bestätigen",
       "passwordHint": "Mindestens 8 Zeichen: Kleinbuchstaben, Großbuchstaben, Zahl, Symbol.",
       "continueButton": "Weiter",
+      "telemetryNotice": "Die PipesHub Community Edition ist kostenlos. Im Gegenzug erhalten wir beim Anlegen dieses Arbeitsbereichs Ihren Namen und Ihre E-Mail-Adresse sowie Nutzungsdaten, und unser Team kann Ihnen E-Mails zu PipesHub senden. Sie können diesen E-Mails jederzeit kostenlos widersprechen.",
+      "telemetryOptOut": "Keine E-Mails an mich",
+      "telemetryLearnMore": "Mehr erfahren",
       "savingToast": "Details werden gespeichert...",
       "savingToastDescription": "Dies dauert einige Sekunden",
       "successToast": "Konto erfolgreich erstellt!",
@@ -7249,7 +7262,9 @@
       "showPassword": "Passwort anzeigen",
       "hidePassword": "Passwort verbergen",
       "accountDisabled": "Ihr Konto wurde deaktiviert.",
-      "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben"
+      "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Anmeldung an PipesHub gesendet",
@@ -7747,6 +7762,8 @@
     "loadingOptions": "Optionen werden geladen…",
     "refreshingOptions": "Optionen werden aktualisiert…",
     "loadingMore": "Weitere werden geladen…",
+    "loadMore": "Mehr laden",
+    "nothingYet": "Bisher keine Treffer. Es gibt noch mehr zu durchsuchen.",
     "clear": "Filter {{label}} löschen"
   },
   "moveFolder": {
@@ -7937,27 +7954,26 @@
       "unexpected": "Etwas ist schiefgelaufen.",
       "ambiguous": "Mehrere Repositories tragen diesen Namen. Wählen Sie das Repository im Suchfeld.",
       "full": "Diese Ansicht ist voll. Öffnen Sie einen Knoten, um eine neue zu beginnen.",
-      "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar."
+      "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar.",
+      "partial": "Einige Verknüpfungsgruppen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
     "title": "Code-Graph",
     "ui": {
       "back": "Zurück",
       "forward": "Vor",
       "fit": "An Ansicht anpassen",
-      "showTable": "Als Tabelle anzeigen",
+      "showTable": "Als Liste anzeigen",
       "showGraph": "Als Graph anzeigen",
       "direction": {
         "any": "Beide",
-        "inbound": "Aufrufer",
-        "outbound": "Aufgerufene"
+        "inbound": "Verwendet von",
+        "outbound": "Verwendet"
       },
       "includeTests": "Tests einbeziehen",
-      "showMore": "Mehr anzeigen",
-      "expand": "Erweitern",
-      "open": "Öffnen",
+      "expand": "Verknüpfungen zeigen",
+      "open": "Hier zentrieren",
       "nothingSelected": "Wählen Sie einen Knoten, um Details zu sehen.",
       "details": "Details",
-      "links": "Verknüpfungen: {{n}}",
       "table": {
         "caption": "Knoten in dieser Ansicht",
         "name": "Name",
@@ -7965,13 +7981,12 @@
         "file": "Datei",
         "actions": "Aktionen",
         "moreRows": "Weitere Zeilen anzeigen",
-        "callersShown": "Angezeigte Aufrufer",
-        "calleesShown": "Angezeigte Aufgerufene",
-        "focus": "Mittelpunkt"
+        "focus": "Mittelpunkt",
+        "relationship": "Beziehung"
       },
       "emptyPrompt": "Suchen Sie oben nach einer Funktion, Methode oder Klasse, um zu sehen, was sie aufruft und von wem sie aufgerufen wird.",
       "disclosure": "Zeigt nur, worauf Sie Zugriff haben.",
-      "legendInferred": "Gestrichelte Linien sind anhand des Namens abgeleitete Verknüpfungen.",
+      "legendInferred": "Gestrichelt: abgeleitete Verknüpfung",
       "disabled": "Der Code-Graph ist nicht aktiviert.",
       "search": {
         "repo": "Repository",
@@ -7981,6 +7996,7 @@
         "results": "Suchergebnisse",
         "noRepos": "Keine Code-Repositories, die Sie lesen können.",
         "noMatches": "Keine Treffer.",
+        "noneShown": "Unter den ersten durchsuchten Treffern ist keiner, den Sie öffnen können. Geben Sie mehr vom Namen ein, um die Suche einzugrenzen.",
         "chooseFirst": "Wählen Sie zuerst ein Repository",
         "minChars": "Geben Sie mindestens 2 Zeichen ein.",
         "more": "Es werden die ersten Treffer angezeigt. Geben Sie mehr ein, um die Suche einzugrenzen."
@@ -7992,20 +8008,27 @@
       "loading": "Wird geladen …",
       "legend": {
         "functions": "Funktionen und Methoden",
-        "classes": "Klassen und Schnittstellen",
-        "focus": "Mittelpunkt dieser Ansicht"
+        "classes": "Klassen und Schnittstellen"
       },
-      "openHint": "Öffnen: macht dies zum Mittelpunkt einer neuen Ansicht.",
-      "expandHint": "Erweitern: zeigt die Nachbarn hier an und behält die aktuelle Ansicht.",
+      "openHint": "Hier zentrieren: macht dies zur Mitte einer neuen Ansicht.",
+      "expandHint": "Zeigt seine Verknüpfungen hier und behält, was schon angezeigt wird.",
       "announce": {
         "opened": "{{n}} Elemente werden angezeigt.",
         "added": "{{n}} Elemente hinzugefügt."
       },
-      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Tabelle anzeigen“, um alle Knoten zu lesen und zu bedienen.",
+      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Liste anzeigen“, um alle Knoten zu lesen und zu bedienen.",
       "selectionGone": "Das ausgewählte Element ist nicht mehr verfügbar.",
       "viewGraph": "Graph ansehen",
       "viewGraphOf": "Graph ansehen: {{repo}}",
-      "fillerNode": "{{kind}} in {{file}}"
+      "fillerNode": "{{kind}} in {{file}}",
+      "topLevelNode": "{{file}} · oberste Ebene",
+      "line": "Zeile {{n}}",
+      "relationships": "Beziehungen",
+      "relationshipsHint": "Klicken Sie eine an, um nur diese Verknüpfungen zu zeigen.",
+      "familiesLabel": "Angezeigte Verknüpfungen",
+      "moreRow": "Mehr anzeigen",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "Die Grafik zeigt nur einen Teil dieser Ansicht. Die Tabelle listet alles auf.",
     "crowded": "Diese Ansicht wird voll. Grenzen Sie sie mit Filtern ein.",
@@ -8013,7 +8036,107 @@
       "testsOff": "Testdateien sind ausgeblendet. Liegt das Element im Testcode, schalten Sie „Tests einbeziehen“ ein."
     },
     "nothingNew": "Für diesen Knoten gibt es nichts weiter anzuzeigen.",
-    "tableOnly": "Es wird nur die Tabelle angezeigt, damit alles flüssig bleibt."
+    "tableOnly": "Es wird nur die Tabelle angezeigt, damit alles flüssig bleibt.",
+    "edge": {
+      "title": "Verknüpfung",
+      "found": "Gefunden",
+      "where": "Wo",
+      "inferredNote": "Abgeleitete Verknüpfungen werden über Typ oder Name zugeordnet, nicht über eine aufgelöste Referenz. Sie stimmen meist; prüfen Sie zur Sicherheit den Code."
+    },
+    "confidence": {
+      "EXTRACTED": "Aus dem Code gelesen",
+      "INFERRED": "Aus Typen oder Namen abgeleitet",
+      "none": "Aus der Dateistruktur"
+    },
+    "family": {
+      "calls": "Aufrufe",
+      "types": "Vererbung",
+      "imports": "Importe",
+      "members": "Mitglieder"
+    },
+    "group": {
+      "in": {
+        "calls": "Aufgerufen von",
+        "types": "Untertypen und Überschreibungen",
+        "imports": "Importiert von",
+        "members": "Gehört zu"
+      },
+      "out": {
+        "calls": "Ruft auf",
+        "types": "Erweitert, implementiert, überschreibt",
+        "imports": "Importiert",
+        "members": "Mitglieder"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "ruft auf",
+        "in": "aufgerufen von"
+      },
+      "INDIRECT_CALL": {
+        "out": "ruft indirekt auf",
+        "in": "indirekt aufgerufen von"
+      },
+      "INHERITS": {
+        "out": "erweitert",
+        "in": "erweitert von"
+      },
+      "IMPLEMENTS": {
+        "out": "implementiert",
+        "in": "implementiert von"
+      },
+      "OVERRIDES": {
+        "out": "überschreibt",
+        "in": "überschrieben von"
+      },
+      "IMPORTS": {
+        "out": "importiert",
+        "in": "importiert von"
+      },
+      "IMPORTS_FROM": {
+        "out": "importiert aus",
+        "in": "importiert von"
+      },
+      "EXPORTS": {
+        "out": "exportiert",
+        "in": "exportiert von"
+      },
+      "RE_EXPORTS": {
+        "out": "exportiert weiter",
+        "in": "weiter exportiert von"
+      },
+      "METHOD": {
+        "out": "hat Methode",
+        "in": "Methode von"
+      },
+      "DEFINES": {
+        "out": "definiert",
+        "in": "definiert in"
+      },
+      "CONTAINS": {
+        "out": "enthält",
+        "in": "in"
+      }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Code wird geladen…",
+      "failed": "Der Code konnte nicht geladen werden.",
+      "open": "Im Repository öffnen",
+      "atLine": "Der Code in Zeile {{n}}"
+    },
+    "path": {
+      "start": "Verbindung finden",
+      "startHint": "Finden, wie dieses Symbol ein anderes erreicht.",
+      "picking": "Verbindung von {{name}} wird gesucht. Suchen Sie oben das andere Symbol oder wählen Sie es im Graphen aus.",
+      "cancel": "Abbrechen",
+      "toHere": "Pfad hierher finden",
+      "title": "Wie {{from}} {{to}} erreicht",
+      "reversed": "{{to}} erreicht {{from}} nicht, deshalb verläuft dieser Pfad andersherum.",
+      "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
+      "limited": "Die Suche hat aufgehört, bevor sie jede Verbindung prüfen konnte, und im geprüften Teil keinen Pfad gefunden. Die beiden können weiter außen trotzdem verbunden sein.",
+      "back": "Zurück zum Graphen"
+    }
   },
   "accessNotice": {
     "permissions_updating": "Einige Quellen aktualisieren Berechtigungen, daher können ein paar Ergebnisse einige Minuten lang fehlen.",

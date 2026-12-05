@@ -9,6 +9,7 @@ import { formatSize, formatDate } from '@/lib/utils/formatters';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { ItemActionMenu, type ItemActionMenuProps } from './item-action-menu';
+import { useKbItemMenuExtras } from '@/config';
 
 type MenuActionList = ItemActionMenuProps['actions'];
 import { KbPaginationFooter } from './kb-pagination';
@@ -34,6 +35,7 @@ import {
   canDeleteKbTableItem,
   needsCollectionContext,
   runItemMenuOpenFromMenu,
+  type KbPreviewOptions,
   shouldHideIndexingStatusForHubRecord,
   shouldShowDownloadForTableItem,
 } from '../utils/kb-table-item-actions';
@@ -212,6 +214,8 @@ export function getKbItemStatusIcon(item: TableItem, isFolder: boolean): ReactNo
 
 export interface KbItemMenuHandlers {
   onOpen: () => void;
+  /** Opens the record's details (file details tab); only set for records. */
+  onDetails?: () => void;
   /** Starts the inline rename in the row or card that owns the menu. */
   onStartRename: () => void;
   onDownload?: (item: TableItem) => void;
@@ -222,6 +226,14 @@ export interface KbItemMenuHandlers {
   onDelete?: (item: TableItem) => void;
   /** Group permissions: an action the caller may not take stays listed, locked. */
   groupPermissions?: CollectionGroupPermissions;
+  /** Actions added by an edition, listed before Delete. */
+  extraActions?: MenuActionList;
+}
+
+/** What an edition adds to an item's menu: the actions, and anything they open (a dialog). */
+export interface KbItemMenuExtras {
+  actions: MenuActionList;
+  node: ReactNode;
 }
 
 /** The "…" menu of one item, shared by the list rows and the grid cards so both offer the same actions. */
@@ -243,6 +255,7 @@ export function getKbItemMenuActions(item: TableItem, t: TFunction, h: KbItemMen
   const reindexLocked = isReindexPermissionLocked(reindexNode, gp);
   return [
     { icon: 'folder_open', label: t('kb.rowActions.open'), onClick: h.onOpen },
+    h.onDetails && { icon: 'info', label: t('kb.rowActions.details'), onClick: h.onDetails },
     !isFolder && h.onDownload && shouldShowDownloadForTableItem(item) && { icon: 'download', label: t('action.download'), onClick: () => h.onDownload!(item) },
     h.onRename && canEditItem && { icon: 'drive_file_rename_outline', label: t('menu.rename'), onClick: h.onStartRename, permissionLocked: editLocked },
     ...(showReindexMenu
@@ -253,6 +266,7 @@ export function getKbItemMenuActions(item: TableItem, t: TFunction, h: KbItemMen
     !isFolder && h.onReplace && canEditItem && { icon: 'drive_folder_upload', label: t('action.replace'), onClick: () => h.onReplace!(item), permissionLocked: editLocked },
     // Move relocates an item within its collection — a collection itself has nothing to move into.
     h.onMove && canEditItem && !(isHubNode && item.nodeType === 'app') && { icon: 'drive_file_move', label: t('action.move'), onClick: () => h.onMove!(item), permissionLocked: editLocked },
+    ...(h.extraActions ?? []),
     // Includes "a collection only by its OWNER", the same rule the bulk bar applies.
     h.onDelete && canDeleteKbTableItem(item) && { icon: 'delete', label: t('action.delete'), onClick: () => h.onDelete!(item), color: 'red' as const, permissionLocked: gp ? !gp.canDelete : false },
   ];
@@ -412,7 +426,7 @@ interface TableRowProps {
   onSelect: () => void;
   onClick: () => void;
   onOpen: () => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
   onReindex?: (item: TableItem, statusFilters?: string[]) => void;
@@ -450,6 +464,7 @@ function TableRow({
   const [isFocused, setIsFocused] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const menuExtras = useKbItemMenuExtras(item);
   const [editValue, setEditValue] = useState('');
   const [isNameTruncated, setIsNameTruncated] = useState(false);
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -878,6 +893,10 @@ function TableRow({
             triggerLabel={t('kb.rowActions.moreFor', { name: item.name })}
             actions={getKbItemMenuActions(item, t, {
               onOpen,
+              onDetails:
+                onPreview && isHubNode
+                  ? () => onPreview(item, { tab: 'file-details' })
+                  : undefined,
               onStartRename: startEditing,
               onDownload,
               onRename,
@@ -886,8 +905,10 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
+              extraActions: menuExtras.actions,
             })}
           />
+          {menuExtras.node}
         </Box>
       </Flex>
     </Flex>
@@ -918,7 +939,7 @@ interface KbListViewProps {
   onSort: (config: SortConfig | AllRecordsSortConfig) => void;
   onCursorChange?: (cursor: string | null, direction?: 'next' | 'prev') => void;
   onLimitChange?: (limit: number) => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   /** Set while the rows are search or filter results: each row then offers its parent. */
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
@@ -1074,9 +1095,21 @@ export function KbListView({
         {!belowDesktop && extraColumns ? extraColumns.header : null}
 
         {/* Actions */}
-        <Box role="columnheader" style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0 }}>
-          <VisuallyHidden>{t('table.actions')}</VisuallyHidden>
-        </Box>
+        <Flex
+          role="columnheader"
+          align="center"
+          justify="center"
+          style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0, height: headerHeight(isMobile) }}
+        >
+          {/* Phones have no room for the label; it stays for screen readers */}
+          {isMobile ? (
+            <VisuallyHidden>{t('table.actions')}</VisuallyHidden>
+          ) : (
+            <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400 }}>
+              {t('table.actions')}
+            </Text>
+          )}
+        </Flex>
       </Flex>
 
       {/* Table Body */}
@@ -1105,10 +1138,10 @@ export function KbListView({
             actionsWidth={parseInt(actionsWidth(isMobile, !!onGoToParent), 10)}
             columns={[
               { barWidth: 0.62 },
-              ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45 }] : []),
-              ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45 }] : []),
-              ...(!belowDesktop ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55 }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7 }] : []),
-              ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7 }] : []),
+              ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const }] : []),
+              ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
+              ...(!belowDesktop ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const }] : []),
             ]}
           />
         </Box>

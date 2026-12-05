@@ -865,6 +865,7 @@
     "clearSearch": "Clear search",
     "rowActions": {
       "open": "Open",
+      "details": "Details",
       "preview": "Preview",
       "goToParent": "Go to parent",
       "goToNamed": "Go to {{name}}",
@@ -1130,6 +1131,14 @@
     "failedToLoad": "Failed to load",
     "generatingTitle": "Generating chat…",
     "newChat": "New chat",
+    "temporaryChat": "Temporary chat",
+    "temporaryChatToggleAria": "Start a temporary or incognito chat",
+    "temporaryChatTooltip": "Start a temporary chat. It isn't saved to your history or search.",
+    "temporaryChatClose": "Close temporary chat",
+    "temporaryChatDeleted": "Temporary chat deleted",
+    "temporaryChatNoticeSaved": "It won't appear in your chat history or search, and it can't be shared, pinned or forked.",
+    "temporaryChatNoticeDeleted": "It's deleted when you close it, and in any case after 24 hours. A refresh keeps it.",
+    "temporaryChatPlaceholder": "Ask anything. This chat won't be saved",
     "startChat": "Start a chat",
     "backToAgents": "All agents",
     "agentSidebarLabel": "Agent",
@@ -1413,6 +1422,7 @@
     "sidebarRunning": "Working in the background",
     "sidebarRunningOpen": "Working",
     "pinFailed": "Could not pin the chat",
+    "answerInProgressSidebar": "Wait for the answer to finish, or press Stop first.",
     "unpinFailed": "Could not unpin the chat",
     "export": {
       "menuItem": "Export",
@@ -2537,6 +2547,15 @@
           "alerts": "Set alerts and export logs for compliance reviews"
         }
       },
+      "agentActivity": {
+        "heading": "Agent activity is available in Enterprise Edition",
+        "message": "See every call that agents and integrations make with your workspace's access tokens.",
+        "benefits": {
+          "everyCall": "Each call with its person, token, route or MCP tool, status and duration",
+          "filters": "Filter by token type and status, and spot calls refused for a missing scope",
+          "retention": "Successful reads grouped by minute, and entries kept for 30 days"
+        }
+      },
       "usage": {
         "heading": "Usage & billing is available in Enterprise Edition",
         "message": "See and control AI spend. Track it by user, agent, connector and model, set how much each user can spend, and manage credits and invoices.",
@@ -2670,6 +2689,10 @@
           "auditLogs": {
             "name": "Audit logs",
             "description": "Track every action by actor, time, IP address and outcome. Filter, alert and export."
+          },
+          "agentActivity": {
+            "name": "Agent activity",
+            "description": "See the calls agents make with personal access tokens, OAuth app tokens and service tokens."
           },
           "usage": {
             "name": "Usage & billing",
@@ -3838,8 +3861,11 @@
       "refreshAllInstances": "Refresh all",
       "refreshInstance": "Refresh instance details",
       "saveConfig": "Save configuration",
-      "continueToConfiguration": "Continue to configuration →",
+      "continueToConfiguration": "Continue to configuration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Finish signing in with your provider…",
+      "oauthNotConfirmed": "We could not confirm the sign-in. If you closed the window, select Sign in to try again. If you finished signing in, close this panel and reopen it to check if it says Connected.",
+      "oauthTimedOut": "Sign-in timed out after 5 minutes. Select Sign in to try again.",
       "authRequiredBeforeConfig": "Complete OAuth authorization before configuring sync and filters",
       "backToCredentials": "Back to credentials",
       "backFromConfigure": "Back",
@@ -4256,10 +4282,12 @@
         "authenticateForOptions": "Complete authentication and save the connector to load options for this filter.",
         "manualIndexingInfo": "About manual indexing",
         "manualIndexingTooltip": "OFF (default): Records are automatically indexed based on the indexing filters below.\n\nON: No records are automatically indexed. You manually choose which records to index from the knowledge base.",
-        "title": "Indexing & sync filters",
-        "description": "Indexing filters always apply—toggle booleans or adjust values as needed. For sync filters, add only what you need; list and date filters use an operator and value, and you can clear a sync filter when you do not want that constraint.",
+        "title": "What to sync and index",
+        "description": "Choose what PipesHub imports from this app (sync) and which of it becomes searchable by AI (index). The defaults work for most setups, so you can leave these as they are.",
         "syncTitle": "Sync filters",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Indexing filters",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Add filter",
         "incomplete": "Finish operator and value for each filter below to see a summary here.",
         "empty": "No filters yet. Use \"Add filter\" to choose one of the supported filters.",
@@ -4297,6 +4325,7 @@
         "loadingOptions": "Loading options…",
         "noResults": "No results found",
         "optionsLoadFailed": "We couldn't load the options for this filter. Close this list and open it again to retry.",
+        "savedValueNotFound": "{{value}} (not found)",
         "loadingMore": "Loading more…",
         "folderPaths": {
           "help": "Paths start at the top level. * matches any characters within one folder name, ** matches any number of folders, ? matches one character. Everything inside a matching folder is included. A pattern that matches nothing is flagged on the connector card.",
@@ -5262,6 +5291,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Couldn't load the saved prompts"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -6387,29 +6419,6 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
-    },
-    "agentActivity": {
-      "title": "Agent activity",
-      "subtitle": "Calls made in this workspace with personal access tokens, OAuth app tokens and service tokens, newest first. Successful reads are grouped by minute. Calls from the signed-in dashboard are not recorded, and entries are kept for 30 days.",
-      "filterKind": "Token type",
-      "filterStatus": "Status",
-      "allKinds": "All token types",
-      "allStatuses": "All statuses",
-      "kindPat": "Personal access token",
-      "kindOauth": "OAuth app",
-      "kindDelegated": "Service token",
-      "columnUser": "User",
-      "columnToken": "Token",
-      "columnRequest": "Request",
-      "columnStatus": "Status",
-      "columnTime": "Time",
-      "scopeDenied": "Missing scope",
-      "rolledUp": "{{calls}} calls",
-      "loadMore": "Load more",
-      "retry": "Retry",
-      "loadError": "Agent activity could not be loaded.",
-      "emptyTitle": "No calls yet",
-      "emptyDescription": "Calls made with access tokens appear here."
     }
   },
   "filePreview": {
@@ -6979,6 +6988,7 @@
     "chatLabelNoName": "Agent version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Your browser did not allow full screen.",
     "sections": {
       "documentSummary": "Summary",
       "documentFields": "Document",
@@ -7169,6 +7179,9 @@
       "confirmPasswordPlaceholder": "Confirm your password",
       "passwordHint": "At least 8 characters: lowercase, uppercase, number, symbol.",
       "continueButton": "Continue",
+      "telemetryNotice": "PipesHub Community Edition is free. In return, when you create this workspace we receive your name and email, along with usage data, and our team may email you about PipesHub. You can opt out of these emails at any time, free of charge.",
+      "telemetryOptOut": "Don't email me",
+      "telemetryLearnMore": "Learn more",
       "savingToast": "Saving details...",
       "savingToastDescription": "This will take a few seconds",
       "successToast": "Account created successfully!",
@@ -7249,7 +7262,9 @@
       "showPassword": "Show password",
       "hidePassword": "Hide password",
       "accountDisabled": "Your account has been disabled.",
-      "tooManyIncorrectCredentials": "You have entered incorrect credentials too many times"
+      "tooManyIncorrectCredentials": "You have entered incorrect credentials too many times",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Sign-in sent to PipesHub",
@@ -7836,6 +7851,8 @@
     "loadingOptions": "Loading options…",
     "refreshingOptions": "Refreshing options…",
     "loadingMore": "Loading more…",
+    "loadMore": "Load more",
+    "nothingYet": "No matches so far. There is more to look through.",
     "clear": "Clear {{label}} filter"
   },
   "moveFolder": {
@@ -7937,27 +7954,26 @@
       "unexpected": "Something went wrong.",
       "ambiguous": "More than one repository has that name. Choose the repository in the search box.",
       "full": "This view is full. Open a node to start a new one.",
-      "revoked": "The item you were looking at is no longer available."
+      "revoked": "The item you were looking at is no longer available.",
+      "partial": "Some link groups couldn't load. Try again."
     },
     "title": "Code graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
       "fit": "Fit to view",
-      "showTable": "Show as table",
+      "showTable": "Show as list",
       "showGraph": "Show as graph",
       "direction": {
         "any": "Both",
-        "inbound": "Callers",
-        "outbound": "Callees"
+        "inbound": "Used by",
+        "outbound": "Uses"
       },
       "includeTests": "Include tests",
-      "showMore": "Show more",
-      "expand": "Expand",
-      "open": "Open",
+      "expand": "Show its links",
+      "open": "Center here",
       "nothingSelected": "Select a node to see its details.",
       "details": "Details",
-      "links": "Links: {{n}}",
       "table": {
         "caption": "Nodes in this view",
         "name": "Name",
@@ -7965,13 +7981,12 @@
         "file": "File",
         "actions": "Actions",
         "moreRows": "Show more rows",
-        "callersShown": "Callers shown",
-        "calleesShown": "Callees shown",
-        "focus": "Centre"
+        "focus": "Centre",
+        "relationship": "Relationship"
       },
       "emptyPrompt": "Search for a function, method or class above to see what calls it and what it calls.",
       "disclosure": "Shows only what you can access.",
-      "legendInferred": "Dashed lines are links inferred by name.",
+      "legendInferred": "Dashed: inferred link",
       "disabled": "The code graph isn't enabled.",
       "search": {
         "repo": "Repository",
@@ -7981,6 +7996,7 @@
         "results": "Search results",
         "noRepos": "No code repositories you can read.",
         "noMatches": "No matches.",
+        "noneShown": "No match you can open among the first ones searched. Type more of the name to narrow the search.",
         "chooseFirst": "Choose a repository first",
         "minChars": "Type at least 2 characters.",
         "more": "Showing the first matches. Type more to narrow the search."
@@ -7992,20 +8008,27 @@
       "loading": "Loading…",
       "legend": {
         "functions": "Functions and methods",
-        "classes": "Classes and interfaces",
-        "focus": "Centre of this view"
+        "classes": "Classes and interfaces"
       },
-      "openHint": "Open: make this the centre of a new view.",
-      "expandHint": "Expand: show its neighbours here, keeping what is on screen.",
+      "openHint": "Center here: make this the middle of a new view.",
+      "expandHint": "Show its links here, keeping what is on screen.",
       "announce": {
         "opened": "Showing {{n}} items.",
         "added": "{{n}} items added."
       },
-      "canvasHint": "The graph picture is not available to screen readers. Use the Show as table button to read and use every node.",
+      "canvasHint": "The graph picture is not available to screen readers. Use the Show as list button to read and use every node.",
       "selectionGone": "The item you selected is no longer available.",
       "viewGraph": "View graph",
       "viewGraphOf": "View graph of {{repo}}",
-      "fillerNode": "{{kind}} in {{file}}"
+      "fillerNode": "{{kind}} in {{file}}",
+      "topLevelNode": "{{file}} · top level",
+      "line": "line {{n}}",
+      "relationships": "Relationships",
+      "relationshipsHint": "Click one to show only those links.",
+      "familiesLabel": "Links shown",
+      "moreRow": "Show more",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8013,7 +8036,107 @@
       "testsOff": "Test files are hidden. If the item is in test code, turn on Include tests."
     },
     "nothingNew": "Nothing more to show for this node.",
-    "tableOnly": "Showing the table only, to keep things responsive."
+    "tableOnly": "Showing the table only, to keep things responsive.",
+    "edge": {
+      "title": "Link",
+      "found": "Found",
+      "where": "Where",
+      "inferredNote": "Inferred links are matched by type or name, not by a resolved reference. They are usually right; check the code to be sure."
+    },
+    "confidence": {
+      "EXTRACTED": "Read from the code",
+      "INFERRED": "Inferred from types or names",
+      "none": "From the file's structure"
+    },
+    "family": {
+      "calls": "Calls",
+      "types": "Inheritance",
+      "imports": "Imports",
+      "members": "Members"
+    },
+    "group": {
+      "in": {
+        "calls": "Called by",
+        "types": "Subtypes and overrides",
+        "imports": "Imported by",
+        "members": "Belongs to"
+      },
+      "out": {
+        "calls": "Calls",
+        "types": "Extends, implements, overrides",
+        "imports": "Imports",
+        "members": "Members"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "calls",
+        "in": "called by"
+      },
+      "INDIRECT_CALL": {
+        "out": "calls indirectly",
+        "in": "called indirectly by"
+      },
+      "INHERITS": {
+        "out": "extends",
+        "in": "extended by"
+      },
+      "IMPLEMENTS": {
+        "out": "implements",
+        "in": "implemented by"
+      },
+      "OVERRIDES": {
+        "out": "overrides",
+        "in": "overridden by"
+      },
+      "IMPORTS": {
+        "out": "imports",
+        "in": "imported by"
+      },
+      "IMPORTS_FROM": {
+        "out": "imports from",
+        "in": "imported by"
+      },
+      "EXPORTS": {
+        "out": "exports",
+        "in": "exported by"
+      },
+      "RE_EXPORTS": {
+        "out": "re-exports",
+        "in": "re-exported by"
+      },
+      "METHOD": {
+        "out": "has method",
+        "in": "method of"
+      },
+      "DEFINES": {
+        "out": "defines",
+        "in": "defined in"
+      },
+      "CONTAINS": {
+        "out": "contains",
+        "in": "inside"
+      }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Loading the code…",
+      "failed": "The code couldn't be loaded.",
+      "open": "Open in the repository",
+      "atLine": "The code at line {{n}}"
+    },
+    "path": {
+      "start": "Find how it connects",
+      "startHint": "Find how this symbol reaches another one.",
+      "picking": "Finding how {{name}} connects. Search for the other symbol above, or select it in the graph.",
+      "cancel": "Cancel",
+      "toHere": "Find path to here",
+      "title": "How {{from}} reaches {{to}}",
+      "reversed": "{{to}} does not reach {{from}}, so this path runs the other way.",
+      "none": "No path of up to 6 steps joins these two in the code you can see.",
+      "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
+      "back": "Back to the graph"
+    }
   },
   "accessNotice": {
     "permissions_updating": "Some sources are updating permissions, so a few results may be missing for a few minutes.",

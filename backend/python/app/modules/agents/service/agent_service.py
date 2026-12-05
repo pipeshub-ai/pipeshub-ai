@@ -13,6 +13,9 @@ from fastapi import HTTPException
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -246,6 +249,7 @@ class AgentService:
             await _assert_service_account_knowledge(
                 knowledge_sources, graph_provider, org_key, user_context["userId"],
                 bound=bool(service_account_binding),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
@@ -722,6 +726,7 @@ class AgentService:
                 org_key,
                 user_context["userId"],
                 bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
         api_actions_as_agent = (

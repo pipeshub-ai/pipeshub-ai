@@ -115,19 +115,25 @@ def test_shared_children_are_queued_once_per_layer() -> None:
 
 
 class _Provider:
-    def __init__(self, document: dict | None, edge: dict | None, fail: str | None = None) -> None:
+    def __init__(self, document: dict | None, edge: dict | None = None, fail: str | None = None) -> None:
         self.document, self.edge, self.fail, self.calls = document, edge, fail, []
 
     async def get_document(self, *args: object, **kw: object) -> dict | None:
         self.calls.append(("get_document", args, kw))
         if self.fail == "document":
             raise ConnectionError("down")
-        return self.document
+        return None if self.document is None else {**self.document, "email": "dana@x.com"}
+
+    async def get_users_by_emails(self, emails: list[str], *, org_id: str, raise_on_error: bool) -> dict:
+        """The org-scoped user lookup: the user's own record, when its orgId names ``org_id``."""
+        self.calls.append(("get_users_by_emails", (emails,), {"org_id": org_id, "raise_on_error": raise_on_error}))
+        if self.fail == "lookup":
+            raise ConnectionError("down")
+        own = self.document is not None and self.document.get("orgId") == org_id
+        return {emails[0]: SimpleNamespace(id="k-dana")} if own else {}
 
     async def get_edge(self, *args: object, **kw: object) -> dict | None:
         self.calls.append(("get_edge", args, kw))
-        if self.fail == "edge":
-            raise ConnectionError("down")
         return self.edge
 
 
@@ -137,31 +143,32 @@ def _service(provider: _Provider) -> ex.ExplainService:
     return service
 
 
-@pytest.mark.parametrize("fail", ["document", "edge"])
+@pytest.mark.parametrize("fail", ["document", "lookup"])
 async def test_a_failed_read_of_the_person_is_unavailable_not_a_person_of_another_organisation(fail: str) -> None:
     with pytest.raises(ViewerScopesUnavailable):
-        await _service(_Provider({"orgId": "elsewhere"}, None, fail))._in_org("org", "k-dana")
+        await _service(_Provider({"orgId": "org"}, None, fail))._in_org("org", "k-dana")
 
 
 ORG_EDGE = {"entityType": "ORGANIZATION"}
 
 
 @pytest.mark.parametrize(("document", "edge", "found"), [
-    ({"orgId": "elsewhere"}, ORG_EDGE, True),             # the membership edge to this org, whatever the user's own orgId says
-    ({"orgId": "org"}, None, True),                       # the user's own orgId, without the edge
-    ({"orgId": "elsewhere"}, None, False),                # neither
-    ({"orgId": "elsewhere"}, {"entityType": "GROUP"}, False),
+    ({"orgId": "org"}, None, True),                       # the user's own record in this org
+    ({"orgId": "elsewhere"}, ORG_EDGE, False),            # a membership edge to this org does not make another org's record one of it
+    ({"orgId": "elsewhere"}, None, False),
     (None, None, False),                                  # no such user
 ])
-async def test_a_person_belongs_by_the_organisation_edge_or_their_own_org_id(document: dict | None, edge: dict | None, found: bool) -> None:
-    assert await _service(_Provider(document, edge))._in_org("org", "k-dana") is found
+async def test_a_person_belongs_only_through_their_own_record_in_the_organisation(document: dict | None, edge: dict | None, found: bool) -> None:
+    provider = _Provider(document, edge)
+    assert await _service(provider)._in_org("org", "k-dana") is found
+    assert not [c for c in provider.calls if c[0] == "get_edge"], "membership edges are not read"
 
 
 async def test_each_read_asks_for_failures_to_raise_and_an_empty_key_asks_nothing() -> None:
     provider = _Provider({"orgId": "elsewhere"}, ORG_EDGE)
     await _service(provider)._in_org("org", "k-dana")
     assert provider.calls == [("get_document", ("k-dana", "users"), {"raise_on_error": True}),
-                              ("get_edge", ("k-dana", "users", "org", "organizations", "belongsTo"), {"raise_on_error": True})]
+                              ("get_users_by_emails", (["dana@x.com"],), {"org_id": "org", "raise_on_error": True})]
     empty = _Provider({"orgId": "org"}, ORG_EDGE)
     assert await _service(empty)._in_org("org", "") is False
     assert empty.calls == []

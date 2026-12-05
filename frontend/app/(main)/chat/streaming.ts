@@ -1421,7 +1421,7 @@ export async function streamMessageForSlot(
 
   // For new conversations, push a pending sidebar entry keyed by slotId
   const isNewConversation = slot.isTemp;
-  if (isNewConversation) {
+  if (isNewConversation && !slot.isTemporaryChat) {
     store.addPendingConversation(slotId);
   }
 
@@ -2054,23 +2054,25 @@ export async function streamMessageForSlot(
         const currentStore = useChatStore.getState();
         if (isNewConversation && newConvId) {
           currentStore.resolveSlotConvId(slotId, newConvId);
-          currentStore.resolvePendingConversation(
-            slotId,
-            {
-              id: newConvId,
-              title: chatExtension.formatConversationTitle(data.conversation.title) ?? data.conversation.title,
-              createdAt: data.conversation.createdAt,
-              updatedAt: data.conversation.updatedAt,
-              isShared: data.conversation.isShared,
-              lastActivityAt: data.conversation.lastActivityAt,
-              status: data.conversation.status,
-              modelInfo: data.conversation.modelInfo,
-              isOwner: true,
-              sharedWith: [],
-              projectId: data.conversation.projectId ?? slot.projectId ?? undefined,
-            },
-            { isAgentStream: Boolean(request.agentId) }
-          );
+          if (!slot.isTemporaryChat) {
+            currentStore.resolvePendingConversation(
+              slotId,
+              {
+                id: newConvId,
+                title: chatExtension.formatConversationTitle(data.conversation.title) ?? data.conversation.title,
+                createdAt: data.conversation.createdAt,
+                updatedAt: data.conversation.updatedAt,
+                isShared: data.conversation.isShared,
+                lastActivityAt: data.conversation.lastActivityAt,
+                status: data.conversation.status,
+                modelInfo: data.conversation.modelInfo,
+                isOwner: true,
+                sharedWith: [],
+                projectId: data.conversation.projectId ?? slot.projectId ?? undefined,
+              },
+              { isAgentStream: Boolean(request.agentId) }
+            );
+          }
         } else {
           const existingConvId = newConvId || slot.convId;
           if (existingConvId) {
@@ -3358,6 +3360,9 @@ export async function followDurableRunInSlot(
           artifacts: [],
           hasLoaded: true,
           conversationModelInfo: data.conversation.modelInfo,
+          // The stored rows too, as a fresh send keeps them: who asked each turn is read from them, so a resumed run's
+          // finished answer keeps its asker (the owner's, in a chat shared with the viewer).
+          rawMessages: data.conversation.messages,
           ...(unansweredAskUserQuestion
             ? { pendingAskUserQuestion: unansweredAskUserQuestion }
             : {}),

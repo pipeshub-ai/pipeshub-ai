@@ -2,9 +2,14 @@ import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.c
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { unansweredCallError } from '../../../libs/errors/backend-error';
 import {
+  BadGatewayError,
+  GatewayTimeoutError,
   HttpError,
   InternalServerError,
+  NotImplementedError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { isReaderWritten } from '../../../libs/errors/reader-friendly';
 import { Logger } from '../../../libs/services/logger.service';
 import {
   getConversationRepository,
@@ -31,10 +36,12 @@ import {
   CHAT_ERROR_MESSAGES,
   userFacingAIResponseError,
   userFacingChatError,
+  userFacingStatusError,
 } from './chat-error-messages';
 import {
   appendMessages,
   asTurnSession,
+  isClassifiedFailureAnswer,
   markAgentConversationFailed,
   markConversationFailed,
   saveCompleteConversation,
@@ -97,15 +104,26 @@ const STATUS_CODE_NAMES: Record<number, string> = {
   429: 'TOO_MANY_REQUESTS',
 };
 
-/** A 4xx from the AI backend carries a message written for the user, so its status is kept. */
-const rejectionFor = (statusCode: number, failReason: string): HttpError =>
-  statusCode >= 400 && statusCode < 500
-    ? new HttpError(
-        STATUS_CODE_NAMES[statusCode] ?? 'AI_REQUEST_REJECTED',
-        failReason,
-        statusCode,
-      )
+/**
+ * A 4xx from the AI backend carries a message written for the user, so its status is kept. A 5xx is the
+ * failure of the service behind us: 502, with 503 and 504 kept because they say "try again" and 501 kept
+ * as 501, as `handleBackendError` (libs/errors/backend-error.ts) maps a relayed 5xx.
+ */
+const rejectionFor = (statusCode: number, failReason: string): HttpError => {
+  if (statusCode >= 400 && statusCode < 500) {
+    return new HttpError(
+      STATUS_CODE_NAMES[statusCode] ?? 'AI_REQUEST_REJECTED',
+      failReason,
+      statusCode,
+    );
+  }
+  if (statusCode === 503) return new ServiceUnavailableError(failReason);
+  if (statusCode === 504) return new GatewayTimeoutError(failReason);
+  if (statusCode === 501) return new NotImplementedError(failReason);
+  return statusCode >= 500
+    ? new BadGatewayError(failReason)
     : new InternalServerError(failReason);
+};
 
 /**
  * The error a thrown AI call sends back. A deliberate 4xx keeps its own
@@ -221,7 +239,12 @@ export const completeTurn = async (
     );
   }
 
-  if (response.statusCode !== 200) {
+  // A run that ended on an error answer: saved as the stream path saves it, then answered with its status.
+  const failedAnswer =
+    response.statusCode !== 200 &&
+    hasAnswer(response.data) &&
+    isClassifiedFailureAnswer(response.data);
+  if (response.statusCode !== 200 && !failedAnswer) {
     // A coded refusal reaches the client as its code, as a stream's does.
     const refusal = refusalFrom(response.statusCode, response.data);
     const failReason = refusal?.message ?? userFacingAIResponseError(response);
@@ -251,8 +274,9 @@ export const completeTurn = async (
     }
   }
 
+  let saved: Record<string, unknown>;
   try {
-    const saved = await saveCompleteConversation(
+    saved = await saveCompleteConversation(
       conversation,
       response.data,
       String(conversation.orgId),
@@ -261,14 +285,6 @@ export const completeTurn = async (
       options.run,
       options.answer,
     );
-    return {
-      conversation: saved,
-      // Python omits `citations` on some agent answers despite the type.
-      recordsUsed: Array.isArray(response.data.citations)
-        ? response.data.citations.length
-        : 0,
-      ...searchDegradedMeta(response.data),
-    };
   } catch (error: unknown) {
     if (error instanceof LeaseLostError) {
       throw new RunLostError();
@@ -280,4 +296,31 @@ export const completeTurn = async (
       error instanceof Error ? error.stack : undefined,
     );
   }
+  if (failedAnswer) {
+    // A 5xx answer's words reach the client only from the reader-safety allowlist, as in `handleBackendError`. They
+    // are already saved as the conversation's failReason and error row, so the log carries the code, not the text.
+    const { answer } = response.data;
+    const words = isReaderWritten(answer)
+      ? answer
+      : userFacingStatusError(response.statusCode, answer);
+    if (response.statusCode >= 500 && words !== answer) {
+      logger.warn('AI backend error answer replaced with a generic message', {
+        requestId,
+        conversationId: String(conversation._id),
+        status: response.statusCode,
+        code: errorCodeOf({
+          code: (response.data as { errorCode?: unknown }).errorCode,
+        }),
+      });
+    }
+    throw rejectionFor(response.statusCode, words);
+  }
+  return {
+    conversation: saved,
+    // Python omits `citations` on some agent answers despite the type.
+    recordsUsed: Array.isArray(response.data.citations)
+      ? response.data.citations.length
+      : 0,
+    ...searchDegradedMeta(response.data),
+  };
 };
