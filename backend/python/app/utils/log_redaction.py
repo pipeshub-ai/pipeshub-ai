@@ -431,41 +431,35 @@ def _is_short(value: str) -> bool:
     return len(value) < _MIN_UNBOUNDED_VALUE_CHARS
 
 
-def _decoded_form(value: str) -> tuple[str, tuple[int, ...]]:
+def _decoded_form(value: str) -> str:
     """``value`` as a decoded view of a text holds it: its UTF-8 bytes, with each escape it holds
-    itself (`%41`) as the byte it stands for, since a text holds that as an escape whether it left
-    the `%` raw (`%41`) or encoded it (`%2541`). Also the offsets of those bytes: the view must have
-    one from an escape there too, or `a%62` would match the `ab` of `table`."""
+    itself (`%41`) as the byte it stands for. A text holds that byte as an escape whether it left
+    the `%` raw (`%41`) or encoded it (`%2541`), or as the byte itself where a server decoded the
+    value before it echoed it."""
     raw = _as_bytes(value)
-    form, own, copied_to = "", [], 0
-    for escape in _PERCENT_ESCAPE.finditer(raw):
-        form += raw[copied_to:escape.start()]
-        own.append(len(form))
-        form += chr(int(escape.group()[1:], 16))
-        copied_to = escape.end()
-    return form + raw[copied_to:], tuple(own)
+    return _PERCENT_ESCAPE.sub(lambda escape: chr(int(escape.group()[1:], 16)), raw)
 
 
-def _spans_in_view(
-    form: str, own: tuple[int, ...], view: str, starts: list[int], ends: list[int], *, short: bool,
-) -> list[tuple[int, int]]:
+def _spans_in_view(form: str, view: str, starts: list[int], ends: list[int], *, short: bool) -> list[tuple[int, int]]:
     """Where a decoded ``view`` (with the ``starts`` and ``ends`` `_url_decoded` gave) holds ``form``,
-    as stretches of the text it came from: a short value's form only where it stands alone, and
-    each of the ``own`` offsets only where the view's byte there came from an escape."""
+    as stretches of the text it came from. A form of 4 or more characters of a long value counts
+    anywhere. A shorter form, or a short value's, counts only where the text spelled it with an
+    escape (its stretch is wider than the form), since the text as written is searched already and
+    a plain `ab` in `table` is not `a%62`; a short value's also only where it stands alone."""
+    if not short and len(form) >= _MIN_UNBOUNDED_VALUE_CHARS:
+        return [(starts[start], ends[end - 1]) for start, end in _covered_by(form, view)]
     if short:
         found = [m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view)]
-    elif own:
-        # Every occurrence, overlapping ones too, since one the check drops can hide the next. The
-        # value is the caller's own credential, not the server's text, so its escapes are few.
+    else:
+        # Every occurrence, overlapping ones too, since one the check drops can hide the next. A form
+        # this short has few characters to compare at each.
         found, at = [], view.find(form)
         while at != -1:
             found.append((at, at + len(form)))
             at = view.find(form, at + 1)
-    else:
-        return [(starts[start], ends[end - 1]) for start, end in _covered_by(form, view)]
     return [
         (starts[start], ends[end - 1]) for start, end in found
-        if all(ends[start + at] - starts[start + at] >= 3 for at in own)
+        if ends[end - 1] - starts[start] > end - start
     ]
 
 
@@ -495,7 +489,7 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
     for plus_is_space in _decodings(text):
         view, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
         for v in values:
-            spans += _spans_in_view(*_decoded_form(v), view, starts, ends, short=_is_short(v))
+            spans += _spans_in_view(_decoded_form(v), view, starts, ends, short=_is_short(v))
     return spans
 
 
@@ -506,7 +500,7 @@ def _withholds(masked: str, short_secrets: list[str]) -> bool:
         return True
     for plus_is_space in _decodings(unmasked):
         view, starts, ends = _url_decoded(unmasked, plus_is_space=plus_is_space)
-        if any(_spans_in_view(*_decoded_form(v), view, starts, ends, short=False) for v in short_secrets):
+        if any(_spans_in_view(_decoded_form(v), view, starts, ends, short=False) for v in short_secrets):
             return True
     return False
 

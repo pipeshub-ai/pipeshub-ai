@@ -941,9 +941,18 @@ class TestRedactValues:
         assert masked == "no access to https://mcp.example.com/keys/[REDACTED]/mcp"
 
     @pytest.mark.parametrize(("text", "value", "expected"), [
-        # Occurrences that overlap, and one the escape check drops before the one it hides.
+        # Occurrences that overlap.
         ("%61%62%63%61%62%63%61%62%63", "abc%61bc", "[REDACTED]"),
-        ("abaX%61%62%61%58%61%62%61", "aba%58aba", "abaX[REDACTED]"),
+        ("abcd%61bcd%61", "abcd%61", "[REDACTED]"),
+        ("abaX%61%62%61%58%61%62%61", "aba%58aba", "[REDACTED]"),
+        # A server that decoded the value before it echoed it, or wrote its space as `+`.
+        ("secret+key", "secret%20key", "[REDACTED]"),
+        ("hello+world+token", "hello%20world%20token", "[REDACTED]"),
+        ("q7Rz2mAXv9L%3F", "q7Rz2m%41Xv9L?", "[REDACTED]"),
+        # A form under 4 characters only where the text spelled it with an escape.
+        ("rejected x%6B%39zy", "%6B9z", "rejected x[REDACTED]y"),
+        ("the table is invalid %20", "a%62", "the table is invalid %20"),
+        ("prefix t%61%62le", "a%62", "prefix t[REDACTED]le"),
     ])
     def test_a_value_with_its_own_escapes_is_found_at_every_occurrence(self, text: str, value: str, expected: str) -> None:
         from app.utils.log_redaction import redact_values
