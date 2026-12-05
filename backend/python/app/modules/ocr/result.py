@@ -113,6 +113,8 @@ class OcrResult:
     pages: tuple[OcrPage, ...]
     # Pages the backend was asked for and could not read (a page time-out), 1-based.
     failed_pages: tuple[int, ...] = field(default=())
+    # Why some of ``failed_pages`` were not read, when the backend knows ("unsupported_script", "low_confidence").
+    unread: tuple[tuple[int, str], ...] = field(default=())
 
     def page(self, page_number: int) -> OcrPage | None:
         return next((p for p in self.pages if p.page_number == page_number), None)

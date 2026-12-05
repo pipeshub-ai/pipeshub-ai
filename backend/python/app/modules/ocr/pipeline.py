@@ -37,7 +37,8 @@ class OcrOutcome:
     content: bytes
     identity: OcrIdentity | None = None
     pages_read: tuple[int, ...] = ()
-    # 1-based page -> why it was not read ("page_cap", "image_too_large", "not_read", "timed_out", "failed", ...).
+    # 1-based page -> why it was not read ("page_cap", "image_too_large", "not_read", "unsupported_script",
+    # "low_confidence", "timed_out", "failed", ...).
     skipped: dict[int, str] = field(default_factory=dict)
     verdicts: tuple[PageVerdict, ...] = ()
 
@@ -80,8 +81,9 @@ async def add_text_layer(
     # The layer write holds the slot too: OCRmyPDF holds the document and a process of its own while it writes.
     async with _ocr_slot(limits.max_concurrent):
         result = await provider.recognize(pdf, checked.allowed, timeout_s=deadline, script=document_script(verdicts))
+        reasons = dict(result.unread)
         for number in result.failed_pages:
-            skipped[number] = "not_read"
+            skipped[number] = reasons.get(number, "not_read")
         readable = {p.page_number for p in result.pages if p.lines}
         passes = passes_for(verdicts, readable)
         if not passes:

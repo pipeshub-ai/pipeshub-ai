@@ -271,3 +271,19 @@ def test_the_default_limits_are_the_measured_ones() -> None:
 
     assert (limits.max_concurrent, limits.jobs) == (2, 2)
     assert (limits.max_page_mpixels, limits.memory_mb) == (50.0, 3072)
+
+
+async def test_a_page_the_engine_could_not_trust_is_marked_with_its_reason() -> None:
+    """A page left unread for its script or its confidence is not layered: the outcome is partial and says why."""
+
+    class Untrusting(FakeProvider):
+        async def recognize(self, pdf: bytes, page_numbers: Sequence[int], **kw: object) -> OcrResult:
+            read = await super().recognize(pdf, page_numbers, **kw)  # type: ignore[arg-type]
+            return OcrResult(IDENTITY, read.pages[:1], (2,), ((2, "unsupported_script"),))
+
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        outcome = await add_text_layer(scan_pdf([["one"], ["two"]], dpi=50), Untrusting(), OcrLimits(), LOG)
+
+    assert outcome.status == "partial"
+    assert outcome.pages_read == (1,)
+    assert outcome.skipped == {2: "unsupported_script"}

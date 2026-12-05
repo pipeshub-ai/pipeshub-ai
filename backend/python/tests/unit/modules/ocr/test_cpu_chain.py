@@ -32,10 +32,17 @@ def _page(number: int, confidence: float, words: int = 5, text: str = "word") ->
 class Engines:
     """Stands in for the parse-pool jobs: records which engine read which pages."""
 
-    def __init__(self, latin_conf: dict[int, float] | None = None, down: set[str] | None = None) -> None:
+    def __init__(
+        self,
+        latin_conf: dict[int, float] | None = None,
+        down: set[str] | None = None,
+        latin: dict[int, OcrPage] | None = None,
+        other: dict[int, OcrPage] | None = None,
+    ) -> None:
         self.calls: list[tuple[str, list[int]]] = []
         self._conf = latin_conf or {}
         self._down = down or set()
+        self._read = {"onnxtr": latin or {}, "rapidocr": other or {}}
 
     async def run(self, fn: Any, pdf: bytes, pages: Sequence[int], timeout_s: float, *extra: object) -> OcrResult:  # noqa: ANN401
         name = fn.__name__.removesuffix("_pages")
@@ -44,7 +51,10 @@ class Engines:
             raise OcrBackendError(f"{name} down")
         identity = {"onnxtr": LATIN_ID, "rapidocr": OTHER_ID, "tesseract": FALLBACK_ID}[name]
         conf = 0.95 if name != "onnxtr" else None
-        return OcrResult(identity, tuple(_page(n, conf or self._conf.get(n, 0.95), text=name) for n in pages))
+        read = self._read.get(name, {})
+        return OcrResult(
+            identity, tuple(read.get(n) or _page(n, conf or self._conf.get(n, 0.95), text=name) for n in pages)
+        )
 
 
 def _chain(engines: Engines) -> CpuOcrProvider:
@@ -80,14 +90,25 @@ async def test_a_page_onnxtr_reads_with_low_confidence_is_read_again_by_rapidocr
     assert result.identity.engine == "cpu-chain"
 
 
-@pytest.mark.parametrize("script", ["CJK", "CYRILLIC", "ARABIC", "HANGUL"])
-async def test_a_document_whose_text_layer_is_in_another_script_goes_to_rapidocr(script: str) -> None:
+async def test_a_document_whose_text_layer_is_cjk_goes_to_rapidocr() -> None:
+    engines = Engines()
+
+    result = await _chain(engines).recognize(b"%PDF", [1, 2], timeout_s=60, script="CJK")
+
+    assert engines.calls == [("rapidocr", [1, 2])]
+    assert result.identity == OTHER_ID
+
+
+@pytest.mark.parametrize("script", ["CYRILLIC", "GREEK", "ARABIC", "DEVANAGARI", "HANGUL"])
+async def test_a_document_in_a_script_no_engine_reads_is_left_unread(script: str) -> None:
+    """Its own text layer says no installed engine reads it: reading would index garbage as text."""
     engines = Engines()
 
     result = await _chain(engines).recognize(b"%PDF", [1, 2], timeout_s=60, script=script)
 
-    assert engines.calls == [("rapidocr", [1, 2])]
-    assert result.identity == OTHER_ID
+    assert engines.calls == []
+    assert (result.pages, result.failed_pages) == ((), (1, 2))
+    assert dict(result.unread) == {1: "unsupported_script", 2: "unsupported_script"}
 
 
 async def test_tesseract_reads_when_onnxtr_cannot_run() -> None:
@@ -107,22 +128,78 @@ async def test_tesseract_reads_other_scripts_when_rapidocr_cannot_run() -> None:
     assert engines.calls == [("rapidocr", [1]), ("tesseract", [1])]
 
 
-async def test_the_latin_read_stands_when_rapidocr_cannot_reread() -> None:
-    engines = Engines(latin_conf={1: 0.2}, down={"rapidocr"})
+async def test_a_low_confidence_latin_read_is_left_unread_when_rapidocr_cannot_reread() -> None:
+    engines = Engines(latin_conf={1: 0.2, 2: 0.97}, down={"rapidocr"})
+
+    result = await _chain(engines).recognize(b"%PDF", [1, 2], timeout_s=60)
+
+    assert [p.page_number for p in result.pages] == [2]
+    assert dict(result.unread) == {1: "low_confidence"}
+    assert result.failed_pages == (1,)
+
+
+def _text_page(number: int, text: str, confidence: float) -> OcrPage:
+    ws = [OcrWord(w, (0.01 * i, 0.1, 0.01 * i + 0.01, 0.12), confidence) for i, w in enumerate(text.split())]
+    return OcrPage(number, (line_of(ws),))
+
+
+GREEK = "Ημερολόγιο συντήρησης αντλιοστασίου Επιθεωρητής Ελένη Παππά τρίτη Μαρτίου"
+JAPANESE = "保守記録 ポンプ場 第十四号 点検者 山田花子 圧力低下のため弁を交換しました"
+LATIN_READ_OF_CYRILLIC = "XKypHan 06cnyKHBaHHR HacoCHOi CTaHLMM MHcnekToP MpMHa Nlerpo"
+
+
+async def test_a_page_rapidocr_reads_in_a_script_no_engine_knows_is_left_unread() -> None:
+    engines = Engines(latin_conf={1: 0.37}, other={1: _text_page(1, GREEK, 0.95)})
 
     result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
 
-    assert result.identity == LATIN_ID
-    assert result.pages[0].text.startswith("onnxtr")
+    assert result.pages == ()
+    assert dict(result.unread) == {1: "unsupported_script"}
 
 
-def test_confidence_says_nothing_about_a_page_with_too_few_words() -> None:
-    sparse = _page(1, 0.1, words=2)
-    full = _page(2, 0.1, words=3)
-    read = OcrResult(LATIN_ID, (sparse, full, _page(3, 0.59), _page(4, 0.6)))
+async def test_a_page_rapidocr_finds_almost_no_letters_on_is_left_unread() -> None:
+    """Neither engine knows the script: OnnxTR saw letters it could not read, RapidOCR almost none."""
+    engines = Engines(latin={1: _text_page(1, LATIN_READ_OF_CYRILLIC, 0.64)}, other={1: _text_page(1, ",", 0.97)})
 
-    assert mean_confidence(sparse) is None
-    assert pages_in_other_scripts(read, 0.6) == [2, 3]
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert engines.calls == [("onnxtr", [1]), ("rapidocr", [1])]
+    assert dict(result.unread) == {1: "unsupported_script"}
+
+
+async def test_a_page_both_engines_read_with_low_confidence_is_left_unread() -> None:
+    engines = Engines(latin_conf={1: 0.4}, other={1: _page(1, 0.5, text="blurred")})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert dict(result.unread) == {1: "low_confidence"}
+
+
+async def test_a_japanese_page_rapidocr_reads_well_is_kept() -> None:
+    engines = Engines(latin={1: _text_page(1, "RTECI 7i y1 H1S a RE LLETET", 0.5)}, other={1: _text_page(1, JAPANESE, 0.99)})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert (result.pages[0].text, result.unread, result.failed_pages) == (JAPANESE, (), ())
+
+
+async def test_a_one_word_page_is_routed_by_its_confidence() -> None:
+    """A short page in another script reads as one or two low-confidence Latin words: it goes to RapidOCR too."""
+    engines = Engines(latin={1: _text_page(1, "RTIIR", 0.24)}, other={1: _text_page(1, "保守記録", 0.99)})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert engines.calls == [("onnxtr", [1]), ("rapidocr", [1])]
+    assert result.pages[0].text == "保守記録"
+
+
+def test_confidence_is_read_from_a_page_with_any_words() -> None:
+    sparse = _page(1, 0.1, words=1)
+    read = OcrResult(LATIN_ID, (sparse, OcrPage(2, ()), _page(3, 0.59), _page(4, 0.6)))
+
+    assert mean_confidence(sparse) == pytest.approx(0.1)
+    assert mean_confidence(OcrPage(2, ())) is None
+    assert pages_in_other_scripts(read, 0.6) == [1, 3]
 
 
 def test_a_reread_replaces_its_pages_and_clears_them_from_the_failed_list() -> None:
