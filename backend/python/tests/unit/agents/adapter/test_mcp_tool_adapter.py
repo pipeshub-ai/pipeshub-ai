@@ -1027,6 +1027,35 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert sink.events[0]["data"]["snapshot"]["progress_message"] == "retrying with [REDACTED]"
 
+    async def test_a_short_token_is_masked_where_it_stands_alone(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": "abc123"}})
+        result = _call_result(is_error=True, texts=("abc123 rejected for project xabc123y",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "[REDACTED] rejected for project xabc123y"
+
+    async def test_a_token_cut_by_the_progress_cap_leaves_no_part_of_it(self) -> None:
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        adapter = MCPToolAdapter(_server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}}), _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, f"{'x' * 190} {_RAW_KEY}")
+
+        assert _RAW_KEY[:5] not in sink.events[0]["data"]["snapshot"]["progress_message"]
+
+    async def test_a_token_cut_by_the_server_error_cap_leaves_no_part_of_it(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}})
+        message = f"{'x' * 3_990} {_RAW_KEY}"
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, message)))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY[:5] not in output.error
+
     async def test_an_http_5xx_still_gives_only_its_status(self) -> None:
         request = httpx.Request("POST", "https://mcp.example.com/mcp")
         response = httpx.Response(502, request=request, text=f"token 'Bearer {_RAW_KEY}' was rejected")

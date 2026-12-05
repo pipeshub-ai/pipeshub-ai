@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import math
+import re
+import sys
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
@@ -105,7 +107,8 @@ _MAX_SERVER_ERROR_CHARS = 4_000
 # A server's progress on the activity row: at most this often, this long.
 _PROGRESS_INTERVAL_SECONDS = 0.5
 _MAX_PROGRESS_MESSAGE_CHARS = 200
-_MIN_MASKED_SECRET_CHARS = 8
+# A sent credential shorter than this is masked only where it stands alone, so it can't cut into a word.
+_MIN_UNBOUNDED_SECRET_CHARS = 8
 
 
 def _plural(count: int, noun: str) -> str:
@@ -325,10 +328,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
                 "status": getattr(first_leaf(exc), "status_code", None),
                 "level": misconfigured_level(self._server.instance_id, cls),
             })
-        output = await mcp_result_to_tool_output(raw_result, self._context)
-        if output.error:
-            output.error = self._masked(output.error)
-        return output
+        return await mcp_result_to_tool_output(raw_result, self._context, mask_error=self._masked)
 
     async def _call_unless_stopped(self, arguments: dict[str, Any]) -> Any:  # noqa: ANN401
         """The call, raced against the run's Stop. The loop only checks for Stop between tool
@@ -369,7 +369,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             if now - last_shown < _PROGRESS_INTERVAL_SECONDS:
                 return
             last_shown = now
-            text = self._masked(" ".join(message.split())[:_MAX_PROGRESS_MESSAGE_CHARS]) if message else ""
+            text = " ".join(self._masked(message).split())[:_MAX_PROGRESS_MESSAGE_CHARS] if message else ""
             for event in context.formatter.tool_progress(
                 context, tool=self.name, progress=progress, total=total, message=text or None,
             ):
@@ -386,9 +386,12 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
         values += list(env.values()) if isinstance(env, dict) else []
         # A header value can be "Bearer <key>"; the server may echo only the key.
         secrets = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:])}
-        # Short values (a team id, a scheme word) would mask ordinary words.
-        for secret in sorted((s for s in secrets if len(s) >= _MIN_MASKED_SECRET_CHARS), key=len, reverse=True):
-            text = text.replace(secret, REDACTED)
+        pieces = [
+            re.escape(s) if len(s) >= _MIN_UNBOUNDED_SECRET_CHARS else rf"(?<![A-Za-z0-9]){re.escape(s)}(?![A-Za-z0-9])"
+            for s in sorted(filter(None, secrets), key=len, reverse=True)
+        ]
+        if text and pieces:
+            text = re.sub("|".join(pieces), REDACTED, text)
         return redact_secrets_in_text(text)
 
     def _error_message(self, exc: BaseException) -> str:
@@ -411,7 +414,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             return f"The {server} MCP server rejected the stored credentials (HTTP 401). Update them in Workspace → MCP Servers."
         # Some SDK paths raise the transport task group's ExceptionGroup rather than its member.
         exc = first_leaf(exc)
-        if said := server_error_message(exc, _MAX_SERVER_ERROR_CHARS):
+        # Masked before the cap: a cut through a secret would leave a part that no longer matches it.
+        if said := self._masked(server_error_message(exc, sys.maxsize))[:_MAX_SERVER_ERROR_CHARS]:
             # The server's own refusal, whole: which argument was wrong is what the model corrects.
             return f"The {server} MCP server returned an error: {said}"
         if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
@@ -432,7 +436,7 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
             return f"The {server} MCP server did not respond within {seconds:.0f} seconds."
         if isinstance(exc, MCPConnectionError):
             return str(exc)
-        text = redact_urls_in_text(first_line(str(exc)))[:_MAX_ERROR_CHARS]
+        text = self._masked(redact_urls_in_text(first_line(str(exc))))[:_MAX_ERROR_CHARS]
         return f"The MCP tool call failed ({type(exc).__name__}){': ' + text if text else ''}"
 
 
