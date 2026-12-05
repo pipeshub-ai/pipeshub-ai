@@ -69,6 +69,11 @@ from connectors.notion.notion_source_helper import (  # type: ignore[import-not-
     NotionSourceHelper,
     normalize_notion_id,
 )
+from connectors.notion.notion_sim_world import (  # noqa: F401 - fixtures of the notion_sim suite
+    notion_sim,
+    notion_sim_people,
+    notion_sim_world,
+)
 from connectors.notion.notion_test_utils import (  # type: ignore[import-not-found]
     scoped_external_ids,
 )
