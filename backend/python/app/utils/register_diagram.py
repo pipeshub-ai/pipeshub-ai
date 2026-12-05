@@ -49,6 +49,9 @@ def _parse(labels: list[tuple[int, int]], fields: list[tuple[str, int]]) -> Opti
         return {k for k in range(len(fields)) if (starts[k] <= col or k == 0) and col < ends[k]}
 
     label_owners = [owners(col) for _, col in labels]
+    # A reading gives a field at most two labels (msb, lsb), so a field owning more would push some onto a neighbour.
+    if any(sum(k in o for o in label_owners) > 2 for k in range(len(fields))):
+        return None
     memo: dict[tuple[int, int], tuple[float, int, list[list[int]]]] = {}
 
     def best(k: int, j: int) -> tuple[float, int, list[list[int]]]:
@@ -152,10 +155,10 @@ def register_pairs(rows: Sequence[Sequence[str]]) -> dict[int, tuple[int, str]]:
 def apply_register_pairs(
     row_texts: Sequence[str], header_rows: int, pairs: dict[int, tuple[int, str]]
 ) -> list[str]:
-    """``row_texts`` (one per grid row from ``header_rows``) with each field row led by its pairing and each label row emptied.
+    """``row_texts`` (one per grid row from ``header_rows``) with each field row replaced by its pairing and each label row emptied.
 
-    An emptied row builds no block, so a pair yields one row. A text that already leads with the pairing (kept from the
-    stored version of the record) is left as it is.
+    An emptied row builds no block, so a pair yields one row. The row's earlier text is dropped: it was built per row
+    (a description, or a column map keyed by the first label row) and can state bit positions that contradict the pairing.
     """
     if not pairs:
         return list(row_texts)
@@ -166,8 +169,7 @@ def apply_register_pairs(
         if g in label_rows:
             out.append("")
         elif g in pairs:
-            pairing = pairs[g][1]
-            out.append(text if text.startswith(pairing) else f"{pairing}. {text}" if text else pairing)
+            out.append(pairs[g][1])
         else:
             out.append(text)
     return out

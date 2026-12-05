@@ -107,8 +107,7 @@ class TestRegisterPairs:
         texts = apply_register_pairs(["header", "Lists bit indices", "Maps fields"], 0, pairs)
         assert texts[0] == "header"
         assert texts[1] == ""
-        assert texts[2].startswith("WPRI: bits 47:43; MDT: bit 42;") and texts[2].endswith(". Maps fields")
-        # A text kept from the stored version already leads with the pairing and is not prefixed twice.
+        assert texts[2] == pairs[2][1]
         assert apply_register_pairs(texts, 0, pairs) == texts
 
     def test_apply_leaves_other_tables_alone(self) -> None:
@@ -132,22 +131,26 @@ async def test_pdfplumber_table_rows_store_the_pairing() -> None:
 
     assert [b.data["row_number"] for b in blocks] == [2, 4]
     first, second = (b.data["row_natural_language_text"] for b in blocks)
-    assert "MDT: bit 42" in first and first.endswith("Maps the register fields")
-    assert "MDT: bit 10" in second and "WPRI: bits 15:11" in second
+    # The per-row descriptions are dropped: "MDT at bits 11-10" would contradict the pairing.
+    assert first == pair_text(RV64_LABELS, RV64_NAMES)
+    assert second == pair_text(LOW_LABELS, LOW_NAMES)
+    assert "MDT: bit 10" in second and "11-10" not in second
     # Each pair cites the box over both of its rows.
     boxes = [(b.citation_metadata.bounding_boxes[0].y * page_h, b.citation_metadata.bounding_boxes[2].y * page_h) for b in blocks]
     assert boxes == [pytest.approx((100.0, 140.0)), pytest.approx((140.0, 180.0))]
 
 
 async def test_pdfplumber_plain_rows_without_llm_store_the_pairing() -> None:
-    grid = [RV64_LABELS, RV64_NAMES]
-    region = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(72.0, 100.0, 460.0, 140.0), table_grid=grid)
+    # Two bands: without the pairing the plain path keys the lower names with the first label row ("42: MDT").
+    grid = [RV64_LABELS, RV64_NAMES, LOW_LABELS, LOW_NAMES]
+    region = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(72.0, 100.0, 460.0, 180.0), table_grid=grid)
     page = ParsedPageData(page_number=39, width=595.0, height=842.0, regions=[region])
     blocks: list = []
     proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger(__name__), config=None)
     await proc._build_table_group(region, page, blocks, [], skip_llm_enrichment=True)
-    (block,) = blocks
-    assert block.data["row_natural_language_text"].startswith("WPRI: bits 47:43; MDT: bit 42;")
+    texts = [b.data["row_natural_language_text"] for b in blocks]
+    assert texts == [pair_text(RV64_LABELS, RV64_NAMES), pair_text(LOW_LABELS, LOW_NAMES)]
+    assert texts[1] == "WPRI: bits 15:11; MDT: bit 10; MPELP: bit 9; WPRI: bit 8; MPV: bit 7; GVA: bit 6; MBE: bit 5; SBE: bit 4; WPRI: bits 3:0"
 
 
 def test_a_cell_holding_two_field_names_is_not_paired() -> None:
@@ -156,3 +159,14 @@ def test_a_cell_holding_two_field_names_is_not_paired() -> None:
         ["31", "23", "22", "21", "20 19", "18", "17", "16"],
         ["WPRI", "", "VTSR", "VTW", "VTVM WPRI", "", "VGEIN", ""],
     ) is None
+
+
+def test_a_field_spanning_more_than_two_labels_is_not_paired() -> None:
+    # pdfplumber leaves a span's continuation cells empty, so WIDE owns 15, 14 and 13.
+    assert pair_text(["15", "14", "13", "12", "11", "10", "9", "8"], ["WIDE", "", "", "MED", "", "A", "B", "C"]) is None
+
+
+def test_fields_spanning_two_labels_each_still_pair() -> None:
+    assert pair_text(["15", "14", "13", "12", "11", "10", "9", "8"], ["SXL", "", "UXL", "", "MBE", "", "SBE", ""]) == (
+        "SXL: bits 15:14; UXL: bits 13:12; MBE: bits 11:10; SBE: bits 9:8"
+    )
