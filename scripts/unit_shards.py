@@ -65,12 +65,10 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/box",
     ),
     # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
-    # suites, which held services and then connectors-a over the bound), and the graph modules' suites.
+    # suites, which held services and then connectors-a over the bound), and retrieval.
     "connectors-b": (
         "tests/unit/connectors/sources",
         "tests/unit/services/messaging",
-        "tests/unit/modules/named_entities",
-        "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
     # google, connectors outside sources/, and the API routes.
@@ -80,8 +78,13 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/api",
     ),
     # The code graph's builds: whole-repo builds run under a measured memory ceiling (tracemalloc), several minutes of CPU
-    # on their own, which took connectors-b past its job's 30-minute limit.
-    "code-graph": ("tests/unit/modules/code_graph",),
+    # on their own, which took connectors-b past its job's 30-minute limit; with the graph modules' other suites, which keeps connectors-b
+    # inside the balance bound now that the average is over ten shards.
+    "code-graph": (
+        "tests/unit/modules/code_graph",
+        "tests/unit/modules/named_entities",
+        "tests/unit/modules/graph_view",
+    ),
     # agents, modules/transformers and modules/pipeline, and the paid-result cache.
     "agents": (
         "tests/unit/agents",
