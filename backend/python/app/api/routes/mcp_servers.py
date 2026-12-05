@@ -2170,7 +2170,8 @@ _ADDRESS_FREE_ERRORS = (MCPInsufficientScopeError, MCPUrlBlockedError)
 
 def _connection_error_text(error: Exception, *, is_admin: bool, shows_address: bool) -> str:
     """A STDIO server's stderr is what an administrator needs to fix a broken instance, but
-    it can echo environment values, so nobody else gets it.
+    it can echo environment values, so nobody else gets it. A personal server can't be STDIO,
+    so its owner has no stderr to miss.
 
     The error's own text can name the server's address, path included, and a path can carry a
     key. A member is not shown an org server's address (`_ADMIN_ONLY_CONNECTION_FIELDS`), so

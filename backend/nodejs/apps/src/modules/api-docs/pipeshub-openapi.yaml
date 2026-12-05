@@ -6155,8 +6155,14 @@ components:
                 name its address, so on an org server only administrators get it. The owner of a
                 personal server gets it too. Anyone else gets a short text without the address: it
                 keeps the HTTP status when the server answered with one, and is otherwise a general
-                "couldn't be reached" text. A blocked URL or a missing scope keeps its own text,
-                which names no address.
+                "couldn't be reached" text.
+
+                Some failures have a text of their own for everyone. A URL the address guard refused
+                keeps the guard's text, except a host name the proxy refused, which gets the general
+                text. A sign-in without enough scope lists the scopes the server asked for, and a
+                scope can itself be a URL. A server set to No authentication that asks for a sign-in
+                (HTTP 401 or 403) says so without the status. Timeouts and sign-ins that need
+                renewing have fixed texts.
             toolsTimedOut:
               type: boolean
               description: |
