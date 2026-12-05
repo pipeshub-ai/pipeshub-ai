@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.utils import log_redaction
 from app.utils.log_redaction import (
     REDACTED,
+    WITHHELD,
     log_safe_validation_errors,
     redact_secrets_in_text,
 )
@@ -927,6 +928,8 @@ class TestRedactValues:
         ("q7Rz2mXv9L?pT4w[KsN3bY", "q7Rz2mXv9L%3FpT4w[KsN3bY"),
         ("q7Rz2mXv9L%?pT4wKsN3bY", "q7Rz2mXv9L%%3FpT4wKsN3bY"),
         ("pässwörd-q7Rz2mXv9L", "p%C3%A4ssw%c3%b6rd-q7Rz2mXv9L"),
+        ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%41Xv9L%3FpT4wKsN3bY"),  # the value holds an escape itself
+        ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%2541Xv9L%3FpT4wKsN3bY"),
     ])
     def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
         from app.utils.log_redaction import redact_values
@@ -934,6 +937,19 @@ class TestRedactValues:
         masked = redact_values(f"no access to https://mcp.example.com/keys/{in_url}/mcp", (value,))
 
         assert masked == "no access to https://mcp.example.com/keys/[REDACTED]/mcp"
+
+    @pytest.mark.parametrize(("text", "value", "expected"), [
+        ("prefix k9%3F suffix", "k9?", "prefix [REDACTED] suffix"),
+        ("rejected %6B9z", "k9z", "rejected [REDACTED]"),
+        ("rejected %6B%39%7A", "k9z", "rejected [REDACTED]"),
+        ("rejected k9%2F", "k9/", "rejected [REDACTED]"),
+        ("rejected ok%39zz", "k9z", WITHHELD),
+        ("HTTP 401 from /a%20b", "1", "HTTP 401 from /a%20b"),
+    ])
+    def test_a_short_value_follows_the_same_rules_when_encoded(self, text: str, value: str, expected: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        assert redact_values(text, (value,)) == expected
 
     @pytest.mark.parametrize("repeated", ["Q", "%51"])
     def test_a_repetitive_value_in_a_long_text_takes_linear_time(self, repeated: str) -> None:

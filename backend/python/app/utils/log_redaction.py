@@ -411,14 +411,42 @@ def _url_decoded(text: str, *, plus_is_space: bool) -> tuple[str, list[int], lis
     return "".join(chars), starts, ends
 
 
-def _covered_when_decoded(values: Iterable[str], text: str) -> list[tuple[int, int]]:
-    """The stretches of ``text`` that hold one of ``values`` URL- or form-encoded, in linear time."""
-    spans: list[tuple[int, int]] = []
-    for plus_is_space in [flag for flag, sign in ((False, "%"), (True, "+")) if sign in text]:
+def _decodings(text: str) -> list[bool]:
+    """How ``text`` can be decoded, as ``plus_is_space`` for `_url_decoded`: as a URL if it has an
+    escape, and as a form if it has a `+`."""
+    return [plus_is_space for plus_is_space, sign in ((False, "%"), (True, "+")) if sign in text]
+
+
+def _as_bytes(value: str) -> str:
+    return value.encode("utf-8", "surrogatepass").decode("latin-1")
+
+
+# An escape such as `\n` in JSON text ends the word before it, though a letter is next.
+_STANDS_ALONE = r"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({})(?![A-Za-z0-9]))"
+
+
+def _spans_in(values: Iterable[str], text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds one of ``values``: a value of 4 or more characters anywhere, in linear
+    time, and a shorter one only where it stands alone."""
+    return [
+        *(span for v in values if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS for span in _covered_by(v, text)),
+        *(
+            m.span(1)
+            for v in values if len(v) < _MIN_UNBOUNDED_VALUE_CHARS
+            for m in re.finditer(_STANDS_ALONE.format(re.escape(v)), text)
+        ),
+    ]
+
+
+def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds one of ``values``, as written and as a URL or a form decodes it, by the
+    same rules in each. A value can hold an escape itself (`%41`), which the decoding also turns
+    into its character, so the value is looked for in the decoded text decoded the same way too."""
+    spans = _spans_in(values, text)
+    for plus_is_space in _decodings(text):
         decoded, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
-        for value in values:
-            as_bytes = value.encode("utf-8", "surrogatepass").decode("latin-1")
-            spans += [(starts[start], ends[end - 1]) for start, end in _covered_by(as_bytes, decoded)]
+        in_bytes = {_as_bytes(v) for v in values} | {_url_decoded(v, plus_is_space=plus_is_space)[0] for v in values}
+        spans += [(starts[start], ends[end - 1]) for start, end in _spans_in(in_bytes - {""}, decoded)]
     return spans
 
 
@@ -436,23 +464,13 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     also found as a JSON string holds it (quotes and backslashes escaped) and as a URL or a form
     holds it (any of its characters percent-encoded, in either case of hex), and overlapping matches
     are masked as one, so no part of either survives. A value under 4 characters is masked where it
-    stands alone; if one that could still be a secret is also inside a word, the whole text is
-    ``WITHHELD``."""
+    stands alone, encoded or not; if one that could still be a secret is also inside a word, the
+    whole text is ``WITHHELD``."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
     if not text or not found:
         return text
-    long_values = [v for v in found if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS]
-    spans = sorted([
-        *(span for v in long_values for span in _covered_by(v, text)),
-        *_covered_when_decoded(long_values, text),
-        # An escape such as `\n` in JSON text ends the word before it, though a letter is next.
-        *(
-            m.span(1)
-            for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS
-            for m in re.finditer(rf"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({re.escape(v)})(?![A-Za-z0-9]))", text)
-        ),
-    ])
+    spans = sorted(_value_spans(found, text))
     merged: list[list[int]] = []
     for start, end in spans:
         if merged and start <= merged[-1][1]:
@@ -465,7 +483,9 @@ def redact_values(text: str, values: Iterable[object]) -> str:
         copied_to = end
     masked = "".join(pieces) + text[copied_to:]
     unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
-    if any(v in unmasked for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS and _could_be_a_secret(v)):
+    short_secrets = {_as_bytes(v) for v in found if len(v) < _MIN_UNBOUNDED_VALUE_CHARS and _could_be_a_secret(v)}
+    views = [unmasked, *(_url_decoded(unmasked, plus_is_space=plus_is_space)[0] for plus_is_space in _decodings(unmasked))]
+    if any(v in view for view in views for v in short_secrets):
         return WITHHELD
     return masked
 
