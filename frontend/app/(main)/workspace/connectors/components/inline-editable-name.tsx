@@ -24,6 +24,8 @@ interface InlineEditableNameProps {
   style?: React.CSSProperties;
   /** The caller may not rename: the name is shown with a lock instead of the edit icon. */
   locked?: boolean;
+  /** Renaming is off for a reason other than permission (the connector is being removed): no edit icon, and the reason is announced. */
+  disabledReason?: string;
 }
 
 export function InlineEditableName({
@@ -36,6 +38,7 @@ export function InlineEditableName({
   truncate = false,
   style,
   locked = false,
+  disabledReason,
 }: InlineEditableNameProps) {
   const { t } = useTranslation();
   const {
@@ -109,10 +112,12 @@ export function InlineEditableName({
           gap="2"
           onClick={(e) => {
             e.stopPropagation();
-            if (!locked) startEditing();
+            if (!locked && !disabledReason) startEditing();
           }}
+          title={disabledReason}
+          aria-disabled={disabledReason ? true : undefined}
           style={{
-            cursor: locked ? 'default' : 'pointer',
+            cursor: locked || disabledReason ? 'default' : 'pointer',
             minHeight: 28,
             minWidth: 0,
             maxWidth: '100%',
@@ -134,7 +139,7 @@ export function InlineEditableName({
           >
             {name}
           </Text>
-          {locked ? (
+          {disabledReason ? null : locked ? (
             <PermissionLockIcon />
           ) : (
             <MaterialIcon
