@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 SECRET_KEYS = config_node_constants.SECRET_KEYS.value
+REPLAY_STATE_KEY = auth.REPLAY_STATE_KEY
 JWT_SECRET = "outage-regular-secret-0123456789abcdef"
 SCOPED_SECRET = "outage-scoped-secret-0123456789abcdef"
 PROBE = "/api/v1/auth-outage-probe"
@@ -61,6 +62,8 @@ class Store:
             if raise_on_error:
                 raise self.error
             return None
+        if key == REPLAY_STATE_KEY:  # Node's record that its session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         if key != SECRET_KEYS:
             return None
         if self.undecodable:  # the value came back and could not be decrypted (SECRET_KEY differs from Node's)
