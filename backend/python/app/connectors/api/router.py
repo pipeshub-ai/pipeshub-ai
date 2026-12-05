@@ -181,6 +181,7 @@ from app.connectors.services.connector_delete_request import request_connector_d
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.storage_release import read_pending_storage_release
 from app.connectors.services.vector_cleanup_events import (
     build_soft_delete_events,
     build_stored_document_cleanup_events,
@@ -200,7 +201,7 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
-from app.core.org_context import current_org_id, system
+from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.edition_config import (
@@ -9797,6 +9798,43 @@ async def delete_connector_instance(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to initiate connector deletion. Please try again."
         ) from e
+
+
+@router.get("/api/v1/connectors/{connector_id}/deletion", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+async def get_connector_deletion_status(
+    connector_id: str,
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> JSONResponse:
+    """How far the removal of a connector has got, for whoever may remove it (an admin or its creator, the gate of
+    the delete). 404 once the connector is gone. ``startedAt``, ``recordsLeft`` and ``retry`` are set only while it is
+    DELETING: a status that left DELETING with the connector still there means the delete failed and was put back."""
+    container = request.app.container
+    user_id = request.state.user.get("userId")
+    org_id = bound_org_id()
+    if not user_id or not org_id:
+        raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User not authenticated")
+    is_admin = is_request_admin(request)
+    instance = await request.app.state.connector_registry.get_connector_instance_for_deletion(
+        connector_id=connector_id, user_id=user_id, org_id=org_id, is_admin=is_admin,
+    )
+    if not instance:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+    _validate_connector_deletion_permissions(instance, user_id, is_admin=is_admin, logger=container.logger())
+    body: dict[str, Any] = {
+        "connectorId": connector_id, "status": instance.get("status"), "startedAt": None, "recordsLeft": None, "retry": None,
+    }
+    if instance.get("status") == "DELETING":
+        # A store that cannot answer is a 503: an unread intent is not "no retry".
+        intent = await await_or_503(read_pending_storage_release(container.config_service(), org_id, connector_id)) or {}
+        # The intent is recorded when the delete starts running; until then the DELETING mark's time.
+        body["startedAt"] = intent.get("requestedAt") or instance.get("updatedAtTimestamp")
+        body["recordsLeft"] = await await_or_503(graph_provider.count_nodes_by_filters(
+            CollectionNames.RECORDS.value, filters={"connectorId": connector_id, "orgId": org_id},
+        ))
+        if intent.get("attempts"):
+            body["retry"] = {"attempts": int(intent["attempts"]), "nextAttemptAt": intent.get("nextAttemptAt")}
+    return JSONResponse(content=body)
 
 
 # ============================================================================
