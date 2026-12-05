@@ -27,7 +27,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 # Base connector and service imports
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -3244,11 +3244,21 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         wanted = set(folder_ids)
         return {k: v for k, v in (await self._read_owner_hints() or {}).items() if k in wanted}
 
-    async def _write_owner_hints(self, owners: dict[str, str]) -> None:
-        # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
-        kept = dict(list(owners.items())[-_MAX_OWNER_HINTS:])
+    async def _change_owner_hints(self, change: Callable[[dict[str, str]], dict[str, str]]) -> None:
+        """``change`` applied to the hints as stored, not to an earlier read: a hint a picker or a run in another process
+        saved meanwhile stays. Best effort."""
+
+        def apply(current: object) -> object:
+            owners = current.get("owners") if isinstance(current, dict) else None
+            stored = {str(k): str(v) for k, v in owners.items() if v} if isinstance(owners, dict) else {}
+            changed = change(dict(stored))
+            if changed == stored:
+                return NO_CHANGE
+            # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
+            return {"owners": dict(list(changed.items())[-_MAX_OWNER_HINTS:])}
+
         try:
-            await self.config_service.update_config(self._chosen_owners_path(), lambda _current: {"owners": kept}, keep_in_cache=False)
+            await self.config_service.update_config(self._chosen_owners_path(), apply, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
 
@@ -3260,25 +3270,21 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         read = self._chosen_owner_hints_read
         learned = {k: v for k, v in self._chosen_owner_hints.items() if k in wanted and read.get(k) != v}
         learned.update({k: v for k, v in self._chosen_folder_owners.items() if k in wanted})
+        if not learned:
+            return
         async with self._owner_hints_lock:
-            stored = await self._read_owner_hints()
-            if stored is None:
-                return
-            merged = {**stored, **learned}
-            if merged == stored:
-                return
-            await self._write_owner_hints(merged)
+            await self._change_owner_hints(lambda stored: {**stored, **learned})
 
     async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
         """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen
         folder not stored as that owner too, as the walk may never meet it (an owner not synced as a user). Only a
         hint: the run still reads the folder as them and checks they own it. Best effort."""
-        async with self._owner_hints_lock:
-            stored = await self._read_owner_hints()
-            if stored is None or stored.get(folder_id) == owner_id:
-                return
+        def picked(stored: dict[str, str]) -> dict[str, str]:
             stored.pop(folder_id, None)
-            await self._write_owner_hints({**stored, folder_id: owner_id})
+            return {**stored, folder_id: owner_id}
+
+        async with self._owner_hints_lock:
+            await self._change_owner_hints(picked)
 
     async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
         """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned

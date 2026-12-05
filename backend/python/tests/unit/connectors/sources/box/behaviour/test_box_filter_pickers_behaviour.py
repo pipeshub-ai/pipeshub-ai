@@ -7,6 +7,7 @@ owns Finance / 2026 (101 / 102); Bo (8) owns Legal (201). Ann set up the connect
 from __future__ import annotations
 
 import asyncio
+import copy
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -17,9 +18,12 @@ from box_behaviour_fakes import (
     FakeBoxApi,
     FakeBoxRecordsDb,
     FakeCheckpointStore,
+    FakeConfigService,
+    ccg_config,
     ready_connector,
 )
 
+from app.config.configuration_service import NO_CHANGE
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.box import pickers
@@ -214,6 +218,36 @@ async def test_owner_hints_saved_at_the_same_time_are_both_kept(
     await asyncio.gather(connector.remember_picked_owner("201", "8"), connector.remember_picked_owner("101", "7"))
 
     assert await connector._read_chosen_owner_hints({"101", "201"}) == {"101": "7", "201": "8"}
+
+
+class _CompareAndSetConfig(FakeConfigService):
+    """``update_config`` as the store does it: the value is written only if it is still the one read, else read again.
+    Another process may write between the read and the write."""
+
+    async def update_config(self, path: str, mutate: object, *, default: object = None, **_: object) -> bool:
+        store = self._store_of(path)
+        while True:
+            read = copy.deepcopy(store.get(path, default))
+            await asyncio.sleep(0)
+            value = mutate(copy.deepcopy(read))  # type: ignore[operator]
+            if value is NO_CHANGE:
+                return True
+            if store.get(path, default) == read:
+                store[path] = value
+                return True
+
+
+async def test_owner_hints_saved_by_two_processes_at_once_are_both_kept(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    """Two processes (each with its own lock) save a hint at once: each change is made to the hints as stored."""
+    shared = _CompareAndSetConfig(CONNECTOR_ID, ccg_config(), checkpoints.kv)
+    first = await ready_connector(db, checkpoints, config_service=shared)
+    second = await ready_connector(db, checkpoints, config_service=shared)
+
+    await asyncio.gather(first.remember_picked_owner("201", "8"), second.remember_picked_owner("101", "7"))
+
+    assert await first._read_chosen_owner_hints({"101", "201"}) == {"101": "7", "201": "8"}
 
 
 async def test_a_run_keeps_an_owner_hint_a_picker_saved_while_it_ran(
