@@ -30,6 +30,7 @@ SAMPLE_SQL = re.search(r'sql = """(/\* pipeshub:graph.sample_record_ids_in_group
                        re.S).group(1)
 
 
+@pytest.mark.pg_table_lock           # ANALYZE writes the shared planner statistics
 @pytest.mark.parametrize("stats", ["fresh", "analysed"])
 async def test_a_large_groups_sample_stops_at_its_limit(pg_db, stats: str) -> None:
     p = OrgBound(StandInProvider(logging.getLogger("sample"), pg_db), new_org())
