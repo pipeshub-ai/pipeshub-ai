@@ -37,6 +37,9 @@ def test_wp77_pf05_1_freezing_moves_the_startup_heap_out_of_every_collection(cap
     [
         ("app.harness_main", "run_worker", "await warm_up(log)", "claimer.start()"),
         ("app.model_gateway_main", "run_gateway", "await server.start(", "await stopped.wait()"),
+        # the knowledge hub's readers: a listing on a large org decodes thousands of rows, and a gen-2 walk of the imported app held the loop 170-390 ms
+        ("app.connectors_main", "lifespan", "loop_lag_monitor.start()", "yield"),
+        ("app.query_main", "lifespan", "drain_on_termination(app.state)", "yield"),
     ],
 )
 def test_wp77_pf05_2_each_process_freezes_after_its_start_and_before_it_serves(
