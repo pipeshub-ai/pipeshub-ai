@@ -40,7 +40,8 @@ CHUNK = 10_000
 # about 210,000). An answer past the cap is read, not kept.
 LITERAL_CACHE_MAX = 300_000
 
-LITERAL_CACHE = METRICS_BACKEND.counter("pipeshub_kg_literal_cache_total", "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; miss: read)", ["result"])
+LITERAL_CACHE = METRICS_BACKEND.counter("pipeshub_kg_literal_cache_total", "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; miss: read), "
+                                         "and answers read but not kept because the cache is full (full)", ["result"])
 LITERAL_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_literal_cache_entries", "Literals this process keeps, every org", [])
 ANSWERS = METRICS_BACKEND.counter("pipeshub_kg_read_nodes_total", "Nodes an access check decided, by who answered", ["answer"])
 FALLBACKS = METRICS_BACKEND.counter("pipeshub_kg_read_fallback_total", "Nodes (or whole calls) that kg handed to the walk, by reason", ["reason"])
@@ -111,17 +112,19 @@ class _Literals:
         got = self.by_org.get(org)
         return got[1] if got is not None and got[0] == epoch else {}
 
-    def keep(self, org: str, epoch: int, answers: dict[int, tuple[str, bool] | None]) -> None:
-        """Keep ``answers`` (read at ``epoch``). Epochs only grow: answers of an older one than the org's kept answers (a unit begun before a write) are not kept."""
+    def keep(self, org: str, epoch: int, answers: dict[int, tuple[str, bool] | None]) -> bool:
+        """Keep ``answers`` (read at ``epoch``). Epochs only grow: answers of an older one than the org's kept answers (a unit begun before a write) are not kept.
+        False only when the cap left no room for them."""
         got = self.by_org.get(org)
         if got is not None and got[0] > epoch:
-            return
+            return True
         kept = got[1] if got is not None and got[0] == epoch else {}
         if self.size() - (len(got[1]) if got is not None else 0) + len(kept) + len(answers) > LITERAL_CACHE_MAX:
-            return
+            return False
         kept.update(answers)
         self.by_org[org] = (epoch, kept)
         LITERAL_CACHE_SIZE.set(value=self.size())
+        return True
 
 
 LITERALS_KEPT = _Literals()
@@ -141,8 +144,9 @@ async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bo
         got: dict[int, tuple[str, bool] | None] = dict.fromkeys(part)
         got.update({sk: (i, gone) for sk, i, gone in zip(r["sks"], r["ids"], r["deleted"], strict=True)})
         out.update(got)
-        if r["epoch"] == epoch:      # read at the epoch it is kept under: a unit that reads each statement at a new commit may have seen a later one
-            LITERALS_KEPT.keep(org, epoch, got)
+        # read at the epoch it is kept under: a unit that reads each statement at a new commit may have seen a later one
+        if r["epoch"] == epoch and not LITERALS_KEPT.keep(org, epoch, got):
+            LITERAL_CACHE.inc("full", value=len(got))
     return out
 
 

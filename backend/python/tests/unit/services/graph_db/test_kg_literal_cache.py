@@ -22,7 +22,7 @@ def test_nothing_is_kept_past_the_cap(monkeypatch) -> None:
     monkeypatch.setattr(kg_read, "LITERAL_CACHE_MAX", 3)
     kept = kg_read._Literals()
     kept.keep("o1", 1, {1: None, 2: None})
-    kept.keep("o2", 1, {3: None, 4: None})              # past the cap: not kept (the read still answers)
+    assert kept.keep("o2", 1, {3: None, 4: None}) is False      # past the cap: not kept (the read still answers), and said so for the metric
     assert kept.at("o2", 1) == {} and kept.size() == 2
-    kept.keep("o1", 2, {5: None, 6: None, 7: None})     # o1's older answers go with the new epoch, so these fit
+    assert kept.keep("o1", 2, {5: None, 6: None, 7: None}) is True     # o1's older answers go with the new epoch, so these fit
     assert kept.at("o1", 2) == {5: None, 6: None, 7: None} and kept.size() == 3
