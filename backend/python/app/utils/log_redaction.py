@@ -13,6 +13,7 @@ linear, only sees URLs up to a bounded size. A pass whose trigger substring is
 absent is skipped, so an ordinary line costs a few substring checks.
 """
 
+import itertools
 import json
 import os
 import re
@@ -429,10 +430,52 @@ def _is_short(value: str) -> bool:
     return len(value) < _MIN_UNBOUNDED_VALUE_CHARS
 
 
-def _byte_forms(value: str, *, plus_is_space: bool) -> set[str]:
-    """``value`` as a decoded text holds it: its bytes, and, since a value can hold an escape itself
-    (`%41`) that the decoding also turns into its character, its bytes decoded the same way."""
-    return {_as_bytes(value), _url_decoded(value, plus_is_space=plus_is_space)[0]} - {""}
+# Escapes a value holds itself (`%41`) reach a text each kept or decoded; past this many, all one way.
+_MAX_OWN_ESCAPES = 4
+
+
+def _decoded_forms(value: str) -> list[tuple[str, tuple[int, ...]]]:
+    """``value`` as a decoded view of a text can hold it: its bytes, with each escape the value holds
+    itself kept (the text encoded its `%`) or decoded (the text left it raw). Each form comes with
+    the offsets of the bytes it decoded: those must come from an escape in the text as well, or
+    `a%62` would match the `ab` of `table`."""
+    raw = _as_bytes(value)
+    own = list(_PERCENT_ESCAPE.finditer(raw))
+    choices = (
+        itertools.product((False, True), repeat=len(own)) if len(own) <= _MAX_OWN_ESCAPES
+        else [(False,) * len(own), (True,) * len(own)]
+    )
+    forms = []
+    for decode in choices:
+        form, from_escape, copied_to = "", [], 0
+        for escape, decoded in zip(own, decode):
+            form += raw[copied_to:escape.start()]
+            if decoded:
+                from_escape.append(len(form))
+                form += chr(int(escape.group()[1:], 16))
+            else:
+                form += escape.group()
+            copied_to = escape.end()
+        forms.append((form + raw[copied_to:], tuple(from_escape)))
+    return forms
+
+
+def _spans_in_view(
+    form: str, from_escape: tuple[int, ...], view: str, starts: list[int], ends: list[int], *, short: bool,
+) -> list[tuple[int, int]]:
+    """Where a decoded ``view`` (with the ``starts`` and ``ends`` `_url_decoded` gave) holds ``form``,
+    as stretches of the text it came from: a short value's form only where it stands alone."""
+    if short:
+        found = [m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view)]
+    elif from_escape:
+        # shortcut: occurrences that overlap one another are not all seen; only an odd value overlaps itself.
+        found = [m.span() for m in re.finditer(re.escape(form), view)]
+    else:
+        found = _covered_by(form, view)
+    return [
+        (starts[start], ends[end - 1]) for start, end in found
+        if all(ends[start + at] - starts[start + at] == 3 for at in from_escape)
+    ]
 
 
 def _spans_in(forms: Iterable[tuple[str, bool]], text: str) -> list[tuple[int, int]]:
@@ -449,14 +492,37 @@ def _spans_in(forms: Iterable[tuple[str, bool]], text: str) -> list[tuple[int, i
 
 
 def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
-    """Where ``text`` holds one of ``values``, as written and as a URL or a form decodes it. A value
-    is long or short as it was sent, whatever length a form of it has (`%6B9z` decodes to `k9z`)."""
-    spans = _spans_in({(v, _is_short(v)) for v in values}, text)
+    """Where ``text`` holds one of ``values``: as written (or as its UTF-8 bytes, which a server can
+    echo as Latin-1), and as a URL or a form decodes it. A value is long or short as it was sent,
+    whatever length a form of it has (`%6B9z` decodes to `k9z`)."""
+    spans = [
+        span
+        for v in values
+        for form in {v, _as_bytes(v)}
+        for span in _spans_in({(form, _is_short(v))}, text)
+    ]
     for plus_is_space in _decodings(text):
-        decoded, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
-        forms = {(form, _is_short(v)) for v in values for form in _byte_forms(v, plus_is_space=plus_is_space)}
-        spans += [(starts[start], ends[end - 1]) for start, end in _spans_in(forms, decoded)]
+        view, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
+        for v in values:
+            for form, from_escape in _decoded_forms(v):
+                spans += _spans_in_view(form, from_escape, view, starts, ends, short=_is_short(v))
     return spans
+
+
+def _withholds(masked: str, short_secrets: list[str]) -> bool:
+    """Whether a short value that could be a secret is still in ``masked``, inside a word, in any form."""
+    unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
+    if any(form in unmasked for v in short_secrets for form in {v, _as_bytes(v)}):
+        return True
+    for plus_is_space in _decodings(unmasked):
+        view, starts, ends = _url_decoded(unmasked, plus_is_space=plus_is_space)
+        if any(
+            _spans_in_view(form, from_escape, view, starts, ends, short=False)
+            for v in short_secrets
+            for form, from_escape in _decoded_forms(v)
+        ):
+            return True
+    return False
 
 
 def _could_be_a_secret(short_value: str) -> bool:
@@ -491,15 +557,7 @@ def redact_values(text: str, values: Iterable[object]) -> str:
         pieces += [text[copied_to:start], REDACTED]
         copied_to = end
     masked = "".join(pieces) + text[copied_to:]
-    unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
-    # The text as written holds a value as written; a decoded view holds its byte forms.
-    short_secrets = [v for v in found if _is_short(v) and _could_be_a_secret(v)]
-    if any(v in unmasked for v in short_secrets) or any(
-        form in _url_decoded(unmasked, plus_is_space=plus_is_space)[0]
-        for plus_is_space in _decodings(unmasked)
-        for v in short_secrets
-        for form in _byte_forms(v, plus_is_space=plus_is_space)
-    ):
+    if _withholds(masked, [v for v in found if _is_short(v) and _could_be_a_secret(v)]):
         return WITHHELD
     return masked
 

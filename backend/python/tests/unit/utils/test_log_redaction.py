@@ -930,6 +930,7 @@ class TestRedactValues:
         ("pässwörd-q7Rz2mXv9L", "p%C3%A4ssw%c3%b6rd-q7Rz2mXv9L"),
         ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%41Xv9L%3FpT4wKsN3bY"),  # the value holds an escape itself
         ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%2541Xv9L%3FpT4wKsN3bY"),
+        ("q7Rz%41mXv%42LpT4wKsN3bY", "q7Rz%2541mXv%42LpT4wKsN3bY"),  # one of its own escapes encoded, one not
     ])
     def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
         from app.utils.log_redaction import redact_values
@@ -949,6 +950,9 @@ class TestRedactValues:
         ("rejected xä9xy", "ä9x", WITHHELD),
         ("rejected ä9x", "ä9x", "rejected [REDACTED]"),
         ("rejected x%C3%A49xy", "ä9x", WITHHELD),
+        ("xx" + "ä9x".encode().decode("latin-1") + "yy", "ä9x", WITHHELD),  # its UTF-8 bytes read as Latin-1
+        ("xx" + "ä9x".encode().decode("latin-1") + "yy %20", "ä9x", WITHHELD),
+        ("the table is invalid %20", "a%62", "the table is invalid %20"),  # a plain `ab` is not its `%62`
     ])
     def test_a_short_value_follows_the_same_rules_when_encoded(self, text: str, value: str, expected: str) -> None:
         from app.utils.log_redaction import redact_values
