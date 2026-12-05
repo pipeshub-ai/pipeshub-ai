@@ -5,6 +5,7 @@ import '@/lib/__tests__/test-i18n';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
+import { useUserStore } from '@/lib/store/user-store';
 import { InstanceLimitedBadge } from '../instance-card/instance-status-badges';
 import { installDomShims, makeInstance, renderInTheme, signInAs, signOut } from '../../__tests__/fixtures';
 
@@ -39,5 +40,13 @@ describe('InstanceLimitedBadge', () => {
     signOut();
     renderInTheme(<InstanceLimitedBadge instance={makeInstance({ accessLimit: 'ORG' })} />);
     expect(screen.queryByText('Limited')).toBeNull();
+  });
+
+  it('waits for the profile refresh, so the stored role of a demoted admin shows nothing', () => {
+    signInAs('admin');
+    useUserStore.setState({ isLoading: true });
+    renderInTheme(<InstanceLimitedBadge instance={makeInstance({ accessLimit: 'ORG' })} />);
+    expect(screen.queryByText('Limited')).toBeNull();
+    useUserStore.setState({ isLoading: false });
   });
 });

@@ -13,7 +13,7 @@ import {
 } from './instance-status';
 import type { ConnectorConfig, ConnectorInstance } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 
 const SYNC_VALUE_COLOR: Record<
   NonNullable<ReturnType<typeof deriveInstanceSyncOperation>>['badgeColor'],
@@ -204,7 +204,7 @@ export function InstanceActionNeededBadge({
 /** Header badge of a limited instance (accessLimit set), for an admin: members never see one they cannot open. */
 export function InstanceLimitedBadge({ instance }: { instance: ConnectorInstance }) {
   const { t } = useTranslation();
-  const isAdmin = useUserStore(selectIsAdmin);
+  const isAdmin = useUserStore(selectRefreshedIsAdmin);
   if (isAdmin !== true || instance.accessLimit == null) return null;
 
   return (
