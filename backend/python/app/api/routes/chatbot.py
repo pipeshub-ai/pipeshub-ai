@@ -113,7 +113,7 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
-from app.services.chat_attachments import presentations
+from app.services.chat_attachments import documents, presentations
 from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
@@ -411,21 +411,6 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     return await parser.parse_to_blocks(decode_text(file_content).strip())
 
 
-async def _build_docx_blocks(
-    file_content: bytes,
-    file_name: str,
-    config_service: ConfigurationService,
-) -> BlocksContainer:
-    """Parse a DOCX file into blocks via in-process Docling (same path as FileContentParser)."""
-    from app.modules.parsers.pdf.docling_processor import DoclingProcessor
-
-    processor = DoclingProcessor(logger=logger, config=config_service)
-    stem = Path(file_name).stem if file_name else "document"
-    doc_name = file_name if file_name.lower().endswith(".docx") else f"{stem}.docx"
-    doc = await processor.parse_document(doc_name, file_content)
-    return await processor.create_blocks(doc)
-
-
 async def _build_excel_blocks(
     file_content: bytes,
     file_name: str,
@@ -718,8 +703,9 @@ def _attachment_extension(file_name: str, mime_type: str) -> str:
         return "docx"
     if mime_lower in SPREADSHEET_MIME_TYPES:
         return "xlsx"
-    if mime_lower in PRESENTATION_MIME_TYPES:
-        return "pptx"
+    for chat_type in file_types.chat_attachment_types():
+        if mime_lower in (mime.lower() for mime in chat_type.mimes):
+            return chat_type.extensions[0]
     if mime_lower == "text/csv":
         return "csv"
     if mime_lower == "text/tab-separated-values":
@@ -1084,7 +1070,7 @@ async def _upload_chat_attachments(
                     status_code=400,
                     detail=(
                         f"{item.fileName} can't be attached because that file type isn't supported. "
-                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, TSV, text, "
+                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX, PPT), CSV, TSV, text, "
                         "Markdown, JPEG and PNG files."
                     ),
                 )
@@ -1117,11 +1103,16 @@ async def _upload_chat_attachments(
                     status_code=413,
                     detail="These attachments are too large to upload together. Attach fewer or smaller files.",
                 )
+            # Before the bytes are stored: a file that will never be read costs no write and no purge.
             if is_presentation:
-                # Before the bytes are stored: a deck that will never be read costs no write and no purge.
                 try:
                     presentations.preflight(file_binary, item.fileName, record_id=record_id)
                 except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+            elif is_docx:
+                try:
+                    documents.preflight(file_binary, item.fileName, record_id=record_id)
+                except documents.DocumentAttachmentError as e:
                     raise HTTPException(status_code=e.status, detail=e.message) from e
 
             if marker is None:
@@ -1193,12 +1184,13 @@ async def _upload_chat_attachments(
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
-                    block_containers = await _build_docx_blocks(file_binary, item.fileName, config_service)
-                    parsed_blocks_by_record[record_id] = block_containers
-                    parse_mode = "docling"
-                except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
-                    raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "docx"))
+                    block_containers = await documents.read_document(
+                        file_binary, item.fileName, deadline=upload_deadline, record_id=record_id,
+                    )
+                except documents.DocumentAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+                parsed_blocks_by_record[record_id] = block_containers
+                parse_mode = "docling"
             elif is_spreadsheet:
                 try:
                     block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)

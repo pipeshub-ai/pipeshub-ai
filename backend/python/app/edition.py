@@ -112,3 +112,11 @@ async def save_config_record(config_service: "ConfigurationService", key: str, v
     tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here it is replaced whole, through
     ``update_config``, so a stored record that cannot be read raises instead of being overwritten."""
     return bool(await config_service.update_config(key, lambda _current: value, keep_in_cache=False))
+
+
+def worker_config_service(base: object) -> object:
+    """The configuration service the parsing and extraction services read settings through, built on ``base`` (their
+    ``ConfigurationService``). These services answer requests for an org, so a build whose settings are kept per org
+    returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
+    belong to the whole install, so it is ``base``."""
+    return base
