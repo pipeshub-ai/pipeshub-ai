@@ -422,12 +422,13 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
+    "confluence": ("confluence", "confluence_sim"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
-    "sharepoint": ("sharepoint", "sharepoint_sim"),
+    "sharepoint": ("sharepoint", "sharepoint_sim", "sharepoint_sim_extended"),
     # Marked cifs, which no shard selects; core still collects the files.
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
@@ -453,8 +454,12 @@ _CONNECTOR_CODE = re.compile("(?:" + "|".join(map(re.escape, CONNECTOR_ROOTS)) +
 _CONNECTOR_TEST = re.compile(re.escape(CONNECTOR_TESTS) + r"/([^/]+)/")
 
 
+# Markers no shard selects: their suites run on dispatch only, being too long for any shard.
+DISPATCH_ONLY = frozenset({"confluence_sim", "sharepoint_sim_extended"})
+
+
 def _shards_of(markers: Iterable[str]) -> set[str]:
-    return {_SHARD_OF[marker] for marker in markers}
+    return {_SHARD_OF[marker] for marker in markers if marker not in DISPATCH_ONLY}
 
 
 def _integration_shards_for(path: str) -> set[str]:

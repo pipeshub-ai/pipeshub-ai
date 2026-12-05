@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 import requests
-from connectors.sharepoint.sim_tenants import base_tenant
+from connectors.sharepoint.sim_tenants import crowd_tenant
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -173,12 +173,13 @@ _RECORDS_CYPHER = (
     "MATCH (r:Record {connectorId: $c}) RETURN r.id AS id, r.externalRecordId AS externalRecordId, "
     "r.recordName AS recordName, r.recordType AS recordType, r.mimeType AS mimeType, "
     "r.isDeleted AS isDeleted, r.isPlaceholder AS isPlaceholder, r.externalParentId AS externalParentId, "
-    "r.version AS version"
+    "r.version AS version, r.indexingStatus AS indexingStatus"
 )
 _RECORDS_AQL = (
     "FOR r IN records FILTER r.connectorId == @c RETURN {id: r._key, externalRecordId: r.externalRecordId, "
     "recordName: r.recordName, recordType: r.recordType, mimeType: r.mimeType, isDeleted: r.isDeleted, "
-    "isPlaceholder: r.isPlaceholder, externalParentId: r.externalParentId, version: r.version}"
+    "isPlaceholder: r.isPlaceholder, externalParentId: r.externalParentId, "
+    "version: r.version, indexingStatus: r.indexingStatus}"
 )
 
 
@@ -199,6 +200,8 @@ class SharePointWorld:
         self.scope_sites: set[str] | None = None
         self.scope_libraries: set[str] | None = None
         self.scope_extensions: set[str] | None = None
+        # Item ids a folder, creator or date filter leaves out; the test works them out.
+        self.left_out: set[str] = set()
         self._fault_rules: list[dict[str, Any]] = []
 
     # ---- set-up ---------------------------------------------------------------------------------------
@@ -367,7 +370,7 @@ class SharePointWorld:
     # ---- the comparison --------------------------------------------------------------------------------
 
     def _in_scope(self, item: dict[str, Any]) -> bool:
-        if item["personal"]:
+        if item["personal"] or item["id"] in self.left_out:
             return False
         if self.scope_sites is not None and item["site"] not in self.scope_sites:
             return False
@@ -552,13 +555,13 @@ def _account(client: PipeshubClient, email: str, name: str) -> SecondUser:
 
 @pytest.fixture(scope="session")
 def sharepoint_sim_people(sharepoint_sim: SharePointSim, pipeshub_client: PipeshubClient) -> dict[str, SecondUser]:
-    """A PipesHub account for every person in the tenants (``small_tenant``'s are a subset).
+    """A PipesHub account for every person in the tenants (``base_tenant``'s and ``small_tenant``'s are subsets of ``crowd_tenant``'s).
 
     Kept after the session: an email whose account was deleted cannot be added to the org again, so a
     deleting teardown would break the next session on the same stack. The next session reuses them.
     """
     pipeshub_client._ensure_access_token()
-    sharepoint_sim.load(base_tenant())
+    sharepoint_sim.load(crowd_tenant())
     return {
         (user["mail"] or user["upn"]).lower(): _account(
             pipeshub_client, (user["mail"] or user["upn"]).lower(), f"SharePoint sim {user['key']}")

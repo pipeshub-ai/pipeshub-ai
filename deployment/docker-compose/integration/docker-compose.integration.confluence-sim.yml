@@ -1,0 +1,38 @@
+# A Confluence Cloud simulator of its own for the confluence_sim suite (integration-tests/connectors/confluence/
+# confluence_sim_{access,filters,edges}_test.py). An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.confluence-sim.yml up -d
+#
+# Apart from the atlassian-sim profile's confluence-sim on purpose: these tests disable accounts, remove people from
+# the site and change space permissions, which the other Confluence suites must not meet. No content pack: the site
+# is generated, and each test creates the spaces it checks. The connector resolves e-mails only on a *.atlassian.net
+# site, hence the alias; never recreate this service while a connector syncs from it.
+services:
+  confluence-access-sim:
+    image: ${CONFLUENCE_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["confluence"]
+    environment:
+      CONNSIM_SOURCES: confluence
+      CONNSIM_PRESET: small
+      CONNSIM_PAGES: "60"
+      CONNSIM_PEOPLE: "40"
+      CONNSIM_SEED: "11"
+      CONNSIM_ATTACHMENTS: "on"
+      CONNSIM_WORKERS: "1"
+      CONNSIM_MEDIA_BASE_URL: http://confluence-access-media.atlassian.net
+      # People who must be members whatever the seed draws (the simulator's CONNSIM_PINNED_PEOPLE).
+      CONNSIM_PINNED_PEOPLE: pinned.one@simcorp.example.com,pinned.two@simcorp.example.com
+    volumes:
+      - confluence_access_sim_data:/data
+    ports:
+      - "127.0.0.1:8108:80"
+    networks:
+      default:
+        aliases:
+          - confluence-access.atlassian.net
+          - confluence-access-media.atlassian.net
+    mem_limit: 1g
+
+volumes:
+  confluence_access_sim_data:
