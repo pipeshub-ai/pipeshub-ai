@@ -109,11 +109,11 @@ async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its
     assert await keys("uid-you") == []
 
 
-async def test_a_limited_team_connector_is_listed_for_a_user_row_of_this_org_and_an_org_limit_reads_the_membership_edge(w: World) -> None:
-    """On this store a user row belongs to the org whose partition holds it, whatever its orgId field says (the stores' own-node rule):
-    ``u1`` and ``u2`` are both rows of this org. A creator limit admits its creator's row; an ORG limit admits a row with the
-    membership edge to the connector's own org, so ``u1`` (edge here) passes it and ``u2`` (edge to another org) does not. A connector
-    of the other org is never listed here, whoever created it."""
+async def test_a_limited_team_connector_is_listed_only_for_the_users_own_row_in_this_org(w: World) -> None:
+    """A user counts for an org only through their own row there, whose orgId names it, as on ArangoDB and Neo4j (RULE-L23/L24):
+    ``u1``'s row sits in this org's partition but its orgId names another org, so it gets nothing here, though it created ``byU1``
+    and holds the membership edge to this org. ``u2``'s own row is this org's: its creator limit admits ``byU2``, and ``orgWide``
+    needs the membership edge to this org, which ``u2`` lacks. A connector of the other org is never listed here, whoever created it."""
     await w.nodes("users", {"_key": "u1", "userId": "uid-u1", "orgId": "elsewhere"}, {"_key": "u2", "userId": "uid-u2", "orgId": w.org})
     await w.nodes("organizations", {"_key": "elsewhere"})
     await w.edge("belongsTo", ("users", "u1"), ("organizations", w.org), entityType="ORGANIZATION")
@@ -130,7 +130,7 @@ async def test_a_limited_team_connector_is_listed_for_a_user_row_of_this_org_and
     async def keys(user_id: str) -> list[str]:
         rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
         return [r["_key"] for r in rows]
-    assert await keys("uid-u1") == ["byU1", "orgWide"]
+    assert await keys("uid-u1") == []
     assert await keys("uid-u2") == ["byU2"]
 
 

@@ -106,8 +106,9 @@ def _limit_admits(s: Store, user: str, app: str) -> bool:
 
 
 def user_in_org(s: Store, user: str, org: str) -> bool:
-    """R0, the org isolation the stores read (``aql_user_in_org`` / ``cypher_user_in_org``): a user counts for an org only
-    through their own node there, whose orgId names it. A node of another org gets nothing, whatever membership edge it holds."""
+    """R0, the org isolation every store reads (``aql_user_in_org`` / ``cypher_user_in_org``, and on PostgreSQL the user row's
+    ``doc->>'orgId'``): a user counts for an org only through their own node there, whose orgId names it. A node or row whose orgId
+    names another org gets nothing, whatever membership edge it holds or whichever partition holds it."""
     return s.kind(user) != "User" or s.p(user).get("orgId") == org
 
 
