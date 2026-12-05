@@ -352,16 +352,15 @@ async def test_a_lease_lost_during_a_page_stops_before_the_next_record_and_write
 async def test_the_units_and_the_re_read_residue_are_built_off_the_loop(monkeypatch) -> None:
     """Building units tokenizes the whole file; the backfill runs on the consumers' loop, so every build
     runs in a thread, the residue of the re-read blob too."""
-    import asyncio
-
     from app.modules.transformers import vectorstore as vectorstore_module
     threaded: list[str] = []
-    real = asyncio.to_thread
+    real = vectorstore_module.to_thread_in
 
-    async def to_thread(func, *args, **kwargs) -> object:
+    async def to_thread_in(executor, func, *args, **kwargs) -> object:
+        assert executor is vectorstore_module._RECORD_CPU
         threaded.append(func.__name__)
-        return await real(func, *args, **kwargs)
-    monkeypatch.setattr(vectorstore_module.asyncio, "to_thread", to_thread)
+        return await real(executor, func, *args, **kwargs)
+    monkeypatch.setattr(vectorstore_module, "to_thread_in", to_thread_in)
     graph = Graph({"a": (WITH_CLASSES, "COMPLETED")})
     await _run(graph, _store(have_units=set()), Blobs({"vr-a": WITH_CLASSES}), Config())
     assert threaded == ["code_documents_for_record", "code_residue_documents"]

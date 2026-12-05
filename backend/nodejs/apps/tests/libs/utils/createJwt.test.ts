@@ -232,6 +232,12 @@ describe('createJwt', () => {
   })
 
   describe('refreshTokenJwtGenerator', () => {
+    it('starts the session now at a sign-in', () => {
+      const before = Date.now()
+      const fresh = jwt.verify(refreshTokenJwtGenerator('user-1', 'org-1', secret), userActionSecret) as any
+      expect(fresh.sst).to.be.within(before - 5, Date.now() + 5)
+    })
+
     it('should generate a token with userId, orgId, and TOKEN_REFRESH scope', () => {
       const token = refreshTokenJwtGenerator('user-1', 'org-1', secret)
       const decoded = jwt.verify(token, userActionSecret) as any
@@ -342,6 +348,12 @@ describe('createJwt', () => {
   })
 
   describe('authJwtGenerator', () => {
+    it('starts the session now at a sign-in', () => {
+      const before = Date.now()
+      const fresh = jwt.verify(authJwtGenerator(secret, 'a@b.c', 'u', 'o', 'N', 'p', 'member'), secret) as any
+      expect(fresh.sst).to.be.within(before - 5, Date.now() + 5)
+    })
+
     it('should generate a token with all provided claims', () => {
       const token = authJwtGenerator(
         secret,

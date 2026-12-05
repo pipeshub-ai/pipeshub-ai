@@ -166,6 +166,11 @@ export function newResponseId(conversationId: string): string {
   return `resp_${conversationId}_${randomBytes(6).toString('hex')}`;
 }
 
+/** A response id for an unstored turn: it names no conversation, so no later request can continue from it. */
+export function newUnstoredResponseId(): string {
+  return `resp_${randomBytes(16).toString('hex')}`;
+}
+
 export function conversationIdFromResponseId(
   responseId: unknown,
 ): string | null {

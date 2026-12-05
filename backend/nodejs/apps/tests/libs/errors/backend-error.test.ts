@@ -1,10 +1,10 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { DatabaseError } from 'pg'
 import {
   handleBackendError,
   KB_BEING_DELETED_MESSAGE,
   SERVICE_UNAVAILABLE_MESSAGE,
-  stringifyErrorDetail,
   unansweredCallError,
   unansweredKind,
 } from '../../../src/libs/errors/backend-error'
@@ -377,10 +377,35 @@ describe('handleBackendError', () => {
     expect(handleBackendError(already, 'get collection')).to.equal(already)
   })
 
-  it('reads a bare validation detail with no status', () => {
-    const result = handleBackendError({ detail: 'Name is required' }, 'create agent')
-    expect(result).to.be.instanceOf(BadRequestError)
-    expect(result.message).to.equal('Name is required')
+  // A-13: a `detail` without a status is not a service's refusal. A Postgres error carries one, which can quote a row.
+  describe('an error with a detail but no status', () => {
+    const OUR_500 =
+      'Something went wrong while PipesHub tried to create the user. Please try again in a moment; if it keeps happening, ask your admin to check the services page.'
+
+    // 23P01 (exclusion violation) is one `mapPgError` leaves as the raw driver error.
+    it('is our 500 in our words for a raw Postgres error, never its detail', () => {
+      const pgError = Object.assign(
+        new DatabaseError('conflicting key value violates exclusion constraint "seats_email_excl"', 0, 'error'),
+        { code: '23P01', detail: 'Key (email)=(alice@example.com) conflicts with existing key (email)=(alice@example.com).' },
+      )
+      const result = handleBackendError(pgError, 'create the user')
+      expect(result).to.be.instanceOf(InternalServerError)
+      expect((result as InternalServerError).statusCode).to.equal(500)
+      expect(result.message).to.equal(OUR_500)
+      expect(result.message).to.not.include('alice@example.com')
+    })
+
+    it('is our 500 for a bare `{ detail }` too', () => {
+      const result = handleBackendError({ detail: 'Name is required' }, 'create the user')
+      expect(result).to.be.instanceOf(InternalServerError)
+      expect(result.message).to.equal(OUR_500)
+    })
+
+    it('still relays a detail that comes with a 4xx status', () => {
+      const result = handleBackendError({ statusCode: 400, data: { detail: 'Name is required' } }, 'create the user')
+      expect(result).to.be.instanceOf(BadRequestError)
+      expect(result.message).to.equal('Name is required')
+    })
   })
 
   // API1-P3: every status a service can send, against the rules (not the code): a 4xx keeps its status and words
@@ -913,13 +938,6 @@ describe('handleBackendError: a Python refusal reaches the reader as words', () 
       expect(result.message).to.equal(serverFailureMessage('update skill'))
       expect(metadataOf(result)).to.not.have.property('relayedDetails')
       expect(metadataOf(result)).to.not.have.property('fieldErrors')
-    })
-
-    it('stringifyErrorDetail never returns JSON', () => {
-      expect(stringifyErrorDetail({ message: 'Read me.', extra: 1 })).to.equal('Read me.')
-      expect(stringifyErrorDetail({ error: 'not_switchable' })).to.equal('not_switchable')
-      expect(stringifyErrorDetail({ currentUpdatedAt: 1 })).to.equal('Unknown error')
-      expect(stringifyErrorDetail([{ foo: 'bar' }])).to.equal('Unknown error')
     })
   })
 

@@ -1,11 +1,11 @@
-/** Read aloud met with a refusal only an admin can lift says why, in the server's words; any other failure stays the generic line. */
+/** Read aloud says why it failed: a refusal or a readable server reason in the server's words, anything else the generic line. */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 const h = vi.hoisted(() => ({
-  onError: null as null | ((error: string, refusal?: string) => void),
+  onError: null as null | ((error: string, refusal?: string, cause?: unknown) => void),
   toastError: vi.fn(),
   slot: { convId: 'conv-1', threadAgentId: undefined, isOwner: true },
 }));
@@ -17,7 +17,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-chat-speech-synthesis', () => ({
-  useChatSpeechSynthesis: (options: { onError?: (error: string, refusal?: string) => void }) => {
+  useChatSpeechSynthesis: (options: { onError?: (error: string, refusal?: string, cause?: unknown) => void }) => {
     h.onError = options.onError ?? null;
     return { isSupported: true, isSpeaking: false, speak: vi.fn(), stop: vi.fn() };
   },
@@ -56,6 +56,20 @@ describe('read aloud refused', () => {
 
   it('keeps the generic line for any other failure', () => {
     h.onError?.('speech-synthesis-failed');
+    expect(h.toastError.mock.calls.map(([title]) => title)).toEqual(['chat.ttsFailed']);
+  });
+
+  it("says why reading aloud failed, in the server's words", () => {
+    h.onError?.('speech-synthesis-failed', undefined, {
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: 'The selected voice is not available for this speech model.',
+    });
+    expect(h.toastError.mock.calls.map(([title]) => title)).toEqual(['The selected voice is not available for this speech model.']);
+  });
+
+  it('keeps the generic line when the server text is technical', () => {
+    h.onError?.('speech-synthesis-failed', undefined, { type: 'SERVER_ERROR', statusCode: 500, message: 'Traceback (most recent call last)' });
     expect(h.toastError.mock.calls.map(([title]) => title)).toEqual(['chat.ttsFailed']);
   });
 

@@ -182,7 +182,7 @@ async def assert_api_content_matches_graph(
             record_name=page_item.title,
             mime_type=MimeTypes.BLOCKS.value,
             external_record_group_id=page_item.space_id,
-            external_revision_id=str(page_item.version_number),
+            external_revision_id=f"{page_item.version_number}:c1",  # comments indexed (the default)
         )
         await assert_confluence_page_in_v1_space_content_search(
             datasource, snapshot.space_key, page_item.id, context=f"{phase} - page",
@@ -196,7 +196,7 @@ async def assert_api_content_matches_graph(
             record_name=blogpost_item.title,
             mime_type=MimeTypes.BLOCKS.value,
             external_record_group_id=blogpost_item.space_id,
-            external_revision_id=str(blogpost_item.version_number),
+            external_revision_id=f"{blogpost_item.version_number}:c1",
         )
         await connector_assertions.assert_record_exists(
             connector_id, blogpost_item.id, expected,

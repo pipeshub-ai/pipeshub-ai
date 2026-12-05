@@ -137,3 +137,66 @@ async def test_the_holder_lookups_use_an_index_on_each_arm(org) -> None:
             )
     finally:
         await con.close()
+
+
+@pytest.mark.pg_table_lock           # analyses graph.nodes
+async def test_the_in_use_read_probes_both_keys_per_id_under_the_services_role(pg_provider, org, org_ctx, monkeypatch) -> None:
+    """Row-level security keeps both keys out of a plain statement's index conditions: the statement read every record of the org per call, and the
+    orphan vector point sweep made that call for every page of points. Each statement the method now sends reads graph.nodes only by an index
+    condition on one of the two keys, at any number of ids, and the answer is unchanged."""
+    import json
+    import os
+
+    import asyncpg
+
+    from app.core.db.uow import Tx
+    from app.services.graph_db.common.record_visibility import RecordVisibility
+    from tests.support import plan_gate
+
+    with org_ctx(org):
+        await pg_provider._q(lambda tx: tx.execute(
+            """INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'r' || g, jsonb_build_object('orgId', $1::text, 'virtualRecordId', 'v' || g,
+                 'indexingStatus', 'COMPLETED', 'isDeleted', g % 7 = 0) || CASE WHEN g % 50 = 0 THEN jsonb_build_object('pendingVirtualRecordId', 'p' || g,
+                 'indexingStatus', 'QUEUED') ELSE '{}'::jsonb END FROM generate_series(1, 30000) g""", org), None, write=True)
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await admin.execute("ANALYZE graph.nodes")
+        finally:
+            await admin.close()
+        sent: list[tuple[str, tuple]] = []
+        fetch = Tx.fetch
+
+        async def spy(self: Tx, sql: str, *args: object) -> list:
+            if "virtual_record_ids_in_use" in sql:
+                sent.append((sql, args))
+            return await fetch(self, sql, *args)
+        monkeypatch.setattr(Tx, "fetch", spy)
+        asked = [f"v{g}" for g in range(1, 30000, 12)] + [f"p{g}" for g in range(0, 30000, 50)] + ["nope"]       # 3100 ids: four pages
+        want = {
+            RecordVisibility.LIVE: {v for v in asked if v.startswith("v") and int(v[1:]) % 7} | {p for p in asked if p.startswith("p") and int(p[1:]) and int(p[1:]) % 7},
+            RecordVisibility.DELETED: {v for v in asked if v.startswith("v") and int(v[1:]) % 7 == 0} | {p for p in asked if p.startswith("p") and int(p[1:]) and int(p[1:]) % 7 == 0},
+        }
+        want[RecordVisibility.ALL] = want[RecordVisibility.LIVE] | want[RecordVisibility.DELETED]
+        for vis, held in want.items():
+            assert await pg_provider.get_virtual_record_ids_in_use(asked, visibility=vis) == held, vis
+        plans: list[dict] = []
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            admin.add_log_listener(lambda _c, m: plans.append(json.loads(m.message.split("plan:", 1)[1])) if "plan:" in m.message else None)
+            async with admin.transaction():
+                for stmt in ("LOAD 'auto_explain'", "SET LOCAL auto_explain.log_min_duration = 0", "SET LOCAL auto_explain.log_nested_statements = on",
+                             "SET LOCAL auto_explain.log_level = notice", "SET LOCAL auto_explain.log_format = json", "SET LOCAL client_min_messages = notice",
+                             "SET LOCAL ROLE pipeshub_connectors"):
+                    await admin.execute(stmt)
+                await admin.execute("SELECT set_config('app.org_id', $1, true)", org)
+                for sql, args in sent:
+                    await admin.fetch(sql, *args)
+        finally:
+            await admin.close()
+        reads = [s for pl in plans for s in plan_gate.scans(pl, "nodes")]
+        assert reads, plans
+        loose = [u for pl in plans for u in plan_gate.unkeyed(pl, "nodes", r"(pendingV|v)irtualRecordId")]
+        assert not loose, loose
+        assert len(sent) == 12, len(sent)
+        keys = {c for s in reads for _, c in plan_gate.bounds(s)}
+        assert any("'pendingVirtualRecordId'" in c for c in keys) and any("'virtualRecordId'" in c for c in keys), keys

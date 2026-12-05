@@ -596,6 +596,8 @@ async def test_an_agent_is_reached_by_the_users_own_grant_else_the_organizations
     assert {k: (await p.check_agent_permission("a2", "other", w.org))[k] for k in ("access_type", "user_role")} == {"access_type": "ORG", "user_role": "OWNER"}       # an edge of another type is not the user's own grant
     assert await p.check_agent_permission("a3", "other", w.org) is None                          # only an edge of another type: no access
     assert await p.check_agent_permission("gone", "u", w.org) is None                            # deleted
+    assert await p.check_agent_permission("a1", "nobody", w.org) is None                         # an id that names no user of the org gets no organization grant
+    assert await p.check_agent_permission("a1", w.org, w.org) is None                            # nor does the organization's own id
     assert await p.check_agent_permission("missing", "u", w.org) is None
     assert await p.check_agent_permission("a1", "u", _org()) is None                             # another org asked of this one
     await w.p.delete_edge("u", "users", "a1", "agentInstances", "permission")

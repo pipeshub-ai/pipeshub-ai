@@ -160,6 +160,7 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({
 }));
 vi.mock('@/app/components/workspace-menu/hooks/use-github-stars', () => ({ useGitHubStars: () => '1.2k' }));
 vi.mock('@/app/components/sidebar/sidebar-expand-button', () => ({ SidebarExpandButton: () => null }));
+vi.mock('@/app/components/sidebar/use-nav-hidden', () => ({ useNavHidden: () => false }));
 vi.mock('@/app/components/ui/service-gate', () => ({
   ServiceGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
@@ -500,6 +501,8 @@ describe('Chat page — opening a conversation', () => {
     expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+    // The pane header names the chat, from the loaded conversation when the sidebar has no row for it.
+    expect(screen.getByText('Vacation')).toBeTruthy();
   });
 
   it('UX3 PS-2: a project conversation opened without ?projectId keeps its project, so a follow-up is project-scoped', async () => {
@@ -1680,7 +1683,7 @@ describe('Chat page — projects and previews', () => {
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
   });
 
-  it('opens a cited file beside the chat and closes it again', () => {
+  it('opens a cited file beside the chat and closes it again', async () => {
     renderPage();
     act(() =>
       useChatStore.setState({
@@ -1693,7 +1696,8 @@ describe('Chat page — projects and previews', () => {
     expect(screen.getByRole('separator', { name: 'Resize chat and preview panels' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
-    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
+    // It slides out before it goes.
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
   });
 
   it('shows the fullscreen preview when asked for it', () => {

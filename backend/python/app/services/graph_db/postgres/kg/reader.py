@@ -219,6 +219,6 @@ async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_childre
         edges_from.setdefault(e.frm, []).append(e)
     existing = {k for k in (focus | ends) if k in nodes}
     sk = await allocate(existing)
-    sk.update(await load_sks(tx, org, (focus | ends) - set(sk)))      # keys of nodes that are gone stay (never deleted)
+    sk.update(await load_sks(tx, org, (focus | ends) - set(sk)))      # keys of nodes that are gone stay while a kg row names them (kg.gone)
     kids = await (load_known_children(tx, org, set(nodes), focus, nodes, edges_to, sk) if known_children else load_has_children(tx, org, set(nodes)))
     return Snapshot(nodes, edges_to, edges_from, sk, kids, org, await load_files(tx, org, focus))

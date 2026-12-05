@@ -194,40 +194,6 @@ describe('Logger', () => {
     });
   });
 
-  describe('logRequest', () => {
-    it('should log request details', () => {
-      const logger = new Logger({ service: 'test' });
-      const logStub = sinon.stub((logger as any).logger, 'log');
-      const mockReq = {
-        method: 'GET',
-        path: '/api/v1/test',
-        query: { page: '1' },
-        params: { id: '123' },
-        headers: { 'content-type': 'application/json', authorization: 'Bearer token', cookie: 'session=abc' },
-      };
-      logger.logRequest(mockReq as any);
-      expect(logStub.calledOnce).to.be.true;
-      const logged = JSON.stringify(logStub.firstCall.args);
-      expect(logged).to.not.contain('Bearer token');
-      expect(logged).to.not.contain('session=abc');
-    });
-
-    it('should redact OAuth codes from the query and the referer', () => {
-      const logger = new Logger({ service: 'test' });
-      const logStub = sinon.stub((logger as any).logger, 'log');
-      logger.logRequest({
-        method: 'GET',
-        path: '/api/v1/connectors/oauth/callback',
-        query: { code: 'fake-code-value', page: '1' },
-        params: {},
-        headers: { referer: 'http://localhost:3001/cb?code=fake-code-value', 'x-session-token': 'fake-session' },
-      } as any);
-      const logged = JSON.stringify(logStub.firstCall.args);
-      expect(logged).to.not.contain('fake-code-value');
-      expect(logged).to.not.contain('fake-session');
-    });
-  });
-
   describe('metadata redaction format', () => {
     it('redacts URL-valued fields before any transport formats the line', () => {
       const logger = new Logger({ service: 'test' });

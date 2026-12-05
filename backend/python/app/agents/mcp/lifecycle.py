@@ -22,6 +22,7 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_shared_dcr_client_path,
     get_mcp_user_instance_path,
     get_mcp_user_instances_prefix,
+    get_mcp_user_tool_rules_prefix,
 )
 from app.agents.mcp import service as mcp_service
 from app.config.configuration_service import delete_config_or_raise
@@ -79,7 +80,8 @@ async def _list(config_service: ConfigurationService, prefix: str) -> list[str]:
 async def purge_instance_credentials(
     config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
 ) -> list[str]:
-    """Every user's and agent's credentials for the instance, its shared DCR client and any
+    """Every user's and agent's credentials for the instance, every user's own tool rules for it,
+    its shared DCR client and any
     authorization still in flight; with ``CONTROL_PLANE_CREDENTIALS`` on, every binding made on it is
     revoked too (audited as ``user_id``). The admin's static OAuth app config is kept.
 
@@ -107,6 +109,12 @@ async def purge_instance_credentials(
 
     keys = await listed(get_mcp_instance_credentials_prefix(instance_id))
     keys.append(get_mcp_shared_dcr_client_path(instance_id))
+    rules_prefix = get_mcp_user_tool_rules_prefix()
+    for key in await listed(rules_prefix):
+        # /services/mcp/user-tool-rules/{userId}/{instanceId}
+        parts = key[len(rules_prefix):].strip("/").split("/") if key.startswith(rules_prefix) else []
+        if len(parts) == 2 and parts[1] == instance_id:
+            keys.append(key)
     for key in await listed(get_mcp_oauth_states_prefix()):
         try:
             state = await config_service.get_config(key, default=None, raise_on_error=True)
@@ -170,7 +178,8 @@ async def remove_owner_credentials(
 
 
 async def remove_user_mcp_data(config_service: ConfigurationService, org_id: str, user_id: str) -> list[str]:
-    """Everything of a deleted user's: their personal servers and their credentials on the org's."""
+    """Everything of a deleted user's: their personal servers, their credentials on the org's
+    and their own tool rules."""
     removed: list[str] = []
     for instance in await mcp_service.load_user_instances(config_service, org_id, user_id):
         removed += await delete_instance_data(config_service, instance)
@@ -178,6 +187,11 @@ async def remove_user_mcp_data(config_service: ConfigurationService, org_id: str
     for key in await _list(config_service, get_mcp_user_instances_prefix(org_id, user_id)):
         await _delete(config_service, key, removed)
     removed += await remove_owner_credentials(config_service, org_id, user_id)
+    if user_id and "/" not in user_id:
+        rules_prefix = get_mcp_user_tool_rules_prefix(user_id)
+        for key in await _list(config_service, rules_prefix):
+            if key.startswith(rules_prefix):
+                await _delete(config_service, key, removed)
     return removed
 
 

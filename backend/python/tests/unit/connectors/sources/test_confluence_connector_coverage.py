@@ -5,6 +5,7 @@ reindex, filter options, and edge cases in sync flows.
 """
 
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -34,6 +35,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.api_call import ApiCallError
 
 
 # ===========================================================================
@@ -354,7 +356,7 @@ class TestTransformToWebpageRecord:
         assert result.record_name == "Test Page"
         assert result.external_record_id == "page-1"
         assert result.parent_external_record_id == "parent-1"
-        assert result.external_revision_id == "5"
+        assert result.external_revision_id == "5:c1"
         assert result.version == 0
 
     def test_v2_format(self):
@@ -406,7 +408,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "5"  # same as data
+        existing.external_revision_id = "5:c1"  # same as data, comments indexed
         data = self._page_data()
         result = c._transform_to_webpage_record(
             data, RecordType.CONFLUENCE_PAGE, existing_record=existing
@@ -993,7 +995,7 @@ class TestGetSpaceOptions:
         mock_ds = MagicMock()
         mock_ds.get_spaces = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
 
@@ -1033,7 +1035,7 @@ class TestGetPageOptions:
         mock_ds = MagicMock()
         mock_ds.get_pages = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
 
@@ -1068,7 +1070,7 @@ class TestGetBlogpostOptions:
         mock_ds = MagicMock()
         mock_ds.get_blog_posts = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
 
@@ -1194,6 +1196,37 @@ class TestFetchPageContent:
         with pytest.raises(HTTPException) as exc_info:
             await c._fetch_page_content("p1", RecordType.TICKET)
         assert exc_info.value.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_a_spent_quota_is_a_429_that_pauses_the_connector(self) -> None:
+        """A legacy HTML page answered the quota's 500 before; the record failed instead of waiting for the reset."""
+        from app.connectors.sources.atlassian.core.quota import AtlassianQuotaExhausted
+
+        c = _conn()
+        mock_ds = MagicMock()
+        mock_ds.get_page_content_v2 = AsyncMock(side_effect=AtlassianQuotaExhausted(time.time() + 600))
+        c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        with pytest.raises(HTTPException) as exc_info:
+            await c._fetch_page_content("p1", RecordType.CONFLUENCE_PAGE)
+        assert exc_info.value.status_code == 429
+        assert 590 <= int(exc_info.value.headers["Retry-After"]) <= 600
+        assert exc_info.value.headers["X-Source-Paused-Scope"] == "connector"
+
+
+class TestFetchCommentDataQuota:
+    @pytest.mark.asyncio
+    async def test_a_spent_quota_is_a_429_that_pauses_the_connector(self) -> None:
+        from app.connectors.sources.atlassian.core.quota import AtlassianQuotaExhausted
+
+        c = _conn()
+        mock_ds = MagicMock()
+        mock_ds.get_footer_comment_by_id = AsyncMock(side_effect=AtlassianQuotaExhausted(time.time() + 600))
+        c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        record = MagicMock(external_record_id="123", record_type=RecordType.COMMENT)
+        with pytest.raises(HTTPException) as exc_info:
+            await c._fetch_comment_data(record)
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.headers["X-Source-Paused-Scope"] == "connector"
 
 
 # ===========================================================================

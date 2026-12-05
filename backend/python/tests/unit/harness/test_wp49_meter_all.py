@@ -199,7 +199,7 @@ class _Config:
 def configured(monkeypatch: pytest.MonkeyPatch, world: _World) -> _Config:
     """The configuration's model factory builds the provider's own model, as ``get_generator_model`` does."""
     monkeypatch.setattr("app.utils.llm.get_generator_model", lambda *a, **k: ProviderModel(world=world))
-    monkeypatch.setattr("app.utils.llm.load_ai_models", lambda config_service: config_service.get_config("aiModels"))
+    monkeypatch.setattr("app.utils.llm.load_ai_models", lambda config_service, **_: config_service.get_config("aiModels"))
     return _Config()
 
 

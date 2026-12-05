@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import { Org } from '../../../modules/user_management/schema/org.schema';
 import {
   UserActivities,
@@ -24,6 +25,21 @@ export class MongoIdentityPort
         ? { isDeleted: { $ne: true } }
         : { pendingCreate: { $ne: true } },
     );
+  }
+
+  async nextOrgId(
+    after: string | null,
+    includeDeleted: boolean,
+  ): Promise<string | null> {
+    if (after !== null && !Types.ObjectId.isValid(after)) return null;
+    const org = await Org.findOne({
+      ...(after !== null ? { _id: { $gt: new Types.ObjectId(after) } } : {}),
+      ...(includeDeleted ? {} : { isDeleted: { $ne: true } }),
+    })
+      .sort({ _id: 1 })
+      .select('_id')
+      .lean();
+    return org ? String(org._id) : null;
   }
 
   async recordPreOrgActivity(entry: PreOrgActivity): Promise<void> {

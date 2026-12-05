@@ -1,6 +1,5 @@
 import winston, { Logform } from 'winston';
 import axios from 'axios';
-import { Request } from 'express';
 import { injectable } from 'inversify';
 import path from 'path';
 import { threadId } from 'worker_threads';
@@ -14,9 +13,7 @@ import {
 import { BaseError } from '../errors/base.error';
 import {
   axiosErrorForLog,
-  redactHeadersForLog,
   redactLogMetadata,
-  redactQueryForLog,
   redactSecretsInText,
 } from '../utils/log-redaction.utils';
 import { getProvider } from './structured-logging';
@@ -846,16 +843,5 @@ export class Logger {
 
   debug(message: string, meta?: any) {
     this.logWithLevel(LogLevel.Debug, message, meta);
-  }
-
-  logRequest(req: Request, meta?: any) {
-    const callerInfo = this.getCallerInfo();
-    this.info(`${req.method} ${req.path}`, {
-      ...meta,
-      ...callerInfo,
-      query: redactQueryForLog(req.query),
-      params: req.params,
-      headers: redactHeadersForLog(req.headers),
-    });
   }
 }

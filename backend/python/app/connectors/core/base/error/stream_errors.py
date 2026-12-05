@@ -54,6 +54,21 @@ _DEFAULT_CONNECTOR = "the source"
 SOURCE_REFUSAL_HEADER = "X-Source-Refusal"
 _REFUSAL = {SOURCE_REFUSAL_HEADER: "1"}
 
+# On a 429 with Retry-After: the wait holds for every record of the connector (the
+# connector's own hourly or daily pool is spent), not for this record alone, so the
+# indexer stops asking for the connector's records until then. A fixed value, never
+# upstream text.
+SOURCE_PAUSED_SCOPE_HEADER = "X-Source-Paused-Scope"
+SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
+
+
+def mark_connector_paused(exc: HTTPException) -> HTTPException:
+    """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""
+    headers = exc.headers or {}
+    if exc.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value and "Retry-After" in headers:
+        exc.headers = {**headers, SOURCE_PAUSED_SCOPE_HEADER: SOURCE_PAUSED_SCOPE_CONNECTOR}
+    return exc
+
 # Not in HttpStatusCode; a source-side 408 is a timeout like 504.
 _REQUEST_TIMEOUT = 408
 _MAX_HTTP_STATUS = 599
@@ -483,9 +498,20 @@ def connection_failure(exc: BaseException | None, *, connector: str | None = Non
     return mapped if mapped.status_code in _CONNECTION_STATUSES else None
 
 
+def _outage(exc: BaseException | None) -> HTTPException | None:
+    mapped = connection_failure(exc)
+    return mapped if mapped is not None and mapped.status_code in _OUTAGE_STATUSES else None
+
+
+def is_source_outage(error: BaseException) -> bool:
+    """The source is rate limiting us, down, unreachable or timed out: a failure that says nothing about the credentials.
+
+    A connection test re-raises such an error instead of answering False ("verify your credentials").
+    """
+    return _outage(error) is not None
+
+
 def outage_status_for(error: BaseException) -> HTTPException | None:
     """A connector's own words raised from an outage: its text, the outage's status and headers."""
-    mapped = connection_failure(error.__cause__)
-    if mapped is None or mapped.status_code not in _OUTAGE_STATUSES:
-        return None
-    return HTTPException(mapped.status_code, str(error), headers=mapped.headers)
+    mapped = _outage(error.__cause__)
+    return None if mapped is None else HTTPException(mapped.status_code, str(error), headers=mapped.headers)

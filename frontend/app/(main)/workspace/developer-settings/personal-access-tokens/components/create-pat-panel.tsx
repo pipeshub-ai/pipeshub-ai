@@ -20,6 +20,8 @@ import {
   useFormValidation,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { PatApi } from '../api';
 import type { PatExpiryOption, PatScopeItem } from '../types';
@@ -81,11 +83,11 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
 
   const [scopes, setScopes] = useState<PatScopeItem[] | null>(null);
   const [scopesLoading, setScopesLoading] = useState(false);
-  // Stored as a translation key, not the translated string — `t`'s
-  // identity changes on a language switch, and depending on `t` in
-  // loadScopes below would re-run it while the panel is open, resetting
-  // selectedScopes to every scope and discarding the user's picks.
-  const [scopesErrorKey, setScopesErrorKey] = useState<string | null>(null);
+  // The caught error, worded at render — `t`'s identity changes on a language
+  // switch, and depending on `t` in loadScopes below would re-run it while the
+  // panel is open, resetting selectedScopes to every scope and discarding the
+  // user's picks. Boxed, as a caught value can itself be falsy.
+  const [scopesFailure, setScopesFailure] = useState<{ error: unknown } | null>(null);
   const [selectedScopes, setSelectedScopes] = useState<Set<string>>(() => new Set());
 
   const [isCreating, setIsCreating] = useState(false);
@@ -119,13 +121,13 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
 
   const loadScopes = useCallback(async () => {
     setScopesLoading(true);
-    setScopesErrorKey(null);
+    setScopesFailure(null);
     try {
       const data = await PatApi.getScopes();
       setScopes(data.scopes ?? []);
       setSelectedScopes(defaultPatScopes((data.scopes ?? []).map((s) => s.name)));
-    } catch {
-      setScopesErrorKey('workspace.personalAccessTokens.create.scopesLoadError');
+    } catch (err: unknown) {
+      setScopesFailure({ error: err });
     } finally {
       setScopesLoading(false);
     }
@@ -138,7 +140,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
       setExpiryDays(DEFAULT_EXPIRY_DAYS);
       setKnowledgeLimit(null);
       setScopes(null);
-      setScopesErrorKey(null);
+      setScopesFailure(null);
       setSelectedScopes(new Set());
       setIsCreating(false);
       setShowToken(false);
@@ -162,6 +164,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
           duration: 2500,
         });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({
           variant: 'error',
           title: t('workspace.personalAccessTokens.create.copyErrorTitle'),
@@ -223,12 +226,8 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
       const pasteBlock = `PIPESHUB_MCP_URL=${origin}/mcp\nPIPESHUB_MCP_TOKEN=${accessToken}`;
       setCreatedToken({ accessToken, pasteBlock });
       onCreated?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.personalAccessTokens.create.errorCreateTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.personalAccessTokens.create.errorCreateTitle'));
     } finally {
       setIsCreating(false);
     }
@@ -474,10 +473,10 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
             </Text>
           )}
 
-          {scopesErrorKey && !scopesLoading && (
+          {scopesFailure && !scopesLoading && (
             <Flex direction="column" gap="2" align="start">
               <Text size="2" style={{ color: 'var(--red-11)' }}>
-                {t(scopesErrorKey)}
+                {loadFailureText(t('workspace.personalAccessTokens.create.scopesLoadError'), scopesFailure.error)}
               </Text>
               <Button size="2" variant="soft" onClick={() => void loadScopes()}>
                 {t('workspace.personalAccessTokens.create.scopesRetry')}
@@ -486,7 +485,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
           )}
 
           {!scopesLoading &&
-            !scopesErrorKey &&
+            !scopesFailure &&
             sortedScopesByCategory.map(([category, items]) => {
               const selectedInCat = items.filter((i) => selectedScopes.has(i.name)).length;
               const totalInCat = items.length;

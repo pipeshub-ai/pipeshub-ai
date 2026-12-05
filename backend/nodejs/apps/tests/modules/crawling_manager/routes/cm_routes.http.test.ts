@@ -417,7 +417,7 @@ describe('Crawling manager over HTTP', () => {
       expect((status.body.data as { state: string }).state).to.equal('paused')
 
       const again = await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))
-      expect(again.status).to.equal(400)
+      expect(again.status).to.equal(409)
       expect(errorMessage(again)).to.equal('Job is already paused')
 
       const resumed = await send('POST', `/${TYPE}/drive-team/resume`, session(ADMIN_A))
@@ -426,7 +426,7 @@ describe('Crawling manager over HTTP', () => {
       expect(pendingRuns()).to.have.length(1)
 
       const twice = await send('POST', `/${TYPE}/drive-team/resume`, session(ADMIN_A))
-      expect(twice.status).to.equal(400)
+      expect(twice.status).to.equal(409)
       expect(errorMessage(twice)).to.equal('No paused job found to resume')
     })
 
@@ -435,15 +435,15 @@ describe('Crawling manager over HTTP', () => {
       const off = daily()
       off.scheduleConfig.isEnabled = false
       const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), off)
-      expect(res.status).to.equal(400)
-      expect(errorMessage(res)).to.equal('Cannot schedule a disabled job')
+      expect(res.status).to.equal(200)
+      expect(res.body).to.deep.include({ success: true, message: 'Schedule turned off', data: null })
       expect(await repeatables()).to.have.length(0)
       expect(pendingRuns()).to.have.length(0)
     })
 
     it('says there is nothing to pause when no schedule exists', async () => {
       const res = await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))
-      expect(res.status).to.equal(400)
+      expect(res.status).to.equal(404)
       expect(errorMessage(res)).to.equal('No active job found to pause')
     })
 
@@ -842,6 +842,17 @@ describe('Crawling manager over HTTP', () => {
       expect(res.status).to.equal(500)
       expect(errorMessage(res)).to.include("a new one can't be scheduled yet")
       expect(errorMessage(res)).to.not.include('10.0.3.7')
+      expect(pendingRuns()).to.have.length(0)
+    })
+
+    it('refuses with 409 while the previous one-time run is still going, and queues nothing', async () => {
+      await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), once(new Date(Date.now() + 60_000)))
+      const [first] = pendingRuns()
+      first!.state = 'active' // a worker took it and is still running it
+
+      const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), once(new Date(Date.now() + 2 * 60 * 60 * 1000)))
+      expect(res.status).to.equal(409)
+      expect(errorMessage(res)).to.include('wait for it to finish')
       expect(pendingRuns()).to.have.length(0)
     })
 

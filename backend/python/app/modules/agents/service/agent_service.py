@@ -13,6 +13,9 @@ from fastapi import HTTPException
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -40,6 +43,7 @@ from app.modules.agents.service.builders import (
     _finish_removing_old_knowledge,
     _finish_unlinking_old,
     _format_web_search_for_response,
+    _in_org,
     _mcp_attachments_unreadable,
     _names_an_instance,
     _parse_default_reasoning_effort,
@@ -94,6 +98,9 @@ class AgentWriteHooks:
 
     check_mcp_tools: Callable[[dict[str, dict[str, Any]]], Awaitable[None]] | None = None
     document_fields: Callable[[str, str, dict[str, Any] | None], Awaitable[dict[str, Any]]] | None = None
+    # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
+    # editor was shown without them (a connector whose access limit does not admit them).
+    keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
 
 
 class AgentService:
@@ -242,6 +249,7 @@ class AgentService:
             await _assert_service_account_knowledge(
                 knowledge_sources, graph_provider, org_key, user_context["userId"],
                 bound=bool(service_account_binding),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
@@ -296,7 +304,7 @@ class AgentService:
             transaction_id = tx_store.txn
 
             # Step 1: Create agent node
-            ensure_written(await graph_provider.batch_upsert_nodes([agent], CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
+            ensure_written(await graph_provider.batch_upsert_nodes(_in_org([agent]), CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
 
             # Step 2: Create permission edge(s)
             # share_with_org already validated above before starting transaction
@@ -370,7 +378,7 @@ class AgentService:
 
                 # Batch create toolset nodes
                 if toolset_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(toolset_nodes, CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(toolset_nodes), CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
 
                 # Create agent -> toolset edges
                 agent_toolset_edges = [
@@ -426,7 +434,7 @@ class AgentService:
 
                 # Batch create tool nodes
                 if tool_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
 
                 # Batch create toolset -> tool edges
                 if toolset_tool_edges:
@@ -483,7 +491,7 @@ class AgentService:
 
                 # Batch create knowledge nodes
                 if knowledge_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(knowledge_nodes, CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(knowledge_nodes), CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
 
                 # Create agent -> knowledge edges
                 agent_knowledge_edges = [
@@ -718,6 +726,7 @@ class AgentService:
                 org_key,
                 user_context["userId"],
                 bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
         api_actions_as_agent = (
@@ -729,6 +738,14 @@ class AgentService:
                 body.get("apiToolsetTools", agent.get("apiToolsetTools") or []), self._config,
                 org_key, service_account=api_actions_as_agent,
             )
+
+        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
+        # save that has already written the rest.
+        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
+        if "knowledge" in body:
+            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
+            if self._hooks.keep_hidden_titles is not None:
+                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
 
         # After every validation, before the first other write.
         await self._before_update_write(agent, agent_id, actor, body)
@@ -996,10 +1013,6 @@ class AgentService:
 
         # Update knowledge if provided in request (even if empty array - means delete all)
         if "knowledge" in body:
-            # Parse knowledge sources first to validate before deletion
-            knowledge_sources = _parse_knowledge_sources(body.get("knowledge", []))
-            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
-
             transaction_id = None
             new_knowledge_keys: list[str] = []
             deleted_old_ids: list[str] = []

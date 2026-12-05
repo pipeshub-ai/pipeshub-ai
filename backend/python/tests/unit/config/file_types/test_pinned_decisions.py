@@ -102,13 +102,15 @@ def test_every_allowed_delta_follows_its_reviewed_rule() -> None:
 def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
-    assert now["ExtensionTypes"] == [*pinned["ExtensionTypes"], *new]
+    with_markdown = [e for x in pinned["ExtensionTypes"] for e in ((x, "markdown") if x == "md" else (x,))]
+    assert now["ExtensionTypes"] == [*with_markdown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
         "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM",
     }
     assert {k: now["MimeTypes"][k] for k in pinned["MimeTypes"]} == pinned["MimeTypes"]
     assert now["EXCLUDABLE_FILE_EXTENSIONS"] == [e for e in pinned["EXCLUDABLE_FILE_EXTENSIONS"] if e != "log"]
-    offered = [e for e in pinned["file_extension_filter"] if e not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]]
+    offered = [e for x in pinned["file_extension_filter"] if x not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]
+               for e in ((x, "markdown") if x == "md" else (x,))]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
     assert "OOXML_EXTENSIONS" not in now and "OOXML_MIME_TYPES" not in now
@@ -117,7 +119,7 @@ def test_the_changed_lists_change_only_by_the_new_types() -> None:
 def test_the_reconciled_lists_gain_only_the_spreadsheets() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     assert now["RECONCILIATION_ENABLED_EXTENSIONS"] == sorted(
-        [*pinned["RECONCILIATION_ENABLED_EXTENSIONS"], *delta_rules._SHEET_EXTENSIONS]
+        [*pinned["RECONCILIATION_ENABLED_EXTENSIONS"], *delta_rules._SHEET_EXTENSIONS, "markdown"]
     )
     assert now["RECONCILIATION_ENABLED_MIME_TYPES"] == sorted(
         [*pinned["RECONCILIATION_ENABLED_MIME_TYPES"], *delta_rules._SHEET_MIMES]
@@ -139,7 +141,8 @@ def test_no_rule_lets_a_cell_main_indexed_change_unless_it_is_listed() -> None:
         != (gen.case_key(row) in delta_rules.EXISTING_CELL_EXCEPTIONS)
     ]
     assert not leaks, "\n".join(leaks[:40])
-    assert len(delta_rules.EXISTING_CELL_EXCEPTIONS) == 8
+    # 8 packages main read as text (package-not-text), 4 logs and configs main read as tables (log-cfg-over-tabular-mime).
+    assert len(delta_rules.EXISTING_CELL_EXCEPTIONS) == 12
     assert all(gen.case_key(json.loads(k)) == k for k in delta_rules.EXISTING_CELL_EXCEPTIONS)
 
 
@@ -176,7 +179,9 @@ def test_main_indexed_cells_differ_only_where_listed() -> None:
     rows = {gen.case_key(r): r for r in _PINNED["rows"]}
     changed = {k for k in ALLOWED_DELTAS if delta_rules.main_indexed(rows[k])}
     assert set(delta_rules.EXISTING_CELL_EXCEPTIONS) <= changed
-    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS)
+    line_span = {k for k in changed if "line-span-code" in ALLOWED_DELTA_REASONS[k]}
+    assert all(ALLOWED_DELTAS[k] == {"parse_format": "code"} for k in line_span)
+    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS) - line_span
     sheets = {k for k in others if ALLOWED_DELTAS[k].get("clears_embeddings_first") is False}
     assert {c for k in others for c in ALLOWED_DELTAS[k]} <= {*_TIER_KIND, "clears_embeddings_first"}
     assert all("sheets-reconciled" in ALLOWED_DELTA_REASONS[k] for k in sheets)

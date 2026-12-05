@@ -72,7 +72,7 @@ export interface RunListServiceDeps {
   runs: RunLists;
   seen: ConversationSeenMarks;
   /** Who may open a conversation (owner or shared reader), for the seen mark. */
-  access: Pick<SessionRunService, 'assertAccess'>;
+  access: Pick<SessionRunService, 'assertReader'>;
   names?: { agents?: AgentNameReader | null; chats?: ChatTitleReader | null };
   /** Opens a job's sealed goal for its title (UI-B5, UIP2-FU-1); absent: jobs list without titles. */
   inputs?: Pick<RunInputSeal, 'open'>;
@@ -187,7 +187,7 @@ export class RunListService {
    * (the same answer as one that does not exist).
    */
   async markSeen(scope: SessionExecutionScope): Promise<{ seenUpTo: number }> {
-    await this.deps.access.assertAccess(scope);
+    await this.deps.access.assertReader(scope);
     const held = await this.deps.seen.mark(
       scope.orgId,
       scope.sessionId,

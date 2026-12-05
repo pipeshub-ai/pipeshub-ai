@@ -389,7 +389,7 @@ class KbMixin(PgBase):
                     "reason": f"Insufficient permissions on knowledge base {label}. OWNER or WRITER role required, but your role is: {role}."}
         return {"valid": True, "user": user, "user_key": user_key, "user_role": role}
 
-    async def _validate_folder_creation(self, kb_id: str, user_id: str) -> dict:
+    async def _validate_folder_creation(self, kb_id: str, user_id: str, org_id: str | None = None) -> dict:
         current_org_id()
         try:
             return await self._kb_writer(kb_id, user_id)

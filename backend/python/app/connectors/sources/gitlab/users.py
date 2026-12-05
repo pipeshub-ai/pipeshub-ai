@@ -12,6 +12,7 @@ Responsibilities:
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from gitlab.v4.objects import GroupMember
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.models.entities import AppUser
+from app.utils.logging_fields import log_event
 
 from .constants import _GITLAB_USER_ENRICHMENT_CONCURRENCY
 
@@ -637,12 +639,15 @@ class UsersSync:
         total_users_synced = total_users_skipped = 0
         app_users: list[AppUser] = []
         for member_id, member in dict_member.items():
+            seen_as = (member, (listed or {}).get(member_id))
             raw_email = getattr(member, "public_email", None)
             if isinstance(raw_email, str) and raw_email.strip():
                 user_email = raw_email.strip()
             else:
-                fallback = getattr(member, "email", None)
-                user_email = fallback.strip() if isinstance(fallback, str) else ""
+                # The profile that replaced the listed row has no ``email`` for a non-admin token, but the
+                # listed row has one for an enterprise user when the token is an Owner of the top-level group.
+                own_emails = _shown_emails("email", *seen_as)
+                user_email = own_emails[0] if own_emails else ""
 
             if (
                 not user_email
@@ -657,7 +662,6 @@ class UsersSync:
                     user_email, member_id,
                 )
 
-            seen_as = (member, (listed or {}).get(member_id))
             own = _shown_emails("email", *seen_as)
             public = _shown_emails("public_email", *seen_as)
             if user_email and user_email not in (*own, *public):
@@ -731,3 +735,9 @@ class UsersSync:
             "Total users synced: %s, Total users skipped: %s",
             total_users_synced, total_users_skipped,
         )
+        if total_users_skipped:
+            # A skipped member's grants sit on a pseudo-group no PipesHub user is in, so they see nothing.
+            log_event(
+                self.logger, "gitlab.users.skipped_without_email", level=logging.WARNING,
+                skipped=total_users_skipped, members=len(dict_member), admin_token=bool(c._is_admin),
+            )

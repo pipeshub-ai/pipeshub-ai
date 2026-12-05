@@ -13,6 +13,7 @@ vi.mock('@/config', async (importOriginal) => ({
 }));
 import {
   FilterPanelFooterExtras,
+  AgentPanelFooterExtras,
   useFilterPanelExtraTab,
 } from '../chat-panel/expansion-panels/filter-panel-extras';
 import { SelectedFiltersRow } from '../selected-filters-row';
@@ -56,6 +57,11 @@ describe('chat filter panel slots (defaults)', () => {
     const { container } = render(
       <FilterPanelFooterExtras selection={selection} onSelectionChange={() => {}} />
     );
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('adds nothing to the agent sources panel footer', () => {
+    const { container } = render(<AgentPanelFooterExtras selection={selection} />);
     expect(container.innerHTML).toBe('');
   });
 

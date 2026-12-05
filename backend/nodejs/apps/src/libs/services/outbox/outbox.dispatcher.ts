@@ -1,4 +1,3 @@
-import type { ClientSession } from 'mongoose';
 import {
   forOrg,
   orgContextStorage,
@@ -8,10 +7,15 @@ import { signEnabled } from '../../context/envelope';
 import { Logger } from '../logger.service';
 import { IMessageProducer, StreamMessage } from '../../types/messaging.types';
 import { getOutboxRepository } from '../../repositories/outbox';
-import type { OutboxEventRow, OutboxStatus } from '../../repositories/outbox';
+import type {
+  OutboxEventRow,
+  OutboxInsertStream,
+  OutboxStatus,
+} from '../../repositories/outbox';
 import { mongoStoreMoving } from '../../repositories/fence';
-import { OutboxEvent } from '../../repositories/outbox/schema/outbox.schema';
+import { openOutboxInserts } from '../../repositories/outbox/mongo';
 import { isReplicaSet } from '../../utils/replica-set';
+import { docStore, fallbackList } from '../../repositories/store-select';
 
 /**
  * The safety net, not the usual path: a row is normally picked up as soon as
@@ -110,31 +114,10 @@ function backoffFor(attempts: number): Date {
   return new Date(Date.now() + delay);
 }
 
-/** What the dispatcher needs of a MongoDB change stream. */
-export interface OutboxInsertStream {
-  on(event: 'change' | 'close', listener: () => void): unknown;
-  on(event: 'error', listener: (error: unknown) => void): unknown;
-  close(): Promise<void>;
-}
+export type { OutboxInsertStream };
+export { openOutboxInserts };
 
 export type OutboxInsertStreamOpener = () => OutboxInsertStream;
-
-/** Only that a row was inserted, never the row: the claim reads it, as it would on a tick. */
-const INSERTS = [
-  { $match: { operationType: 'insert' } },
-  { $project: { _id: 1 } },
-];
-
-/**
- * New outbox rows, from every application instance. A change stream only
- * carries committed writes, so a row written in a transaction arrives once it
- * can be claimed.
- */
-export const openOutboxInserts: OutboxInsertStreamOpener = () => {
-  const db = OutboxEvent.db.db;
-  if (!db) throw new Error('MongoDB is not connected');
-  return db.collection(OutboxEvent.collection.collectionName).watch(INSERTS);
-};
 
 export interface OutboxDispatcherOptions {
   /**
@@ -145,8 +128,13 @@ export interface OutboxDispatcherOptions {
   inserts?: OutboxInsertStreamOpener | null;
 }
 
+/** What a wake needs of a store session: to hear when it ends. */
+interface EndingSession {
+  once(event: 'ended', listener: () => void): unknown;
+}
+
 /** Sessions already waiting to wake them, so a transaction writing several rows wakes them once. */
-const waitingSessions = new WeakSet<ClientSession>();
+const waitingSessions = new WeakSet<EndingSession>();
 
 /**
  * Tells this process's dispatchers that a row was just written, so it goes
@@ -156,7 +144,7 @@ const waitingSessions = new WeakSet<ClientSession>();
  * the wake waits for the session to end, which the callers do right after
  * committing. A session never ended leaves the row to the tick.
  */
-export function wakeOutbox(session?: ClientSession | null): void {
+export function wakeOutbox(session?: EndingSession | null): void {
   if (!session) {
     for (const dispatcher of started) dispatcher.wake();
     return;
@@ -197,7 +185,9 @@ export class OutboxDispatcher {
   ) {
     this.openInserts =
       options.inserts === undefined
-        ? isReplicaSet()
+        ? // Only a MongoDB outbox has an insert stream; on PostgreSQL the in-process wake and the poll deliver.
+          isReplicaSet() &&
+          (docStore() === 'mongo' || fallbackList().has('outbox'))
           ? openOutboxInserts
           : undefined
         : (options.inserts ?? undefined);

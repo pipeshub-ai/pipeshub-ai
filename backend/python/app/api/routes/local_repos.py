@@ -18,7 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api.middlewares.auth import require_scopes
+from app.api.connection_limit import connection_apps
+from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
 from app.connectors.api.router import (
     create_connector_instance,
@@ -400,9 +401,27 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     return JSONResponse(status_code=202, content=await _status(request, repo))
 
 
+async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
+    """The connectors a connected app's limit names whole, or None without a limit."""
+    if connection_limit(request.state.user) is None:
+        return None
+    org_id, user_id = _caller(request)
+    whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    return whole
+
+
+async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bool:
+    """Whether a limit hides the repository. Its status counts its whole connector, so only a limit that names that
+    connector whole shows it."""
+    return visible is not None and (await asyncio.to_thread(repo.meta)).get("connectorId") not in visible
+
+
 @router.get("/{repo_key}", dependencies=[READ])
 async def status(request: Request, repo_key: str) -> dict[str, Any]:
-    return await _status(request, _existing(request, repo_key))
+    repo = _existing(request, repo_key)
+    if await _outside_limit(repo, await _connectors_in_limit(request)):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    return await _status(request, repo)
 
 
 @router.get("", dependencies=[READ])
@@ -415,6 +434,8 @@ async def list_repos(request: Request) -> dict[str, Any]:
             key = (await asyncio.to_thread(lambda d=d: json.loads((d / "repo.json").read_text("utf-8")) if (d / "repo.json").is_file() else {})).get("repoKey")
             if key:
                 keys.append(key)
+    visible = await _connectors_in_limit(request)
+    keys = [k for k in keys if not await _outside_limit(store.Repo(org_id, user_id, k), visible)]
     return {"repos": [await _status(request, store.Repo(org_id, user_id, k)) for k in keys]}
 
 

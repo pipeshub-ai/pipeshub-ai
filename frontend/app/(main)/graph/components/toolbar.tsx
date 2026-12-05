@@ -39,8 +39,9 @@ export function Toolbar(props: ToolbarProps) {
       </Tooltip>
       <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
         <SegmentedControl.Root size="2" value={props.direction} onValueChange={(v) => props.onDirection(v as Direction)}>
-          <SegmentedControl.Item value="any">{t('graph.ui.direction.any')}</SegmentedControl.Item>
+          {/* In the order the picture reads: what uses it on the left, what it uses on the right. */}
           <SegmentedControl.Item value="inbound">{t('graph.ui.direction.inbound')}</SegmentedControl.Item>
+          <SegmentedControl.Item value="any">{t('graph.ui.direction.any')}</SegmentedControl.Item>
           <SegmentedControl.Item value="outbound">{t('graph.ui.direction.outbound')}</SegmentedControl.Item>
         </SegmentedControl.Root>
       </div>

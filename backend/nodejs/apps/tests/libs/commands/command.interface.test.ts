@@ -15,7 +15,11 @@ import { classifyRequestError } from '../../../src/libs/utils/error-class'
 import { runWithRequestContext } from '../../../src/libs/context/request-context'
 import { HttpMethod } from '../../../src/libs/enums/http-methods.enum'
 import { InternalServerError } from '../../../src/libs/errors/http.errors'
+import { serverFailureMessage } from '../../../src/libs/errors/reader-friendly'
 import { registerUpstreams } from '../../../src/libs/http/upstream-call'
+
+const REFUSED_MESSAGE = serverFailureMessage('reach one of its services')
+const reasonOf = (error: unknown): string | undefined => (error as { cause?: { reason?: string } }).cause?.reason
 
 // Concrete implementation for testing the abstract BaseCommand
 class TestCommand extends BaseCommand<string> {
@@ -150,11 +154,13 @@ describe('command.interface', () => {
       it(`refuses ${name} with an InternalServerError that does not echo the URI`, () => {
         const build = (): string => new TestCommand(uri, { q: 'v' }).testBuildUrl()
 
-        expect(build).to.throw(InternalServerError, reason)
+        expect(build).to.throw(InternalServerError)
         try {
           build()
         } catch (error) {
-          expect((error as Error).message).to.not.include('169.254').and.not.include('api.local').and.not.include('not a url').and.not.include('ftp')
+          expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+          expect(reasonOf(error)).to.include(reason)
+          expect(reasonOf(error)).to.not.include('169.254').and.not.include('api.local').and.not.include('not a url').and.not.include('ftp')
         }
       })
     }
@@ -568,16 +574,17 @@ describe('command.interface', () => {
       const error = await send('/submit')
 
       expect(error).to.be.instanceOf(InternalServerError)
-      expect((error as Error).message).to.equal('Blocked request: not a registered PipesHub service')
+      expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+      expect(reasonOf(error)).to.equal('Blocked request: not a registered PipesHub service')
       expect(received).to.deep.equal(['POST /submit'])
     })
 
-    it('refuses a malformed Location like an invalid URL, once, with no cause and without its text', async () => {
+    it('refuses a malformed Location like an invalid URL, once, with only the check\'s reason as its cause and without its text', async () => {
       const error = await send('/malformed')
 
       expect(error).to.be.instanceOf(InternalServerError)
-      expect((error as Error).message).to.equal('Blocked request: URL is not valid')
-      expect((error as { cause?: unknown }).cause).to.equal(undefined)
+      expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+      expect((error as { cause?: unknown }).cause).to.deep.equal({ reason: 'Blocked request: URL is not valid' })
       expect(received).to.deep.equal(['POST /malformed'])
     })
 

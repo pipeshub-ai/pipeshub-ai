@@ -62,7 +62,8 @@ export function ChatInputOverlayPanel({
     if (!open) return;
 
     function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape') onCollapse();
+      // A menu or popover open inside the panel takes this Escape first, and Radix marks it handled.
+      if (e.key === 'Escape' && !e.defaultPrevented) onCollapse();
     }
 
     document.addEventListener('keydown', handleEscape);
