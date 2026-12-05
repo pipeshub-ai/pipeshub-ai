@@ -1,5 +1,5 @@
 {
- "_source": "unit-test runs 47525611040 47525612781 47525300257 47508900494 47500465482 (2026-12-05; main as of #7261)",
+ "_source": "median of 5 pull_request unit-test runs of 2026-12-05 (the workflow has no main-branch runs), each with every unit shard green: 47525611040 (fix/code-tools-text-fallback), 47525612781 (fix/conversation-migration-duplicate-0007), 47525300257 (fix/surface-indexing-errors), 47508900494 (fix/org-guard-identity-baseline), 47500465482 (optionb/n34-connector-states)",
  "_units": "Minutes of test time per file, summed over xdist workers; a shard's wall clock is about its total / 4 plus setup and collection.",
  "files": {
   "tests/unit/agent_loop_lib/agent/test_agent_resume_and_records.py": 0.006,
