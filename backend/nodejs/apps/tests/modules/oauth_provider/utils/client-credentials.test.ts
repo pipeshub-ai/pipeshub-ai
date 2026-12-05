@@ -33,6 +33,10 @@ describe('clientCredentials', () => {
     expect(() => clientCredentials(req({}, basic('c%00:s')))).to.throw(InvalidClientError)
   })
 
+  it('matches the Basic scheme without regard to case (RFC 9110 §11.1)', () => {
+    expect(clientCredentials(req({}, `basic ${Buffer.from('c:s').toString('base64')}`))).to.deep.equal({ clientId: 'c', clientSecret: 's' })
+  })
+
   it('falls back to the body for a Basic header with no colon, as before', () => {
     expect(clientCredentials(req({ client_id: 'c' }, basic('nocolon')))).to.deep.equal({ clientId: 'c', clientSecret: undefined })
   })

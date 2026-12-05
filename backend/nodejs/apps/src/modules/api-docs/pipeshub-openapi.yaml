@@ -34505,7 +34505,8 @@ paths:
         **Client Authentication:** `Authorization: Basic base64(client_id:client_secret)`
         (client_secret_basic), or `client_id` and `client_secret` in the body (client_secret_post).
         Credentials in both the header and the body must match, or the request is refused
-        with `400 invalid_request`.
+        with `400 invalid_request`. An agent credential is revoked before any client
+        authentication, so this check does not apply to it.
 
         **Note:** Returns 200 OK even if token was already revoked or invalid
         (per RFC 7009, to prevent token enumeration).
@@ -34530,7 +34531,7 @@ paths:
         '400':
           description: |
             The body fails schema validation, or `client_id` or `client_secret` in the body differs from the
-            `Authorization: Basic` header: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
+            `Authorization: Basic` header (not checked for an agent credential): the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:

@@ -27,8 +27,10 @@ export const clientCredentials = (req: Request): ClientCredentials => {
     clientId: body.client_id,
     clientSecret: body.client_secret,
   };
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a hand-built request may carry no headers
   const header = req.headers?.authorization;
-  if (!header?.startsWith('Basic ')) return fromBody;
+  // RFC 9110 §11.1: the scheme name is case-insensitive.
+  if (!header || !/^basic /i.test(header)) return fromBody;
 
   const decoded = Buffer.from(header.substring(6), 'base64').toString('utf-8');
   const colonIndex = decoded.indexOf(':');

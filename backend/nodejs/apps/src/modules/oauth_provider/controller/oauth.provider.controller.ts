@@ -1151,7 +1151,7 @@ export class OAuthProviderController {
     if (
       error instanceof InvalidClientError &&
       !(error instanceof ClientMetadataUnavailableError) &&
-      req.headers?.authorization?.startsWith('Basic ')
+      /^basic /i.test(req.headers?.authorization ?? '')
     )
       res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
   }
