@@ -49,6 +49,11 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/app/utils/indexing_timing.py'
+      - 'backend/python/app/utils/loop_bridge.py'
+      - 'backend/python/app/utils/db_query_log.py'
       # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
       - 'backend/python/app/core/org_jobs.py'
