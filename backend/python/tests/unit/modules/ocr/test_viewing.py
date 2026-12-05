@@ -57,7 +57,9 @@ async def test_a_layered_copy_is_stored_beside_the_processed_copy_and_named_with
     # The folder the virtual record's purge removes (record, connector, collection deletes; re-index onto new content).
     assert kwargs == {"document_path": "records/vr-1"}
     graph.update_node_fields_if_match.assert_awaited_once_with(
-        "rec-1", RECORDS, {OCR_LAYER_DOCUMENT_ID: "new-doc", OCR_LAYER_REV: "rev-1"}, {"contentRev": "rev-1"},
+        "rec-1", RECORDS, {OCR_LAYER_DOCUMENT_ID: "new-doc", OCR_LAYER_REV: "rev-1"},
+        # The revision, the virtual record and the name the run began with (None: the field is absent).
+        {"contentRev": "rev-1", "virtualRecordId": "vr-1", OCR_LAYER_DOCUMENT_ID: None},
     )
     blob.purge_document.assert_not_awaited()
 
@@ -73,6 +75,16 @@ async def test_a_copy_of_a_revision_the_record_left_is_purged_and_never_named() 
     graph, blob = _graph(won=False), _blob()
     await _keep(graph, blob, _done(), stored="old-doc")
 
+    blob.purge_document.assert_awaited_once_with("org-1", "new-doc")
+
+
+async def test_a_run_that_lost_to_another_names_nothing_and_purges_only_its_own_copy() -> None:
+    """Two runs began with the record naming old-doc; the other one named its copy first, so this write's
+    expectation (old-doc) no longer holds."""
+    graph, blob = _graph(won=False), _blob()
+    await _keep(graph, blob, _done(), stored="old-doc")
+
+    assert graph.update_node_fields_if_match.await_args.args[3][OCR_LAYER_DOCUMENT_ID] == "old-doc"
     blob.purge_document.assert_awaited_once_with("org-1", "new-doc")
 
 
@@ -114,20 +126,68 @@ async def test_a_storage_failure_never_fails_the_record() -> None:
     await _keep(graph, None, _done())
 
 
-@pytest.mark.parametrize(
-    ("doc", "served"),
-    [
-        ({"contentRev": "rev-1", OCR_LAYER_DOCUMENT_ID: "d", OCR_LAYER_REV: "rev-1"}, True),
-        ({"contentRev": "rev-2", OCR_LAYER_DOCUMENT_ID: "d", OCR_LAYER_REV: "rev-1"}, False),
-        ({"contentRev": "rev-1"}, False),
-        ({"contentRev": None, OCR_LAYER_DOCUMENT_ID: "d", OCR_LAYER_REV: None}, False),
-        (None, False),
-    ],
-    ids=["current", "older-revision", "none", "no-revision", "no-record"],
-)
-async def test_only_a_layer_of_the_current_revision_is_read(doc: dict[str, Any] | None, served: bool) -> None:
-    blob = _blob()
-    got = await viewing.stored_layer(_graph(doc=doc), blob, MagicMock(), org_id="org-1", record_id="rec-1")
+@pytest.fixture
+def private(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """The release switch on and a resolver that reads the org's mode as Private."""
+    monkeypatch.setenv("PIPESHUB_PRIVATE_AI_MODES", "true")
+    resolver = MagicMock()
+    resolver.resolve_for_indexing = AsyncMock(return_value=MagicMock(private=True))
+    monkeypatch.setattr("app.ai_mode.runtime.shared_resolver", lambda _config: resolver)
+    return resolver
 
-    assert got == (LAYERED if served else None)
-    assert blob.read_binary_from_storage.await_count == int(served)
+
+NAMED = {"contentRev": "rev-2", OCR_LAYER_DOCUMENT_ID: "d", OCR_LAYER_REV: "rev-1"}
+
+
+async def _name(graph: MagicMock) -> tuple[str, str] | None:
+    return await viewing.layer_name(graph, MagicMock(), MagicMock(), org_id="org-1", record_id="rec-1")
+
+
+@pytest.mark.parametrize(
+    ("doc", "named"),
+    [
+        (NAMED, ("d", "rev-1")),
+        ({"contentRev": "rev-1"}, None),
+        ({OCR_LAYER_DOCUMENT_ID: "d", OCR_LAYER_REV: None}, None),
+        (None, None),
+    ],
+    ids=["named", "none", "no-revision", "no-record"],
+)
+async def test_the_name_and_its_revision_are_read_for_the_source_check(
+    private: MagicMock, doc: dict[str, Any] | None, named: tuple[str, str] | None,
+) -> None:
+    # The record's own contentRev is not what decides: the route hashes the bytes the source holds now.
+    assert await _name(_graph(doc=doc)) == named
+
+
+@pytest.mark.parametrize("why", ["switch-off", "cloud", "mode-unreadable"])
+async def test_no_layer_is_named_unless_the_writers_gate_is_open(
+    private: MagicMock, monkeypatch: pytest.MonkeyPatch, why: str,
+) -> None:
+    if why == "switch-off":
+        monkeypatch.setenv("PIPESHUB_PRIVATE_AI_MODES", "false")
+    elif why == "cloud":
+        private.resolve_for_indexing = AsyncMock(return_value=MagicMock(private=False))
+    else:
+        private.resolve_for_indexing = AsyncMock(side_effect=RuntimeError("config store down"))
+    graph = _graph(doc=NAMED)
+
+    assert await _name(graph) is None
+    if why != "mode-unreadable":
+        graph.get_document.assert_not_awaited()
+
+
+async def test_a_layer_over_the_size_cap_or_not_a_pdf_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def read(blob: MagicMock) -> bytes | None:
+        return await viewing.read_layer(blob, MagicMock(), org_id="org-1", record_id="rec-1", document_id="d")
+
+    assert await read(_blob()) == LAYERED
+    monkeypatch.setattr(viewing, "max_layer_bytes", lambda: len(LAYERED) - 1)
+    assert await read(_blob()) is None
+    monkeypatch.undo()
+    html = _blob()
+    html.read_binary_from_storage = AsyncMock(return_value=b"<html>")
+    assert await read(html) is None
+    gone = _blob()
+    gone.read_binary_from_storage = AsyncMock(side_effect=RuntimeError("404"))
+    assert await read(gone) is None

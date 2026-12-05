@@ -13,12 +13,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pdfplumber
 import pypdfium2
 import pytest
-from starlette.responses import Response
 
 from app.modules.ocr import viewing
 from app.modules.ocr.limits import OcrLimits
 from app.modules.ocr.pipeline import add_text_layer
 from app.modules.ocr.tesseract import TesseractProvider
+from app.modules.pipeline.fingerprint import content_revision
 from tests.unit.connectors.api.test_stream_record_text_layer import LayerWorld
 from tests.unit.modules.ocr.real_tools.scoring import page_texts, recall
 from tests.unit.modules.ocr.samples import SCAN_LINES, scan_pdf
@@ -54,13 +54,12 @@ async def test_the_viewer_gets_a_real_layered_scan_that_matches_the_original_pag
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
     await viewing.keep_layer(
         graph, blob, LOG, org_id="org-1", record_id="rec-1", virtual_record_id="vr-1",
-        content_rev="rev-2", outcome=outcome, stored=None,
+        content_rev=content_revision(original), outcome=outcome, stored=None,
     )
     fields = graph.update_node_fields_if_match.await_args.args[2]
 
-    world = LayerWorld(layer=fields, content_rev="rev-2")
-    world.kb.read = AsyncMock(return_value=Response(original, media_type="application/pdf"))
-    world.blob.read_binary_from_storage = AsyncMock(side_effect=lambda org, doc: stored[doc])
+    world = LayerWorld(layer=fields, source=original)
+    world.layer_bytes = stored[fields["ocrLayerDocumentId"]]
     served = (await world.open()).body
 
     assert served == outcome.content

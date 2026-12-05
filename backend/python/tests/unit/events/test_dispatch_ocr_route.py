@@ -185,7 +185,7 @@ async def test_a_private_scan_keeps_its_layered_copy_for_the_viewer() -> None:
     assert args[5] == LAYERED and kwargs == {"document_path": "records/vr-1"}
     (write,) = _layer_writes(ep)
     assert write.args[2] == {"ocrLayerDocumentId": "layer-doc", "ocrLayerRev": "rev-1"}
-    assert write.args[3] == {"contentRev": "rev-1"}
+    assert write.args[3] == {"contentRev": "rev-1", "virtualRecordId": "vr-1", "ocrLayerDocumentId": None}
 
 
 @pytest.mark.parametrize(("name", "document", "kind", "calls"), GOLDEN, ids=[g[0] for g in GOLDEN])

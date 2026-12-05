@@ -14,10 +14,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
+from app.utils.logging_fields import log_once
 
 if TYPE_CHECKING:
     import logging
 
+    from app.config.configuration_service import ConfigurationService
     from app.modules.ocr.pipeline import OcrOutcome
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -58,11 +60,12 @@ async def keep_layer(
                 document_path=layer_folder(virtual_record_id),
             )
             if document_id:
+                # Only while the record is still on these bytes and this virtual record, and still names what it named
+                # when the run began: a run that lost to another revision or another run purges its own copy.
                 named = await graph.update_node_fields_if_match(
                     record_id, _RECORDS, {OCR_LAYER_DOCUMENT_ID: document_id, OCR_LAYER_REV: content_rev},
-                    {"contentRev": content_rev},
+                    {"contentRev": content_rev, "virtualRecordId": virtual_record_id, OCR_LAYER_DOCUMENT_ID: stored},
                 )
-                # The record moved to another revision meanwhile: this copy is of bytes it no longer holds.
                 unused = (stored if stored != document_id else None) if named else document_id
                 if unused:
                     await blob.purge_document(org_id, unused)
@@ -79,24 +82,59 @@ async def keep_layer(
         )
 
 
-async def stored_layer(
+def max_layer_bytes() -> int:
+    """The largest original whose layered copy is served: the PDF size Docling takes. Larger ones are served as they
+    are, so the route never holds more than this of one file in memory."""
+    from app.services.docling.client import MAX_PDF_BYTES
+
+    return MAX_PDF_BYTES
+
+
+async def _serves_layers(config: ConfigurationService, org_id: str) -> bool:
+    """The writer's own gate: the release switch, and the org's mode as the indexing resolver reads it is Private."""
+    from app.ai_mode.contract import private_modes_available
+    from app.ai_mode.runtime import shared_resolver
+
+    if not private_modes_available():
+        return False
+    return (await shared_resolver(config).resolve_for_indexing(org_id)).private
+
+
+async def layer_name(
     graph: IGraphDBProvider,
-    blob: BlobStorage,
+    config: ConfigurationService,
     logger: logging.Logger,
     *,
     org_id: str,
     record_id: str,
-) -> bytes | None:
-    """The layered copy of the record's current revision, or None when it has none (or it cannot be read now)."""
+) -> tuple[str, str] | None:
+    """``(document id, content revision)`` of the layered copy the record names, when the org's mode serves layers.
+
+    Anything that cannot be decided (the mode, the record) reads as none: the original is served, as it was before
+    layers were kept.
+    """
     try:
+        if not await _serves_layers(config, org_id):
+            return None
         doc = await graph.get_document(record_id, _RECORDS)
-        if not isinstance(doc, dict):
-            return None
-        document_id, rev = doc.get(OCR_LAYER_DOCUMENT_ID), doc.get(OCR_LAYER_REV)
-        if not document_id or not rev or rev != doc.get("contentRev"):
-            return None
+    except Exception as exc:
+        logger.warning("ocr.layer_lookup_failed record_id=%s error_class=%s", record_id, type(exc).__name__)
+        return None
+    if not isinstance(doc, dict):
+        return None
+    document_id, rev = doc.get(OCR_LAYER_DOCUMENT_ID), doc.get(OCR_LAYER_REV)
+    return (document_id, rev) if isinstance(document_id, str) and isinstance(rev, str) and document_id and rev else None
+
+
+async def read_layer(blob: BlobStorage, logger: logging.Logger, *, org_id: str, record_id: str, document_id: str) -> bytes | None:
+    """The stored layered copy, or None when it cannot be read, is over the size cap or is not a PDF."""
+    try:
         content = await blob.read_binary_from_storage(org_id, document_id)
-    except Exception as exc:  # the original is served instead, as it was before layers were kept
+    except Exception as exc:
         logger.warning("ocr.layer_read_failed record_id=%s error_class=%s", record_id, type(exc).__name__)
+        return None
+    if len(content) > max_layer_bytes():
+        if log_once("ocr.viewing.layer_over_cap"):
+            logger.info("ocr.layer_over_cap record_id=%s max_bytes=%d", record_id, max_layer_bytes())
         return None
     return content if content.startswith(b"%PDF-") else None

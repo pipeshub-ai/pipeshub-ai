@@ -2,24 +2,28 @@
 """The stream route's ``textLayer`` variant: a scanned PDF's OCR'd copy for the viewer, after every access check.
 
 The route, the dispatch and the localKB connector are real (the harness of ``test_stream_record_conditional``); the
-storage service is faked at ``BlobStorage``. A layered copy is served only to a caller who would get the original,
-only while it is of the record's current revision, and never to a request that leaves the parameter out (downloads).
+storage service is faked at ``BlobStorage`` and the org's mode at ``viewing._serves_layers``. A layered copy is served
+only to a caller who would get the original, only after the source answered with the original, only when the bytes
+the source holds now are the revision the copy was made from, and never to a request that leaves the parameter out.
 """
 
 from __future__ import annotations
 
 import io
+import random
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pypdfium2 as pdfium
 import pytest
 from fastapi import HTTPException
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.connectors.api import router as router_mod
+from app.modules.ocr import viewing
 from app.modules.ocr.viewing import OCR_LAYER_DOCUMENT_ID, OCR_LAYER_REV
+from app.modules.pipeline.fingerprint import content_revision
 from tests.support.pdf_samples import text_pdf
 from tests.unit.connectors.api.test_stream_record_conditional import (
     RECORD_ID,
@@ -27,9 +31,11 @@ from tests.unit.connectors.api.test_stream_record_conditional import (
     _record,
 )
 
-ORIGINAL = b"%PDF-1.7 the scanned original"
+ORIGINAL = b"%PDF-1.7 the scanned original, revision A"
+CHANGED = b"%PDF-1.7 the source's new bytes, revision B (redacted)"
 LAYERED = text_pdf(pages=1)
-REV = "rev-2"
+REV = content_revision(ORIGINAL)
+KEPT = {OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: REV}
 
 
 def _text_of(pdf: bytes) -> str:
@@ -40,14 +46,43 @@ def _text_of(pdf: bytes) -> str:
         doc.close()
 
 
+async def _body(response: Any) -> bytes:
+    if isinstance(response, StreamingResponse):
+        return b"".join([c if isinstance(c, bytes) else c.encode() async for c in response.body_iterator])
+    return bytes(response.body)
+
+
 class LayerWorld(World):
-    def __init__(self, *, layer: dict[str, Any] | None, content_rev: str = REV, record=None) -> None:
+    def __init__(
+        self, *, layer: dict[str, Any] | None, source: bytes = ORIGINAL, record=None, serves: bool = True,
+        streamed: bool = False,
+    ) -> None:
         super().__init__(record)
-        self.kb.read = AsyncMock(return_value=Response(ORIGINAL, media_type="application/pdf"))
-        self.record_doc = {"_key": RECORD_ID, "contentRev": content_rev, **(layer or {})}
+        self.source, self.streamed, self.serves = source, streamed, serves
+        self.order: list[str] = []
+        self.kb.read = AsyncMock(side_effect=self._source_read)
+        self.record_doc = {"_key": RECORD_ID, "contentRev": REV, **(layer or {})}
         self.blob = MagicMock()
-        self.blob.read_binary_from_storage = AsyncMock(return_value=LAYERED)
+        self.blob.read_binary_from_storage = AsyncMock(side_effect=self._storage_read)
+        self.layer_bytes: bytes | BaseException = LAYERED
         self.record_reads = 0
+
+    async def _source_read(self, _record: Any) -> Response:
+        self.order.append("source")
+        if not self.streamed:
+            return Response(self.source, media_type="application/pdf")
+
+        async def chunks():
+            for i in range(0, len(self.source), 7):
+                yield self.source[i:i + 7]
+
+        return StreamingResponse(chunks(), media_type="application/pdf")
+
+    async def _storage_read(self, _org: str, _doc: str) -> bytes:
+        self.order.append("storage")
+        if isinstance(self.layer_bytes, BaseException):
+            raise self.layer_bytes
+        return self.layer_bytes
 
     def graph(self):
         graph = super().graph()
@@ -66,6 +101,7 @@ class LayerWorld(World):
         kwargs = {} if text_layer is None else {"textLayer": text_layer}
         with patch("app.connectors.sources.localKB.connector.StorageDocuments") as sd, \
                 patch("app.modules.transformers.blob_storage.BlobStorage", return_value=self.blob), \
+                patch.object(viewing, "_serves_layers", AsyncMock(return_value=self.serves)), \
                 patch.object(router_mod, "preview_pdf_pipeline", return_value="lo:test|conv:1"), \
                 patch.object(router_mod, "refuse_hidden_demo_record", new=AsyncMock()), \
                 patch.object(router_mod, "refuse_outside_connection", new=AsyncMock()):
@@ -76,12 +112,10 @@ class LayerWorld(World):
             )
 
 
-KEPT = {OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: REV}
-
-
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "streamed"])
 @pytest.mark.parametrize("asks", [True, False], ids=["content-open", "plain"])
-async def test_the_viewer_gets_the_layered_copy_whose_text_can_be_extracted(asks: bool) -> None:
-    world = LayerWorld(layer=KEPT)
+async def test_the_viewer_gets_the_layered_copy_whose_text_can_be_extracted(asks: bool, streamed: bool) -> None:
+    world = LayerWorld(layer=KEPT, streamed=streamed)
     out = await world.open(asks=asks)
 
     assert out.status_code == 200
@@ -91,8 +125,25 @@ async def test_the_viewer_gets_the_layered_copy_whose_text_can_be_extracted(asks
     headers = {k.lower(): v for k, v in out.headers.items()}
     assert "etag" not in headers and headers["accept-ranges"] == "none"
     world.blob.read_binary_from_storage.assert_awaited_once_with("org-1", "layer-doc")
-    # The original is still read through its connector, so the source's own refusals apply as for any read.
-    world.kb.read.assert_awaited_once()
+
+
+async def test_the_source_answers_before_storage_is_read() -> None:
+    world = LayerWorld(layer=KEPT)
+    await world.open()
+
+    # The source's own refusal (or slowness) comes first; nothing of the layer is read before it.
+    assert world.order == ["source", "storage"]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "streamed"])
+async def test_a_source_that_holds_new_bytes_gets_the_original_not_the_older_layer(streamed: bool) -> None:
+    """The record still says revision A (no index has run: auto-index off, a disabled connector, a queued or failed
+    run) while the source already holds B. The viewer must see B."""
+    world = LayerWorld(layer=KEPT, source=CHANGED, streamed=streamed)
+    out = await world.open()
+
+    assert await _body(out) == CHANGED
+    world.blob.read_binary_from_storage.assert_not_awaited()
 
 
 @pytest.mark.parametrize("text_layer", [None, False], ids=["left-out", "false"])
@@ -105,11 +156,12 @@ async def test_a_download_gets_the_original(text_layer: Any) -> None:
     world.blob.read_binary_from_storage.assert_not_awaited()
 
 
-async def test_a_layer_of_an_older_revision_is_never_served() -> None:
-    world = LayerWorld(layer={OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: "rev-1"}, content_rev=REV)
+async def test_with_the_mode_or_the_switch_off_the_original_is_served_without_reading_the_record() -> None:
+    world = LayerWorld(layer=KEPT, serves=False)
     out = await world.open()
 
     assert out.body == ORIGINAL
+    assert world.record_reads == 0
     world.blob.read_binary_from_storage.assert_not_awaited()
 
 
@@ -124,13 +176,20 @@ async def test_a_record_without_a_layer_is_served_as_today() -> None:
 @pytest.mark.parametrize("failure", ["gone", "not-a-pdf"])
 async def test_a_layer_that_cannot_be_read_falls_back_to_the_original(failure: str) -> None:
     world = LayerWorld(layer=KEPT)
-    if failure == "gone":
-        world.blob.read_binary_from_storage = AsyncMock(side_effect=RuntimeError("404 from storage"))
-    else:
-        world.blob.read_binary_from_storage = AsyncMock(return_value=b"<html>")
+    world.layer_bytes = RuntimeError("404 from storage") if failure == "gone" else b"<html>"
     out = await world.open()
 
     assert out.body == ORIGINAL
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "streamed"])
+async def test_an_original_over_the_size_cap_is_sent_whole_and_no_layer_is_read(streamed: bool) -> None:
+    world = LayerWorld(layer=KEPT, streamed=streamed)
+    with patch.object(viewing, "max_layer_bytes", return_value=len(ORIGINAL) - 1):
+        out = await world.open()
+
+    assert await _body(out) == ORIGINAL
+    world.blob.read_binary_from_storage.assert_not_awaited()
 
 
 async def test_a_source_refusal_of_the_original_is_answered_as_today() -> None:
@@ -144,6 +203,7 @@ async def test_a_source_refusal_of_the_original_is_answered_as_today() -> None:
     want = await _refusal(plain.open())
     got = await _refusal(layered.open())
     assert (got.status_code, got.detail) == (want.status_code, want.detail) == (403, "The source refused this file")
+    layered.blob.read_binary_from_storage.assert_not_awaited()
 
 
 async def _refusal(coro) -> HTTPException:
@@ -177,5 +237,54 @@ async def test_a_reader_without_access_gets_todays_refusal_whether_or_not_a_laye
     for w in (today, with_layer, without_layer):
         # Nothing about the layer is looked at before the refusal: no record read, no storage call.
         assert w.record_reads == 0
-        w.blob.read_binary_from_storage.assert_not_awaited()
-        w.kb.read.assert_not_awaited()
+        assert w.order == []
+
+
+SEEDS = range(40)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+async def test_random_worlds_keep_refusal_parity_and_serve_an_ineligible_layer_as_the_original(seed: int) -> None:
+    """Reviewer-style probe: access, layer, source bytes, mode, storage and transport drawn at random.
+
+    A refusal is the refusal the same world gives with the parameter left out; a served layer is the layer only when
+    every condition holds; anything else is byte for byte what ``textLayer=false`` sends.
+    """
+    rng = random.Random(seed)
+    knobs = {
+        "access": rng.choice(["granted", "none", "other-org"]),
+        "layer": rng.choice([None, KEPT, {OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: "0" * 16}]),
+        "source": rng.choice([ORIGINAL, CHANGED]),
+        "serves": rng.random() < 0.7,
+        "storage": rng.choice(["ok", "gone", "html"]),
+        "streamed": rng.random() < 0.5,
+        "asks": rng.random() < 0.5,
+    }
+
+    def world() -> LayerWorld:
+        w = LayerWorld(
+            layer=knobs["layer"], source=knobs["source"], serves=knobs["serves"], streamed=knobs["streamed"],
+            record=_record(org_id="org-2") if knobs["access"] == "other-org" else None,
+        )
+        if knobs["access"] == "none":
+            w.access = None
+        w.layer_bytes = {"ok": LAYERED, "gone": RuntimeError("404"), "html": b"<html>"}[knobs["storage"]]
+        return w
+
+    viewer, download = world(), world()
+    if knobs["access"] != "granted":
+        got = await _refusal(viewer.open(asks=knobs["asks"]))
+        want = await _refusal(download.open(text_layer=None, asks=knobs["asks"]))
+        assert _shape(got) == _shape(want), knobs
+        assert viewer.order == [] and viewer.record_reads == 0, knobs
+        return
+
+    served = await _body(await viewer.open(asks=knobs["asks"]))
+    original = await _body(await download.open(text_layer=False, asks=knobs["asks"]))
+    eligible = (
+        knobs["layer"] is KEPT and knobs["source"] == ORIGINAL and knobs["serves"] and knobs["storage"] == "ok"
+    )
+    assert served == (LAYERED if eligible else original), knobs
+    assert original == knobs["source"], knobs
+    if "storage" in viewer.order:
+        assert viewer.order.index("source") < viewer.order.index("storage"), knobs

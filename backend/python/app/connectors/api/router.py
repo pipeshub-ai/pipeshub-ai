@@ -310,6 +310,7 @@ from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
@@ -869,16 +870,13 @@ async def _resolve_record_content_response(
     )
 
     if text_layer and convert_to is None:
-        from app.modules.transformers.blob_storage import BlobStorage
-
-        layered = await ocr_viewing.stored_layer(
-            graph_provider, BlobStorage(logger, config_service), logger, org_id=org_id, record_id=record.id,
+        named = await ocr_viewing.layer_name(
+            graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
         )
-        if layered is not None:
-            # The original is still read through its connector, so the source's own refusals answer exactly as they
-            # do for the original; only the bytes sent are the layered copy of the same revision.
-            await _discard(await _serve_record_bytes(connector_obj, record, user_id, None))
-            return Response(content=layered, media_type=MimeTypes.PDF.value, headers=_validator_headers(None))
+        if named is not None:
+            return await _serve_text_layer(
+                connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+            )
 
     if not emit_validators:
         return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
@@ -929,6 +927,78 @@ async def _resolve_record_content_response(
     if isinstance(response, Response):
         response.headers.update(_validator_headers(etag))
     return response
+
+
+async def _serve_text_layer(
+    connector_obj: BaseConnector,
+    record: Record,
+    user_id: str,
+    org_id: str,
+    config_service: ConfigurationService,
+    named: tuple[str, str],
+    *,
+    emit_validators: bool,
+) -> Response | StreamingResponse:
+    """The layered copy the record names, when the source holds exactly the bytes it was made from; else the original.
+
+    The source is read first, as for any read of the original, so its refusals answer as they always do and nothing
+    of the layer is read before them. The layer is served only when those bytes hash to the revision it was made from
+    (``content_revision``, as indexing computes ``contentRev``): bytes the source changed since, or that it exports
+    differently each time, get the original.
+    """
+    from app.modules.pipeline.fingerprint import content_revision
+    from app.modules.transformers.blob_storage import BlobStorage
+
+    document_id, rev = named
+    body, original = await _buffered(await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes())
+    layered = None
+    if body is None and log_once("connectors.stream.layer_original_over_cap"):
+        logger.info("ocr.layer_over_cap record_id=%s max_bytes=%d", record.id, ocr_viewing.max_layer_bytes())
+    if body is not None and content_revision(body) == rev:
+        layered = await ocr_viewing.read_layer(
+            BlobStorage(logger, config_service), logger, org_id=org_id, record_id=record.id, document_id=document_id,
+        )
+    if layered is None:
+        if emit_validators:
+            original.headers.update(_validator_headers(None))
+        return original
+    await _discard(original)
+    return Response(content=layered, media_type=MimeTypes.PDF.value, headers=_validator_headers(None))
+
+
+async def _buffered(response: Response | StreamingResponse, cap: int) -> tuple[bytes | None, Response | StreamingResponse]:
+    """``(body, response)``: the whole body when it is at most ``cap`` bytes, and a response that still sends it.
+
+    A larger body is not held: its bytes are ``None`` and the response streams what was read and then the rest.
+    """
+    if not isinstance(response, StreamingResponse):
+        body = bytes(response.body)
+        return (body if len(body) <= cap else None), response
+    chunks: list[bytes] = []
+    size = 0
+    iterator = response.body_iterator
+    async for chunk in iterator:
+        part = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+        chunks.append(part)
+        size += len(part)
+        if size > cap:
+
+            async def replay() -> AsyncGenerator[bytes, None]:
+                for held in chunks:
+                    yield held
+                async for rest in iterator:
+                    yield rest
+
+            return None, StreamingResponse(
+                replay(), status_code=response.status_code, headers=dict(response.headers),
+                media_type=response.media_type, background=response.background,
+            )
+    body = b"".join(chunks)
+    headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+    return body, Response(
+        content=body, status_code=response.status_code, headers=headers, media_type=response.media_type,
+        background=response.background,
+    )
 
 
 async def _discard(response: object) -> None:
