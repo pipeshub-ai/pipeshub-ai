@@ -146,6 +146,17 @@ async def test_the_dedup_check_hashes_a_repository_files_bytes() -> None:
     assert fields["md5Checksum"] == hashlib.md5(html).hexdigest()
 
 
+def test_the_repository_names_are_known_without_loading_the_connectors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The indexing and query services ask per record; loading every connector to answer costs them ~200 MB."""
+    import sys
+
+    from app.modules.parsers.text import source_text
+
+    monkeypatch.setitem(sys.modules, "app.connectors.core.factory.connector_factory", None)  # any import of it fails
+    getattr(source_text.repository_connector_names, "cache_clear", lambda: None)()
+    assert source_text.is_repository_connector("GITHUB") and not source_text.is_repository_connector("DRIVE")
+
+
 def test_the_repository_connectors_are_the_ones_flagged_in_their_metadata() -> None:
     from app.connectors.core.factory.connector_factory import ConnectorFactory
     from app.modules.parsers.text.source_text import repository_connector_names

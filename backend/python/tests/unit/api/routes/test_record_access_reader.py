@@ -32,8 +32,11 @@ class Graph:
     """A graph that knows who the reader is, what they may open and which records exist."""
 
     def __init__(self, user: dict[str, Any] | None, opens: set[str], records: dict[str, bool] | None = None,
-                 groups: set[str] = frozenset(), apps: set[str] = frozenset()) -> None:
+                 groups: set[str] = frozenset(), apps: set[str] = frozenset(),
+                 orgs: dict[str, str] | None = None) -> None:
         self.user = user
+        # Each node's org, where it is not the reader's.
+        self.orgs = orgs or {}
         self.opens = opens
         self.records = records or {}
         self.groups, self.apps = set(groups), set(apps)
@@ -70,10 +73,11 @@ class Graph:
 
     async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_k: object) -> list[dict]:
         assert field == "id"
+        org = lambda v: self.orgs.get(v, "org-1")  # noqa: E731
         if collection == "records":
-            return [{"id": v, "isDeleted": self.records[v]} for v in values if v in self.records]
+            return [{"id": v, "isDeleted": self.records[v], "orgId": org(v)} for v in values if v in self.records]
         pool = self.groups if collection == "recordGroups" else self.apps
-        return [{"id": v} for v in values if v in pool]
+        return [{"id": v, "orgId": org(v)} for v in values if v in pool]
 
     async def get_records_by_weburls(self, *_a: object, **_k: object) -> list[dict]:
         return []
@@ -124,6 +128,25 @@ async def test_deleted_ids_are_said_apart_from_the_ones_the_reader_may_not_open(
     assert out["accessible"] == ["open"]
     # A record marked deleted, and an id that names nothing at all; never a forbidden record or a folder.
     assert out["deleted"] == ["deleted", "gone"]
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_live_record_reads_as_an_id_that_names_nothing() -> None:
+    """The deleted lookup is the reader's org's. Another org's live record, folder or app reads as gone, as an
+    id that names nothing does, so the answer never tells whether an id of another org exists."""
+    graph = Graph(
+        LIVE,
+        opens=set(),
+        records={"mine": False, "theirs": False, "theirs-deleted": True},
+        groups={"their-folder"},
+        apps={"their-app"},
+        orgs={"theirs": "org-2", "theirs-deleted": "org-2", "their-folder": "org-2", "their-app": "org-2"},
+    )
+    ids = ["mine", "theirs", "theirs-deleted", "their-folder", "their-app", "nowhere"]
+    out = await check_viewer_record_access(_request({"recordIds": ids}), graph, VIEWER)
+    assert out["accessible"] == []
+    # Only the reader's own live record is one they may not open; everything else answers as "nowhere" does.
+    assert out["deleted"] == ["theirs", "theirs-deleted", "their-folder", "their-app", "nowhere"]
 
 
 @pytest.mark.asyncio

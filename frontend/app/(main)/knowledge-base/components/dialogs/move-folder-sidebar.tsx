@@ -348,6 +348,7 @@ export function MoveFolderSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -361,7 +362,6 @@ export function MoveFolderSidebar({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
         <VisuallyHidden>

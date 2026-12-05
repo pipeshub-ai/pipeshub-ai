@@ -1947,13 +1947,15 @@ class DataSourceEntitiesProcessor:
 
     # ==================== The licence gate (permission_sync_gate) ====================
 
-    async def apply_licence_gate(self, connector_id: str, *, full_sync: bool) -> bool:
+    async def apply_licence_gate(self, connector_id: str, *, full_sync: bool, can_lift: bool = True) -> bool:
         """At the start of a sync of this connector, before it reads the source.
 
         Unlicensed (``permission_sync_gate.gated``): limit it to its creator, or keep the limit it has
         (``limit_unlicensed``); a stored limit has its refreshes run again, so one that failed after the write
         committed is made good by the next attempt. Licensed while still limited: it owes a full sync, and only that one may lift the
         limit (``lift_access_limit``); content that changed while it was limited has no fresh permissions until then.
+        ``can_lift`` False (a source that lists only part of what it holds): none is owed, since none would lift the
+        limit.
 
         Returns whether this run is that full sync. Raises when the licence, the app or a write cannot be read or
         written, so the sync does not start. A processor not yet initialized has no licence to read and changes
@@ -1972,7 +1974,7 @@ class DataSourceEntitiesProcessor:
             await self.limit_unlicensed(connector_id, app)
             known_limited.add(connector_id)
             return False
-        if limit is None:
+        if limit is None or not can_lift:
             return False
         known_limited.add(connector_id)
         if not full_sync:
@@ -6904,7 +6906,7 @@ class DataSourceEntitiesProcessor:
                 raise GraphMemoryLimitError(
                     f"{len(skipped)} of {len(user_groups)} user groups were not written because the graph "
                     "server's transaction memory pool refused their member list (the others are written and "
-                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_HEAP_MAX (with NEO4J_MEMORY_LIMIT)",
+                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) or, if you pinned them, NEO4J_HEAP_MAX, NEO4J_dbms_memory_transaction_total_max or NEO4J_db_memory_transaction_max",
                     operation="group replace",
                     groups=skipped,
                 )
@@ -8653,6 +8655,12 @@ class DataSourceEntitiesProcessor:
         given -- before the delete, and loudly: once the edge is gone a retry
         finds nothing to delete and could never drop the search cache."""
 
+        if connector_id is None:
+            # Read before the write transaction: the licence check below may have to limit the connector, which it
+            # cannot do inside a store transaction (``AccessLimitOwed``).
+            async with self.data_store_provider.transaction() as tx_store:
+                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
+            connector_id = (stored or {}).get("connectorId")
         await self.limit_if_licence_lapsed([connector_id])
         async with self.data_store_provider.transaction() as tx_store:
             # A user who could not be read is not a user who is not there: returning
@@ -8662,9 +8670,6 @@ class DataSourceEntitiesProcessor:
                 self.logger.warning(f"User with email {user_email} not found in database")
                 return
 
-            if connector_id is None:
-                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
-                connector_id = (stored or {}).get("connectorId")
             if await self.skips_permission_writes(connector_id):
                 return
 
