@@ -322,8 +322,9 @@ def ledger_owners() -> set[int]:
 
 
 def drop_reservations_added_since(before: set[int]) -> None:
-    """Remove the reservations that were not there at ``before``. Only those: one that was there and has been released since (a budget's
-    finalizer, or the test itself) stays released, and one made by something else meanwhile is left alone."""
+    """Remove the reservations that were not there at ``before``: while a test runs, every reservation made is the test's. Only those: one
+    that was there and has been released since (a budget's finalizer, or the test itself) stays released, and one that was there and is
+    still held is left alone."""
     from app.modules.code_graph import build_budget
     with build_budget._LEDGER_LOCK:
         for owner in set(build_budget._LEDGER) - before:
