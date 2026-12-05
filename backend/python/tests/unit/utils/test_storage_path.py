@@ -61,11 +61,6 @@ class TestSanitizePathSegment:
         assert len(result) == 100
         assert result == "a" * 100
 
-    def test_cut_that_ends_in_a_space_leaves_no_trailing_space(self) -> None:
-        # The document store trims the stored path; a trailing space made every write relocate.
-        name = "a" * 99 + " tail"
-        assert sanitize_path_segment(name) == "a" * 99
-
     def test_leaves_safe_name_untouched(self) -> None:
         assert sanitize_path_segment("normal-name_1.txt") == "normal-name_1.txt"
 

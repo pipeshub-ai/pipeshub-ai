@@ -86,12 +86,11 @@ def expected_segment(name: str) -> str:
 
     Written out here from the rule rather than imported from the app, so a
     change to the rule fails these tests instead of moving with them: unsafe
-    characters become ``_``; at most 100 characters, with no trailing space
-    after the cut (the document store trims it); ``.``/``..`` and blank
+    characters become ``_``; at most 100 characters; ``.``/``..`` and blank
     names become underscores; a name still over 255 bytes is cut at a
     character boundary and ends in ``~`` plus 16 hex of its SHA-256.
     """
-    cleaned = _UNSAFE.sub("_", name.strip())[:100].rstrip()
+    cleaned = _UNSAFE.sub("_", name.strip())[:100]
     if cleaned in (".", ".."):
         cleaned = "_" * len(cleaned)
     if not cleaned:

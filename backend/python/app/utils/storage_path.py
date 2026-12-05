@@ -37,9 +37,7 @@ def sanitize_path_segment(name: str) -> str:
     """
     if not isinstance(name, str):
         return ""
-    # rstrip after the cut: a cut that ends in a space leaves a segment the document
-    # store trims, so the stored path never matches the computed one.
-    sanitized = _UNSAFE_CHARS.sub("_", name.strip())[:100].rstrip()
+    sanitized = _UNSAFE_CHARS.sub("_", name.strip())[:100]
     if sanitized in (".", ".."):
         sanitized = "_" * len(sanitized)
     if not sanitized:
