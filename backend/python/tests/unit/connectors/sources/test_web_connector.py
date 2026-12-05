@@ -1956,7 +1956,7 @@ class TestFetchAndParseConfigEdgeCases:
     async def test_missing_config_raises(self):
         c = _make_connector_cov()
         c.config_service.get_config = AsyncMock(return_value={"other": {}})
-        with pytest.raises(ValueError):
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
             await c._fetch_and_parse_config()
 
 
