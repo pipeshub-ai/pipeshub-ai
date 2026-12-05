@@ -5,9 +5,9 @@ lines; sent as ``Content-Type`` it made the HTTP server drop the response, and t
 indexer read the dropped connection as a temporary outage on every retry.
 """
 
-import pytest
-
 from unittest.mock import MagicMock
+
+import pytest
 
 from app.config.constants.arangodb import (
     get_mime_type_for_extension,
