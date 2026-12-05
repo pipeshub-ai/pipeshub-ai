@@ -2525,7 +2525,11 @@
         "deleteSuccess": "그룹이 삭제되었습니다",
         "deleteError": "그룹 삭제에 실패했습니다",
         "managePermissions": "권한 관리",
-        "deleteSystemTooltip": "사용자 지정 그룹만 삭제할 수 있습니다"
+        "deleteSystemTooltip": "사용자 지정 그룹만 삭제할 수 있습니다",
+        "deleteConfirmTitle": "그룹을 삭제할까요?",
+        "deleteConfirmMessage": "\"{{name}}\" 그룹이 삭제되고 멤버는 이 그룹으로 받은 권한을 잃습니다. 되돌릴 수 없습니다.",
+        "deleteConfirmButton": "그룹 삭제",
+        "deleting": "삭제 중…"
       },
       "create": {
         "title": "그룹 생성",

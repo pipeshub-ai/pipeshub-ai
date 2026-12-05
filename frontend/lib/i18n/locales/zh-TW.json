@@ -2525,7 +2525,11 @@
         "deleteSuccess": "群組已刪除",
         "deleteError": "刪除群組失敗",
         "managePermissions": "管理權限",
-        "deleteSystemTooltip": "只能刪除自訂群組"
+        "deleteSystemTooltip": "只能刪除自訂群組",
+        "deleteConfirmTitle": "刪除群組？",
+        "deleteConfirmMessage": "「{{name}}」將被刪除，其成員將失去該群組授予的權限。此操作無法復原。",
+        "deleteConfirmButton": "刪除群組",
+        "deleting": "正在刪除…"
       },
       "create": {
         "title": "建立群組",

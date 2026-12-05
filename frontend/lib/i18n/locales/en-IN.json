@@ -2464,7 +2464,11 @@
         "deleteError": "Failed to delete group",
         "deleteSuccess": "Group deleted",
         "managePermissions": "Manage permissions",
-        "deleteSystemTooltip": "Only custom groups can be deleted"
+        "deleteSystemTooltip": "Only custom groups can be deleted",
+        "deleteConfirmTitle": "Delete group?",
+        "deleteConfirmMessage": "\"{{name}}\" will be deleted and its members will lose the permissions it gives them. This can't be undone.",
+        "deleteConfirmButton": "Delete group",
+        "deleting": "Deleting…"
       },
       "create": {
         "accessComingSoon": "Access permissions coming soon",

@@ -2684,7 +2684,11 @@
         "deleteSuccess": "Skupina byla smazána",
         "deleteError": "Skupinu se nepodařilo smazat",
         "managePermissions": "Spravovat oprávnění",
-        "deleteSystemTooltip": "Smazat lze pouze vlastní skupiny"
+        "deleteSystemTooltip": "Smazat lze pouze vlastní skupiny",
+        "deleteConfirmTitle": "Smazat skupinu?",
+        "deleteConfirmMessage": "Skupina „{{name}}“ bude smazána a její členové ztratí oprávnění, která jim dává. Tuto akci nelze vrátit.",
+        "deleteConfirmButton": "Smazat skupinu",
+        "deleting": "Mazání…"
       },
       "create": {
         "title": "Vytvořit skupinu",

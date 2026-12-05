@@ -43636,7 +43636,7 @@ paths:
         Only `custom` groups can be created. The validator accepts any non-empty `type`; the
         controller then refuses `admin`, `everyone` and `standard` (the system groups) and any
         other value with `400 HTTP_BAD_REQUEST`. The names `admin`, `everyone` and `standard`
-        are refused the same way (the check is case-sensitive, so `Standard` is allowed).
+        are refused the same way, in any case (`Standard` and ` Admin ` too).
 
         **Validation:**
 
@@ -44074,7 +44074,8 @@ paths:
 
             - `VALIDATION_ERROR`: missing body, missing, blank or non-string `name`, or an invalid
               `groupId` format (must be a 24-character hex ObjectId)
-            - `HTTP_BAD_REQUEST`: new name `admin`, `everyone` or `standard`, or another group with
+            - `HTTP_BAD_REQUEST`: new name `admin`, `everyone` or `standard` in any case (a
+              `standard` group may take back the name `standard`), or another group with
               the same name already exists in the organization ("Group already exists")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -44090,7 +44091,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Groups of type `admin` or `everyone` cannot be renamed ("Not Allowed"), the caller is
+            Groups of type `admin` or `everyone` cannot be renamed, the caller is
             not an admin of this organization, or an OAuth token without the `usergroup:write` scope.
           content:
             application/json:
