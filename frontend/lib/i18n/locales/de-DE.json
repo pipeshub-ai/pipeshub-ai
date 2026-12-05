@@ -3739,11 +3739,18 @@
       "fileUploadLimit": "Datei-Upload-Limit",
       "fileUploadLimitLabel": "Datei-Upload-Limit",
       "fileUploadLimitDescription": "Maximale Dateigröße für Uploads",
+      "responseLanguage": {
+        "title": "Antwortsprache",
+        "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
+        "default": "An die Frage anpassen (Standard)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Änderungen gelten sofort für alle Datei-Uploads, einschließlich Knowledge Hub und andere Backend-durchgesetzte Uploads",
       "toasts": {
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
+        "languageSaveSuccess": "Antwortsprache gespeichert",
+        "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
