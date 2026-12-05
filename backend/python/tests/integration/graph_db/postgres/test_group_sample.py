@@ -30,8 +30,7 @@ SAMPLE_SQL = re.search(r'sql = """(/\* pipeshub:graph.sample_record_ids_in_group
                        re.S).group(1)
 
 
-@pytest.mark.pg_table_lock           # ANALYZE writes the shared planner statistics
-@pytest.mark.parametrize("stats", ["fresh", "analysed"])
+@pytest.mark.parametrize("stats", ["fresh", pytest.param("analysed", marks=pytest.mark.pg_table_lock)])   # analysed changes the planner statistics of shared tables
 async def test_a_large_groups_sample_stops_at_its_limit(pg_db, stats: str) -> None:
     p = OrgBound(StandInProvider(logging.getLogger("sample"), pg_db), new_org())
     await p._lrows("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'f-' || lpad(i::text, 5, '0'), jsonb_build_object('orgId', $1::text,
