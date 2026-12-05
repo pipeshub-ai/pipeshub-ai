@@ -774,7 +774,8 @@ class MCPClientManager:
         elif isinstance(leaf, httpx2.HTTPStatusError) and leaf.response.is_redirect:
             error = MCPUrlBlockedError(_REFUSED_REDIRECT)
         else:
-            error = MCPConnectionError(_describe_error(leaf))
+            # Masked with what this attempt sent: after a refresh, that is a token no stored record had yet.
+            error = MCPConnectionError(redact_values(_describe_error(leaf), (*self.headers.values(), *self.env.values())))
         if stderr_tail and not error.stderr_tail:
             error.stderr_tail = stderr_tail
         return error

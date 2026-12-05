@@ -13,6 +13,7 @@ linear, only sees URLs up to a bounded size. A pass whose trigger substring is
 absent is skipped, so an ordinary line costs a few substring checks.
 """
 
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -339,15 +340,34 @@ _MIN_UNBOUNDED_VALUE_CHARS = 4
 def redact_values(text: str, values: Iterable[object]) -> str:
     """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
     a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
-    (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone."""
+    (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone. A value is
+    also found as a JSON string holds it (quotes and backslashes escaped), and overlapping matches
+    are masked as one, so no part of either survives."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
+    found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
     if not text or not found:
         return text
-    pieces = [
-        re.escape(v) if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS else rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])"
-        for v in sorted(found, key=len, reverse=True)
-    ]
-    return re.sub("|".join(pieces), REDACTED, text)
+    # A lookahead finds every occurrence, overlapping ones too, where one alternation would skip them.
+    spans = sorted(
+        match.span(1)
+        for v in found
+        for match in re.finditer(
+            rf"(?=({re.escape(v)}))" if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS
+            else rf"(?=(?<![A-Za-z0-9])({re.escape(v)})(?![A-Za-z0-9]))",
+            text,
+        )
+    )
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces, copied_to = [], 0
+    for start, end in merged:
+        pieces += [text[copied_to:start], REDACTED]
+        copied_to = end
+    return "".join(pieces) + text[copied_to:]
 
 
 

@@ -366,7 +366,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
                 return
             last_shown = now
             # Masked whole, then cut: a cut through a sent value would leave a part that no longer matches it.
-            text = self._masked(" ".join(message.split()))[:_MAX_PROGRESS_MESSAGE_CHARS] if message else ""
+            # Masked before spaces are collapsed too: collapsing would change a sent value with runs of spaces.
+            text = " ".join(self._masked(message).split())[:_MAX_PROGRESS_MESSAGE_CHARS] if message else ""
             for event in context.formatter.tool_progress(
                 context, tool=self.name, progress=progress, total=total, message=text or None,
             ):
@@ -377,7 +378,8 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
     def _masked(self, text: str) -> str:
         """`text` from the server, with the credential it was sent masked. A server can echo it in an
         error, and that text reaches the model, the tool card, the stream and the saved chat."""
-        text = mask_sent_credentials(text, self._server.instance.get("authMode", ""), self._server.auth or {})
+        auth_mode = self._server.instance.get("authMode", "")
+        text = mask_sent_credentials(text, auth_mode, *self._server.replaced_auth, self._server.auth or {})
         return redact_secrets_in_text(text)
 
     def _error_message(self, exc: BaseException) -> str:

@@ -431,6 +431,18 @@ class TestStderrHelpers:
         assert big_key[:20] not in said
         assert said == "[REDACTED]"
 
+    def test_a_handshake_error_without_a_status_masks_what_this_attempt_sent(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_REQUEST
+
+        from app.agents.mcp import wire
+
+        manager = MCPClientManager(_config(), headers={"Authorization": "Bearer q7Rz2mXv9LpT4wKsN3bY"})
+        error = manager._connect_error(MCPError(INVALID_REQUEST, "token q7Rz2mXv9LpT4wKsN3bY expired"), wire.WireRecord(), "")
+
+        assert "q7Rz2m" not in str(error)
+        assert str(error) == "token [REDACTED] expired"
+
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
 

@@ -498,13 +498,15 @@ def credentials_to_discovery_dict(auth_mode: str, credential_record: dict[str, A
     return credential_record.get("credentials") or {}
 
 
-def mask_sent_credentials(text: str, auth_mode: str, credential_record: dict[str, Any]) -> str:
-    """`text` with every credential value this record sends to its server masked, at any length. A
+def mask_sent_credentials(text: str, auth_mode: str, *credential_records: dict[str, Any]) -> str:
+    """`text` with every credential value these records send to their server masked, at any length. A
     server can echo one in an error, and a raw key has no shape `redact_secrets_in_text` knows."""
-    sent = credentials_to_discovery_dict(auth_mode, credential_record or {})
-    env = sent.get("env")
-    values = [sent.get(k) for k in ("apiToken", "headerValue", "accessToken")]
-    values += list(env.values()) if isinstance(env, dict) else []
+    values: list[object] = []
+    for record in credential_records:
+        sent = credentials_to_discovery_dict(auth_mode, record or {})
+        env = sent.get("env")
+        values += [sent.get(k) for k in ("apiToken", "headerValue", "accessToken")]
+        values += list(env.values()) if isinstance(env, dict) else []
     return redact_values(text, values)
 
 

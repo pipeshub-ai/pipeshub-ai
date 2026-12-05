@@ -1045,6 +1045,39 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert output.error == "[REDACTED] rejected; see ok9zz"
 
+    async def test_a_progress_message_masks_a_header_value_with_runs_of_spaces(self) -> None:
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        server = _server_sent("headers", {"credentials": {"headerValue": "north  middle  south"}})
+        adapter = MCPToolAdapter(server, _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, "sent north  middle  south")
+
+        assert sink.events[0]["data"]["snapshot"]["progress_message"] == "sent [REDACTED]"
+
+    async def test_a_structured_error_masks_a_token_its_json_escapes(self) -> None:
+        token = 'q7Rz"2mXv9\\LpT4'
+        server = _server_sent("api_token", {"credentials": {"apiToken": token}})
+        result = _call_result(is_error=True, structured={"message": f"bad token {token}"})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert "q7Rz" not in output.error
+        assert "[REDACTED]" in output.error
+
+    async def test_an_error_masks_a_token_a_refresh_replaced_during_the_call(self) -> None:
+        server = _server_sent("oauth", {"oauthTokens": {"accessToken": "new-token-after-refresh"}})
+        server.replaced_auth.append({"oauthTokens": {"accessToken": _RAW_KEY}})
+        exc = MCPError(INVALID_PARAMS, f"token {_RAW_KEY} expired")
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=exc))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY[:5] not in output.error
+
     async def test_a_token_cut_by_the_progress_cap_leaves_no_part_of_it(self) -> None:
         sink = _Sink()
         manager = _FakeSessionManager(result=_call_result(texts=("ok",)))

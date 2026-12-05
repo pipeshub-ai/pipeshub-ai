@@ -906,3 +906,24 @@ class TestRedactErrorForLog:
 
         out = redact_error_for_log("GET https://gen.example/v1?key=AIzaSyA1234567890abcdefghijklmnopqrstuv failed" + "x" * 2000)
         assert out.startswith("GET [url] failed") and "AIza" not in out and len(out) == 1000
+
+
+class TestRedactValues:
+    def test_overlapping_values_are_masked_as_one(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        long_key = "123q7Rz2mXv9LpT4wKsN3bY"
+        masked = redact_values("key abc123q7Rz2mXv9LpT4wKsN3bY refused", ("abc123", long_key))
+
+        assert masked == "key [REDACTED] refused"
+
+    def test_a_value_is_found_as_a_json_string_holds_it(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        token = 'q7Rz"2m\\Xv9L\u00e9'
+        echoed = json.dumps({"message": f"bad token {token}"}, ensure_ascii=False)
+
+        masked = redact_values(echoed, (token,))
+
+        assert masked == '{"message": "bad token [REDACTED]"}'
+        assert redact_values(json.dumps({"m": token}), (token,)) == '{"m": "[REDACTED]"}'
