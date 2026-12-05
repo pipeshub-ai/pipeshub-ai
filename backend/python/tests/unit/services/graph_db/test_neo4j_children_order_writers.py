@@ -17,6 +17,7 @@ import inspect
 import re
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
 # What a statement that keeps the stamps is built with: the state rewrites, the stamps themselves, or a refusal of the inputs.
@@ -98,9 +99,7 @@ UNTOUCHED = {
 
 
 def _sources() -> dict[str, str]:
-    tree = ast.parse(inspect.getsource(neo4j_provider))
-    source = inspect.getsource(neo4j_provider)
-    return {n.name: ast.get_source_segment(source, n) or "" for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return functions_of_source(inspect.getsource(neo4j_provider))       # parsed once per process (tests/support/function_sources.py)
 
 
 def _keeping(sources: dict[str, str]) -> set[str]:
@@ -251,12 +250,13 @@ NO_DOCUMENT_HANDED_OUT = {
 def _readers_handing_out_documents() -> set[str]:
     source = inspect.getsource(neo4j_provider)
     tree = ast.parse(source)
+    lines = split_lines(source)
     provider = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Neo4jProvider")
     out = set()
     for fn in provider.body:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name.startswith("_"):
             continue
-        seg = ast.get_source_segment(source, fn) or ""
+        seg = segment(lines, fn)
         for v in {a or b for a, b in _BOUND.findall(seg)}:
             if re.search(rf"properties\({v}\)|\b{v}\s*\{{\s*\.\*|collect\(\s*(?:DISTINCT\s+)?{v}\s*\)"
                          rf"|RETURN\s+(?:DISTINCT\s+)?{v}\s*(?:,|AS\b|\n|$|LIMIT)|,\s*{v}\s*(?:AS\b|\n)", seg):
