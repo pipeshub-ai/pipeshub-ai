@@ -9,7 +9,8 @@ vi.mock('../../../api', () => ({
   ConnectorsApi: { getDeletionStatus: (...a: unknown[]) => getDeletionStatus(...a) },
 }));
 
-import { DeletionProgress, DELETION_POLL_MS, removalsStartedHere } from '../deletion-progress';
+import { DeletionProgress, DELETION_POLL_MS, removalStarted } from '../deletion-progress';
+import { useAuthStore } from '@/lib/store/auth-store';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { installDomShims, renderInTheme, makeInstance } from '../../../__tests__/fixtures';
@@ -38,7 +39,8 @@ const toasts = () => useToastStore.getState().toasts.map((t) => [t.variant, t.ti
 beforeEach(() => {
   installDomShims();
   getDeletionStatus.mockReset();
-  removalsStartedHere.clear();
+  removalStarted.clear();
+  useAuthStore.setState({ user: { id: 'u1' } });
   useToastStore.setState({ toasts: [] });
   useConnectorsStore.setState({ activeConnectors: [instance], instances: [instance], deletedInstanceIds: [] });
 });
@@ -80,7 +82,7 @@ describe('DeletionProgress', () => {
   });
 
   it('keeps polling after a failed poll, and sees the removal end', async () => {
-    removalsStartedHere.add('c1');
+    removalStarted.mark('c1');
     getDeletionStatus
       .mockResolvedValueOnce(deleting())
       .mockRejectedValueOnce(Object.assign(new Error('down'), { statusCode: 503 }))
@@ -118,12 +120,22 @@ describe('DeletionProgress', () => {
   });
 
   it('a 404 as the first answer is gone when this tab started the removal', async () => {
-    removalsStartedHere.add('c1');
+    removalStarted.mark('c1');
     getDeletionStatus.mockRejectedValue(notFound);
     renderProgress();
     await waitFor(() => expect(useConnectorsStore.getState().instances).toEqual([]));
     expect(toasts()).toContainEqual(['success', 'Team Drive removed']);
-    expect(removalsStartedHere.has('c1')).toBe(false);
+    expect(removalStarted.has('c1')).toBe(false);
+  });
+
+  it('a removal another account started in this window is not this account\'s', async () => {
+    removalStarted.mark('c1');
+    useAuthStore.setState({ user: { id: 'u2' } });
+    getDeletionStatus.mockRejectedValue(notFound);
+    renderProgress();
+    await waitFor(() => expect(getDeletionStatus).toHaveBeenCalled());
+    expect(useConnectorsStore.getState().instances).toHaveLength(1);
+    expect(toasts()).toEqual([]);
   });
 
   it('a 404 before any answer, for a removal another session started, changes nothing', async () => {

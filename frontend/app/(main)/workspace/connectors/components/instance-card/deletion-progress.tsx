@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { formatDateTime, formatRelativeTime } from '@/lib/utils/formatters';
 import { useToastStore } from '@/lib/store/toast-store';
+import { useAuthStore } from '@/lib/store/auth-store';
 import type { ProcessedError } from '@/lib/api/api-error';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
@@ -14,8 +15,18 @@ import type { Connector, ConnectorInstance } from '../../types';
 
 export const DELETION_POLL_MS = 10_000;
 
-/** Connectors whose removal this tab started (the panel adds one on a 202): a 404 for them means gone, whatever came before. */
-export const removalsStartedHere = new Set<string>();
+/**
+ * Connectors whose removal this tab started (the panel marks one on a 202): a 404 for them means gone, whatever came
+ * before. Keyed by the signed-in account, so another account in the same window (the desktop app) is not affected.
+ */
+const removalsStartedHere = new Set<string>();
+const removalKey = (connectorId: string) => `${useAuthStore.getState().user?.id ?? ''}:${connectorId}`;
+export const removalStarted = {
+  mark: (connectorId: string) => void removalsStartedHere.add(removalKey(connectorId)),
+  has: (connectorId: string) => removalsStartedHere.has(removalKey(connectorId)),
+  forget: (connectorId: string) => void removalsStartedHere.delete(removalKey(connectorId)),
+  clear: () => removalsStartedHere.clear(),
+};
 
 /**
  * Shown on a card whose connector is being removed: records left, when it started, and the next retry when a step
@@ -59,8 +70,8 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   useEffect(() => {
     if (!id || !notFound) return;
     setStopped(true);
-    if (!followed.current && !removalsStartedHere.has(id)) return;
-    removalsStartedHere.delete(id);
+    if (!followed.current && !removalStarted.has(id)) return;
+    removalStarted.forget(id);
     removeConnectorInstance(id);
     addToast({ variant: 'success', title: t('workspace.connectors.removeInstanceDialog.removedTitle', { name }) });
   }, [id, notFound, name, removeConnectorInstance, addToast, t]);
@@ -68,7 +79,7 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   useEffect(() => {
     if (!id || revertedTo === undefined) return;
     setStopped(true);
-    removalsStartedHere.delete(id);
+    removalStarted.forget(id);
     upsertConnectorInstance({ _key: id, status: revertedTo } as Connector);
     addToast({
       variant: 'error',
