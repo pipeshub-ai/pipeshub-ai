@@ -203,6 +203,16 @@ PAGE_RESTORE = ("/* pipeshub:kg.page_restore */ SELECT set_config('enable_sort',
                 "set_config('jit', $4, true)")
 
 
+_OTHER_SORT_KEYS = {"name_key", "name_sort", "size_bytes"}      # columns of COLS only a sort reads
+
+
+def page_cols(field_: str) -> str:
+    """:data:`COLS` less the sort keys of the other sorts (a window reads up to WINDOW_MAX rows a connector, each decoded on the event loop; the name keys are its widest
+    columns). The page's rows read their own sort's keys (the order, the cursor) and the dates (the row's ``createdAt`` and ``updatedAt``), never another sort's."""
+    keep = set(SORTS[field_])
+    return ", ".join(c for c in COLS.split(", ") if c[2:] in keep or c[2:] not in _OTHER_SORT_KEYS)
+
+
 def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
              *, mark: str | None = None, held_twice: bool = False) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
@@ -211,7 +221,8 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
     ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
     o = order(field_, sort_dir, direction)
     base = [(ROWS, f"r.app_sk = $2 AND {LIVE}")] if scopes is None else scopes
-    cols = COLS if mark is None else f"{COLS}, ({mark}) AS hit"
+    cols = page_cols(field_)
+    cols = cols if mark is None else f"{cols}, ({mark}) AS hit"
     if held_twice:      # ``ambiguous``: :func:`held_elsewhere` of each row
         cols += f", {held_elsewhere('r')} AS ambiguous"
     reads = [f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]

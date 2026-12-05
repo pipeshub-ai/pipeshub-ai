@@ -147,6 +147,64 @@ async def test_a_page_that_finds_kg_behind_reads_by_node_id_and_names_the_same_p
     assert k0["k0"] == {i: (parent, arrow) for rows, _, _ in want for i, parent, arrow in rows}["k0"] == ("F", False), k0
 
 
+def statements(monkeypatch, *sites: str) -> dict[str, int]:
+    """How many statements of each site (``pipeshub:<site>``) run from here on."""
+    n = dict.fromkeys(sites, 0)
+    real = uow.Tx._run
+
+    async def counted(self, op, sql, *a, **kw):  # noqa: ANN202
+        for site in sites:
+            if f"pipeshub:{site} */" in sql[:120]:
+                n[site] += 1
+        return await real(self, op, sql, *a, **kw)
+    monkeypatch.setattr(uow.Tx, "_run", counted)
+    return n
+
+
+async def test_all_records_reads_the_viewers_kg_grants_once_for_every_connector_page(pg_db, monkeypatch, reads) -> None:
+    """The listing's probe reads the viewer's gate and kg grants once; each connector's page takes that read (it asks in its own snapshot whether kg still serves) instead
+    of reading the same gate and grants again."""
+    p, org = prov(pg_db), new_org()
+    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "F"), kgg._perm("u1", "users", "A1")])
+    want = await as_before(p, all_records(p, org, "u1", limit=50))
+    n = statements(monkeypatch, "kg.viewer_grants", "kg.app_keys")
+    reads.clear()
+    got = await all_records(p, org, "u1", limit=50)
+    assert got == want and len(reads) == 2 and all(reads), (got, want, reads)
+    assert n == {"kg.viewer_grants": 1, "kg.app_keys": 1}, n
+
+
+async def test_a_grant_revoked_and_drained_after_a_listing_is_not_seen_by_the_next_one(pg_db, reads) -> None:
+    """A listing keeps its probe's grants for its pages only: the next listing of the same viewer, in the same task, reads them again."""
+    p, org = prov(pg_db), new_org()
+    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "L1"), kgg._perm("u1", "users", "A1")])
+    assert {"L1", "A1"} <= seen(await all_records(p, org, "u1", limit=50))
+    with ctx(org):
+        await p.batch_delete_edges([{"from_id": "u1", "from_collection": "users", "to_id": "L1", "to_collection": "records"}], "permission")
+    await drain_org(pg_db, org)
+    reads.clear()
+    got = seen(await all_records(p, org, "u1", limit=50))
+    assert "A1" in got and "L1" not in got and reads and all(reads), (got, reads)
+
+
+async def test_a_page_given_a_listings_grants_reads_by_node_id_when_kg_fell_behind_since(pg_db, monkeypatch, reads) -> None:
+    """The probe's grants were read while kg served every connector; a grant written after it and not drained yet makes kg stop serving: each page then reads by node id
+    in its own snapshot and sees the new grant."""
+    p, org = prov(pg_db), new_org()
+    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "A1")])
+    real = p.kh_pages_read_grants
+
+    async def then_write(*a: Any) -> bool:  # noqa: ANN401
+        ok = await real(*a)
+        with ctx(org):
+            await p.batch_create_edges([kgg._perm("u1", "users", "L3")], "permission")
+        return ok
+    monkeypatch.setattr(p, "kh_pages_read_grants", then_write)
+    reads.clear()
+    got = seen(await all_records(p, org, "u1", limit=50))
+    assert {"A1", "L3"} <= got and reads and not any(reads), (got, reads)
+
+
 # a connector kg holds current but does not serve (``kg.read.serves``): its keys are not vouched for, so every page reads the grants by node id
 NOT_SERVED = {
     "shadow": "UPDATE kg.projection_state s SET mode = 'shadow' FROM kg.node_keys k WHERE k.org_id = s.org_id AND k.sk = s.app_sk AND s.org_id = $1 AND k.coll = 1 AND k.id = 'app2'",
