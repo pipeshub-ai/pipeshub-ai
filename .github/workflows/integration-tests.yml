@@ -64,6 +64,7 @@ on:
             - mcp
             - zammad
             - zammad_sim
+            - dropbox_sim
             - zendesk_sim
             - linear_sim
             - github_teams_sim
@@ -449,6 +450,15 @@ jobs:
       CONNSIM_ZAMMAD_REF: 8dac96d3a89c5fe85f56224e93151fb357dc4378
       ZAMMAD_SIM_IMAGE: pipeshub/connectors-simulator:zammad-it
       NEEDS_ZAMMAD_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad_sim')) && 'true' || 'false' }}
+      # The dropbox_sim suite runs against the Dropbox simulator on shard 1. It needs no secret and no dataset: each test
+      # loads its own team, and the connectors reach the simulator through DROPBOX_API_BASE_URL (no TLS front, so it
+      # can share a shard with any suite). CONNSIM_DROPBOX_REF is a connectors-simulator commit with
+      # connsim/sources/dropbox (branch sim/it-dropbox: a member's file share logged with that member as the actor).
+      CONNSIM_DROPBOX_REF: 54c9fa7365425286c5bb4c49ccaaf712accc0e7e
+      DROPBOX_SIM_IMAGE: pipeshub/connectors-simulator:dropbox-it
+      NEEDS_DROPBOX_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'dropbox_sim')) && 'true' || 'false' }}
+      # Shard 1 runs the suite's default cases (~1/3); a dispatch of dropbox_sim runs its long cases too.
+      DROPBOX_SIM_ALL: ${{ github.event.inputs.connectors == 'dropbox_sim' && '1' || '' }}
       # The zendesk_sim suite runs against the Zendesk simulator on dispatch only: it takes longer than any nightly
       # shard has left (every test syncs a fresh connector and has 21 people open every record). The connector builds
       # its URLs from the subdomain (https://acme.zendesk.com), so integration/docker-compose.integration.zendesk-sim.yml
@@ -629,7 +639,7 @@ jobs:
       # on dispatch only.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or dropbox_sim"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
       CONN_SHARD_3: "notion or notion_sim or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
       CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
@@ -943,6 +953,24 @@ jobs:
           echo "ZAMMAD_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.zammad-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/zammad_sim.env >> "$GITHUB_ENV"
 
+      - name: Check out the Dropbox simulator
+        if: env.NEEDS_DROPBOX_SIM == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_DROPBOX_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-dropbox
+          persist-credentials: false
+
+      # No dataset: each test loads its own team.
+      - name: Use the Dropbox simulator
+        if: env.NEEDS_DROPBOX_SIM == 'true'
+        run: |
+          docker build -q -t "$DROPBOX_SIM_IMAGE" connectors-simulator-dropbox
+          echo "DROPBOX_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.dropbox-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/dropbox_sim.env >> "$GITHUB_ENV"
+
       - name: Check out the Zendesk simulator
         if: env.NEEDS_ZENDESK_SIM == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1105,7 +1133,7 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
@@ -1275,10 +1303,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/neo4j
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/neo4j/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/neo4j/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1298,13 +1326,13 @@ jobs:
       - name: 'Neo4j: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'neo4j' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE down -v
 
       - name: 'ArangoDB: Start services'
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'
         id: arango-core
@@ -1449,10 +1477,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/arango
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/arango/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/arango/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1472,7 +1500,7 @@ jobs:
       - name: 'ArangoDB: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'arango' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE down -v
 
       - name: Collect Playwright artifacts into reports
         if: always() && env.RUN_PLAYWRIGHT == 'true'

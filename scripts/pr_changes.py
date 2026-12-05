@@ -303,7 +303,7 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "sharepoint", "dropbox_sim",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual",
@@ -381,7 +381,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         name: ()
         for name in (
             "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
-            "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
+            "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
             "zoom",
         )
@@ -395,7 +395,8 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "cifs": ("smb",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
-    "dropbox": ("bookstack", "bookstack_sim"),
+    "dropbox": ("bookstack", "bookstack_sim", "dropbox_sim"),
+    "dropbox_individual": ("dropbox_sim",),
     "gcs": ("gcs",),
     "google_cloud_storage": ("gcs",),
     "github": ("github", "github_teams", "github_teams_sim"),
@@ -426,6 +427,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "jira": ("jira",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "dropbox": ("dropbox_sim",),
     "github_teams": ("github_teams", "github_teams_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
