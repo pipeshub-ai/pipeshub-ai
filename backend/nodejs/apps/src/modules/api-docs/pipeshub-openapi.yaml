@@ -50991,7 +50991,8 @@ paths:
             For viewing. `true` asks for a scanned PDF with the text layer that OCR added during
             indexing, so its text can be selected, copied and searched; the pages look the same.
             It is sent only when one was kept and the file the source holds now is the one it was
-            made from; otherwise, and for a file over 100 MiB, the original is returned unchanged.
+            made from; otherwise, for a file over 32 MiB, and while the server is busy with other such
+            requests, the original is returned unchanged.
             Every access check runs first, and the file is read from its source as for the original. Such an answer
             is `application/pdf` with no `ETag` and is never answered in parts. Leave it out to get
             the original file (downloads). `true` and `false` are the only values; anything else, or

@@ -9,8 +9,10 @@ the source holds now are the revision the copy was made from, and never to a req
 
 from __future__ import annotations
 
+import asyncio
 import io
 import random
+import tracemalloc
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -59,6 +61,7 @@ class LayerWorld(World):
     ) -> None:
         super().__init__(record)
         self.source, self.streamed, self.serves = source, streamed, serves
+        self.chunk = 7
         self.order: list[str] = []
         self.kb.read = AsyncMock(side_effect=self._source_read)
         self.record_doc = {"_key": RECORD_ID, "contentRev": REV, **(layer or {})}
@@ -73,8 +76,8 @@ class LayerWorld(World):
             return Response(self.source, media_type="application/pdf")
 
         async def chunks():
-            for i in range(0, len(self.source), 7):
-                yield self.source[i:i + 7]
+            for i in range(0, len(self.source), self.chunk):
+                yield self.source[i:i + self.chunk]
 
         return StreamingResponse(chunks(), media_type="application/pdf")
 
@@ -189,6 +192,91 @@ async def test_an_original_over_the_size_cap_is_sent_whole_and_no_layer_is_read(
         out = await world.open()
 
     assert await _body(out) == ORIGINAL
+    world.blob.read_binary_from_storage.assert_not_awaited()
+
+
+MIB = 1024 * 1024
+BIG = b"%PDF-1.7 " + bytes(8 * MIB)
+
+
+def _big_world(*, layer_matches: bool) -> LayerWorld:
+    world = LayerWorld(
+        layer={OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: content_revision(BIG) if layer_matches else REV},
+        source=BIG, streamed=True,
+    )
+    world.chunk = MIB
+    return world
+
+
+def test_the_layered_path_is_capped_at_the_viewers_range_threshold() -> None:
+    # The web client reads a PDF above 32 MiB by byte ranges (RECORD_RANGE_THRESHOLD_BYTES); a layered copy is
+    # sent whole, so above it the original streams as it always did.
+    assert viewing.max_layer_bytes() == 32 * MIB
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["response", "streamed"])
+async def test_hashing_the_original_never_runs_on_the_event_loop(streamed: bool) -> None:
+    world = _big_world(layer_matches=True)
+    world.streamed = streamed
+    real = asyncio.to_thread
+    hashed: list[str] = []
+
+    async def spy(fn, *args, **kwargs):
+        hashed.append(getattr(fn, "__name__", ""))
+        return await real(fn, *args, **kwargs)
+
+    with patch.object(router_mod.asyncio, "to_thread", spy):
+        out = await world.open()
+
+    assert out.body == LAYERED
+    assert {"update", "content_revision"} & set(hashed), hashed
+
+
+async def test_an_open_holds_one_original_and_the_layer_at_most() -> None:
+    """No joined copy of the original next to its chunks: peak is the chunks held for the hash, plus the layer."""
+    world = _big_world(layer_matches=True)
+    tracemalloc.start()
+    try:
+        out = await world.open()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert out.body == LAYERED
+    assert peak < 1.5 * len(BIG) + len(LAYERED), peak
+
+
+async def test_a_replayed_original_lets_go_of_each_chunk_once_sent() -> None:
+    world = _big_world(layer_matches=False)
+    tracemalloc.start()
+    try:
+        out = await world.open()
+        holding = tracemalloc.get_traced_memory()[0]
+        sent, released = 0, 0
+        async for chunk in out.body_iterator:
+            sent += len(chunk)
+            del chunk
+            if sent >= len(BIG) - 2 * MIB and not released:
+                # Mid-stream, the replay still running: what was sent must already be let go.
+                released = holding - tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+
+    assert sent == len(BIG)
+    assert released > len(BIG) - 4 * MIB, (holding, released)
+
+
+async def test_busy_layered_opens_get_the_original_without_waiting() -> None:
+    world = LayerWorld(layer=KEPT)
+    held = [await viewing.LAYERED_OPENS.acquire() for _ in range(viewing.MAX_LAYERED_OPENS)]
+    try:
+        out = await asyncio.wait_for(world.open(), timeout=10)
+    finally:
+        for _ in held:
+            viewing.LAYERED_OPENS.release()
+
+    assert out.body == ORIGINAL
+    assert world.order == ["source"]
     world.blob.read_binary_from_storage.assert_not_awaited()
 
 

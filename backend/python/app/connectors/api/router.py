@@ -2,6 +2,7 @@ import asyncio
 import base64
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import logging
@@ -10,6 +11,7 @@ import os
 import re
 import tempfile
 import time
+from collections import deque
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -873,10 +875,13 @@ async def _resolve_record_content_response(
         named = await ocr_viewing.layer_name(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
         )
-        if named is not None:
-            return await _serve_text_layer(
-                connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
-            )
+        if named is not None and not ocr_viewing.LAYERED_OPENS.locked():
+            async with ocr_viewing.LAYERED_OPENS:
+                return await _serve_text_layer(
+                    connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+                )
+        if named is not None and log_once("connectors.stream.layer_busy"):
+            logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
     if not emit_validators:
         return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
@@ -946,15 +951,16 @@ async def _serve_text_layer(
     (``content_revision``, as indexing computes ``contentRev``): bytes the source changed since, or that it exports
     differently each time, get the original.
     """
-    from app.modules.pipeline.fingerprint import content_revision
     from app.modules.transformers.blob_storage import BlobStorage
 
     document_id, rev = named
-    body, original = await _buffered(await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes())
+    served, original = await _revision_of(
+        await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes(),
+    )
     layered = None
-    if body is None and log_once("connectors.stream.layer_original_over_cap"):
+    if served is None and log_once("connectors.stream.layer_original_over_cap"):
         logger.info("ocr.layer_over_cap record_id=%s max_bytes=%d", record.id, ocr_viewing.max_layer_bytes())
-    if body is not None and content_revision(body) == rev:
+    if served is not None and served == rev:
         layered = await ocr_viewing.read_layer(
             BlobStorage(logger, config_service), logger, org_id=org_id, record_id=record.id, document_id=document_id,
         )
@@ -966,38 +972,54 @@ async def _serve_text_layer(
     return Response(content=layered, media_type=MimeTypes.PDF.value, headers=_validator_headers(None))
 
 
-async def _buffered(response: Response | StreamingResponse, cap: int) -> tuple[bytes | None, Response | StreamingResponse]:
-    """``(body, response)``: the whole body when it is at most ``cap`` bytes, and a response that still sends it.
+# A chunk at least this large is hashed in a worker thread (hashlib releases the GIL), so the loop never waits on it.
+_HASH_IN_THREAD_BYTES = 64 * 1024
 
-    A larger body is not held: its bytes are ``None`` and the response streams what was read and then the rest.
+
+async def _revision_of(
+    response: Response | StreamingResponse, cap: int,
+) -> tuple[str | None, Response | StreamingResponse]:
+    """``(content_revision of the body, a response that still sends it)``; the revision is None for a body over ``cap``.
+
+    A body is hashed as it arrives and never joined. A streamed one is held chunk by chunk only until it is sent again:
+    the returned response lets go of each chunk once yielded, and past the cap it streams the rest untouched.
     """
+    from app.modules.pipeline.fingerprint import content_revision
+
     if not isinstance(response, StreamingResponse):
-        body = bytes(response.body)
-        return (body if len(body) <= cap else None), response
-    chunks: list[bytes] = []
+        body = response.body
+        if len(body) > cap:
+            return None, response
+        return await asyncio.to_thread(content_revision, body), response
+    digest = hashlib.sha256()
+    held: deque[bytes] = deque()
     size = 0
+    over = False
     iterator = response.body_iterator
     async for chunk in iterator:
         part = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
-        chunks.append(part)
+        held.append(part)
         size += len(part)
         if size > cap:
+            over = True
+            break
+        if len(part) >= _HASH_IN_THREAD_BYTES:
+            await asyncio.to_thread(digest.update, part)
+        else:
+            digest.update(part)
 
-            async def replay() -> AsyncGenerator[bytes, None]:
-                for held in chunks:
-                    yield held
-                async for rest in iterator:
-                    yield rest
+    async def replay() -> AsyncGenerator[bytes, None]:
+        while held:
+            yield held.popleft()
+        if over:
+            async for rest in iterator:
+                yield rest
 
-            return None, StreamingResponse(
-                replay(), status_code=response.status_code, headers=dict(response.headers),
-                media_type=response.media_type, background=response.background,
-            )
-    body = b"".join(chunks)
-    headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
-    return body, Response(
-        content=body, status_code=response.status_code, headers=headers, media_type=response.media_type,
-        background=response.background,
+    # The same value as content_revision of the joined bytes.
+    revision = None if over else digest.hexdigest()[:16]
+    return revision, StreamingResponse(
+        replay(), status_code=response.status_code, headers=dict(response.headers),
+        media_type=response.media_type, background=response.background,
     )
 
 

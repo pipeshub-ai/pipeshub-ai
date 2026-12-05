@@ -11,6 +11,7 @@ Nothing here may fail a record: storing or reading the copy is best effort, and 
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
@@ -82,12 +83,17 @@ async def keep_layer(
         )
 
 
-def max_layer_bytes() -> int:
-    """The largest original whose layered copy is served: the PDF size Docling takes. Larger ones are served as they
-    are, so the route never holds more than this of one file in memory."""
-    from app.services.docling.client import MAX_PDF_BYTES
+#: The web client reads a PDF above this by byte ranges (``RECORD_RANGE_THRESHOLD_BYTES``). A layered copy is sent whole,
+#: so above it the original streams as it always did; an open never holds more than this of one file.
+MAX_LAYER_BYTES = 32 * 1024 * 1024
+#: Layered opens hashing and holding a file at once in one process: at most 4 × (original + layer) = 256 MiB. An open
+#: that finds them all busy gets the original, as before layers were kept, rather than wait.
+MAX_LAYERED_OPENS = 4
+LAYERED_OPENS = asyncio.Semaphore(MAX_LAYERED_OPENS)
 
-    return MAX_PDF_BYTES
+
+def max_layer_bytes() -> int:
+    return MAX_LAYER_BYTES
 
 
 async def _serves_layers(config: ConfigurationService, org_id: str) -> bool:
