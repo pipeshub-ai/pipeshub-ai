@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.ddl import ensure_index
 from db.lib.run_sql import run_sql
 
-revision = "conversation_0007"
-down_revision = "conversation_0006"
+revision = "conversation_0012"
+down_revision = "conversation_0011"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds is_temporary and expires_at with defaults; older code never names them"

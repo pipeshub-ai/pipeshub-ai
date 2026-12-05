@@ -190,6 +190,36 @@ describe('Connector routes over HTTP', () => {
     })
   })
 
+  describe('GET /:connectorId/deletion', () => {
+    const PATH = `/api/v1/connectors/${CONNECTOR_ID}/deletion`
+
+    it('forwards the call with the caller\'s own token and returns the progress as it comes', async () => {
+      const progress = { connectorId: CONNECTOR_ID, status: 'DELETING', startedAt: 1, recordsLeft: 40, retry: null }
+      h.backend.on('GET', PATH, { status: 200, body: progress })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, admin))
+
+      expect(r.status).to.equal(200)
+      expect(r.body).to.deep.equal(progress)
+      expect(single(h.backend.callsTo('GET', PATH)).headers.authorization).to.match(/^Bearer /)
+    })
+
+    it('passes on the 404 of a connector that is gone', async () => {
+      h.backend.on('GET', PATH, { status: 404, body: { detail: 'This connector was removed, or you no longer have access.' } })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, member))
+
+      expect(r.status).to.equal(404)
+    })
+
+    it('rejects a request with no token without asking the connector service', async () => {
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`)
+
+      expect(r.status).to.equal(401)
+      expect(h.backend.calls).to.have.length(0)
+    })
+  })
+
   describe('PATCH /:connectorId/permissions/filter', () => {
     const PATH = `/api/v1/connectors/${CONNECTOR_ID}/permissions/filter`
 
