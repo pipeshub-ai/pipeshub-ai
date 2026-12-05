@@ -8,8 +8,14 @@ consent in the KV store, which only matters once this flag is on.
 """
 
 import os
+import threading
+from collections.abc import Callable
 
-from app.edition import TELEMETRY_DEFAULT_ENABLED
+from app.edition import (
+    COLLECTION_NEEDS_CONSENT,
+    METRICS_CONSENT_DEFAULT,
+    TELEMETRY_DEFAULT_ENABLED,
+)
 
 TELEMETRY_COLLECTION_FLAG = "TELEMETRY_COLLECTION_FLAG"
 
@@ -19,3 +25,37 @@ def telemetry_enabled() -> bool:
     if not raw:
         return TELEMETRY_DEFAULT_ENABLED
     return raw.lower() == "true"
+
+
+class _Consent:
+    """The admin's Data Collection switch, as the pusher last read it."""
+
+    given = METRICS_CONSENT_DEFAULT
+    # Held across a write's check and the write, and by a change of the switch: once the switch is off, no write that
+    # checked it before can land after it, so a reset that follows the change leaves nothing behind.
+    lock = threading.Lock()
+
+
+def set_collection_consent(given: bool) -> None:  # noqa: FBT001 - the switch's one value
+    with _Consent.lock:
+        _Consent.given = given
+
+
+def telemetry_collecting() -> bool:
+    """Whether anything may be recorded right now: the deployment allows telemetry and,
+    where recording waits for consent (``COLLECTION_NEEDS_CONSENT`` in ``app.edition``),
+    an admin has switched Data Collection on, so the admin can always see and stop
+    whatever is collected."""
+    return telemetry_enabled() and (not COLLECTION_NEEDS_CONSENT or _Consent.given)
+
+
+def record_if_collecting(write: Callable[[], None]) -> None:
+    """Run ``write`` (one metric write) only while ``telemetry_collecting()``, atomically with a change of the switch
+    where recording waits for it."""
+    if not COLLECTION_NEEDS_CONSENT:
+        if telemetry_enabled():
+            write()
+        return
+    with _Consent.lock:
+        if telemetry_collecting():
+            write()

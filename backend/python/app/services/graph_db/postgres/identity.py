@@ -498,7 +498,7 @@ class IdentityMixin(PgBase):
     async def get_app_creator_user(self, connector_id: str, transaction: str | None = None) -> User | None:
         app = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
         created_by = (app or {}).get("createdBy")
-        user = await self.get_user_by_user_id(user_id=created_by) if created_by else None
+        user = await self.get_user_by_user_id(user_id=created_by, org_id=app.get("orgId")) if created_by else None
         return User.from_arango_user(user) if user else None
 
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[dict]:

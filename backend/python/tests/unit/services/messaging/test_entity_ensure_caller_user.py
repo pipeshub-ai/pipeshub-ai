@@ -64,6 +64,18 @@ class TestEnsureCallerUser:
         )
         assert [c.args[3] for c in fetch.await_args_list] == [f"/api/v1/users/internal/{USER}", "/api/v1/org/internal"]
 
+    @pytest.mark.parametrize(("written", "said"), [(True, "Wrote the graph user"), (False, "Wrote no graph user")])
+    async def test_the_log_says_a_user_was_written_only_when_one_was(self, written: bool, said: str) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(return_value={"_key": ORG})
+        svc = _service(graph)
+        _handlers(svc)[1].return_value = written
+        with _node():
+            assert await svc.ensure_user(ORG, USER) is written
+        messages = [call.args[0] for call in svc.logger.info.call_args_list]
+        assert any(m.startswith(said) for m in messages), messages
+        assert not any(m.startswith("Wrote the graph user") for m in messages) or written
+
     async def test_an_org_already_in_the_graph_is_not_rewritten(self) -> None:
         graph = AsyncMock()
         graph.get_document = AsyncMock(return_value={"_key": ORG})
