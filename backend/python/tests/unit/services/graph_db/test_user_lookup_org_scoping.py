@@ -449,12 +449,12 @@ class _Processor:
         self._user = User
         self.on_new_app_users = AsyncMock()
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None):
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
         raw = await self.users(user_id, raise_on_error=raise_on_error, org_id=org_id)
         return self._user.from_arango_user(raw) if raw else None
 
 
-def _connector(cls: type, org_id: str, users: _UsersByOrg):
+def _connector(cls: type, org_id: str, users: _UsersByOrg) -> object:
     connector = object.__new__(cls)
     connector.created_by = USER_ID
     connector.scope = "PERSONAL"
@@ -467,31 +467,31 @@ def _connector(cls: type, org_id: str, users: _UsersByOrg):
     return connector
 
 
-def _smb():
+def _smb() -> object:
     from app.connectors.sources.smb.connector import SmbConnector
 
     return SmbConnector
 
 
-def _cifs():
+def _cifs() -> object:
     from app.connectors.sources.cifs.connector import CifsConnector
 
     return CifsConnector
 
 
-def _demo():
+def _demo() -> object:
     from app.connectors.sources.demo.connector import DemoConnector
 
     return DemoConnector
 
 
-def _s3():
+def _s3() -> object:
     from app.connectors.sources.s3.connector import S3Connector
 
     return S3Connector
 
 
-def _github_teams():
+def _github_teams() -> object:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 
     return GitHubTeamsConnector
@@ -554,7 +554,9 @@ class TestConnectorsReadTheirCreatorInTheirOwnOrg:
     async def test_an_explicit_impersonation_user_is_read_in_the_processors_org(self, org_id, found) -> None:
         from fastapi import HTTPException
 
-        from app.connectors.sources.google.common.impersonation import resolve_explicit_user
+        from app.connectors.sources.google.common.impersonation import (
+            resolve_explicit_user,
+        )
 
         processor = _Processor(org_id, _UsersByOrg(ORG_B))
         if found:
@@ -578,7 +580,7 @@ class TestConnectorsReadTheirCreatorInTheirOwnOrg:
         assert user.get("_key") == key
 
 
-def _provider(store: str):
+def _provider(store: str) -> object:
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
@@ -589,7 +591,7 @@ def _provider(store: str):
     return provider
 
 
-def _bound(org_id: str):
+def _bound(org_id: str) -> object:
     from app.core import org_context as oc
 
     return oc.bind(oc.OrgContext(org_id, "user-1", "user", "jwt", "req-1"))
