@@ -1,0 +1,36 @@
+# MariaDB simulator for the mariadb_sim suite (integration-tests/connectors/mariadb/mariadb_sim_test.py).
+# An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.mariadb-sim.yml up -d
+#
+# MariaDB is not faked: mariadb-sim writes the SQL of a server and of its changes, the test process runs it as root on
+# mariadb-sim-db (port 3310), and the simulator answers what each account's sync must hold. The connector connects to
+# mariadb-sim-db:3306. The test process drives the control API on the published port
+# (integration-tests/connectors/mariadb_sim.env).
+services:
+  mariadb-sim-db:
+    image: mariadb:11.4
+    restart: always
+    command: ["--max-allowed-packet=64M"]
+    environment:
+      MARIADB_ROOT_PASSWORD: simroot
+    ports:
+      - "127.0.0.1:3310:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 1g
+
+  mariadb-sim:
+    image: ${MARIADB_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["mariadb"]
+    environment:
+      CONNSIM_SOURCES: mariadb
+      CONNSIM_PRESET: small
+      CONNSIM_WORKERS: "1"
+    ports:
+      - "127.0.0.1:8141:80"
+    mem_limit: 512m

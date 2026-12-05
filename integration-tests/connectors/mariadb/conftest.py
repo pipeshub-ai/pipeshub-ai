@@ -121,3 +121,10 @@ async def mariadb_connector(
         connector_type="MariaDB",
     )
     mariadb_source.drop_created()
+
+
+from connectors.mariadb.sim_world import (  # noqa: E402, F401 - fixtures of the mariadb_sim suite
+    mariadb_sim,
+    mariadb_world,
+    sql_sim_people,
+)

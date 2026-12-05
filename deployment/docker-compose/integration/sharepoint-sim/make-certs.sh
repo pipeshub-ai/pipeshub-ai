@@ -16,7 +16,8 @@ out=${1:?usage: make-certs.sh <out-dir> [<base CA bundle>]}
 base=${2:-/etc/ssl/certs/ca-certificates.crt}
 [ -s "$base" ] || { echo "base CA bundle $base is missing or empty" >&2; exit 1; }
 
-hosts=(graph.microsoft.com login.microsoftonline.com contoso.sharepoint.com contoso-my.sharepoint.com)
+# SIM_TLS_HOSTS (space separated) names the hosts of another simulator's front.
+read -r -a hosts <<< "${SIM_TLS_HOSTS:-graph.microsoft.com login.microsoftonline.com contoso.sharepoint.com contoso-my.sharepoint.com}"
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

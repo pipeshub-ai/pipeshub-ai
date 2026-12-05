@@ -34,7 +34,8 @@ MAX_OVER_MEAN = 1.35
 
 # CIFS is not registered yet, and Snowflake needs a live account the repository
 # does not hold, so both stay out of nightly shards and core.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
+# The database simulator suites (marker database_sim) fit no shard and run on dispatch only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "database_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
