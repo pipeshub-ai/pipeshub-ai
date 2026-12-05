@@ -18,7 +18,7 @@ keeps, then changes the filter and compares again: newly excluded items leave ev
 import asyncio
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 import pytest
@@ -44,6 +44,14 @@ def _all_meta(w: DriveWorld) -> dict[str, dict]:
     must, _, _ = w.oracle()
     readers = {i: e for e, ids in must.items() for i in ids}
     return w.meta(set(readers), readers)
+
+
+def _between(times: Iterable[int]) -> int:
+    """A whole second between the two middle distinct times: the product drops a bound's milliseconds, so a cut
+    on an item's own time would decide that item by rounding."""
+    t = sorted(set(times))
+    k = len(t) // 2
+    return (t[k - 1] + t[k]) // 2 // 1000 * 1000
 
 
 def _date(op: str, ms: int) -> dict:
@@ -131,13 +139,11 @@ class TestGoogleDriveSimFilters:
 
     async def test_tc_gdsim_flt_004_dates(self, drive_world: DriveWorld) -> None:
         w = drive_world
-        times = sorted(_ms(m["modifiedTime"]) for m in _all_meta(w).values() if m.get("modifiedTime"))
-        cut = times[len(times) // 2]
+        cut = _between(_ms(m["modifiedTime"]) for m in _all_meta(w).values() if m.get("modifiedTime"))
         assert succeeded(await w.start(filters={"modified": _date("is_after", cut)}))
         await _check(w, "modified after the median", Scope(lambda m: m.get("mimeType") == FOLDER
                                                          or _ms(m.get("modifiedTime") or "1970-01-01T00:00:00Z") >= cut))
-        created = sorted(_ms(m["createdTime"]) for m in _all_meta(w).values() if m.get("createdTime"))
-        ccut = created[len(created) // 2]
+        ccut = _between(_ms(m["createdTime"]) for m in _all_meta(w).values() if m.get("createdTime"))
         await w.set_filters({"created": _date("is_before", ccut)})
         assert succeeded(await w.enable())
         await _check(w, "created before the median", Scope(lambda m: m.get("mimeType") == FOLDER
