@@ -33,8 +33,9 @@ DURATIONS = REPO / "scripts/shard_durations.json"
 MAX_OVER_MEAN = 1.35
 
 # CIFS is not registered yet, and Snowflake needs a live account the repository
-# does not hold, so both stay out of nightly shards and core.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
+# does not hold, so both stay out of nightly shards and core. s3_sim fits no
+# shard and runs on dispatch only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "s3_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job

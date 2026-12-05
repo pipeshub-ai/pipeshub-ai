@@ -1,0 +1,35 @@
+# Amazon S3 simulator for the s3_sim suite (integration-tests/connectors/s3/s3_sim_*_test.py).
+# An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.s3-sim.yml up -d
+#
+# The S3 connector has no endpoint setting: it makes its S3 and STS clients without one, and botocore then reads
+# AWS_ENDPOINT_URL_S3 and AWS_ENDPOINT_URL_STS. Setting both on pipeshub-ai sends every S3 and STS call of that
+# container to the simulator (path-style, plain http, a private address: allowed unless
+# PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on). So no suite that needs the real AWS (the live `s3` suite) can run on this
+# stack; the MinIO connector, which is given its endpoint, is not affected. The presigned URLs the connector hands
+# out for streaming point at the same address. The test process drives the simulator on the published port
+# (integration-tests/connectors/s3_sim.env): its control API and its S3 API, with the simulator's own fake keys.
+services:
+  s3-sim:
+    image: ${S3_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["s3"]
+    environment:
+      CONNSIM_SOURCES: s3
+      # The small preset: a few accounts and buckets beside the ones each test makes for itself.
+      CONNSIM_PRESET: small
+      # Buckets and keys live in one process's store.
+      CONNSIM_WORKERS: "1"
+    # 8127 is the S3 simulator's default port; no other simulator of the integration stack publishes it.
+    ports:
+      - "127.0.0.1:8127:80"
+    mem_limit: 512m
+
+  pipeshub-ai:
+    environment:
+      - AWS_ENDPOINT_URL_S3=http://s3-sim
+      - AWS_ENDPOINT_URL_STS=http://s3-sim
+    depends_on:
+      s3-sim:
+        condition: service_started
