@@ -80,7 +80,9 @@ class LocalVlmProvider:
             dpi=VLMOCRStrategy.RENDER_DPI,
         )
 
-    async def recognize(self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float) -> OcrResult:
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
         import asyncio
 
         from app.modules.parsers import parse_pool

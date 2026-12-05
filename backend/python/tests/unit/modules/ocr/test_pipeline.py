@@ -32,14 +32,18 @@ IDENTITY = OcrIdentity.of("cpu_local", "fake", "1")
 class FakeProvider:
     def __init__(self, fail_pages: Sequence[int] = (), error: Exception | None = None) -> None:
         self.asked: list[list[int]] = []
+        self.scripts: list[str | None] = []
         self._fail, self._error = set(fail_pages), error
 
     @property
     def identity(self) -> OcrIdentity:
         return IDENTITY
 
-    async def recognize(self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float) -> OcrResult:
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
         self.asked.append(list(page_numbers))
+        self.scripts.append(script)
         if self._error:
             raise self._error
         pages = tuple(estimated_page(n, [f"page {n} text"]) for n in page_numbers if n not in self._fail)
@@ -156,3 +160,76 @@ def test_the_plugin_reads_the_result_from_the_variable_the_writer_sets() -> None
     source = Path(text_layer.PLUGIN_PATH).read_text(encoding="utf-8")
     assert f'RESULT_ENV = "{text_layer.RESULT_ENV}"' in source
     assert "from app" not in source and "import app" not in source
+
+
+async def test_the_document_s_own_script_reaches_the_engine() -> None:
+    provider = FakeProvider()
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        await add_text_layer(mixed_pdf(), provider, OcrLimits(), LOG)
+        await add_text_layer(scan_pdf(dpi=50), provider, OcrLimits(), LOG)
+    verdicts = [PageVerdict(1, "text", "text_layer", "CJK"), PageVerdict(2, "no_text", "x"), PageVerdict(3, "text", "text_layer", "CJK")]
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        await add_text_layer(scan_pdf([["a"], ["b"], ["c"]], dpi=50), provider, OcrLimits(), LOG, verdicts=verdicts)
+
+    assert provider.scripts == ["LATIN", None, "CJK"]
+
+
+async def test_no_more_documents_are_read_at_once_than_the_limit() -> None:
+    import asyncio
+
+    running, peak = 0, 0
+
+    class SlowProvider(FakeProvider):
+        async def recognize(self, pdf: bytes, page_numbers: Sequence[int], **kw: object) -> OcrResult:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            running -= 1
+            return await super().recognize(pdf, page_numbers, **kw)  # type: ignore[arg-type]
+
+    pdfs = [scan_pdf(dpi=50) for _ in range(4)]
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        await asyncio.gather(*(add_text_layer(p, SlowProvider(), OcrLimits(max_concurrent=1), LOG) for p in pdfs))
+
+    assert peak == 1
+
+
+async def test_the_ocr_slot_admits_documents_one_at_a_time_at_a_limit_of_one() -> None:
+    import asyncio
+
+    from app.modules.ocr.pipeline import _ocr_slot
+
+    inside: list[int] = []
+    release = asyncio.Event()
+
+    async def document(i: int) -> None:
+        async with _ocr_slot(1):
+            inside.append(i)
+            await release.wait()
+
+    tasks = [asyncio.create_task(document(i)) for i in range(3)]
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert inside == [0]
+    release.set()
+    await asyncio.gather(*tasks)
+    assert inside == [0, 1, 2]
+
+
+async def test_every_engine_read_takes_the_ocr_slot() -> None:
+    import contextlib
+
+    taken: list[int] = []
+
+    @contextlib.asynccontextmanager
+    async def recording_slot(limit: int):  # noqa: ANN202
+        taken.append(limit)
+        yield
+
+    with patch("app.modules.ocr.pipeline._ocr_slot", recording_slot), \
+         patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        await add_text_layer(scan_pdf(dpi=50), FakeProvider(), OcrLimits(max_concurrent=3), LOG)
+
+    assert taken == [3]

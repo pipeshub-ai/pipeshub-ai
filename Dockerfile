@@ -178,6 +178,12 @@ COPY --from=frontend-build /out ./backend/dist/public
 COPY backend/python/app/ /app/python/app/
 COPY backend/python/harness_core/ /app/python/harness_core/
 COPY backend/python/harness_engines/ /app/python/harness_engines/
+# The default CPU OCR engine's models (OnnxTR), pinned by sha256 in app/modules/ocr/models.py, baked in like the
+# embedding and layout models so no OCR model is downloaded at run time. Air-gapped hosts fetch them with the same
+# script and point OCR_MODEL_DIR at the folder.
+RUN python /app/python/app/modules/ocr/models.py fetch /root/.cache/pipeshub-ocr && \
+    chown -R 1000:1000 /root/.cache/pipeshub-ocr
+ENV OCR_MODEL_DIR=/root/.cache/pipeshub-ocr
 # The engine image build files (Dockerfiles, licences, the pinned tool locks), beside this release's allowlist, so
 # `install.sh --enable-engines` builds the engine images from the pinned app image instead of downloading source it
 # could not verify (supply chain DOWNLOAD-HASH). The installer copies them out with harness_engines' allowlist.json and

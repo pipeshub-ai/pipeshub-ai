@@ -1,0 +1,109 @@
+"""The OCR model files PipesHub ships, pinned by sha256, and how they are fetched and checked.
+
+The image fetches them at build time (``python -m app.modules.ocr.models fetch``, as the embedding and layout models
+are baked in), so an install never downloads a model at run time. An air-gapped install runs the same command on a
+machine with access, copies the folder, and points ``OCR_MODEL_DIR`` at it. A file whose hash does not match is
+never loaded: the engine that needs it is reported unavailable and the next engine in the chain reads the page.
+
+RapidOCR's PP-OCRv6 small models ship inside its (hash-locked) wheel, and Tesseract's come from the OS packages, so
+neither is listed here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+MODEL_DIR_ENV: Final = "OCR_MODEL_DIR"
+DEFAULT_MODEL_DIR: Final = "/root/.cache/pipeshub-ocr"
+
+
+@dataclass(frozen=True)
+class ModelFile:
+    name: str
+    url: str
+    sha256: str
+
+
+# OnnxTR's docTR models (Apache-2.0): the text detector and the Latin recognizer (French vocabulary).
+ONNXTR_DET: Final = ModelFile(
+    "db_mobilenet_v3_large-4987e7bd.onnx",
+    "https://github.com/felixdittrich92/OnnxTR/releases/download/v0.2.0/db_mobilenet_v3_large-4987e7bd.onnx",
+    "4987e7bdea372559808bd5add85fda10e179dc639696fb489e59a197a25b4c64",
+)
+ONNXTR_REC: Final = ModelFile(
+    "crnn_mobilenet_v3_small-bded4d49.onnx",
+    "https://github.com/felixdittrich92/OnnxTR/releases/download/v0.0.1/crnn_mobilenet_v3_small-bded4d49.onnx",
+    "bded4d49b3e91dac24591ed4f0af3de4c3baab1f9cc07e8e7dc07c9ba66b3b33",
+)
+SHIPPED: Final[tuple[ModelFile, ...]] = (ONNXTR_DET, ONNXTR_REC)
+
+
+class ModelUnavailable(RuntimeError):
+    """A pinned model file is missing or does not match its hash."""
+
+
+def model_dir() -> Path:
+    return Path(os.environ.get(MODEL_DIR_ENV) or DEFAULT_MODEL_DIR)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def checked_path(model: ModelFile, directory: Path | None = None) -> Path:
+    """The local path of ``model``, after its hash is checked. Raises ``ModelUnavailable``; never downloads."""
+    path = (directory or model_dir()) / model.name
+    try:
+        if not path.is_file():
+            raise ModelUnavailable(f"OCR model file {model.name} is not installed")
+        matches = _sha256(path) == model.sha256
+    except OSError as exc:
+        # A folder this service may not read (another user's cache) is a missing model, not a crash.
+        raise ModelUnavailable(f"OCR model file {model.name} cannot be read") from exc
+    if not matches:
+        raise ModelUnavailable(f"OCR model file {model.name} does not match its pinned hash")
+    return path
+
+
+def fetch(directory: Path) -> list[Path]:
+    """Download every shipped model into ``directory``, checking each hash; a file already there and matching is
+    kept. Raises on a mismatch, leaving no partial file behind."""
+    directory.mkdir(parents=True, exist_ok=True)
+    out = []
+    for model in SHIPPED:
+        target = directory / model.name
+        if target.is_file() and _sha256(target) == model.sha256:
+            out.append(target)
+            continue
+        partial = target.with_suffix(".partial")
+        with urllib.request.urlopen(model.url, timeout=300) as response, partial.open("wb") as fh:
+            while block := response.read(1 << 20):
+                fh.write(block)
+        if _sha256(partial) != model.sha256:
+            partial.unlink()
+            raise ModelUnavailable(f"downloaded {model.name} does not match its pinned hash")
+        partial.replace(target)
+        out.append(target)
+    return out
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in ("fetch", "verify"):
+        sys.exit("usage: python -m app.modules.ocr.models fetch|verify [DIR]")
+    folder = Path(sys.argv[2]) if len(sys.argv) > 2 else model_dir()
+    if sys.argv[1] == "fetch":
+        for path in fetch(folder):
+            sys.stdout.write(f"{path}\n")
+    else:
+        for model in SHIPPED:
+            sys.stdout.write(f"{checked_path(model, folder)}\n")

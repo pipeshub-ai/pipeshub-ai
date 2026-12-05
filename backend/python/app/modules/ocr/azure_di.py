@@ -81,7 +81,9 @@ class AzureDocumentIntelligenceProvider:
     def identity(self) -> OcrIdentity:
         return OcrIdentity.of("api", "azure-document-intelligence", self.MODEL)
 
-    async def recognize(self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float) -> OcrResult:
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
         import asyncio
 
         if not self._endpoint or not self._api_key:

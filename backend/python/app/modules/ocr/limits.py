@@ -17,6 +17,8 @@ DOCUMENT_TIMEOUT_ENV: Final = "OCR_DOCUMENT_TIMEOUT_SECONDS"
 MEMORY_MB_ENV: Final = "OCR_MEMORY_MB"
 JOBS_ENV: Final = "OCR_JOBS"
 LANGUAGES_ENV: Final = "OCR_LANGUAGES"
+MAX_CONCURRENT_ENV: Final = "OCR_MAX_CONCURRENT"
+NON_LATIN_CONFIDENCE_ENV: Final = "OCR_NON_LATIN_CONFIDENCE"
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,13 @@ class OcrLimits:
     memory_mb: int = 3072
     jobs: int = 2
     languages: str = "eng"
+    # Documents read by an OCR engine at once in one indexing process. OnnxTR holds about 1 GB while it reads, so 2
+    # (with 2 threads each, ``jobs``) keeps OCR within 4 vCPU and about 2.5 GB of a 16 vCPU / 64 GB host.
+    max_concurrent: int = 2
+    # A page OnnxTR reads with a mean word confidence under this is taken to be in a script its Latin recognizer
+    # does not know, and is read again with RapidOCR. Measured: Latin scans 0.97-1.00 (eval kit, French), a Japanese
+    # scan 0.56.
+    non_latin_confidence: float = 0.85
 
     def deadline_for(self, pages: int) -> float:
         if self.document_timeout_s > 0:
@@ -63,6 +72,8 @@ def limits_from_env() -> OcrLimits:
         memory_mb=max(0, env_int(MEMORY_MB_ENV, default.memory_mb)),
         jobs=min(16, max(1, env_int(JOBS_ENV, default.jobs))),
         languages=languages,
+        max_concurrent=min(8, max(1, env_int(MAX_CONCURRENT_ENV, default.max_concurrent))),
+        non_latin_confidence=env_float(NON_LATIN_CONFIDENCE_ENV, default.non_latin_confidence, low=0.0, high=1.0),
     )
 
 

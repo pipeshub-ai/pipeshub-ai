@@ -94,7 +94,7 @@ async def test_a_private_scan_is_parsed_from_its_layered_copy_never_by_todays_oc
         await _dispatch(ep, original)
 
     assert layer.await_args.args[0] == original
-    assert type(layer.await_args.args[1]).__name__ == "TesseractProvider"
+    assert type(layer.await_args.args[1]).__name__ == "CpuOcrProvider"
     assert _calls(processor) == (0, 1, 0)
     assert processor.process_pdf_with_docling.call_args.kwargs["pdf_binary"] == LAYERED
 

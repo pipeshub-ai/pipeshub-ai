@@ -111,3 +111,12 @@ def test_real_pages(content: object, kinds: list[str]) -> None:
 
 def test_only_the_pages_asked_for_are_judged() -> None:
     assert [v.page_number for v in classify_pages(mixed_pdf(), [2, 4, 9])] == [2, 4]
+
+
+def test_a_text_page_records_its_script_in_any_language() -> None:
+    from app.modules.ocr.detector import dominant_script
+
+    assert (dominant_script(FRENCH), dominant_script(JAPANESE), dominant_script("short")) == ("LATIN", "CJK", None)
+    assert dominant_script("Сертификат калибровки прибора давления выдан лабораторией") == "CYRILLIC"
+    assert [v.script for v in classify_pages(text_pdf_with([JAPANESE[:30], JAPANESE[30:60]], font="HeiseiMin-W3"))] == ["CJK"]
+    assert [v.script for v in classify_pages(mixed_pdf())] == ["LATIN", None, None, None]

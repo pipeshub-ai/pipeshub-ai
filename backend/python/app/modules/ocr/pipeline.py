@@ -9,6 +9,9 @@ not local raises ``OcrModelNotLocalError`` (terminal) before anything is sent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import weakref
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +21,7 @@ from app.modules.ocr.text_layer import TextLayerError, passes_for, write_text_la
 
 if TYPE_CHECKING:
     import logging
+    from collections.abc import AsyncIterator, Sequence
 
     from app.modules.ocr.limits import OcrLimits
     from app.modules.ocr.provider import OcrProvider
@@ -73,7 +77,8 @@ async def add_text_layer(
     if not checked.allowed:
         return _logged(logger, OcrOutcome("skipped", pdf, None, (), skipped, tuple(verdicts)))
     deadline = limits.deadline_for(len(checked.allowed))
-    result = await provider.recognize(pdf, checked.allowed, timeout_s=deadline)
+    async with _ocr_slot(limits.max_concurrent):
+        result = await provider.recognize(pdf, checked.allowed, timeout_s=deadline, script=document_script(verdicts))
     for number in result.failed_pages:
         skipped[number] = "not_read"
     readable = {p.page_number for p in result.pages if p.lines}
@@ -89,6 +94,27 @@ async def add_text_layer(
     read = tuple(sorted(n for p in passes for n in p.pages))
     status: Status = "partial" if skipped else "done"
     return _logged(logger, OcrOutcome(status, layered, result.identity, read, skipped, tuple(verdicts)))
+
+
+def document_script(verdicts: Sequence[PageVerdict]) -> str | None:
+    """The script most of the document's text-layer pages are in, or None when it has none."""
+    scripts = Counter(v.script for v in verdicts if v.script)
+    return scripts.most_common(1)[0][0] if scripts else None
+
+
+_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+
+
+@contextlib.asynccontextmanager
+async def _ocr_slot(limit: int) -> AsyncIterator[None]:
+    """At most ``limit`` documents read by an OCR engine at once in this process (one semaphore per event loop):
+    each engine job holds its model, about 1 GB for OnnxTR, while it reads."""
+    loop = asyncio.get_running_loop()
+    slot = _slots.get(loop)
+    if slot is None:
+        slot = _slots[loop] = asyncio.Semaphore(max(1, limit))
+    async with slot:
+        yield
 
 
 def _logged(logger: logging.Logger, outcome: OcrOutcome) -> OcrOutcome:

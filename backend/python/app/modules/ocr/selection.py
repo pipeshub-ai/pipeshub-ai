@@ -4,7 +4,7 @@
 | --- | --- |
 | ``admin`` (cloud) | Today's route (``legacy``: the VLM OCR strategy, or "no OCR model" when none can read images), whatever is saved |
 | any class, Private mode | ``api`` when an ``ocr`` entry with provider ``azureDI`` is local by the provider table (a container on this network); otherwise the rows below |
-| ``cpu`` | ``cpu_local``: Tesseract inside PipesHub |
+| ``cpu`` | ``cpu_local``: OnnxTR for Latin pages, RapidOCR for other scripts, Tesseract when OnnxTR cannot run (``cpu_chain``); OCRia-nano-1 instead only once an admin has enabled it (``ocria``) |
 | ``gpu_local`` | ``gpu_local`` on a vision model that is local by the provider table; ``cpu_local`` when no model can read images; refused when the only ones that can are not local |
 | anything else | ``cpu_local`` in a private mode (local whatever it means), today's route otherwise |
 
@@ -93,9 +93,17 @@ def build_provider(
 ) -> OcrProvider:
     """The provider for a generic route."""
     if route.kind == "cpu_local":
-        from app.modules.ocr.tesseract import TesseractProvider
+        from app.modules.ocr.ocria import OcriaProvider, ocria_dir, ocria_status
 
-        return TesseractProvider(limits)
+        status = ocria_status()
+        if status.ready:
+            return OcriaProvider(limits, ocria_dir())
+        if status.reason != "off":
+            # Switched on but not set up (licence not accepted, runtime or weights missing): the default engines read.
+            logger.warning("ocr.ocria.not_ready", extra={"reason": status.reason})
+        from app.modules.ocr.cpu_chain import CpuOcrProvider
+
+        return CpuOcrProvider(limits)
     if route.kind == "gpu_local" and route.entry is not None:
         from app.modules.ocr.vlm import LocalVlmProvider
 

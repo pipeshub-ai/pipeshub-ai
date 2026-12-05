@@ -119,7 +119,7 @@ def test_a_provider_for_every_generic_route(monkeypatch: pytest.MonkeyPatch) -> 
             OcrRoute("api", "local_api_entry", LOCAL_AZURE_DI),
         )
     }
-    assert kinds == {"TesseractProvider", "LocalVlmProvider", "AzureDocumentIntelligenceProvider"}
+    assert kinds == {"CpuOcrProvider", "LocalVlmProvider", "AzureDocumentIntelligenceProvider"}
     with pytest.raises(ValueError, match="legacy"):
         build_provider(OcrRoute("legacy", "admin_setting"), limits=limits, config=config, logger=LOG)
 

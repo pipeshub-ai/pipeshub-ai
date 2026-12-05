@@ -187,7 +187,9 @@ class TesseractProvider:
     def identity(self) -> OcrIdentity:
         return tesseract_identity(tesseract_version() or "unknown", self._limits)
 
-    async def recognize(self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float) -> OcrResult:
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
         from app.modules.parsers import parse_pool
         from app.services.resource_governor.kinds import ParseKind
 

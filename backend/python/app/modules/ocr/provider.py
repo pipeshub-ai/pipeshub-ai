@@ -25,9 +25,12 @@ class OcrProvider(Protocol):
     @property
     def identity(self) -> OcrIdentity: ...
 
-    async def recognize(self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float) -> OcrResult:
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
         """Read the 1-based ``page_numbers`` of ``pdf``. A page that could not be read in time is listed in
-        ``failed_pages``; a backend that cannot run at all raises ``OcrBackendError``."""
+        ``failed_pages``; a backend that cannot run at all raises ``OcrBackendError``. ``script`` is the dominant
+        script of the document's own text layer ("LATIN", "CJK", ...) when it has one; a backend may ignore it."""
         ...
 
 

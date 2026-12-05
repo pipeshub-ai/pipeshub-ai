@@ -2674,6 +2674,7 @@ huggingface-hub==1.33.0 ; (python_full_version < '3.13' and platform_machine == 
     #   fastembed
     #   faster-whisper
     #   litellm
+    #   onnxtr
     #   sentence-transformers
     #   tokenizers
     #   transformers
@@ -4476,6 +4477,7 @@ numpy==2.5.4 ; (python_full_version < '3.13' and platform_machine == 'arm64' and
     #   langchain-community
     #   numexpr
     #   onnxruntime
+    #   onnxtr
     #   opencv-python-headless
     #   openvino
     #   pandas
@@ -4576,6 +4578,7 @@ opencv-python-headless==5.0.0.93 ; (python_full_version < '3.13' and platform_ma
     # via
     #   -c requirements/dev.lock
     #   ai-service (pyproject.toml)
+    #   onnxtr
     #   rapidocr
 openpyxl==3.1.5 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 \
@@ -5092,6 +5095,7 @@ pillow==13.0.0 ; (python_full_version < '3.13' and platform_machine == 'arm64' a
     #   fpdf2
     #   img2pdf
     #   ocrmypdf
+    #   onnxtr
     #   pdfplumber
     #   pikepdf
     #   python-pptx
@@ -5606,6 +5610,7 @@ pyclipper==1.4.0 ; (python_full_version < '3.13' and platform_machine == 'arm64'
     --hash=sha256:fd24849d2b94ec749ceac7c34c9f01010d23b6e9d9216cf2238b8481160e703d
     # via
     #   -c requirements/dev.lock
+    #   onnxtr
     #   rapidocr
 pycparser==3.12 ; (python_full_version < '3.13' and implementation_name != 'PyPy' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and implementation_name != 'PyPy' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and implementation_name != 'PyPy' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
@@ -5915,6 +5920,7 @@ pypdfium2==5.15.2 ; (python_full_version < '3.13' and platform_machine == 'arm64
     #   ai-service (pyproject.toml)
     #   docling-slim
     #   ocrmypdf
+    #   onnxtr
     #   pdfplumber
 pysbd==0.3.4 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:cd838939b7b0b185fcf86b0baf6636667dfb6e474743beeff878e9f42e022953
@@ -6220,6 +6226,7 @@ rapidfuzz==3.14.6 ; (python_full_version < '3.13' and platform_machine == 'arm64
     --hash=sha256:fc950bb77105a2717d03d9f9c9e21e9ace7df2b8e864dd91edef7e32fa143be2
     # via
     #   -c requirements/dev.lock
+    #   onnxtr
     #   opik
 rapidocr==3.10.0 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:2fc34e26cd0f48514804a94f8832283039c7334076bff60768b1fed9ad068050
@@ -6752,6 +6759,7 @@ scipy==1.18.1 ; (python_full_version < '3.13' and platform_machine == 'arm64' an
     #   -c requirements/dev.lock
     #   alphashape
     #   docling-slim
+    #   onnxtr
     #   scikit-learn
     #   sentence-transformers
     #   talon
@@ -6956,6 +6964,7 @@ six==1.17.0 ; (python_full_version < '3.13' and platform_machine == 'arm64' and 
     #   -c requirements/dev.lock
     #   etcd3
     #   html5lib
+    #   langdetect
     #   markdownify
     #   python-dateutil
     #   rapidocr
@@ -7456,6 +7465,7 @@ tqdm==4.70.1 ; (python_full_version < '3.13' and platform_machine == 'arm64' and
     #   huggingface-hub
     #   mpire
     #   nltk
+    #   onnxtr
     #   openai
     #   opik
     #   pysmb

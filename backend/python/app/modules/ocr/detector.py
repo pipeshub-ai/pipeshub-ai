@@ -58,12 +58,22 @@ class PageVerdict:
     kind: PageKind
     # Why, as a short code: logged and kept with the outcome.
     reason: str
+    # The dominant script of a ``text`` page's layer ("LATIN", "CJK", "CYRILLIC", ...), or None.
+    script: str | None = None
 
 
 def _script(char: str) -> str:
     name = unicodedata.name(char, "")
     head = name.split(" ", 1)[0]
     return _SCRIPT_GROUPS.get(head, head)
+
+
+def dominant_script(text: str) -> str | None:
+    """The script most of ``text``'s letters are in, from their Unicode names; None under ``MIN_CHARS`` letters."""
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < MIN_CHARS:
+        return None
+    return Counter(_script(c) for c in letters).most_common(1)[0][0]
 
 
 def garbage_reason(text: str, unmapped: int = 0) -> str | None:
@@ -114,7 +124,7 @@ def classify_page(
     if drawn is not None and textless_page_score(drawn, chars):
         why = "drawn_text" if image_share(drawn) < TEXTLESS_PAGE_IMAGE_SHARE else "text_in_picture"
         return PageVerdict(page_number, "outlined", why)
-    return PageVerdict(page_number, "text", "text_layer")
+    return PageVerdict(page_number, "text", "text_layer", dominant_script(text))
 
 
 def _drawn(page: object, pdfium_c: object) -> DrawnContent:

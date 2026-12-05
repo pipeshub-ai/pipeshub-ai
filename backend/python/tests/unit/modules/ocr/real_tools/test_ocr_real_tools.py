@@ -185,6 +185,8 @@ def test_a_scan_is_read_at_the_resolution_it_was_scanned_at() -> None:
 
 
 @pytest.mark.real_docling
+# Docling's layout model is downloaded on first use, as the other real-Docling tests do.
+@pytest.mark.network
 @pytest.mark.timeout(600)
 async def test_docling_without_its_own_ocr_reads_the_layer_where_the_words_are() -> None:
     from docling.datamodel.base_models import DocumentStream

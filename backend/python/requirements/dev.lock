@@ -2731,6 +2731,7 @@ huggingface-hub==1.33.0 ; (python_full_version < '3.13' and platform_machine == 
     #   fastembed
     #   faster-whisper
     #   litellm
+    #   onnxtr
     #   sentence-transformers
     #   tokenizers
     #   transformers
@@ -4565,6 +4566,7 @@ numpy==2.5.4 ; (python_full_version < '3.13' and platform_machine == 'arm64' and
     #   langchain-community
     #   numexpr
     #   onnxruntime
+    #   onnxtr
     #   opencv-python-headless
     #   openvino
     #   pandas
@@ -4653,6 +4655,7 @@ opencv-python-headless==5.0.0.93 ; (python_full_version < '3.13' and platform_ma
     --hash=sha256:ed709fdf9aa0bd1f2ed8549e71d19449b03a675bb581eb292285f6861953be37
     # via
     #   ai-service (pyproject.toml)
+    #   onnxtr
     #   rapidocr
 openpyxl==3.1.5 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 \
@@ -5132,6 +5135,7 @@ pillow==13.0.0 ; (python_full_version < '3.13' and platform_machine == 'arm64' a
     #   fpdf2
     #   img2pdf
     #   ocrmypdf
+    #   onnxtr
     #   pdfplumber
     #   pikepdf
     #   python-pptx
@@ -5911,6 +5915,7 @@ pypdfium2==5.15.2 ; (python_full_version < '3.13' and platform_machine == 'arm64
     #   ai-service (pyproject.toml)
     #   docling-slim
     #   ocrmypdf
+    #   onnxtr
     #   pdfplumber
 pyright==1.1.414 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:2a6b4b3298c9eec174c5ed83bd338de6eee82df2992f3e1930e6199d381be36f \
@@ -6799,6 +6804,7 @@ scipy==1.18.1 ; (python_full_version < '3.13' and platform_machine == 'arm64' an
     # via
     #   alphashape
     #   docling-slim
+    #   onnxtr
     #   scikit-learn
     #   sentence-transformers
     #   talon
@@ -7090,6 +7096,7 @@ six==1.17.0 ; (python_full_version < '3.13' and platform_machine == 'arm64' and 
     # via
     #   etcd3
     #   html5lib
+    #   langdetect
     #   markdownify
     #   python-dateutil
     #   rapidocr
@@ -7555,6 +7562,7 @@ tqdm==4.70.1 ; (python_full_version < '3.13' and platform_machine == 'arm64' and
     #   huggingface-hub
     #   mpire
     #   nltk
+    #   onnxtr
     #   openai
     #   opik
     #   pysmb

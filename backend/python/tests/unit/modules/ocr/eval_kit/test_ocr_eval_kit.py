@@ -16,12 +16,15 @@ from pathlib import Path
 
 import pytest
 
+from app.modules.ocr.cpu_chain import CpuOcrProvider
 from app.modules.ocr.limits import OcrLimits
 from app.modules.ocr.pipeline import add_text_layer
 from app.modules.ocr.tesseract import TesseractProvider
 from tests.unit.modules.ocr.real_tools.scoring import cer, page_texts, recall, wer
 
 KIT = os.environ.get("OCR_EVAL_KIT_DIR", "")
+# "chain" (default): the product's cpu_local path (OnnxTR, RapidOCR for other scripts, Tesseract fallback).
+BACKEND = os.environ.get("OCR_EVAL_BACKEND", "chain")
 # Budgets: the measured spike gave CER 4.45 % and recall 0.998 with Tesseract on these pages.
 MAX_MEAN_CER = 0.06
 MIN_MEAN_RECALL = 0.97
@@ -42,7 +45,8 @@ async def test_the_scanned_corpus_reads_within_budget() -> None:
     for entry in index:
         pdf = (kit / "corpus" / entry["file"]).read_bytes()
         truths = [(kit / entry["truth_dir"] / f"page-{n:03d}.txt").read_text(encoding="utf-8") for n in range(1, entry["pages"] + 1)]
-        outcome = await add_text_layer(pdf, TesseractProvider(limits), limits, logging.getLogger("ocr.eval"))
+        provider = TesseractProvider(limits) if BACKEND == "tesseract" else CpuOcrProvider(limits)
+        outcome = await add_text_layer(pdf, provider, limits, logging.getLogger("ocr.eval"))
         texts = page_texts(outcome.content)
         for number, (truth, text) in enumerate(zip(truths, texts, strict=True), start=1):
             rows.append({
@@ -50,6 +54,7 @@ async def test_the_scanned_corpus_reads_within_budget() -> None:
                 "cer": round(cer(truth, text), 4), "wer": round(wer(truth, text), 4), "recall": round(recall(truth, text), 4),
             })
     summary = {
+        "backend": BACKEND,
         "pages": len(rows),
         "mean_cer": round(sum(r["cer"] for r in rows) / len(rows), 4),
         "mean_wer": round(sum(r["wer"] for r in rows) / len(rows), 4),
