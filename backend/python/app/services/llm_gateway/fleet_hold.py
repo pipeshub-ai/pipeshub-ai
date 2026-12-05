@@ -217,24 +217,30 @@ def _glob_escape(text: str) -> str:
 
 
 async def scan_keys(fleet: FleetRedis, prefix: str, suffix: str) -> AsyncIterator[str]:
-    """Every key of the namespace named ``<prefix>…<suffix>`` (a SCAN, so it never blocks Redis; on a cluster the client
-    walks every primary). Each step is bounded by ``REDIS_OP_TIMEOUT_S`` and a Redis error ends the scan with
-    ``FleetBreakerUnavailable``, like every other read here."""
+    """Every key of the namespace named ``<prefix>…<suffix>`` (a SCAN, so it never blocks Redis; on a cluster it walks
+    every primary). Each SCAN call is bounded by ``REDIS_OP_TIMEOUT_S`` and a Redis error ends the scan with
+    ``FleetBreakerUnavailable``, like every other read here. The bound is per call, not per key found: with no key
+    matching, one step of ``scan_iter`` walks the whole keyspace, which grows with the install."""
     pattern = _glob_escape(fleet.key(prefix)) + "*" + _glob_escape(suffix)
-    pages = fleet.client().scan_iter(match=pattern, count=SCAN_COUNT).__aiter__()
-    try:
+    client = fleet.client()
+    # A cluster keeps a cursor per primary and answers ``({node: cursor}, keys)``; a single server one cursor.
+    nodes = client.get_primaries() if hasattr(client, "get_primaries") else [None]
+    for node in nodes:
+        target = {} if node is None else {"target_nodes": node}
+        cursor: Any = 0
         while True:
             try:
-                key = await asyncio.wait_for(pages.__anext__(), REDIS_OP_TIMEOUT_S)
-            except StopAsyncIteration:
-                return
+                cursor, keys = await asyncio.wait_for(
+                    client.scan(cursor=cursor, match=pattern, count=SCAN_COUNT, **target), REDIS_OP_TIMEOUT_S
+                )
             except Exception as exc:
                 raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
-            yield _s(key)
-    finally:
-        closer = getattr(pages, "aclose", None)
-        if closer is not None:
-            await closer()
+            if isinstance(cursor, dict):
+                cursor = next(iter(cursor.values()), 0)
+            for key in keys:
+                yield _s(key)
+            if not cursor:
+                break
 
 
 def _scope_of(key: str, prefix: str, suffix: str) -> str | None:
