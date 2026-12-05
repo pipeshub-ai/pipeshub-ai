@@ -223,22 +223,48 @@ def test_the_log_path_keeps_the_closer_of_prose_brackets_around_a_url(text: str,
     assert redact_secrets_in_text(text) == shown
 
 
-# A URL in prose or markup is cut at the quote that opened it and at a markdown `](`, so the text glued to
-# it survives, and only then is it judged ambiguous.
-GLUED = [
-    ('{"url":"https://host/a:b@c","n":1}', '{"url":"<redacted-url>","n":1}'),
-    ("{'url':'https://host/a:b@c','n':1}", "{'url':'<redacted-url>','n':1}"),
-    ('<a href="https://host/a:b@c">x</a>', '<a href="<redacted-url>">x</a>'),
-    ("[https://host/a:b@c](https://host/a:b@c)", "[<redacted-url>](<redacted-url>)"),
-    ("[doc](https://host/p) and [ok](https://us/er:hunter2@host/x)", "[doc](https://host/p) and [ok](<redacted-url>)"),
-    ('"https://us/er:hunter2@host/x", next', '"<redacted-url>", next'),
+# A URL runs from its scheme to the end of its whitespace-separated word (less trailing punctuation), so a quote,
+# `)` or `](` inside a password or token never ends it early and leaks the rest. O-149: no leak beats readability.
+SECRET_SHAPES = [
+    "'https://user:pa'SECRET@db.example/x'",
+    "\"https://user:pa\"SECRET@db.example/x\"",
+    "'https://user:pa'SECRET@db.example/x'.",
+    "'https://u:p'x'y'SECRET@h.example/'",
+    "https://user:pa'SECRET@db.example/x",
+    "https://host/p?token=ab(SECRET",
+    "https://host/p?token=ab](SECRET",
+    "https://host/p?api_key=ab](SECRET@x",
+    "https://user:ab](SECRET@host.example/x",
+    "https://user:ab](SECRET@host.example/x\"",
+    "[x](https://user:ab](SECRET@host.example/x)",
+    "https://host/p?q=a](b&sig=SECRET",
+    "https://host/p?token=[SECRET",
+    "'https://host/p?token=a'SECRET'",
+    "note 'https://user:it's-SECRET@host/x' end",
+    '{"url":"https://example.com/cb?code=ab\\"cdSECRET","n":1}',
+    "https://host/x](?token=SECRET)",
+    "\"https://us\"er:SECRET@host/x\"",
+    "https://us](er:SECRET@host/x",
+    "https://us/er](name:SECRET@host/x",
 ]
 
 
 @pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
-@pytest.mark.parametrize(("text", "shown"), GLUED)
-def test_an_ambiguous_url_does_not_take_the_text_glued_to_it(entry, text: str, shown: str) -> None:
-    assert entry(text) == shown
+@pytest.mark.parametrize("text", SECRET_SHAPES)
+def test_no_secret_survives_a_quote_or_a_markdown_join_inside_a_url(entry, text: str) -> None:
+    assert "SECRET" not in entry(text), entry(text)
+    assert "SECRET" not in entry(f"error: {text} (retry)"), entry(f"error: {text} (retry)")
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("GET HTTPS://Example.COM/Path 200", "GET HTTPS://Example.COM/Path 200"),
+        ("hTtPs://u:p@Example.COM/Path", "hTtPs://Example.COM/Path"),
+    ],
+)
+def test_the_scheme_keeps_the_case_it_was_written_in(text: str, shown: str) -> None:
+    assert redact_urls_in_text(text) == shown
 
 
 @pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
@@ -258,18 +284,55 @@ def test_a_mixed_case_scheme_or_a_quote_in_the_user_info_does_not_hide_the_passw
     assert "1234" not in entry(text)
 
 
-@pytest.mark.parametrize("tail", [".'", ")'", "]\"", ",'", ".,;:!?]}>'\""])
+def _count_all_scanning(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Counts every character the URL scan examines: the trim loop, each ``find`` and each ``url_end`` call."""
+    work = {"loop": 0, "find": 0, "url_end": 0}
+
+    class Counting(frozenset):
+        def __contains__(self, item: object) -> bool:
+            work["loop"] += 1
+            return super().__contains__(item)
+
+    real_find, real_end = url_redaction._find, url_redaction.url_end
+
+    def find(text: str, needle: str, start: int) -> int:
+        at = real_find(text, needle, start)
+        work["find"] += (len(text) if at == -1 else at) - start + 1
+        return at
+
+    def end(url: str) -> int:
+        work["url_end"] += len(url)
+        return real_end(url)
+
+    monkeypatch.setattr(url_redaction, "_SENTENCE_PUNCTUATION", Counting(".,;:!?"))
+    monkeypatch.setattr(url_redaction, "_find", find)
+    monkeypatch.setattr(url_redaction, "url_end", end)
+    return work
+
+
+SCAN_SHAPES = [
+    ("http://a", ".'"), ("http://a", ")'"), ("http://a", "]\""), ("http://a", ".,;:!?]}>'\""),
+    ("", "a://"), ("", "http://"), ("", "'a://]("), ("", "\"a://"), ("http://a/", "]("), ("", "x" * 40 + "://"),
+]
+
+
+@pytest.mark.parametrize(("head", "unit"), SCAN_SHAPES)
 @pytest.mark.parametrize("entry", TEXT_ENTRY_POINTS, ids=lambda f: f.__name__)
-def test_trimming_a_run_of_quotes_and_punctuation_examines_each_character_once(
-    entry, tail: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Counts the characters the trim loop examines (not seconds), at sizes up to 1 million characters."""
-    monkeypatch.setattr(url_redaction, "_SENTENCE_PUNCTUATION", _CountingSet(".,;:!?"))
-    work = {}
-    for n in (1_000, 4_000, 500_000 // len(tail)):
-        _CountingSet.tests = 0
-        entry("http://a" + tail * n)
-        work[n * len(tail)] = _CountingSet.tests
-    for size, examined in work.items():
-        assert examined <= size + 16, work  # each character once, plus the scheme and host
-    assert max(work.values()) >= max(work) - 16, work  # the loop is what examines the run
+def test_scanning_for_urls_does_work_linear_in_the_input(entry, head: str, unit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counts characters examined (not seconds), up to about 1 million characters: a constant number of
+    passes over the text, never one per URL, quote or cut character."""
+    work = _count_all_scanning(monkeypatch)
+    totals = {}
+    for n in (1_000, 4_000, 1_000_000 // len(unit)):
+        for key in work:
+            work[key] = 0
+        text = head + unit * n
+        entry(text)
+        totals[len(text)] = sum(work.values())
+    for size, examined in totals.items():
+        assert examined <= 12 * size + 100, totals
+
+
+def test_the_text_helper_drops_the_whole_query_even_after_a_markdown_join() -> None:
+    """`redact_urls_in_text` shows no query, so a name that is no credential word cannot keep a value."""
+    assert "SECRET" not in redact_urls_in_text("https://host/x](?notacred=SECRET)")

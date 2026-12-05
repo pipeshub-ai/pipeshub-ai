@@ -207,7 +207,7 @@ def is_ambiguous_url(url: str) -> bool:
     try:
         has_authority = bool(urlparse(url).netloc)
     except ValueError:
-        return False
+        return True  # a bracket or other syntax the parser rejects: treat the whole URL as ambiguous
     return has_authority and redact_url(url) == REDACTED_URL
 
 
@@ -631,29 +631,22 @@ def url_end(url: str) -> int:
     return end
 
 
-def _span_end(word: str, start: int, sep: int) -> int:
-    """Where the URL at *start* (its ``://`` at *sep*) ends inside *word*. A quote that opens it ends
-    it at the matching quote, a markdown ``](`` ends it, and then trailing punctuation is cut."""
-    stop = len(word)
-    if start and word[start - 1] in _QUOTES:
-        close = word.find(word[start - 1], sep + 3)
-        if close != -1:
-            stop = close
-    link = word.find("](", sep + 3, stop)
-    if link != -1:
-        stop = link
-    return start + url_end(word[start:stop])
+def _find(text: str, needle: str, start: int) -> int:
+    """``text.find(needle, start)``. The one place the span scan searches, so a test can count it."""
+    return text.find(needle, start)
 
 
 def url_spans(text: str, schemes: frozenset[str] | None = None) -> list[tuple[int, int]]:
-    """``(start, end)`` of every URL in *text*, in order: the text of a whitespace-separated word from
-    its scheme on, so a quote or ``)`` inside the user info does not end it. With *schemes* (lower
-    case) only those schemes count, and one glued to other letters (``see:http://``) is still found.
-    Linear in the text."""
+    """``(start, end)`` of the URL in each whitespace-separated word of *text*, in order.
+
+    A URL runs from its scheme to the end of the word, less trailing quotes, punctuation and closers
+    that no opener in it balances (``url_end``). Nothing inside the word ends it, so a quote, a ``)`` or
+    a ``](`` in a password or token stays part of the URL and is redacted with it. With *schemes* (lower
+    case) only those count, and one glued to other letters (``see:http://``) is still found. Linear."""
     spans: list[tuple[int, int]] = []
     for word_match in re.finditer(r"\S+", text):
         word, base, pos = word_match.group(), word_match.start(), 0
-        while (sep := word.find("://", pos)) != -1:
+        while (sep := _find(word, "://", pos)) != -1:
             start = sep
             while start > max(pos, sep - _MAX_SCHEME_LENGTH) and word[start - 1] in _SCHEME_CHARS:
                 start -= 1
@@ -663,18 +656,23 @@ def url_spans(text: str, schemes: frozenset[str] | None = None) -> list[tuple[in
                 start = next((sep - len(k) for k in sorted(schemes, key=len, reverse=True) if scheme.endswith(k)), -1)
                 if start < 0:
                     continue
-            end = _span_end(word, start, sep)
+            end = start + url_end(word[start:])
             if end > sep:
                 spans.append((base + start, base + end))
-                pos = max(pos, end)
+            break
     return spans
 
 
 def _redact_spans(text: str, schemes: frozenset[str] | None = None) -> str:
     out, last = [], 0
     for start, end in url_spans(text, schemes):
+        url = text[start:end]
+        shown = redact_url(url)
+        scheme_end = url.find("://")
+        if shown.lower().startswith(url[:scheme_end].lower() + "://"):
+            shown = url[:scheme_end] + shown[scheme_end:]  # keep the scheme as written
         out.append(text[last:start])
-        out.append(redact_url(text[start:end]))
+        out.append(shown)
         last = end
     out.append(text[last:])
     return "".join(out)
