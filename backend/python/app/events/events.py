@@ -102,7 +102,10 @@ from app.modules.parsers.code_parser.routing import (
     plan_reads_as_lines,
     repository_skip,
 )
-from app.modules.parsers.code_parser.secret_scan import redact_secrets_bytes
+from app.modules.parsers.code_parser.secret_scan import (
+    RedactionResult,
+    redact_secrets_bytes,
+)
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
@@ -271,6 +274,20 @@ class PageLimitGate:
     """The whole-file inspection, when the gate had to take it (a record with an index to protect and no page count)."""
 
 
+@dataclass
+class PreDedupJudgement:
+    """What a code repository file's bytes are judged as, before a finished twin can be attached to it.
+
+    ``skip`` is the refusal ``(plan, size)`` the lines route or the code route gives these bytes, else None. ``raw`` is the text
+    the route will read (a str buffer stripped, as the event strips it after the dedup) and ``redacted`` that text with its
+    credentials removed; ``result`` is the redaction's, so the redaction that follows reuses it and never scans twice."""
+
+    skip: tuple[CodeFilePlan, int] | None = None
+    raw: bytes | None = None
+    redacted: bytes | None = None
+    result: RedactionResult | None = None
+
+
 async def _with_page_count(inspected: InspectedPdf, label: str) -> InspectedPdf:
     """``inspected`` with its page count filled in by pdfium when the inspection had none.
 
@@ -425,23 +442,41 @@ class EventProcessor:
         )
 
     @classmethod
-    async def _lines_route_skip(
+    async def _judge_before_dedup(
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
-        event_data: Mapping[str, Any], content: object, record_type: str | None = None, *, scans_for_secrets: bool = False,
-    ) -> tuple[CodeFilePlan, int] | None:
-        """``(skip, size)`` the lines route gives a repository file, else None: an LFS pointer, generated or binary content, or
-        over the size limit. It judges the bytes the route will judge: a code repository's file is redacted of its credentials
-        first (as ``_redact_code_secrets`` does, without its writes), and only bytes already in memory are read, so a spooled
-        file is not judged here."""
-        if not isinstance(content, (str, bytes, bytearray)):
-            return None
-        if not cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, content, record_type):
-            return None
-        raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        event_data: Mapping[str, Any], content: object, record_type: str | None = None, *,
+        scans_for_secrets: bool = False, reads_as_code_file: bool = False,
+    ) -> PreDedupJudgement:
+        """The refusal a repository file gets on its bytes, decided once, before the same-bytes skip and the dedup.
+
+        A file refused by its route (an LFS pointer, generated or binary content, over the size limit) must never share a finished
+        twin's copy, so it is judged where the twin is chosen, on exactly the bytes its route will judge: a str buffer as the event
+        strips it, and a code repository's file redacted of its credentials first (``_redact_code_secrets``, without its
+        writes). Only bytes already in memory are read: a spooled file is not judged here. The lines route judges by
+        ``repository_skip``, the code route by ``plan_code_file``, as each does when it reads the file."""
+        if isinstance(content, str):
+            content = content.strip().encode("utf-8")
+        if not isinstance(content, (bytes, bytearray)):
+            return PreDedupJudgement()
+        raw = bytes(content)
+        redacted, result = raw, None
         if scans_for_secrets:
-            raw = (await asyncio.to_thread(redact_secrets_bytes, raw))[0]
-        skip = repository_skip(record_name, event_data.get("filePath"), raw)
-        return None if skip is None else (skip, len(raw))
+            redacted, result = await asyncio.to_thread(redact_secrets_bytes, raw)
+        judgement = PreDedupJudgement(raw=raw, redacted=redacted, result=result)
+        file_path = event_data.get("filePath")
+        if cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, redacted, record_type):
+            skip = repository_skip(record_name, file_path, redacted)
+        elif reads_as_code_file or route is Route.CODE:
+            plan = plan_code_file(
+                record_name, file_path, code_ext, redacted,
+                repository_file=record_type == RecordTypes.CODE_FILE.value,
+                repository_connector=is_repository_connector(connector),
+            )
+            skip = plan if plan.route is CodeFileRoute.SKIP else None
+        else:
+            skip = None
+        judgement.skip = None if skip is None else (skip, len(redacted))
+        return judgement
 
     @staticmethod
     def _repository_code_file_as_lines(
@@ -1118,11 +1153,16 @@ class EventProcessor:
         return reads_as_code_file or record_type == RecordTypes.CODE_FILE.value
 
     async def _redact_code_secrets(
-        self, doc: dict[str, Any], record_name: str, content: bytes | str
+        self, doc: dict[str, Any], record_name: str, content: bytes | str, *, scanned: PreDedupJudgement | None = None,
     ) -> bytes | str:
-        """Strip credentials from a code file before anything indexes it (S-2)."""
+        """Strip credentials from a code file before anything indexes it (S-2).
+
+        ``scanned`` is the pre-dedup judgement of the same text: its redaction is reused, so the file is scanned once."""
         raw = content.encode("utf-8") if isinstance(content, str) else content
-        redacted, result = await asyncio.to_thread(redact_secrets_bytes, raw)
+        if scanned is not None and scanned.result is not None and scanned.raw == raw:
+            redacted, result = scanned.redacted, scanned.result
+        else:
+            redacted, result = await asyncio.to_thread(redact_secrets_bytes, raw)
         if result.count:
             self.logger.info(
                 "Redacted %s secret(s) (%s) from %s before indexing",
@@ -2766,10 +2806,12 @@ class EventProcessor:
             # statuses stay as they are.
             # What the lines route would refuse of these bytes (judged as it will judge them), decided once for the two
             # places that must not keep a copy of such a file: the same-bytes skip and the dedup's twin.
-            lines_skip = await self._lines_route_skip(
+            judged = await self._judge_before_dedup(
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
-                code_ext, extension, event_data, file_content, doc.get("recordType"), scans_for_secrets=scans_for_secrets,
+                code_ext, extension, event_data, file_content, doc.get("recordType"),
+                scans_for_secrets=scans_for_secrets, reads_as_code_file=reads_as_code_file,
             )
+            lines_skip = judged.skip
             if self._is_same_bytes_update(
                 event_type, event_data, record, content_rev, store_only=store_only,
                 is_code=is_code or reads_as_code_file or record_type == RecordTypes.CODE_FILE.value,
@@ -2858,8 +2900,8 @@ class EventProcessor:
             skip_over_limit_twins = page_gate.skip_over_limit_twins
             late_page_limit = page_gate.late_check
 
-            # A repository file the lines route refuses is refused before a twin can be attached: a copy of the same bytes
-            # indexed earlier (or its label) must never make a refused file share an indexed copy.
+            # A repository file its route refuses (the lines route or the code route) is refused before a twin can be attached: a
+            # copy of the same bytes indexed earlier (or its label) must never make a refused file share an indexed copy.
             if lines_skip is not None:
                 early_skip, skipped_size = lines_skip
                 async for event in self.processor._skip_code_file(
@@ -3270,7 +3312,7 @@ class EventProcessor:
             if scans_for_secrets:
                 # Once, ahead of both pipelines: blocks, embeddings, LLM
                 # extraction and read_code all derive from these bytes.
-                file_content = await self._redact_code_secrets(doc, record_name, file_content)
+                file_content = await self._redact_code_secrets(doc, record_name, file_content, scanned=judged)
 
             route = dispatch.route if dispatch is not None else None
             if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
@@ -3344,6 +3386,7 @@ class EventProcessor:
                         code_ext,
                         content_bytes,
                         repository_file=record_type == RecordTypes.CODE_FILE.value,
+                        repository_connector=is_repository_connector(connector or doc.get("connectorName")),
                     )
                     if plan.route is CodeFileRoute.SKIP:
                         async for event in self.processor.process_code_document(
