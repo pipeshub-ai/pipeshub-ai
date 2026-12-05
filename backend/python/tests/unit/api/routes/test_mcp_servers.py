@@ -632,7 +632,7 @@ class TestBuildCredentialRecord:
             (MCPAuthMode.API_TOKEN.value, {"apiToken": "k9z"}, "apiToken"),
             (MCPAuthMode.API_TOKEN.value, {"apiToken": "   "}, "apiToken"),
             (MCPAuthMode.HEADERS.value, {"headerValue": "abc"}, "headerValue"),
-            (MCPAuthMode.HEADERS.value, {"headerValue": "Token a"}, "headerValue"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "Token a"}, "The last word of headerValue"),
         ],
     )
     def test_a_credential_under_four_characters_is_refused(self, auth_mode: str, payload: dict, field: str) -> None:

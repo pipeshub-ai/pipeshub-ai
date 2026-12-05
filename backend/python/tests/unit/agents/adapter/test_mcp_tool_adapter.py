@@ -4,6 +4,7 @@ parameters derived from `MCPToolInfo`, and `execute()` result normalization."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import replace
 from types import SimpleNamespace
@@ -1056,6 +1057,24 @@ class TestACredentialTheServerEchoesIsMasked:
         await manager.progress_handlers[0](1.0, None, "sent north  middle  south")
 
         assert sink.events[0]["data"]["snapshot"]["progress_message"] == "sent [REDACTED]"
+
+    async def test_a_structured_error_masks_a_short_env_value_after_a_newline(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
+        result = _call_result(is_error=True, structured={"message": "Rejected:\nk9z", "hint": "ok9zz"})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert json.loads(output.error) == {"message": "Rejected:\n[REDACTED]", "hint": "ok9zz"}
+
+    async def test_a_text_error_written_as_json_masks_a_short_value_after_an_escape(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
+        result = _call_result(is_error=True, texts=('{"message": "Rejected:\\nk9z; see ok9zz"}',))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == '{"message": "Rejected:\\n[REDACTED]; see ok9zz"}'
 
     async def test_a_structured_error_masks_a_token_its_json_escapes(self) -> None:
         token = 'q7Rz"2mXv9\\LpT4'

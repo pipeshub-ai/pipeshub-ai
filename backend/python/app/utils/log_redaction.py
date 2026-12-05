@@ -353,7 +353,8 @@ def redact_values(text: str, values: Iterable[object]) -> str:
         for v in found
         for match in re.finditer(
             rf"(?=({re.escape(v)}))" if len(v) >= _MIN_UNBOUNDED_VALUE_CHARS
-            else rf"(?=(?<![A-Za-z0-9])({re.escape(v)})(?![A-Za-z0-9]))",
+            # An escape such as `\n` in JSON text ends the word before it, though a letter is next.
+            else rf"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({re.escape(v)})(?![A-Za-z0-9]))",
             text,
         )
     )

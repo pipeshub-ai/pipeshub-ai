@@ -52,6 +52,18 @@ def _to_json(value: Any) -> str:  # noqa: ANN401
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _with_strings_masked(value: Any, mask: Callable[[str], str]) -> Any:  # noqa: ANN401
+    """``value`` with every string in it masked as the server wrote it: once serialized, escapes
+    (``\\n`` before a value) change what stands next to it."""
+    if isinstance(value, str):
+        return mask(value)
+    if isinstance(value, dict):
+        return {_with_strings_masked(k, mask): _with_strings_masked(v, mask) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_strings_masked(v, mask) for v in value]
+    return value
+
+
 def _is_serialization_of(text: str, value: Any) -> bool:  # noqa: ANN401
     try:
         return json.loads(text) == value
@@ -139,6 +151,8 @@ async def mcp_result_to_tool_output(
         ]
 
     if _field(result, "isError", "is_error"):
+        if not texts and structured is not None and mask_error is not None:
+            structured = _with_strings_masked(structured, mask_error)
         message = "\n".join(texts) or (_to_json(structured) if structured is not None else "")
         # Before the cap: a cut through a secret would leave a part that no longer matches it.
         message = mask_error(message) if mask_error is not None else message

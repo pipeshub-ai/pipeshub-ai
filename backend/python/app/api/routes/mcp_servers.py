@@ -1125,10 +1125,12 @@ _MIN_CREDENTIAL_CHARS = 4
 
 def _refuse_short_credential(field: str, value: Optional[str]) -> None:
     """For a header value, its last word: the key part of ``Token <key>``, which may be echoed alone."""
-    if value and len((value.split() or [""])[-1]) < _MIN_CREDENTIAL_CHARS:
+    words = (value or "").split()
+    if value and len((words or [""])[-1]) < _MIN_CREDENTIAL_CHARS:
+        what = f"The last word of {field}" if len(words) > 1 else field
         raise HTTPException(
             status_code=HttpStatusCode.BAD_REQUEST.value,
-            detail=f"{field} must be at least {_MIN_CREDENTIAL_CHARS} characters.",
+            detail=f"{what} must be at least {_MIN_CREDENTIAL_CHARS} characters.",
         )
 
 
