@@ -311,7 +311,7 @@ CONNECTOR_SHARDS = {
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
-    "connectors-5": ("google_drive_workspace", "s3"),
+    "connectors-5": ("google_drive_workspace", "s3", "nextcloud_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -405,7 +405,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
-    "nextcloud": ("nextcloud",),
+    "nextcloud": ("nextcloud", "nextcloud_sim"),
     "rss": ("rss",),
     "salesforce": ("salesforce",),
     "servicenow": ("servicenow", "servicenow_sim"),
@@ -420,6 +420,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "nextcloud": ("nextcloud", "nextcloud_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
