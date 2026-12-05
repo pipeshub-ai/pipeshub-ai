@@ -992,6 +992,16 @@ class TestACredentialTheServerEchoesIsMasked:
 
         assert output.error == "key [REDACTED] has no access to project PA"
 
+    @pytest.mark.parametrize("echo", ["q7Rz2mXv9L%3FpT4w+KsN3bY", "q7Rz2mXv9L%3fpT4w%20KsN3bY"])
+    async def test_a_header_value_echoed_url_or_form_encoded_is_masked(self, echo: str) -> None:
+        server = _server_sent("headers", {"credentials": {"headerName": "X-Api", "headerValue": "q7Rz2mXv9L?pT4w KsN3bY"}})
+        result = _call_result(is_error=True, texts=(f"rejected {echo} for project PA",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "rejected [REDACTED] for project PA"
+
     async def test_a_sent_value_over_two_lines_is_masked_before_the_first_line_is_kept(self) -> None:
         value = "q7Rz2mXv9L\npT4wKsN3bY"
         server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": value}}})
