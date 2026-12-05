@@ -8945,6 +8945,66 @@ class TestSyncContentEmbeddedImages:
     """Cover _sync_content embedded image detection (connector.py 1488-1649)."""
 
     @pytest.mark.asyncio
+    async def test_image_now_shown_in_page_drops_its_old_file_record(self) -> None:
+        """An attachment stored as a file that the page now shows is in the page's blocks: its record goes."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [
+            {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"},
+            {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf"},
+        ]
+        page_data = _sync_page_data_with_attachments(attachments)
+        adf_body = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file"}}]}
+        ds = _mock_ds_for_embedded_images(content_type="page", attachments_v2=attachments, adf_body=adf_body)
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(200, {"results": [page_data], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        page_record = MagicMock(id="rec-p1", inherit_permissions=True)
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=page_record))
+        stored_page = MagicMock(id="rec-p1")
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
+        )
+        # Stored by an earlier sync, before the page showed the image.
+        old_image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
+        pdf = MagicMock(id="rec-pdf-1", external_record_id="pdf-1", record_type=RecordType.FILE, mime_type="application/pdf")
+        c.data_entities_processor.get_records_by_parent = AsyncMock(
+            side_effect=lambda connector_id, parent_external_record_id, **_: (
+                [old_image, pdf] if parent_external_record_id == "100001" else []
+            )
+        )
+
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+
+        deleted = [call.args[0] for call in c.data_entities_processor.on_record_deleted.await_args_list]
+        assert deleted == ["rec-img-1"]
+
+    @pytest.mark.asyncio
+    async def test_failed_image_detection_keeps_old_file_records(self) -> None:
+        """Without the page body the shown images are unknown, so every listed attachment stays a record."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [{"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"}]
+        page_data = _sync_page_data_with_attachments(attachments)
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments, adf_body={"type": "doc", "content": []}, adf_status=500,
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(200, {"results": [page_data], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1")))
+        stored_page = MagicMock(id="rec-p1")
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
+        )
+        old_image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
+        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[old_image])
+
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_page_skips_embedded_image_saves_pdf(self):
         c = _mk_connector()
         _setup_sync_content(c)

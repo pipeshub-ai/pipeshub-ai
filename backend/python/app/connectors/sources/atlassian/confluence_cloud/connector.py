@@ -2491,6 +2491,7 @@ class ConfluenceConnector(BaseConnector):
                         attachments_complete = not attachments and not attachment_data.get("size") and not (
                             attachment_data.get("_links") or {}
                         ).get("next")
+                        embedded_image_ids: set[str] = set()
 
                         # An empty v1 list that says more exist is read through v2 like a non-empty one.
                         if attachments or not attachments_complete:
@@ -2498,7 +2499,6 @@ class ConfluenceConnector(BaseConnector):
                             v2_attachments_base_url: str | None = None
 
                             try:
-                                embedded_image_ids: set[str] = set()
                                 # The v1 list is kept when v2 gives nothing, so its own truncation leaves the rest unread.
                                 # A full page may say neither, so it counts as cut short too.
                                 v1_limit = attachment_data.get("limit")
@@ -2687,8 +2687,11 @@ class ConfluenceConnector(BaseConnector):
                                     continue
 
                         if attachments_complete and existing_record is not None:
+                            # An image now shown in the page is in its blocks, so its old file record goes too.
                             await self._remove_attachments_gone(
-                                item_id, {str(a.get("id")) for a in attachments if a.get("id")}, space_key
+                                item_id,
+                                {str(a.get("id")) for a in attachments if a.get("id")} - embedded_image_ids,
+                                space_key,
                             )
 
                     except AtlassianQuotaExhausted:
@@ -3484,9 +3487,11 @@ class ConfluenceConnector(BaseConnector):
                 )
 
     async def _remove_attachments_gone(self, page_id: str, current_ids: set[str], space_key: str) -> None:
-        """Delete a page's stored attachments that its complete attachment list no longer has.
+        """Delete a page's stored attachment records that are not in ``current_ids``.
 
-        Removing an attachment leaves the page in place, so nothing else ever removed its record.
+        ``current_ids`` are the attachments kept as records: the complete attachment list
+        less the images shown in the page, which its blocks carry. Removing an attachment,
+        or showing it in the page, leaves the page in place, so nothing else removes its record.
         """
         try:
             children = await self.data_entities_processor.get_records_by_parent(
