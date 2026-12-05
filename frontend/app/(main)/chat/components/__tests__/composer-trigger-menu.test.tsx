@@ -137,6 +137,18 @@ describe('a host trigger menu in the composer', () => {
     await waitFor(() => expect(field().value).toBe('x '));
   });
 
+  it('leaves a picked token alone once the text before it changed, so unpicked text at its old place stays', async () => {
+    host.rows = [{ key: 'a', label: 'Legal review' }];
+    render(<Composer />);
+    type('ab #leg');
+    fireEvent.click(await screen.findByRole('option', { name: /Legal review/ }));
+    type('xy #leg #leg');
+    await screen.findByRole('listbox', { name: 'Stub suggestions' });
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    expect(field().value).toBe('xy #leg #leg');
+  });
+
   it('Escape closes the menu and leaves the text when nothing was picked', async () => {
     host.rows = [{ key: 'a', label: 'Legal review' }];
     render(<Composer />);

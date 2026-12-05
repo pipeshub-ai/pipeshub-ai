@@ -39,6 +39,8 @@ interface TypedToken {
   start: number;
   typed: string;
   owner: 'mention' | 'host';
+  /** The draft before the token at the pick; an edit there moves the token, so it is left alone. */
+  before?: string;
 }
 
 interface Box2D {
@@ -141,7 +143,8 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
     const tickedTokensRef = useRef<TypedToken[]>([]);
     // A pick at a new token keeps the earlier one pending too; a pick at the same token replaces it.
     const tick = (token: TypedToken) => {
-      tickedTokensRef.current = [...tickedTokensRef.current.filter((t) => t.start !== token.start || t.owner !== token.owner), token];
+      const held = { ...token, before: valueRef.current.slice(0, token.start) };
+      tickedTokensRef.current = [...tickedTokensRef.current.filter((t) => t.start !== token.start || t.owner !== token.owner), held];
     };
     // After the first change of hint, each new one rises into place (the span is keyed by its text). Set before paint,
     // so the first new hint does not show for a frame without it.
@@ -219,21 +222,33 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
       const closing = tickedTokensRef.current.filter((t) => !(t.owner === 'host' ? triggerOpen : menuOpen));
       if (closing.length === 0) return;
       tickedTokensRef.current = tickedTokensRef.current.filter((t) => !closing.includes(t));
-      let text = valueRef.current;
+      const draft = valueRef.current;
+      // Ranges read against the draft as it is, then merged, so one removal never shifts another.
+      const ranges: [number, number][] = [];
+      for (const token of closing) {
+        const { start, typed } = token;
+        if (token.before !== undefined && draft.slice(0, start) !== token.before) continue;
+        if (draft.slice(start, start + typed.length) !== typed) continue;
+        let end = start + typed.length;
+        if (end < draft.length && !/\s/.test(draft[end] ?? '')) continue;
+        // Take one following space with it, so no double space is left behind.
+        if ((start === 0 || /\s/.test(draft[start - 1] ?? '')) && draft[end] === ' ') end += 1;
+        ranges.push([start, end]);
+      }
+      const merged: [number, number][] = [];
+      for (const [start, end] of ranges.sort((a, b) => a[0] - b[0])) {
+        const last = merged[merged.length - 1];
+        if (last && start < last[1]) last[1] = Math.max(last[1], end);
+        else merged.push([start, end]);
+      }
+      const changed = merged.length > 0;
+      let text = draft;
       const field = innerRef.current;
       let next = field?.selectionStart ?? text.length;
-      let changed = false;
-      // Last first, so an earlier token's position still holds.
-      for (const token of [...closing].sort((a, b) => b.start - a.start)) {
-        const typed = token.typed;
-        if (text.slice(token.start, token.start + typed.length) !== typed) continue;
-        let end = token.start + typed.length;
-        if (end < text.length && !/\s/.test(text[end] ?? '')) continue;
-        // Take one following space with it, so no double space is left behind.
-        if ((token.start === 0 || /\s/.test(text[token.start - 1] ?? '')) && text[end] === ' ') end += 1;
-        text = text.slice(0, token.start) + text.slice(end);
-        next = next > token.start ? Math.max(token.start, next - (end - token.start)) : next;
-        changed = true;
+      // Last first, so an earlier range's position still holds.
+      for (const [start, end] of merged.reverse()) {
+        text = text.slice(0, start) + text.slice(end);
+        next = next > start ? Math.max(start, next - (end - start)) : next;
       }
       if (!changed) return;
       onChange(text);
