@@ -141,6 +141,22 @@ class OrgLimits:
 OrgLimitsHook = Callable[[str], Awaitable[OrgLimits | None]]
 
 
+# The statement checks are pure functions of the text, and statements are literals with bound parameters: each text is
+# scanned once per process, not on every execution (the regexes over a long statement cost more than a short query's round trip).
+@functools.lru_cache(maxsize=4096)
+def _usage_problem(sql: str) -> str | None:
+    if _REBIND.search(_COMMENTS.sub(" ", sql)):
+        return "a statement may not change the unit's org, role or settings"
+    if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
+        return "transaction control statements are not allowed inside a unit; use tx.savepoint()"
+    return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _writes_graph(sql: str) -> bool:
+    return bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql)))
+
+
 class Tx:
     """The handle a UoW body uses. Valid only inside the ``async with`` / callable that received it."""
 
@@ -167,10 +183,8 @@ class Tx:
 
     @staticmethod
     def _check_usage(sql: str) -> None:
-        if _REBIND.search(_COMMENTS.sub(" ", sql)):
-            raise UowUsageError("a statement may not change the unit's org, role or settings")
-        if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
-            raise UowUsageError("transaction control statements are not allowed inside a unit; use tx.savepoint()")
+        if problem := _usage_problem(sql):
+            raise UowUsageError(problem)
 
     def _record(self, op: str, site: str | None, started: float, error: Exception | None = None, sqlstate: str | None = None) -> None:
         """The statement's db.query record: failed, or slow (the caller has checked the threshold)."""
@@ -182,7 +196,7 @@ class Tx:
             raise RuntimeError("transaction handle used outside its unit of work")
         if not internal:
             self._check_usage(sql)
-            if (hook := self._db.graph_write_hook) is not None and _GRAPH_DML.search(_SQL_NOISE.sub(" ", sql)):
+            if (hook := self._db.graph_write_hook) is not None and _writes_graph(sql):
                 hook(self, sql)  # may refuse (strict mode): before the statement runs
                 self.kg_dirty = True
         catalog.record(sql, args)

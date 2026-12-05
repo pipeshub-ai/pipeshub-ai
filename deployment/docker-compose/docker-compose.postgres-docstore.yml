@@ -24,6 +24,8 @@ services:
       # service's role, so query cannot write what only connectors may, and the configuration-only services hold the key-value role.
       - PG_CORE_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_RUNTIME_SERVICE=connectors
+      # The bundled PgBouncer tracks prepared statements (max_prepared_statements in postgres/pgbouncer.ini), so the statement cache stays on.
+      - PG_POOLER_PREPARED=1
       - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?PG_INDEXING_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?PG_QUERY_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub

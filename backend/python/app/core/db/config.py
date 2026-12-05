@@ -104,7 +104,8 @@ class DbConfig:
         # Only a direct connection may cache prepared statements. Behind any pooler the cache is off: a pooler that
         # does not track them (max_prepared_statements = 0, e.g. managed ones) breaks only under load, not at start-up.
         # Measured cost of turning the cache off: about 45% throughput (a revisit signal for psycopg 3).
-        return 100 if self.pooler == "none" else 0
+        # PG_POOLER_PREPARED=1 turns it on behind a pooler that tracks them (PgBouncer 1.21+ with max_prepared_statements > 0).
+        return 100 if self.pooler == "none" or os.environ.get("PG_POOLER_PREPARED", "").lower() in ("1", "true") else 0
 
     @classmethod
     def from_env(cls, service: str) -> DbConfig:

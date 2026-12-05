@@ -15,6 +15,7 @@ import {
   assertOrg,
   fill,
   inUnit,
+  lookupUnit,
   newObjectId,
   oidOf,
   oidsOf,
@@ -731,7 +732,8 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
   }
 
   async serverClockMs(): Promise<number> {
-    return inUnit(undefined, { write: false }, async (k) => {
+    // Reads only the server clock, so it needs no org: an open unit when there is one, else a unit with no org.
+    return lookupUnit(false, async (k) => {
       const { rows } = await k.query<{ n: string }>(
         fill(
           '/* pipeshub:content.document_server_clock */ SELECT @{NOW} AS n',
