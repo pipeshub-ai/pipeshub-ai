@@ -24,6 +24,7 @@ import type {
   AskUserQuestionOption,
   AskUserQuestionPayload,
   MessagePart,
+  CardAnswerChoice,
   PendingAskUserQuestion,
 } from '../../types';
 
@@ -83,6 +84,7 @@ export function normalizeAskUserQuestionPayload(
         label,
         isUserInput: Boolean(opt.isUserInput),
         ...(description ? { description } : {}),
+        ...(typeof opt.recordId === 'string' && opt.recordId ? { recordId: opt.recordId } : {}),
       };
     });
     const header = typeof q.header === 'string' ? q.header.trim() : '';
@@ -133,6 +135,19 @@ export function mergeAskUserQuestionPayloads(
   };
 }
 
+/** The question a card of records asks, as the server stores it: a reply never repeats a question's own text there. */
+const RECORD_CHOICE_QUESTION = 'Several versions match. Which one should I use?';
+
+/** An option that is a record is said by its place on the card ("Option N"), never by its label (a record's title). */
+function recordOptionText(q: AskUserQuestionItem, opt: AskUserQuestionOption): string {
+  return /^Option \d+$/.test(opt.label.trim()) ? opt.label.trim() : `Option ${q.options.indexOf(opt) + 1}`;
+}
+
+/** The question as a reply says it: a card of records by the template, never by its own text. */
+function askedText(q: AskUserQuestionItem): string {
+  return q.options.some((o) => o.recordId) ? RECORD_CHOICE_QUESTION : q.question;
+}
+
 /** What `a` answers `q` with: the picked labels and typed text, and `skipped` for a skipped question. */
 function answerText(q: AskUserQuestionItem, a: AskUserQuestionAnswer | undefined, skipped: string): string {
   return (a?.selectedOptionIds ?? [])
@@ -142,6 +157,7 @@ function answerText(q: AskUserQuestionItem, a: AskUserQuestionAnswer | undefined
         return a?.userInputs?.[optId]?.trim() ?? '';
       }
       const opt = q.options.find((o) => o.id === optId);
+      if (opt?.recordId) return recordOptionText(q, opt);
       const userText = a?.userInputs?.[optId]?.trim();
       return opt?.isUserInput && userText ? userText : (opt?.label ?? optId);
     })
@@ -167,7 +183,7 @@ export function answeredQuestions(
   const questions = normalizeAskUserQuestionPayload(payload).questions;
   return questions.map((q) => ({
     uuid: q.uuid,
-    question: q.question,
+    question: askedText(q),
     answer: answerText(q, answerForQuestion(q, answers, questions), skipped),
   }));
 }
@@ -178,7 +194,7 @@ export function buildAnswerMessage(
 ): string {
   const questions = normalizeAskUserQuestionPayload(payload).questions;
   const lines = questions.map(
-    (q, i) => `${i + 1}. "${q.question}" → ${answerText(q, answerForQuestion(q, answers, questions), NO_PREFERENCE_LABEL)}`,
+    (q, i) => `${i + 1}. "${askedText(q)}" → ${answerText(q, answerForQuestion(q, answers, questions), NO_PREFERENCE_LABEL)}`,
   );
   return `User selections:\n${lines.join('\n')}`;
 }
@@ -222,6 +238,54 @@ export function isAskUserQuestionResumeQuery(text: string | undefined | null): b
 }
 
 const SELECTION_LINE = /^\s*\d+\.\s*["“](.+?)["”]\s*(?:→|->)\s*(.*)\s*$/;
+
+const MAX_CARD_ANSWER_ITEMS = 12;
+const MAX_CARD_ANSWER_IDS = 8;
+const MAX_CARD_ANSWER_ID_CHARS = 128;
+const MAX_CARD_ANSWER_TEXT_CHARS = 2000;
+
+/**
+ * The choices in a reply's `User selections:` text, named by the card's own question uuid and option ids, so two
+ * options that read the same stay apart. One item per question in `text` (a resume carries only what is new or
+ * changed). A question is left out, and the server reads it from the text, when it has no uuid, no pick, a pick that is
+ * not one of the card's options or that is past what the server takes.
+ */
+export function buildCardAnswers(
+  payload: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+  text: string,
+): CardAnswerChoice[] {
+  if (!isAskUserQuestionResumeQuery(text)) return [];
+  const questions = normalizeAskUserQuestionPayload(payload).questions;
+  const items: CardAnswerChoice[] = [];
+  let from = 0;
+  for (const line of text.split('\n')) {
+    const match = line.match(SELECTION_LINE);
+    if (!match) continue;
+    const findFrom = (test: (item: AskUserQuestionItem) => boolean) =>
+      questions.findIndex((item, i) => i >= from && test(item));
+    const exact = findFrom((item) => item.question === match[1]);
+    const index = exact >= 0 ? exact : findFrom((item) => sameText(item.question, match[1]));
+    if (index < 0) continue;
+    from = index + 1;
+    const q = questions[index];
+    const questionUuid = (payload.questions ?? [])[index]?.uuid;
+    if (!questionUuid || questionUuid.length > 64) continue;
+    const a = answerForQuestion(q, answers, questions);
+    const ids = [...new Set((a?.selectedOptionIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
+    if (ids.length === 0 || ids.length > MAX_CARD_ANSWER_IDS) continue;
+    const known = new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
+    if (!ids.every((id) => known.has(id) && id.length <= MAX_CARD_ANSWER_ID_CHARS)) continue;
+    const typed = ids
+      .filter((id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput)
+      .map((id) => a?.userInputs?.[id]?.trim() ?? '')
+      .filter(Boolean)
+      .join(LIST_SEPARATOR);
+    if (typed.length > MAX_CARD_ANSWER_TEXT_CHARS) continue;
+    items.push({ questionUuid, optionIds: ids, ...(typed ? { text: typed } : {}) });
+  }
+  return items.slice(0, MAX_CARD_ANSWER_ITEMS);
+}
 
 function findQuestion(
   questions: AskUserQuestionItem[],

@@ -549,6 +549,39 @@ describe('es_controller streaming answers', () => {
           expect(tools[0]?.toolResult).to.deep.equal({ question: 'Which quarter?' })
           expect(run.res.eventsOf('CUSTOM').some((e) => e.data.name === 'ask_user_question')).to.equal(true)
         })
+
+        it('stamps the whole saved card on the answer of the turn that asked it', async () => {
+          const run = await startStream(flow)
+          // Longer than a tool call's result preview, with the expiry the server saved it with.
+          const card = {
+            name: 'ask_user_question',
+            questions: [{ uuid: 'q-long', question: 'Which report?', options: Array.from({ length: 6 }, (_, i) => ({ id: `opt_${i}`, label: `${'Report '.repeat(60)}${i}` })) }],
+            expiresAt: '2030-01-01T00:00:00.000Z',
+          }
+          expect(JSON.stringify(card).length).to.be.greaterThan(2000)
+
+          run.ai.send('CUSTOM', { name: 'ask_user_question', value: { toolData: card } })
+          run.ai.send('RUN_FINISHED', finalAnswer('Waiting for your answer.'))
+          run.ai.finish()
+          await run.res.ended
+          await settle()
+
+          const answers = run.messages().filter((m) => m.messageType === 'bot_response')
+          const stamped = answers[answers.length - 1]?.tools as Array<{ toolName: string; toolResult: unknown }> | undefined
+          expect(stamped?.filter((t) => t.toolName === 'ask_user_question').map((t) => t.toolResult)).to.deep.equal([card])
+        })
+
+        it('stamps no card on the answer of a turn that asked nothing', async () => {
+          const run = await startStream(flow)
+          run.ai.send('RUN_FINISHED', finalAnswer('Plain answer.'))
+          run.ai.finish()
+          await run.res.ended
+          await settle()
+
+          const answers = run.messages().filter((m) => m.messageType === 'bot_response')
+          const tools = (answers[answers.length - 1]?.tools ?? []) as Array<{ toolName: string }>
+          expect(tools.some((t) => t.toolName.includes('ask_user_question'))).to.equal(false)
+        })
       }
 
       it('tells the user the answer could not be saved when the database write fails, and still closes the stream', async () => {

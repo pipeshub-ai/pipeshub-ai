@@ -37,9 +37,11 @@ from app.agent_loop_lib.core.context import CancellationToken
 from app.agents.agent_loop import parked_turn, tool_approvals
 from app.agents.agent_loop.answer_streamer import TerminalAnswerStreamer
 from app.agents.agent_loop.cancellation.registry import RunOwner
+from app.agents.agent_loop.card_answers import answer_uuids
 from app.agents.agent_loop.clarification import (
     emit_already_answered,
     emit_pre_run_clarification,
+    emit_supplied_pre_run_card,
 )
 from app.agents.agent_loop.confidence import normalize as normalize_confidence
 from app.agents.agent_loop.context import AgentContext
@@ -47,9 +49,14 @@ from app.agents.agent_loop.error_classification import (
     classify_exception,
     run_error_text,
 )
-from app.agents.agent_loop.factory import PipesHubAgentFactory, card_already_answered
+from app.agents.agent_loop.factory import (
+    PipesHubAgentFactory,
+    card_already_answered,
+    request_card_answers,
+)
 from app.agents.agent_loop.hooks import CitationCollector
 from app.agents.agent_loop.model_call_interceptor import report_run_end
+from app.agents.agent_loop.pre_run_questions import may_ask_before_run, pre_run_question
 from app.agents.agent_loop.protocol.run_usage import emit_run_usage
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
@@ -63,7 +70,7 @@ from app.agents.chat_modes.setup import (
     start_prefetch,
 )
 from app.api.middlewares.identified_caller import loop_caller_refusal
-from app.core.org_context import spawn_in_request
+from app.core.org_context import bound_org_id, spawn_in_request
 from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.privacy.ledger import (
     bind_ledger,
@@ -78,6 +85,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval import degraded_notice
+from app.modules.retrieval.chosen_records import apply_chosen_records
 from app.services.artifact_registry.models import mark_service_agent_run
 from app.utils.conversation_tasks import (
     begin_run,
@@ -421,8 +429,11 @@ async def _stream_run(
         failure: BaseException | None = None
         try:
             await note_request_sources(label_ledger, context)
+            answered_ids = answer_uuids(request_card_answers(context, tapped=True))
             # Another member's message after the card is no reply to it: only the sender's rows count.
-            if card_already_answered(get_chat_extension().sender_history(context), query):
+            if card_already_answered(
+                get_chat_extension().sender_history(context), query, question_uuids=answered_ids or None,
+            ):
                 await emit_already_answered(context, event_sink=context.event_sink)
                 stop_reason = "done"
                 return
@@ -450,6 +461,14 @@ async def _stream_run(
                     event_sink=context.event_sink,
                 )
                 # The intent call that asked the question has been paid for.
+                await emit_run_usage(context, agent, model=model_name or None)
+                stop_reason = "awaiting_input"
+            elif may_ask_before_run(context, query) and (
+                card := await pre_run_question(context, query, getattr(shaping, "prefetched", None))
+            ):
+                # A question about the request, asked before anything runs: the same card path,
+                # no model call, no tool.
+                await emit_supplied_pre_run_card(context, goal.description, card, event_sink=context.event_sink)
                 await emit_run_usage(context, agent, model=model_name or None)
                 stop_reason = "awaiting_input"
             else:
@@ -807,6 +826,8 @@ class _ChatTurn:
         self._multimodal = is_multimodal_llm
         self._log = log
         self._prefetch: asyncio.Future[Any] | None = None
+        #: The prefetch's result once `apply` has awaited it.
+        self.prefetched: Any = None
 
     def start(self, context: AgentContext) -> None:
         self._prefetch = start_prefetch(
@@ -816,6 +837,7 @@ class _ChatTurn:
 
     async def apply(self, context: AgentContext, goal: Any, runtime: Any) -> None:  # noqa: ANN401
         prefetched = await self._prefetch if self._prefetch is not None else None
+        self.prefetched = prefetched
         apply_prefetch(context, goal, prefetched, registry=runtime.tool_registry, log=self._log)
         # After the merge, so the frame reports what reached the model; emitted even when the
         # prefetch was skipped or found nothing, so a consumer can tell those apart.
@@ -880,6 +902,11 @@ async def run_chat_stream(
             org_info=org_info, model_name=model_name, model_key=model_key,
             is_multimodal_llm=is_multimodal_llm, system_prompts_config=system_prompts_config or {},
             client_name=client_name, entity_vector_store=entity_vector_store,
+        )
+        # Before any tool runs: the records chosen earlier, or the mark that they could not be loaded.
+        await apply_chosen_records(
+            setup.chat_state, org_id=bound_org_id() or "", user_id=str(user_info.get("userId") or ""),
+            conversation_id=str(setup.chat_state.get("conversation_id") or ""),
         )
     except TurnScopeRefused as refused:
         run_timing.end(log, "error", error_class=refused.error_class, code=refused.code)

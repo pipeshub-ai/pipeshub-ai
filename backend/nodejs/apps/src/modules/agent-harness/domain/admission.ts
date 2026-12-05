@@ -18,6 +18,7 @@ import { SESSION_ROLES_FEATURE, type RunAudience } from './session-audience';
 import {
   admissionRequirements,
   ANSWERS_ONLY_HISTORY_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   MODEL_FALLBACK_FEATURE,
   pinsSystemAssistant,
 } from './worker-compat';
@@ -101,6 +102,12 @@ export interface AdmitRunCommand {
    * run requires it and its claim pins the agent's other models as alternates. Absent: one route, as before.
    */
   modelFallback?: boolean;
+  /**
+   * A live worker reads `x.pipeshub.chosenRecordIds`, and the configured source gave this turn's conversation a set of
+   * chosen records, or failed to (the spec then pins `chosenRecordsUnavailable`): the run requires `chosen_records` and
+   * its claim pins the set or the marker. Absent: none, and no requirement.
+   */
+  chosenRecords?: boolean;
   /**
    * Only join the session's active run (T2): with none, RUN_NOT_ACTIVE and
    * nothing written, so a client that meant to steer never starts a run.
@@ -495,11 +502,13 @@ export function rootRunRequirements(
     ),
   );
   // G-48: only this run's spec pins alternates: not a session feature.
-  return command.modelFallback === true
-    ? {
-        ...requires,
-        features: [...requires.features, MODEL_FALLBACK_FEATURE].sort(),
-      }
+  // The same for the chosen records: only this run's spec carries them, and its child runs inherit them from it.
+  const extra = [
+    ...(command.modelFallback === true ? [MODEL_FALLBACK_FEATURE] : []),
+    ...(command.chosenRecords === true ? [CHOSEN_RECORDS_FEATURE] : []),
+  ];
+  return extra.length > 0
+    ? { ...requires, features: [...requires.features, ...extra].sort() }
     : requires;
 }
 

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { ChatApi } from '../api';
-import type { ActivityFollowup, DurableAgentRunHandle } from '../types';
+import type { RunFollowups } from '../answer-choices';
+import type { DurableAgentRunHandle } from '../types';
 
 /** How long to hold the request for a run this tab just saw finish; the worker stores them after the run ended. */
 export const FOLLOWUPS_WAIT_MS = 12_000;
@@ -15,8 +16,8 @@ export const FOLLOWUPS_WAIT_MS = 12_000;
 export function useRunFollowups(
   run: DurableAgentRunHandle | null,
   options: { enabled: boolean; justFinished: boolean },
-): ActivityFollowup[] {
-  const [read, setRead] = useState<{ runId: string; followups: ActivityFollowup[] } | null>(null);
+): RunFollowups {
+  const [read, setRead] = useState<{ runId: string; followups: RunFollowups } | null>(null);
   const agentId = run?.agentId;
   const sessionId = run?.sessionId;
   const runId = run?.runId;

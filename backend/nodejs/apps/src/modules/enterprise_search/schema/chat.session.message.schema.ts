@@ -341,6 +341,43 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       ],
     },
     attachments: [attachmentRefSchema],
+    // A card reply's options by id, beside its `User selections:` text: each question's `uuid` and the option ids picked.
+    answers: {
+      type: [
+        new Schema(
+          {
+            questionUuid: { type: String, required: true },
+            optionIds: { type: [String], default: [] },
+            text: { type: String },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    // `bot_response`: a block of answer choices (ids and the label only; titles are resolved when a reader opens the message).
+    answerChoices: {
+      type: new Schema(
+        {
+          id: { type: String, required: true },
+          label: { type: String, required: true },
+          options: {
+            type: [
+              new Schema(
+                {
+                  id: { type: String, required: true },
+                  recordId: { type: String },
+                },
+                { _id: false },
+              ),
+            ],
+            default: [],
+          },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     // The /command a user_query was expanded from (SLASH1); `content` holds the expanded text, or only what was typed for `/review` (LC2FIX `storedQuestion`).
     command: {
       type: new Schema(

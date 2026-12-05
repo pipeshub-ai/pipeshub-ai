@@ -17,6 +17,8 @@ export interface UserTurn {
   senderId?: string;
   /** The /command `query` was expanded from (SLASH1); a regenerate asks the same text again. */
   command?: RunCommand;
+  /** A card reply's option ids, already checked against the cards its conversation showed. */
+  answers?: Array<{ questionUuid: string; optionIds: string[]; text?: string }>;
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';

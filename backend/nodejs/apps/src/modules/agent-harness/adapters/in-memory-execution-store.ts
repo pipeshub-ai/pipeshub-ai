@@ -91,7 +91,12 @@ import {
   endsWithoutTranscript,
   heldByAnotherAttempt,
 } from '../domain/execution';
-import { Followup, FollowupsWrite } from '../domain/followups';
+import {
+  answerChoicesOf,
+  Followup,
+  FollowupsWrite,
+  storedFollowups,
+} from '../domain/followups';
 import { PreparedJournalAppend, PreparedJournalEvent } from '../domain/journal';
 import {
   assertControlCurrent,
@@ -1670,8 +1675,52 @@ export class InMemoryExecutionStore
     if (run.followups !== undefined) {
       return { outcome: 'kept', followups: copy(run.followups) };
     }
-    run.followups = copy([...followups]);
+    run.followups = copy(storedFollowups(followups));
     return { outcome: 'stored', followups: copy(run.followups) };
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    for (const run of this.runs.values()) {
+      if (
+        run.orgId === orgId &&
+        run.sessionId === sessionId &&
+        run.status === 'completed' &&
+        answerChoicesOf(run.followups)?.id === blockId
+      ) {
+        return { run: copy(run), picked: run.answerChoicePicked === blockId };
+      }
+    }
+    return null;
+  }
+
+  async claimAnswerChoice(
+    orgId: string,
+    runId: string,
+    blockId: string,
+  ): Promise<boolean> {
+    const run = this.runs.get(scope(orgId, runId));
+    if (
+      run === undefined ||
+      run.answerChoicePicked !== undefined ||
+      answerChoicesOf(run.followups)?.id !== blockId
+    ) {
+      return false;
+    }
+    run.answerChoicePicked = blockId;
+    return true;
+  }
+
+  async releaseAnswerChoice(
+    orgId: string,
+    runId: string,
+    blockId: string,
+  ): Promise<void> {
+    const run = this.runs.get(scope(orgId, runId));
+    if (run?.answerChoicePicked === blockId) delete run.answerChoicePicked;
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

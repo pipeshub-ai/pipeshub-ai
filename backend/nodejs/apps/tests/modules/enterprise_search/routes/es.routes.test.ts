@@ -827,11 +827,12 @@ describe('Enterprise Search Routes', () => {
       // an existing conversation also passes the role guard (SS0). The streaming twin also has the durable
       // surface-run layer and the legacy turn metrics before its handler (C-5, DUR3), and the /command expansion (SLASH1).
       // The conversation guards add caller() to a create, and authorize() and runLease() to a follow-up.
-      for (const [path, guard, historyGuard, conversationGuards] of [['/:agentKey/conversations', 0, 1, 1], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2]] as const) {
+      // A message in an existing conversation also passes the answer-choice step, which turns a pick from a saved block into a re-answer.
+      for (const [path, guard, historyGuard, conversationGuards, pickStep] of [['/:agentKey/conversations', 0, 1, 1, 0], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2, 1]] as const) {
         const nonStreaming = routes.find((r: any) => r.path === path && r.methods.post)
         const streaming = routes.find((r: any) => r.path === `${path}/stream` && r.methods.post)
-        expect(nonStreaming?.stack.length, path).to.equal(4 + guard + historyGuard + conversationGuards)
-        expect(streaming?.stack.length, path).to.equal(7 + guard + historyGuard + conversationGuards)
+        expect(nonStreaming?.stack.length, path).to.equal(4 + guard + historyGuard + conversationGuards + pickStep)
+        expect(streaming?.stack.length, path).to.equal(7 + guard + historyGuard + conversationGuards + pickStep)
       }
     })
 

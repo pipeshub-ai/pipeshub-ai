@@ -30,6 +30,7 @@ import {
   buildUserQueryMessage,
   markConversationFailed,
   saveCompleteConversation,
+  saveCompletedTurn,
 } from '../../../src/modules/enterprise_search/utils/utils';
 import { sealedHistoryTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import {
@@ -60,6 +61,7 @@ import {
   startHarnessPg,
   transactAs,
 } from './support/harness-pg';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 
 const MODEL = {
   modelKey: 'm-1',
@@ -107,7 +109,7 @@ class LegacyWriter {
         ledger,
         written.map((message) => ({
           seq: message.seq,
-          turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<
+          turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message, NO_RECORD_OPTIONS))) as Array<
             Record<string, unknown>
           >,
           provenance: null,
@@ -182,12 +184,17 @@ class LegacyWriter {
       );
       if (questions.length > 0)
         await appendMessages(run.sessionId, run.orgId, questions, tx);
-      await saveCompleteConversation(
+      await saveCompletedTurn(
         conversation,
         transcript.completion as unknown as IAIResponse,
         run.orgId,
-        tx,
-        run.input?.model as IAIModel | undefined,
+        {
+          session: tx,
+          modelInfo: run.input?.model as IAIModel | undefined,
+          assignModelInfo: true,
+          // The legacy stream stamps the turn's card on its answer too.
+          card: transcript.questions[transcript.questions.length - 1]?.toolData,
+        },
       );
       // LC2FIX: the answer this transaction wrote, an error answer included, names its run, sender and label.
       const [newest] = (
@@ -378,7 +385,7 @@ for (const bin of pgBins()) {
             messages.map((m) => ({
               seq: m.seq,
               turns: JSON.parse(
-                JSON.stringify(sealedHistoryTurns(m as unknown as IMessage)),
+                JSON.stringify(sealedHistoryTurns(m as unknown as IMessage, NO_RECORD_OPTIONS)),
               ) as Array<Record<string, unknown>>,
             })),
             ledger!.seq,

@@ -739,3 +739,33 @@ describe('stoppedOnCardAnswer', () => {
     expect(stoppedOnCardAnswer({ ...row, pending: { status: 'pending', answers: {} as never } as never })).toBe(false);
   });
 });
+
+describe('the reply to a card whose options are records', () => {
+  const TITLE = 'Withdrawn planning memo';
+  const card = (): AskUserQuestionPayload =>
+    ({
+      name: 'ask_user_question',
+      questions: [{
+        uuid: 'q-1',
+        question: `Which copy of ${TITLE}?`,
+        header: TITLE,
+        multiSelect: true,
+        options: [
+          { id: 'rec-a', label: TITLE, isUserInput: false, recordId: 'rec-a' },
+          { id: 'rec-b', label: 'Public plan', isUserInput: false, recordId: 'rec-b' },
+        ],
+      }],
+    }) as AskUserQuestionPayload;
+
+  it('names the picked options by number and the question by the template, never by their text', () => {
+    const message = buildAnswerMessage(card(), { 'q-1': { selectedOptionIds: ['rec-a', 'rec-b'] } });
+    expect(message).toBe('User selections:\n1. "Several versions match. Which one should I use?" → Option 1, Option 2');
+    expect(message).not.toContain(TITLE);
+    expect(buildResumeMessage(card(), { 'q-1': { selectedOptionIds: ['rec-b'] } })).not.toContain('Public plan');
+  });
+
+  it('keeps each option\'s record id through normalizing, so the reply can tell a record option apart', () => {
+    const normalized = normalizeAskUserQuestionPayload(card());
+    expect(normalized.questions[0].options.map((o) => o.recordId)).toEqual(['rec-a', 'rec-b']);
+  });
+});

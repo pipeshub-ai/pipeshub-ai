@@ -3,6 +3,7 @@
  * same cases against the in-memory adapter (unit suite) and MongoDB
  * (`execution-store.mongo.itest.ts`, real replica set), so the two cannot drift.
  */
+import type { ChosenRecordIdsSource } from '../../../../../src/modules/agent-harness/domain/chosen-records';
 import type { AdmitRunCommand } from '../../../../../src/modules/agent-harness/domain/admission';
 import type { PolicyContext } from '../../../../../src/modules/agent-harness/application/admission/context';
 import type { AdmissionStep } from '../../../../../src/modules/agent-harness/application/admission/pipeline';
@@ -193,6 +194,8 @@ export interface ContractHarness {
   setWorkerFeatures(availability: WorkerFeatureAvailability, guarded?: readonly WorkerFeature[]): void;
   /** Steps later admissions run after the policy steps (the control plane's pinning); none by default. */
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
+  /** The configured source of chosen records, for later admissions and claims; undefined: none (this build's default). */
+  setChosenRecordIds(source: ChosenRecordIdsSource | undefined): void;
 }
 
 export const START = 1_000;
@@ -254,7 +257,9 @@ export function createContractHarness(
     inputs: backend.inputs ?? null,
     capabilities: DURABLE_CAPABILITIES,
     children: backend.childRuns ?? null,
+    chosenRecordIds: async (scope) => chosenRecordIds?.(scope),
   });
+  let chosenRecordIds: ChosenRecordIdsSource | undefined;
   const tenant = newTenant();
   let rollout = HARNESS_ENABLED;
   let inline: InlineClaimHint | undefined;
@@ -281,6 +286,7 @@ export function createContractHarness(
       ...(capabilities !== undefined ? { capabilities } : {}),
       ...(workerFeatures !== undefined ? { workerFeatures } : {}),
       ...(policySteps.length > 0 ? { policySteps } : {}),
+      ...(chosenRecordIds !== undefined ? { chosenRecordIds } : {}),
     });
   const submit = (
     overrides: Partial<SubmitDurableRun> = {},
@@ -342,6 +348,9 @@ export function createContractHarness(
     },
     setPolicySteps: (steps) => {
       policySteps = steps;
+    },
+    setChosenRecordIds: (source) => {
+      chosenRecordIds = source;
     },
     submit,
     readmit: (command) => admissionService().readmit(command, 'Bearer contract'),

@@ -10,6 +10,7 @@ import { engineActionChips, engineSummaryFromTimeline, toFollowups } from '../..
 import { useRunFollowups } from '../../hooks/use-run-followups';
 import { useRunTimeline } from '../../hooks/use-run-timeline';
 import { useChatStore } from '../../store';
+import { AnswerChoicesSlot } from './answer-choices-slot';
 import { useActivityPanelStore } from '../activity-panel/activity-panel-store';
 import { useActivityRun } from '../activity-panel/use-activity-run';
 import { useAnswerSlotId } from './answer-slot-scope';
@@ -78,11 +79,15 @@ export function FollowupChips() {
   const current = timeline && run && timeline.runId === run.runId ? timeline : null;
   const followups = toFollowups([...offered, ...(current?.followups ?? [])]).map(({ text }) => text);
   const actions = current ? engineActionChips(engineSummaryFromTimeline(current)) : [];
+  // The run's block of choices, as the server resolved it for this reader (a pick sends the block and option ids).
+  const choices = offered.choices;
 
-  if (isStreaming || (!followups.length && !actions.length)) return null;
+  if (isStreaming) return null;
+  if (!followups.length && !actions.length) return choices ? <AnswerChoicesSlot block={choices} /> : null;
 
   return (
     <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-4)' }} data-testid="followup-chips">
+      {choices ? <AnswerChoicesSlot block={choices} /> : null}
       <Text size="1" color="gray" weight="medium">
         {t('followups.title')}
       </Text>

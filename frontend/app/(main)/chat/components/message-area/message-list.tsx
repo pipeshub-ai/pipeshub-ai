@@ -6,6 +6,7 @@ import { Flex, Box } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatResponse } from './chat-response';
 import { FollowupChips } from './followup-chips';
+import { AnswerChoicesSlot } from './answer-choices-slot';
 import { CopiedHistoryNote, lastCopiedPairIndex } from './copied-history-note';
 import {
   ForkedIntoLine,
@@ -1710,6 +1711,9 @@ export function MessageList({
             )}
             */}
             {isLast && !pair.isStreaming && <FollowupChips />}
+            {isLast && !pair.isStreaming && pair.answerChoices && (
+              <AnswerChoicesSlot block={pair.answerChoices} citationMaps={pair.citationMaps} />
+            )}
             <BuiltinResultRows rows={builtinRows} rowKey={builtinRowKey} afterPairs={index + 1} last={isLast} />
           </div>
         );

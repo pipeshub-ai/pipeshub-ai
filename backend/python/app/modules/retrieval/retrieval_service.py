@@ -1,10 +1,13 @@
 import asyncio
 import contextvars
+import copy
 import dataclasses
 import logging
 import math
 import os
+import sys
 import time
+import uuid
 from collections.abc import (
     Awaitable,
     Callable,
@@ -76,6 +79,13 @@ from app.modules.retrieval.result_merging import (
     merge_collection_results,
     merger_for,
 )
+from app.modules.retrieval.retrieved_review import (
+    ReviewUnusedError,
+    review_clock,
+    search_review_deadline,
+    stamped_answer,
+)
+from app.modules.retrieval.search_admission import SearchAdmission
 from app.modules.retrieval.selection_scope import (
     SELECTION_EMPTY_MESSAGE,
     SELECTION_NOT_READY_MESSAGE,
@@ -325,6 +335,8 @@ class _RecordIdSearch:
     results: list[dict[str, Any]] = field(default_factory=list)
     accessible: dict[str, str] = field(default_factory=dict)
     empty_scope: bool = False
+    #: The enumerated scope its hits were admitted from.
+    enumerated: dict[str, str] = field(default_factory=dict)
 
 
 # The scope filter of the shadow comparison's search, set only inside that task: a real search never sees one.
@@ -589,7 +601,8 @@ def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> 
 
 
 def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[str]:
-    if not current:
+    # None names no narrowing; an empty list names no record at all and stays empty.
+    if current is None:
         return allowed
     keep = set(allowed)
     return [vid for vid in dict.fromkeys(current) if vid in keep]
@@ -600,6 +613,23 @@ def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[s
 _SELECTION_REQUEST_KEYS = frozenset(
     (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY, *EXTRA_REQUEST_FILTER_KEYS)
 )
+
+@dataclass
+class _ReviewRun:
+    """The review a search started beside its own work: its task, the admission it reviews and the deadline it
+    answers by (on ``review_clock``)."""
+
+    task: "asyncio.Future[Any]"
+    admission: SearchAdmission
+    deadline: float
+
+
+def _hit_vrids(search_results: list[Any]) -> list[str]:
+    """The virtual record ids of these hits, in order, once each."""
+    return list(dict.fromkeys(
+        vrid for hit in search_results if isinstance(hit, dict) and (vrid := hit_record_id(hit))
+    ))
+
 
 class QueryEmbeddingRateLimitedError(Exception):
     """The embedding provider refused the query with a rate limit (429), after any retries."""
@@ -919,11 +949,19 @@ class RetrievalService:
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
         code_vector_scope: str | None = None,
+        cache_pin: list[str] | None = None,
+        call_id: str | None = None,
+        admission_sink: list[SearchAdmission] | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
         ``caller_user_id``: whom the search answers when ``user_id`` is not them (a service-account agent
         retrieving as its creator). With knowledge publications on it bounds the creator's scope (D21).
+
+        ``cache_pin``: a cache's pin on the hits, carried on the search's ``SearchAdmission`` apart from the
+        caller's own narrowing. ``call_id``: names this call to ``edition_services.review_search``.
+        ``admission_sink``: a caller that reviews what its calls found gets this search's ``SearchAdmission``
+        appended to it once the search has admitted its hits (one per chunk of a chunked narrowing).
 
         ``code_vector_scope``: ``"summary"`` leaves a code file's unit, class and residue points out of this
         search, so only its record-summary point can match (every other record is searched as before).
@@ -935,7 +973,8 @@ class RetrievalService:
         sink = _ChunkSink()
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
-                "code_vector_scope": code_vector_scope}
+                "code_vector_scope": code_vector_scope, "cache_pin": cache_pin, "call_id": call_id,
+                "admission_sink": admission_sink}
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1007,10 +1046,15 @@ class RetrievalService:
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
         code_vector_scope: str | None = None,
+        cache_pin: list[str] | None = None,
+        call_id: str | None = None,
+        admission_sink: list[SearchAdmission] | None = None,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
+        call_id = call_id or uuid.uuid4().hex
+        review: _ReviewRun | None = None
 
         try:
             # Get accessible records
@@ -1211,6 +1255,23 @@ class RetrievalService:
                         "No relevant documents found for your search query. Try using different keywords or broader search terms.",
                         Status.EMPTY_RESPONSE,
                     )
+            admission = SearchAdmission(
+                org_id=org_id, user_id=user_id, user_key=user_key, filters=dict(filters),
+                time_range=dict(time_range) if time_range else None, scopes=tuple(scopes),
+                connector_ids=requested_scope_ids(filters),
+                caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
+                cache_pin=frozenset(cache_pin) if cache_pin is not None else None,
+                entity_filters=entity_filters, strict_scope=bool(filters.get(STRICT_SCOPE_FILTER_KEY)),
+                caller_user_id=caller_user_id,
+                caller_bound=publication_scope is not None and publication_scope.caller_own is not None,
+                _service=self,
+            )
+            admission = (
+                admission.on_containers(containers.scope_connector_ids)
+                if use_containers
+                else admission.on_record_ids(accessible_virtual_id_to_record_id, published_via)
+            )
+
             permission_filter = await self._permission_filter(
                 org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection, narrowing,
                 code_vector_scope=code_vector_scope,
@@ -1251,6 +1312,7 @@ class RetrievalService:
                     plan=plan,
                     user_key=user_key,
                     scopes=scopes,
+                    admission=admission,
                 )
                 if verification_degraded:
                     # The graph could not answer. Telling this user to upload
@@ -1317,6 +1379,7 @@ class RetrievalService:
                     else:
                         search_results = replacement.results
                         accessible_virtual_id_to_record_id = replacement.accessible
+                        admission = admission.on_record_ids(replacement.enumerated)
                         replaced_by_record_ids = True
                         search_trace.note_path("container_record_id")
                         narrow_access_memo.mark(memo_key)
@@ -1331,25 +1394,9 @@ class RetrievalService:
                 )
                 try:
                     enumerated = enumerated_map = accessible_virtual_id_to_record_id
-                    # Own access is decided hit by hit by the one access check, within every scope; what a
-                    # publication discloses is not the reader's own and is admitted apart (SYNC4 S9).
-                    accessible_virtual_id_to_record_id = await self._keep_permitted_hits(
-                        search_results,
-                        {vrid: rid for vrid, rid in enumerated.items() if vrid not in published_via},
-                        user_key, org_id,
-                        scope_connector_ids=requested_scope_ids(filters),
-                        scopes=scopes,
-                    )
-                    if publication_scope is not None and publication_scope.caller_own is not None:
-                        accessible_virtual_id_to_record_id = await self._within_caller_access(
-                            accessible_virtual_id_to_record_id, caller_user_id, org_id,
-                        )
-                    published_via = await self._published_hits(
-                        search_results, enumerated, published_via, scopes, org_id,
-                    )
-                    accessible_virtual_id_to_record_id.update(
-                        {vrid: enumerated[vrid] for vrid in published_via}
-                    )
+                    admitted = await admission.admit(_hit_vrids(search_results))
+                    accessible_virtual_id_to_record_id = admitted.records
+                    published_via = admitted.published
                     denied = enumerated.keys() - accessible_virtual_id_to_record_id.keys()
                     # A denied hit is gone, so all of them denied reads as no match.
                     search_results = [
@@ -1368,6 +1415,15 @@ class RetrievalService:
             if not search_results:
                 self.logger.debug("No search results found")
                 return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+
+            if admission_sink is not None:
+                admission_sink.append(admission)
+            # Only the hits this search admitted: a point the store returned outside its own filter is not one.
+            review = self._start_review(
+                admission,
+                [h for h in search_results if isinstance(h, dict) and hit_record_id(h) in accessible_virtual_id_to_record_id],
+                call_id, review_clock(),
+            )
 
             plain_points: set[Any] = set()
             if diversity is not None:
@@ -1398,6 +1454,7 @@ class RetrievalService:
                     user_key=user_key,
                     scope_connector_ids=requested_scope_ids(filters),
                     scopes=scopes,
+                    admission=admission,
                 )
             if candidates:
                 search_results = [
@@ -1903,6 +1960,8 @@ class RetrievalService:
             if is_quota_exhausted(e):
                 return self._create_empty_response(EMBEDDING_OUT_OF_CREDIT_MESSAGE, Status.EMBEDDING_OUT_OF_CREDIT)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+        finally:
+            await self._settle_review(review)
 
     async def _publication_scope(
         self,
@@ -1993,6 +2052,7 @@ class RetrievalService:
         user_key: str | None,
         scope_connector_ids: "tuple[str, ...] | None",
         scopes: Sequence[SelectionScope],
+        admission: SearchAdmission | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
         """Hits from a deeper read of the same search, checked the same way.
 
@@ -2015,10 +2075,11 @@ class RetrievalService:
                     queries, filter, depth, org_id, user_id, plan=candidate_plan,
                     record_cut=record_cut,
                 )
-                accessible = await self._keep_permitted_hits(
-                    hits, enumerated, user_key, org_id,
-                    scope_connector_ids=scope_connector_ids, scopes=scopes,
-                )
+                deeper = (admission or SearchAdmission(
+                    org_id=org_id, user_id=user_id, user_key=user_key or "", scopes=tuple(scopes),
+                    connector_ids=scope_connector_ids, _service=self,
+                )).on_record_ids(enumerated)
+                accessible = (await deeper.admit(_hit_vrids(hits))).records
             else:
                 if not record_ids_first:
                     hits, accessible, degraded = await self._search_and_adjudicate(
@@ -2030,6 +2091,7 @@ class RetrievalService:
                         user_key=user_key,
                         scopes=scopes,
                         compare=False,
+                        admission=admission.on_containers(containers.scope_connector_ids) if admission else None,
                     )
                     if degraded:
                         return [], {}
@@ -2457,17 +2519,21 @@ class RetrievalService:
             queries, id_filter, limit, org_id, user_id, plan=plan,
             record_cut=_record_cut_for(scope_virtual_ids),
         )
-        accessible = await self._keep_permitted_hits(
-            results, enumerated, user_key, org_id,
-            scope_connector_ids=requested_scope_ids(filters), scopes=scopes,
-        )
+        admission = SearchAdmission(
+            org_id=org_id, user_id=user_id, user_key=user_key, filters=dict(filters),
+            time_range=dict(time_range) if time_range else None, scopes=tuple(scopes),
+            connector_ids=requested_scope_ids(filters),
+            caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
+            _service=self,
+        ).on_record_ids(enumerated)
+        accessible = (await admission.admit(_hit_vrids(results))).records
         denied = enumerated.keys() - accessible.keys()
         results = [
             result for result in results
             if not isinstance(result, dict)
             or (result.get("metadata") or {}).get("virtualRecordId") not in denied
         ]
-        return _RecordIdSearch(results=results, accessible=accessible)
+        return _RecordIdSearch(results=results, accessible=accessible, enumerated=enumerated)
 
     @staticmethod
     def _narrow_shortfall(
@@ -2521,6 +2587,7 @@ class RetrievalService:
         user_key: str | None = None,
         scopes: Sequence[SelectionScope] = (),
         compare: bool = True,
+        admission: SearchAdmission | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, str], bool]:
         """Search under a container filter, then resolve what the user may read.
 
@@ -2539,6 +2606,10 @@ class RetrievalService:
         """
         plan = plan if plan is not None else _QueryPlan()
         plan.narrow_shortfall = False
+        if admission is None:
+            admission = SearchAdmission(
+                org_id=org_id, user_id=user_id, user_key=user_key or "", scopes=tuple(scopes), _service=self,
+            ).on_containers(scope_connector_ids)
         fetch_limit = limit if plan.scope_filter is not None and plan.served_exact else self._overfetch_limit(limit, containers)
         # `limit` is per query — `_run_searches` issues one request per expanded
         # query and concatenates the deduped batches — so every comparison below
@@ -2600,14 +2671,7 @@ class RetrievalService:
                 break
 
             try:
-                accessible = (await search_trace.watch_check(self.graph_provider.check_access(
-                    user_key or "",
-                    org_id,
-                    virtual_record_ids=returned_vids,
-                    indexed_only=True,
-                    connector_ids=scope_connector_ids,
-                    scopes=scopes,
-                ), returned_vids)).records_by_vrid
+                accessible = (await search_trace.watch_check(admission.admit(returned_vids), returned_vids)).records
             except PermissionVerificationUnavailableError as exc:
                 # The caller turns this into a 503 rather than telling a user
                 # with a full workspace that nothing matched.
@@ -3094,6 +3158,51 @@ class RetrievalService:
         memo.update(dict.fromkeys(need))
         memo.update({str(a.get("id") or a.get("_key")): a for a in fetched})
         return [a for i in sorted(ids) if (a := memo.get(i)) is not None]
+
+    def _start_review(
+        self, admission: SearchAdmission, hits: list[dict[str, Any]], call_id: str, known_at: float,
+    ) -> _ReviewRun | None:
+        """Start ``edition_services.review_search`` on the admitted hits as soon as they are known (``known_at``),
+        beside the rest of the search, when ``edition_services.review_search_budget`` gives it time; none: no review
+        and no wait. What it does is its own: the search's result never depends on it, and a failure there leaves
+        the result as it is. The hits are copied, so the search's own work on them is not seen by the review."""
+        deadline = search_review_deadline(admission, known_at)
+        if deadline.failure is not None:
+            self.logger.warning("search.review_unavailable reason=%s", deadline.failure)
+        if deadline.at is None:
+            return None
+        return _ReviewRun(
+            spawn_in_request(
+                self._offer_review(admission, copy.deepcopy(hits), call_id, deadline.at), name="search.review",
+            ),
+            admission,
+            deadline.at,
+        )
+
+    async def _offer_review(
+        self, admission: SearchAdmission, hits: list[dict[str, Any]], call_id: str, deadline: float,
+    ) -> Any:  # noqa: ANN401 - the review's stamped answer
+        from app import edition_services
+
+        return await edition_services.review_search(admission, hits, call_id, deadline)
+
+    async def _settle_review(self, review: _ReviewRun | None) -> None:
+        """Leave the search exactly at its review's deadline (the search returns at the later of its own end and
+        that), and keep the review's answer on the admission when it was given by then (``stamped_answer``). A review
+        still running at the deadline is cancelled, never waited for. A search that is itself being cancelled
+        cancels the review at once."""
+        if review is None:
+            return
+        if isinstance(sys.exc_info()[1], asyncio.CancelledError):
+            review.task.cancel()
+            return
+        try:
+            answer = await stamped_answer(review.task, review.deadline)
+        except ReviewUnusedError as unused:
+            self.logger.warning("search.review_unused reason=%s", unused.reason)
+            return
+        if answer is not None:
+            review.admission.review.answer = answer
 
     async def _excluded_demo_apps(self, user_id: str, org_id: str) -> frozenset[str]:
         """The Acme Corp demo connectors this person has switched off, if any."""

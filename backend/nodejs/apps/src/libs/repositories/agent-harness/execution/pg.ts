@@ -81,8 +81,10 @@ import {
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
+  answerChoicesOf,
   Followup,
   FollowupsWrite,
+  storedFollowups,
 } from '../../../../modules/agent-harness/domain/followups';
 import {
   PreparedJournalAppend,
@@ -2139,7 +2141,7 @@ export class PgExecutionStore
     runId: string,
     followups: readonly Followup[],
   ): Promise<FollowupsWrite | null> {
-    const stored = followups.map(({ text }) => ({ text }));
+    const stored = storedFollowups(followups);
     return inOrgRead(
       orgId,
       async (k) => {
@@ -2155,6 +2157,72 @@ export class PgExecutionStore
         }
         await saveRun(k, { ...doc, followups: stored });
         return { outcome: 'stored', followups: stored };
+      },
+      true,
+    );
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    return inOrgRead(orgId, async (k) => {
+      const [doc] = await runDocs(
+        k,
+        `/* pipeshub:harness.runs_answer_choices */ SELECT doc FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND status = 'completed'
+            AND doc->'followups' @> $3::jsonb
+          ORDER BY updated_at DESC, run_id LIMIT 1`,
+        [
+          orgId,
+          sessionId,
+          JSON.stringify([{ kind: 'answer_choices', id: blockId }]),
+        ],
+      );
+      if (doc === undefined) return null;
+      const run = toRun(doc);
+      return { run, picked: run.answerChoicePicked === blockId };
+    });
+  }
+
+  async claimAnswerChoice(
+    orgId: string,
+    runId: string,
+    blockId: string,
+  ): Promise<boolean> {
+    return inOrgRead(
+      orgId,
+      async (k) => {
+        const row = await lockRun(k, orgId, runId);
+        if (row === null) return false;
+        const doc = row.doc;
+        if (
+          doc['answerChoicePicked'] !== undefined ||
+          answerChoicesOf(doc['followups'] as Followup[] | undefined)?.id !==
+            blockId
+        ) {
+          return false;
+        }
+        await saveRun(k, { ...doc, answerChoicePicked: blockId });
+        return true;
+      },
+      true,
+    );
+  }
+
+  async releaseAnswerChoice(
+    orgId: string,
+    runId: string,
+    blockId: string,
+  ): Promise<void> {
+    await inOrgRead(
+      orgId,
+      async (k) => {
+        const row = await lockRun(k, orgId, runId);
+        if (row === null || row.doc['answerChoicePicked'] !== blockId) return;
+        const { answerChoicePicked: _picked, ...rest } = row.doc;
+        await saveRun(k, rest);
       },
       true,
     );

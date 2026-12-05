@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import { formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 
 /**
  * The seal on each history row (`_ref`, `_ver`, `_pub`) is what the AI backend names as the earlier answers a new
@@ -20,7 +21,7 @@ describe('the seal on the history sent to the AI backend', () => {
       const [, sent] = formatPreviousConversations([
         { messageType: 'user_query', content: 'What does my file say?' },
         { _id: BOB_ANSWER, labelVer: 'v-bob', messageType: 'bot_response', content: '', _withheld: true },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.include({ role: 'bot_response', content: '', _withheld: true })
       expect(sent).to.not.have.any.keys(...SEAL)
@@ -41,7 +42,7 @@ describe('the seal on the history sent to the AI backend', () => {
           _ver: 'v-bob',
           _withheld: true,
         },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.deep.equal({ role: 'bot_response', content: '', _withheld: true })
     })
@@ -49,7 +50,7 @@ describe('the seal on the history sent to the AI backend', () => {
     it("the history filter's hidden answer is withheld too", () => {
       const [sent] = formatPreviousConversations([
         { _id: BOB_ANSWER, labelVer: 'v-bob', messageType: 'bot_response', content: '', answerHidden: { redacted: true, reason: 'no_longer_accessible' } },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.include({ content: '', _withheld: true })
       expect(sent).to.not.have.any.keys(...SEAL)
@@ -60,7 +61,7 @@ describe('the seal on the history sent to the AI backend', () => {
         { messageType: 'user_query', content: 'Pick one' },
         askCard,
         { _id: BOB_ANSWER, labelVer: 'v-bob', messageType: 'bot_response', content: '', _withheld: true },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(sent[1]).to.not.have.property('tool_results')
       expect(sent[1]).to.not.have.any.keys(...SEAL)
@@ -72,7 +73,7 @@ describe('the seal on the history sent to the AI backend', () => {
       it(`with ${what} and no tool data names nothing`, () => {
         const [sent] = formatPreviousConversations([
           { _id: DANA_ANSWER, labelVer: 'v-dana', messageType: 'bot_response', content, status: 'stopped' },
-        ] as never)
+        ] as never, NO_RECORD_OPTIONS)
 
         expect(sent).to.not.have.any.keys(...SEAL, '_withheld')
       })
@@ -83,7 +84,7 @@ describe('the seal on the history sent to the AI backend', () => {
     it('is sealed with its row and the version of its text', () => {
       const [sent] = formatPreviousConversations([
         { _id: DANA_ANSWER, labelVer: 'v-dana', messageType: 'bot_response', content: 'R says revenue grew.' },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.include({ _ref: DANA_ANSWER, _ver: 'v-dana', _pub: false })
     })
@@ -92,14 +93,14 @@ describe('the seal on the history sent to the AI backend', () => {
       const [, sent] = formatPreviousConversations([
         { messageType: 'user_query', content: 'Pick one' },
         { _id: DANA_ANSWER, labelVer: 'v-dana', messageType: 'bot_response', content: '', parts: [toolPart] },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.include({ _ref: DANA_ANSWER, _ver: 'v-dana' })
       expect(sent).to.have.property('tool_results')
     })
 
     it('a question keeps its seal, and a row written before versions is legacy', () => {
-      const [sent] = formatPreviousConversations([{ _id: DANA_ANSWER, messageType: 'user_query', content: '' }] as never)
+      const [sent] = formatPreviousConversations([{ _id: DANA_ANSWER, messageType: 'user_query', content: '' }] as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.include({ _ref: DANA_ANSWER, _ver: 'legacy' })
     })
@@ -108,7 +109,7 @@ describe('the seal on the history sent to the AI backend', () => {
       const [shared, own] = formatPreviousConversations([
         { _id: BOB_ANSWER, messageType: 'bot_response', content: 'Bob: R2 says so.', _ref: BOB_ANSWER, _ver: 'v-bob', _pub: false, _viaShare: true },
         { _id: DANA_ANSWER, labelVer: 'v-dana', messageType: 'bot_response', content: 'R says revenue grew.', _viaShare: 'yes' },
-      ] as never)
+      ] as never, NO_RECORD_OPTIONS)
 
       expect(shared).to.include({ _ref: BOB_ANSWER, _ver: 'v-bob', _pub: false, _viaShare: true })
       expect(own).to.not.have.property('_viaShare')

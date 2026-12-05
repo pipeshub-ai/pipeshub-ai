@@ -141,6 +141,12 @@ export const ATTACHMENT_TOO_LARGE_FEATURE = 'attachment_too_large';
  */
 export const ATTACHMENT_COUNT_FEATURE = 'attachment_count';
 
+/**
+ * A `followups` item of kind `answer_choices` (`POST …/internal/runs/{runId}/followups`): a block of choices under the
+ * answer, as ids and a label, kept with the run. Without it the worker sends the suggested questions alone, as before.
+ */
+export const FOLLOWUPS_ANSWER_CHOICES_FEATURE = 'followups_answer_choices';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [
@@ -176,6 +182,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     SKIPPED_INPUTS_FEATURE,
     ATTACHMENT_TOO_LARGE_FEATURE,
     ATTACHMENT_COUNT_FEATURE,
+    FOLLOWUPS_ANSWER_CHOICES_FEATURE,
   ],
 });
 

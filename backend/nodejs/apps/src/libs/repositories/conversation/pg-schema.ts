@@ -76,6 +76,17 @@ export function shapeHarnessFields(m: unknown): Obj | null {
   const v = isObj(m) ? m : {};
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
+  if (Array.isArray(v.answers) && v.answers.length > 0)
+    out.answers = v.answers.map((a) =>
+      pick(a, ['questionUuid', 'optionIds', 'text']),
+    );
+  if (isObj(v.answerChoices))
+    out.answerChoices = {
+      ...pick(v.answerChoices, ['id', 'label']),
+      options: Array.isArray(v.answerChoices.options)
+        ? v.answerChoices.options.map((o) => pick(o, ['id', 'recordId']))
+        : [],
+    };
   if (isObj(v.command)) {
     const command = pick(v.command, [
       'name',

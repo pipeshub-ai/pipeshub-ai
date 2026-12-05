@@ -4,6 +4,7 @@ import { useChatStore } from './store';
 import { buildStreamChatRequestForSlot } from './runtime';
 import { streamMessageForSlot } from './streaming';
 import { cancelCardSend, cardSendRunning, clearCardSend, questionSendKey, SEND_ABORTED, sendCard, type SendAttempt } from './card-send';
+import { buildCardAnswers } from './components/message-area/ask-user-question-card';
 import type { AskUserQuestionAnswer, PendingAskUserQuestion, StreamChatRequest } from './types';
 
 /**
@@ -42,7 +43,10 @@ export async function answerQuestionCard(
   const attempt = (): Promise<SendAttempt<true>> =>
     new Promise((resolve) => {
       const p = useChatStore.getState().slots[slotId]?.pendingAskUserQuestion;
-      const request = p ? buildStreamChatRequestForSlot(slotId, message) : null;
+      const built = p ? buildStreamChatRequestForSlot(slotId, message) : null;
+      // The text stays as it was; the same choices also go by id, so options that read alike stay apart.
+      const choices = p ? buildCardAnswers(p.payload, answers, message) : [];
+      const request = built && choices.length > 0 ? { ...built, answers: choices } : built;
       if (!p || !request) {
         resolve({ failed: { retry: false, code: SEND_ABORTED } });
         return;

@@ -3,7 +3,10 @@ import { framesOf } from '../projection/frame-version';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { NextFunction, Request, RequestHandler, Response } from 'express';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ConflictError,
+} from '../../../libs/errors/http.errors';
 import { orgHarnessOn } from '../config';
 import { ChatTurnService, turnIdempotencyKey } from '../application/chat-turns';
 import {
@@ -35,7 +38,16 @@ import {
   requestPrincipalKind,
   requestVia,
 } from './request-identity';
-import { boundedId, runCommandSchema, runInputSchema } from './schemas';
+import {
+  boundedId,
+  cardAnswersInput,
+  runCommandSchema,
+  runInputSchema,
+} from './schemas';
+import type {
+  DurableAnswerChoiceResolution,
+  DurableAnswerChoices,
+} from '../application/answer-choice-picks';
 import {
   COMMAND_LOCAL,
   REGENERATE_QUERY_LOCAL,
@@ -81,6 +93,9 @@ const ATTACHMENT_FIELDS = [
   'source',
 ] as const;
 
+/** A card reply's option ids beside its text (the chat routes' `answers`). */
+export const CARD_ANSWERS_FIELD = 'answers';
+
 /** The Slack thread a Slack turn came from (`{ channel, threadTs }`): the run's `input.reply` (D-SLACK-ASK). */
 export const SLACK_THREAD_FIELD = 'slackThread';
 
@@ -96,6 +111,9 @@ const SERVED_FIELDS = new Set([
   'callerEmail',
   'runId',
   SLACK_THREAD_FIELD,
+  // A card reply's option ids: every client sends them beside the `User selections:` text, which a durable run reads,
+  // so a reply that carries them is served where the same reply without them would be.
+  CARD_ANSWERS_FIELD,
 ]);
 
 /** The body field naming the coding engine for the chat a turn creates (CMDUI2). */
@@ -193,6 +211,11 @@ export interface ChatTurnRouteOptions {
   ) => Promise<boolean>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
+  /**
+   * The picks from answer-choices blocks kept with the conversation's runs. Absent: a body's `answers` is read as a
+   * card reply only, and no turn is a re-answer.
+   */
+  answerChoices?: Pick<DurableAnswerChoices, 'resolve'>;
 }
 
 type Json = Record<string, unknown>;
@@ -299,6 +322,10 @@ export function chatTurnInput(
         : item,
     );
   }
+  // A card reply's option ids ride beside its text; the worker checks them against the saved card. Not the admission
+  // field `answers` (the run whose question this answers).
+  const answers = cardAnswersInput.safeParse(sent[CARD_ANSWERS_FIELD]);
+  if (answers.success) picked['cardAnswers'] = answers.data;
   picked['chatMode'] ??= kind === 'chat' ? 'quick' : 'auto';
   const parsed = (
     turn === 'regenerate' ? regenerateInputSchema : runInputSchema
@@ -345,7 +372,24 @@ export function chatTurnInput(
     ...(input.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    ...(input.cardAnswers !== undefined
+      ? { cardAnswers: input.cardAnswers }
+      : {}),
   };
+}
+
+/**
+ * The turn's input once a pick from an answer-choices block was decided: a pick carries the server-resolved question
+ * and the option picked (never the client's own), and its ids are not a card's answers; ids that did not check against
+ * the block are dropped, the text going on as a plain follow-up.
+ */
+function inputWithPick(
+  input: RunInputSnapshot,
+  pick: DurableAnswerChoiceResolution,
+): RunInputSnapshot {
+  if (pick.kind !== 'chosen' && pick.kind !== 'refused') return input;
+  const { cardAnswers: _answers, ...rest } = input;
+  return pick.kind === 'chosen' ? { ...rest, answerChoice: pick.choice } : rest;
 }
 
 /** The command the route's expansion resolved for this turn (SLASH1), never the body's. */
@@ -704,6 +748,59 @@ export function chatTurnMiddleware(
       sessionId === undefined && turn === 'send' ? sentEngine : undefined;
     const repository =
       sessionId === undefined && turn === 'send' ? sentRepository : undefined;
+    // A pick from a block of answer choices kept with an earlier run: checked against that run's record, and claimed
+    // so it runs once. A check that cannot be made refuses the turn (fail closed); it is never run unchecked.
+    let pick: DurableAnswerChoiceResolution = { kind: 'none' };
+    if (
+      turn === 'send' &&
+      sessionId !== undefined &&
+      options.answerChoices !== undefined &&
+      isObject(body) &&
+      Array.isArray(body[CARD_ANSWERS_FIELD])
+    ) {
+      try {
+        pick = await options.answerChoices.resolve(
+          {
+            orgId: identity.orgId,
+            actorId: identity.actorId,
+            sessionId,
+            ...(agentKey !== null ? { agentKey } : {}),
+          },
+          body[CARD_ANSWERS_FIELD],
+        );
+      } catch {
+        next(
+          transportError(
+            new HarnessRunConfigUnavailableError(
+              'Whether this choice can be used could not be checked; try again',
+            ),
+          ),
+        );
+        return;
+      }
+      if (pick.kind === 'already_chosen') {
+        next(new ConflictError('This choice was already used'));
+        return;
+      }
+      if (pick.kind === 'busy') {
+        next(
+          new ConflictError(
+            'Another task is running in this conversation; choose again when it ends',
+          ),
+        );
+        return;
+      }
+    }
+    /** Takes the pick back when the turn it was made for did not start as a run. */
+    const releasePick = async (): Promise<void> => {
+      if (pick.kind !== 'chosen') return;
+      try {
+        await pick.release();
+      } catch {
+        // The run's record still names the block as picked: the person asks again, which is refused until it is read again.
+      }
+    };
+    const pickedInput = inputWithPick(input, pick);
     let start;
     try {
       start = await service.start({
@@ -727,13 +824,14 @@ export function chatTurnMiddleware(
           : {}),
         deadlineMs: CHAT_TURN_DEADLINE_MS,
         input: {
-          ...input,
+          ...pickedInput,
           ...(caller !== undefined ? { caller } : {}),
           ...(reply !== undefined ? { reply } : {}),
         },
         ...framesOf(req),
       });
     } catch (error) {
+      await releasePick();
       // Nothing was written: today's loop answers, as a client used to after a 503 (UX3 AR-2). Not a pin
       // that could not be made: that loop would run the turn on the live documents.
       if (
@@ -749,11 +847,13 @@ export function chatTurnMiddleware(
       return;
     }
     if (start.route === 'legacy') {
+      await releasePick();
       await legacy(start.resolved);
       return;
     }
     writeSseHead(res);
     if (start.route === 'queued') {
+      await releasePick();
       for (const frame of start.frames) res.write(formatSseFrame(frame));
       res.end();
       return;

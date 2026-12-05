@@ -85,6 +85,7 @@ import {
 import {
   Followup,
   FollowupsWrite,
+  storedFollowups,
 } from '../../../../modules/agent-harness/domain/followups';
 import {
   PreparedJournalAppend,
@@ -2256,7 +2257,7 @@ export class MongoExecutionStore
     runId: string,
     followups: readonly Followup[],
   ): Promise<FollowupsWrite | null> {
-    const stored = followups.map(({ text }) => ({ text }));
+    const stored = storedFollowups(followups);
     const written = await AgentRunModel.updateOne(
       { orgId, runId, status: 'completed', followups: { $exists: false } },
       { $set: { followups: stored } },
@@ -2279,6 +2280,54 @@ export class MongoExecutionStore
     };
     if (status !== 'completed') return { outcome: 'not_completed' };
     return { outcome: 'kept', followups: kept ?? [] };
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    const document = await AgentRunModel.findOne({
+      orgId: eq(orgId),
+      sessionId: eq(sessionId),
+      status: 'completed',
+      followups: { $elemMatch: { kind: 'answer_choices', id: blockId } },
+    })
+      .read('primary')
+      .lean();
+    if (document === null) return null;
+    const run = this.toRun(document);
+    return { run, picked: run.answerChoicePicked === blockId };
+  }
+
+  async claimAnswerChoice(
+    orgId: string,
+    runId: string,
+    blockId: string,
+  ): Promise<boolean> {
+    const written = await AgentRunModel.updateOne(
+      {
+        orgId,
+        runId,
+        answerChoicePicked: { $exists: false },
+        followups: { $elemMatch: { kind: 'answer_choices', id: blockId } },
+      },
+      { $set: { answerChoicePicked: blockId } },
+      MAJORITY_WRITE,
+    );
+    return written.modifiedCount === 1;
+  }
+
+  async releaseAnswerChoice(
+    orgId: string,
+    runId: string,
+    blockId: string,
+  ): Promise<void> {
+    await AgentRunModel.updateOne(
+      { orgId, runId, answerChoicePicked: blockId },
+      { $unset: { answerChoicePicked: '' } },
+      MAJORITY_WRITE,
+    );
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

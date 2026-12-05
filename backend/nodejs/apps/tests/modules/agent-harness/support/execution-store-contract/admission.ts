@@ -20,6 +20,7 @@ import type { PolicyContext } from '../../../../../src/modules/agent-harness/app
 import type { AdmissionStep } from '../../../../../src/modules/agent-harness/application/admission/pipeline';
 import type { Heads } from '../../../../../src/modules/control-plane';
 import { aPin } from '../a-pin';
+import { RECORD_CHOICES_LABEL } from '../../../../../src/libs/utils/answer-choices';
 import type { CompactRequests } from '../../../../../src/modules/agent-harness/domain/compact-requests';
 import type { NextRunEraser } from '../../../../../src/modules/agent-harness/domain/next-runs';
 
@@ -187,6 +188,57 @@ export function describeAdmissionCases(
       expect(await store().storeFollowups(h.newTenant().orgId, done.runId, [{ text: 'Elsewhere' }])).to.equal(null);
       expect(await store().storeFollowups(done.orgId, 'no-such-run', [{ text: 'Nowhere' }])).to.equal(null);
       expect((await h.service.get(done.orgId, done.runId))?.followups).to.equal(undefined);
+    });
+
+    const block = {
+      kind: 'answer_choices' as const,
+      id: 'blk1',
+      // A block of records is kept under the fixed label (the extension's own text could quote a record's title).
+      label: RECORD_CHOICES_LABEL,
+      options: [{ id: 'o1', recordId: 'r1' }, { id: 'o2' }],
+    };
+
+    it('keeps a block of answer choices beside the questions, as ids and a label only', async () => {
+      const run = await complete();
+      const offered = [{ text: 'Compare with last quarter' }, block];
+      expect(await store().storeFollowups(run.orgId, run.runId, offered)).to.deep.equal({
+        outcome: 'stored',
+        followups: offered,
+      });
+      expect((await h.service.get(run.orgId, run.runId))?.followups).to.deep.equal(offered);
+    });
+
+    it('finds the block of a session by its id on a completed run of that session only', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      const found = await store().findAnswerChoices(run.orgId, run.sessionId, 'blk1');
+      expect(found?.run.runId).to.equal(run.runId);
+      expect(found?.picked).to.equal(false);
+      expect(await store().findAnswerChoices(run.orgId, run.sessionId, 'other')).to.equal(null);
+      expect(await store().findAnswerChoices(run.orgId, 'another-session', 'blk1')).to.equal(null);
+      expect(await store().findAnswerChoices(h.newTenant().orgId, run.sessionId, 'blk1')).to.equal(null);
+    });
+
+    it('lets one caller pick from a block: a second claim is refused, and a released one can be made again', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      expect(await store().claimAnswerChoice(run.orgId, run.runId, 'blk1')).to.equal(true);
+      expect(await store().claimAnswerChoice(run.orgId, run.runId, 'blk1')).to.equal(false);
+      expect((await store().findAnswerChoices(run.orgId, run.sessionId, 'blk1'))?.picked).to.equal(true);
+      await store().releaseAnswerChoice(run.orgId, run.runId, 'other');
+      expect((await store().findAnswerChoices(run.orgId, run.sessionId, 'blk1'))?.picked).to.equal(true);
+      await store().releaseAnswerChoice(run.orgId, run.runId, 'blk1');
+      expect(await store().claimAnswerChoice(run.orgId, run.runId, 'blk1')).to.equal(true);
+    });
+
+    it('claims only a block the run holds, in its own org', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [{ text: 'Only a question' }, { text: 'Another' }]);
+      expect(await store().claimAnswerChoice(run.orgId, run.runId, 'blk1')).to.equal(false);
+      const other = await complete();
+      await store().storeFollowups(other.orgId, other.runId, [block]);
+      expect(await store().claimAnswerChoice(h.newTenant().orgId, other.runId, 'blk1')).to.equal(false);
+      expect(await store().claimAnswerChoice(other.orgId, other.runId, 'wrong')).to.equal(false);
     });
   });
 

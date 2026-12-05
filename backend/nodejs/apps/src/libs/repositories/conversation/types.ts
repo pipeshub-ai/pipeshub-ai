@@ -172,6 +172,8 @@ export interface MessageDto {
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
+  answers?: IMessage['answers'];
+  answerChoices?: IMessage['answerChoices'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;

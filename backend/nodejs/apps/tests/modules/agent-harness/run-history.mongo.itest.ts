@@ -55,7 +55,10 @@ import {
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { testCipher } from './support/data-protection';
+import { WorkerFeatureAvailability } from '../../../src/modules/agent-harness/application/worker-feature-availability';
+import { InMemoryWorkerFeatureSightings } from '../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
 import { enqueue, eraseFully, seed, world } from './support/session-erasure-world';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 
 registerHarnessModels([
   AgentSessionErasureModel,
@@ -93,7 +96,7 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
 
   /** What the legacy stream would send Python as history for this conversation now. */
   const conversationHistory = async (sessionId: string) =>
-    JSON.parse(JSON.stringify(formatPreviousConversations(await sessionMessages(sessionId)))) as Array<
+    JSON.parse(JSON.stringify(formatPreviousConversations(await sessionMessages(sessionId), NO_RECORD_OPTIONS))) as Array<
       Record<string, unknown>
     >;
 
@@ -399,5 +402,86 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
 
     expect(refused).to.be.instanceOf(Error);
     expect(await AgentJournalPayloadModel.countDocuments({})).to.equal(before);
+  });
+
+  describe('a durable reply to a question card', () => {
+    const CARD = {
+      name: 'ask_user_question',
+      userIntent: 'pick the policy the question is about',
+      questions: [{
+        uuid: 'q-policy',
+        question: 'Which policy do you mean?',
+        options: [
+          { id: 'opt_travel_policy', label: 'Travel policy', isUserInput: false },
+          { id: 'opt_expense_policy', label: 'Expense policy', isUserInput: false },
+        ],
+        multiSelect: false,
+      }],
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    };
+    // The text names one option and the ids another: the ids are what the run and the saved message get.
+    const REPLY = 'User selections:\n1. "Which policy do you mean?" → Travel policy';
+
+    const harness = (): ContractHarness => {
+      const clock = contractClock();
+      const h = createContractHarness(mongoBackend({ clock }), clock);
+      h.setRollout(V2);
+      const now = { now: () => Date.now() };
+      const availability = new WorkerFeatureAvailability({ sightings: new InMemoryWorkerFeatureSightings(now), clock: now });
+      h.setWorkerFeatures(availability);
+      return Object.assign(h, { availability });
+    };
+
+    /** A durable turn that ends on the card, saved by the durable writer, then the reply admitted with `answers`. */
+    const replied = async (answers: Array<{ questionUuid: string; optionIds: string[] }>) => {
+      const h = harness();
+      await (h as ContractHarness & { availability: WorkerFeatureAvailability }).availability.observe(['card_answers']);
+      const first = await h.admit(ask('Which policy applies to travel?'));
+      const claimed = await h.claim(first.run);
+      await h.service.commit({
+        commandId: `${first.run.runId}:answer`,
+        orgId: first.run.orgId,
+        runId: first.run.runId,
+        workerId: 'worker-a',
+        attemptId: 'attempt-worker-a',
+        fence: claimed.fence,
+        events: [
+          workerEvent('x.pipeshub.question.asked', { callId: 'call-ask', status: 'success', toolData: CARD }),
+          workerEvent('x.pipeshub.answer.finalized', { outcome: 'answered', answer: 'Which policy do you mean?', partTexts: ['Which policy do you mean?'], citations: [], confidence: null }, { critical: false }),
+        ],
+        legacyEvents: [],
+        transition: { status: 'completed', outcome: 'answer' },
+        outbox: [],
+      });
+      const second = await h.admit({
+        sessionId: first.sessionId,
+        input: { ...ask(REPLY).input, cardAnswers: answers },
+      });
+      const messages = await sessionMessages(first.sessionId);
+      const claimedReply = await h.claim(second.run);
+      return { messages, reply: messages.filter((m) => m.messageType === 'user_query').at(-1), input: claimedReply.input };
+    };
+
+    it('the run gets the checked ids and the reply\'s saved message keeps them, text disagreeing', async () => {
+      const ids = [{ questionUuid: 'q-policy', optionIds: ['opt_expense_policy'] }];
+      const { messages, reply, input } = await replied(ids);
+      // The card turn's answer carries the card, which is what the reply is checked against.
+      const answer = messages.find((m) => m.messageType === 'bot_response');
+      expect(answer?.tools?.map((t: { toolResult: unknown }) => t.toolResult)).to.deep.equal([CARD]);
+      expect(reply?.content).to.equal(REPLY);
+      expect(reply?.answers).to.deep.equal(ids);
+      expect(input?.cardAnswers).to.deep.equal(ids);
+    });
+
+    it('ids the card did not ask reach neither the run nor the saved message', async () => {
+      for (const forged of [
+        [{ questionUuid: 'q-policy', optionIds: ['opt_made_up'] }],
+        [{ questionUuid: 'q-other', optionIds: ['opt_expense_policy'] }],
+      ]) {
+        const { reply, input } = await replied(forged);
+        expect(reply?.answers, JSON.stringify(forged)).to.equal(undefined);
+        expect(input, JSON.stringify(forged)).to.not.have.property('cardAnswers');
+      }
+    });
   });
 });

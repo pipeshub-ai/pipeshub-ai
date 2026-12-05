@@ -75,6 +75,7 @@ import { AGUI_PROTOCOL, LEGACY_PROTOCOL } from '../../../../src/modules/enterpri
 import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/constants/constants'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -734,7 +735,7 @@ describe('Enterprise Search Utils', () => {
         { messageType: 'user_query', content: 'Hello' },
         { messageType: 'bot_response', content: 'Hi there' },
       ]
-      const result = formatPreviousConversations(messages)
+      const result = formatPreviousConversations(messages, NO_RECORD_OPTIONS)
 
       expect(result).to.be.an('array')
       expect(result.length).to.equal(2)
@@ -743,7 +744,7 @@ describe('Enterprise Search Utils', () => {
     })
 
     it('should handle empty messages array', () => {
-      const result = formatPreviousConversations([])
+      const result = formatPreviousConversations([], NO_RECORD_OPTIONS)
       expect(result).to.be.an('array').that.is.empty
     })
 
@@ -753,7 +754,7 @@ describe('Enterprise Search Utils', () => {
         { messageType: 'error', content: 'Something went wrong' },
         { messageType: 'bot_response', content: 'Hi' },
       ]
-      const result = formatPreviousConversations(messages)
+      const result = formatPreviousConversations(messages, NO_RECORD_OPTIONS)
       expect(result).to.have.length(2)
       expect(result.every((m: any) => m.role !== 'error')).to.be.true
     })
@@ -766,7 +767,7 @@ describe('Enterprise Search Utils', () => {
           referenceData: [{ name: 'Doc1', key: 'k1' }],
         },
       ]
-      const result = formatPreviousConversations(messages)
+      const result = formatPreviousConversations(messages, NO_RECORD_OPTIONS)
       expect(result[0]).to.have.property('referenceData')
       expect(result[0]!.referenceData).to.have.length(1)
     })
@@ -779,7 +780,7 @@ describe('Enterprise Search Utils', () => {
           referenceData: [],
         },
       ]
-      const result = formatPreviousConversations(messages)
+      const result = formatPreviousConversations(messages, NO_RECORD_OPTIONS)
       expect(result[0]).to.not.have.property('referenceData')
     })
   })
@@ -2484,7 +2485,7 @@ describe('Enterprise Search Utils - coverage', () => {
         { messageType: 'error', content: 'Error occurred' },
         { messageType: 'bot_response', content: 'Hi', referenceData: [{ name: 'doc1' }] },
       ]
-      const result = formatPreviousConversations(messages as any)
+      const result = formatPreviousConversations(messages as any, NO_RECORD_OPTIONS)
       expect(result).to.have.lengthOf(2)
     })
 
@@ -2498,7 +2499,7 @@ describe('Enterprise Search Utils - coverage', () => {
         },
         { messageType: 'bot_response', content: 'Hi' },
       ]
-      const result = formatPreviousConversations(messages as any)
+      const result = formatPreviousConversations(messages as any, NO_RECORD_OPTIONS)
       expect(result).to.have.lengthOf(2)
       expect(result.map((m: any) => m.role)).to.not.include('tool_call')
     })
@@ -2514,7 +2515,7 @@ describe('Enterprise Search Utils - coverage', () => {
           tools: [{ toolName: 'ask_user_question', toolResult: payload }],
         },
       ]
-      const result = formatPreviousConversations(messages as any)
+      const result = formatPreviousConversations(messages as any, NO_RECORD_OPTIONS)
       expect(result).to.have.lengthOf(2)
       expect(result[1]!.tool_results).to.deep.include({
         tool_id: 'ask_user_question',
@@ -2528,7 +2529,7 @@ describe('Enterprise Search Utils - coverage', () => {
       const messages = [
         { messageType: 'bot_response', content: 'Answer', referenceData: [{ name: 'doc1' }] },
       ]
-      const result = formatPreviousConversations(messages as any)
+      const result = formatPreviousConversations(messages as any, NO_RECORD_OPTIONS)
       expect(result[0]).to.have.property('referenceData')
     })
 
@@ -2536,7 +2537,7 @@ describe('Enterprise Search Utils - coverage', () => {
       const messages = [
         { messageType: 'user_query', content: 'Question', referenceData: [] },
       ]
-      const result = formatPreviousConversations(messages as any)
+      const result = formatPreviousConversations(messages as any, NO_RECORD_OPTIONS)
       expect(result[0]).to.not.have.property('referenceData')
     })
 
@@ -2547,7 +2548,7 @@ describe('Enterprise Search Utils - coverage', () => {
         content: 'Waiting for your approval to run create_issue on Jira.',
         parts: [part('completed'), part('failed'), part('blocked'), part('awaiting_approval')],
       }]
-      const [turn] = formatPreviousConversations(messages as any) as any[]
+      const [turn] = formatPreviousConversations(messages as any, NO_RECORD_OPTIONS) as any[]
       expect(turn.tool_results.map((r: any) => r.status)).to.deep.equal(['success', 'error', 'error', 'error'])
     })
   })
