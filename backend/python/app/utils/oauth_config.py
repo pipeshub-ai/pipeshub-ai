@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import logging
 import re
@@ -334,10 +335,100 @@ def register_oauth_url_rule(connector_type: str, rule: OAuthUrlRule) -> None:
     _OAUTH_URL_RULES[connector_type.replace(" ", "").lower()] = rule
 
 
+# ---------------------------------------------------------------------------
+# OAuth-app destination-URL validation
+# ---------------------------------------------------------------------------
+
+# The URL fields an OAuth app's code exchange and refresh send the client secret to.
+# A value saved here decides where that secret travels, so each is validated on save.
+_OAUTH_DESTINATION_URL_KEYS = ("tokenUrl", "authorizeUrl", "instanceUrl")
+
+# Hosts Salesforce owns: login and My Domain on salesforce.com, Lightning and Experience
+# sites on force.com, Government Cloud Plus on salesforce.mil.
+_SALESFORCE_OAUTH_DESTINATION_DOMAINS = ("salesforce.com", "force.com", "salesforce.mil")
+
+
+def _oauth_destination_error(key: str) -> str:
+    return (
+        f"The OAuth app's {key} must be an https URL on a public host, not an http URL "
+        "and not an IP address on an internal network."
+    )
+
+
+def _salesforce_destination_error(key: str) -> str:
+    return (
+        f"The Salesforce OAuth app's {key} must be an https URL on a Salesforce host, such "
+        "as https://login.salesforce.com or https://yourcompany.my.salesforce.com."
+    )
+
+
+def _oauth_destination_https_host(key: str, value: object, error: Callable[[str], str]) -> str:
+    """Return the lowercase host of a non-blank https destination URL, or "" when blank.
+
+    A token or authorize endpoint carries a path (``/services/oauth2/token``), so a path or
+    query is allowed; only the scheme and host are constrained. Embedded credentials and a
+    missing host are rejected. Raises ValueError(``error(key)``)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(error(key))
+    raw = value.strip()
+    if not raw:
+        return ""
+    if any(ch.isspace() or ch == "\\" or ord(ch) < 0x20 for ch in raw):
+        raise ValueError(error(key))
+    try:
+        parsed = urlparse(raw)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(error(key)) from None
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port == 0
+        or not host
+    ):
+        raise ValueError(error(key))
+    return host
+
+
+def validate_oauth_destinations(connector_type: str, settings: dict[str, Any] | None) -> None:
+    """Refuse an OAuth app whose destination URLs could leak the client secret or reach inside.
+
+    ``tokenUrl``, ``authorizeUrl`` and ``instanceUrl`` each receive the client secret from the
+    server, so every value present must be a public https endpoint and never a bare IP address,
+    which may be a private, loopback or link-local host such as 169.254.169.254, 10.0.0.5,
+    127.0.0.1 or ::1 (SSRF). For Salesforce the host must also be one Salesforce owns, the same
+    rule its Login and Instance URLs already follow. Runs for every connector type, those with
+    no rule of their own included, so a custom OAuth app cannot be aimed inside either. Raises
+    ValueError with a message an admin can act on; the caller turns it into a 400."""
+    settings = settings or {}
+    is_salesforce = (connector_type or "").replace(" ", "").lower() == "salesforce"
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        host = _oauth_destination_https_host(key, settings.get(key), _oauth_destination_error)
+        if not host:
+            continue
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            # A bare IP literal is never a published OAuth endpoint and may be internal.
+            raise ValueError(_oauth_destination_error(key))
+        if is_salesforce and (
+            not any(host.endswith(f".{domain}") for domain in _SALESFORCE_OAUTH_DESTINATION_DOMAINS)
+            or not all(_DNS_LABEL.match(label) for label in host.split("."))
+        ):
+            raise ValueError(_salesforce_destination_error(key))
+
+
 def check_oauth_url_settings(connector_type: str, settings: dict[str, Any] | None) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.check(settings or {})
+    validate_oauth_destinations(connector_type, settings)
 
 
 def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
