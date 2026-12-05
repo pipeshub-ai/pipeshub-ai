@@ -24,6 +24,7 @@ from .unstamped_support import (
     OA,
     OB,
     SRC,
+    TA,
     UA,
     UA_M,
     UB,
@@ -39,15 +40,19 @@ pytestmark = pytest.mark.integration
 
 UD, UD_M = f"{P}ud", f"{P}ud-m"
 UL, UL_M = f"{P}ul", f"{P}ul-m"
-APPS = (APP_A, APP_U_A, APP_E_A, APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A)
-OF_ORG_A = {APP_A, APP_U_A, APP_E_A}                 # stamped with A, or unstamped and linked to A alone
+APP_U_AA = f"{P}app-u-aa"                         # unstamped, linked to org A by two edges: still org A's alone (distinct orgs, not edges, count)
+APPS = (APP_A, APP_U_A, APP_E_A, APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A, APP_U_AA)
+OF_ORG_A = {APP_A, APP_U_A, APP_E_A, APP_U_AA}       # stamped with A, or unstamped and linked to A alone
 
 
 def _world() -> tuple[list[dict], list[dict]]:
     nodes, edges = world()
     nodes += [_node("User", UD, orgId=OA, userId=UD_M, email="ud@example.com", fullName="Ud", isActive=True),
-              _node("User", UL, orgId=OA, userId=UL_M, email="ul@example.com", fullName="Ul", isActive=True)]
-    edges += [user_app(UD, a) for a in APPS] + [authenticated_as(UL, SRC, a) for a in APPS]
+              _node("User", UL, orgId=OA, userId=UL_M, email="ul@example.com", fullName="Ul", isActive=True),
+              _node("App", APP_U_AA, with_org=False, name=APP_U_AA, type="ONEDRIVE", appGroup="OneDrive", scope="team", isActive=True, createdAtTimestamp=1)]
+    edges += [user_app(UD, a) for a in APPS] + [authenticated_as(UL, SRC, a) for a in APPS] + [user_app(TA, APP_U_AA)]
+    # two links from org A (distinct timestamps, so neither store folds them into one)
+    edges += [{"type": "ORG_APP_RELATION", "from": OA, "to": APP_U_AA, "props": {"createdAtTimestamp": ts}} for ts in (1_700_000_000_000, 1_700_000_000_001)]
     return nodes, edges
 
 
