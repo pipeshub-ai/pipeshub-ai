@@ -139,10 +139,13 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     `memoryKey` and the after-turn pass's known-list skip) match exact normalised keys, so they never see a
     paraphrase; they count only lexical-reach misses, which `pinnedMiss` already counts.
   - **Labelled lookups, the production half of the measure D8 waits on.** In the reference deployment, people who
-    opt in see their own lookups, empty or not: the query and the memories it returned. For each they mark whether
-    a memory they had answered it and was not returned. A non-empty lookup can miss too, when it returns a memory
-    that shares a word ("prefer") and misses the one that answers ("ThinkPad"). Everything shown was already given
-    to that person's own run, so no one sees memory they could not see before.
+    opt in see their own lookups, empty or not: the query and the memories it returned. For each they pick, from
+    their own Memories page, a memory that answered it and was not returned, if there was one. It counts as a miss
+    only if that memory was `servableTo` the run at the time (D2); a suppressed, pending or inaccessible memory was
+    rightly not returned and would not be returned by D8 either. A non-empty lookup can miss too, when it returns a
+    memory that shares a word ("prefer") and misses the one that answers ("ThinkPad"). Everything shown was already
+    given to that person's own run or is on their own Memories page, so no one sees memory they could not see
+    before.
   - The recall suite gains a *paraphrase slice* (at least 40 cases whose request and answering memory share no
     `memoryTerms` token, the tokens BM25 actually scores) and an *absent slice* (at least 40 cases where nothing
     stored answers). The lexical baseline on both is measured, not assumed. The slices measure what D8 would add and
@@ -159,17 +162,23 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     wrote them, as `eligible` lists them today. A text index on MongoDB, `tsvector` with a GIN index on PostgreSQL,
     a scan in memory.
   - **One serving rule, `servableTo(run)`, named once and used by every path** (admission, `recall_memories`, D2's
-    search, D8's filter and check). It is today's admission rule written down in one place, not a new rule:
-    - `recallableFor`: owner for `user`; owner and conversation for `session`; `agentKey` alone for `agent`;
-    - current: not superseded, not tombstoned;
-    - not suppressed: `recall` is not `false` (D7);
-    - no `user` memory in a shared conversation (SS2), whatever else matches;
-    - the memory's source label passes for this reader (`passingTurns`).
+    search, D3's key match, D8's filter and check). It is today's admission rule, by reference rather than restated:
+    - `currentRecallable` (`domain/memory.ts`), unchanged: `status` is `accepted`, the label is complete, the memory
+      is current (not superseded), and `recallableFor` holds (owner for `user`; owner and conversation for
+      `session`; for `agent`, the run's policy is `agent` and the `agentKey` matches, whoever wrote it);
+    - and, as admission applies after it today: no `user` memory in a shared conversation (SS2), and the source
+      label passes for this reader (`passingTurns`);
+    - and one new condition: not suppressed, `recall` is not `false` (D7).
 
-    The store applies the parts it can index (scope, owner, conversation, `agentKey`, current, `recall`, the
-    shared-conversation exclusion) before ranking; the source-label check runs on the candidates after.
-  - Admission and `recall_memories` take up to 100 candidates from it, merge them with the newest 50, and BM25-rank
-    the union as today.
+    A deleted memory needs no condition: delete removes the row (the tombstone only stops relearning).
+  - **What the store filters, and how the rest cannot starve the limit.** The store applies every part it can index
+    (status, complete label, current, scope, owner, conversation, the `agent` arm only under an `agent` policy,
+    `recall`, the shared-conversation exclusion) before ranking. The source-label check cannot be indexed, so the
+    caller takes candidates in pages of 100 and keeps fetching until it holds 100 that pass the whole rule or has
+    checked 1,000. Memories the run may not receive therefore cannot fill the candidate limit; the 1,000-row cap is
+    the stated worst case, logged when reached (`memory.search_served` `capped`).
+  - Admission and `recall_memories` take up to 100 servable candidates from it, merge them with the newest 50, and
+    BM25-rank the union as today.
   - The shared contract suite covers it on every store: a match older than the newest 200 is found, another person's
     is not, another person's `agent` memory of the same agent is, and one of another agent is not.
   - IDF is computed over the candidate set; recorded as a deviation from today's "corpus is the listed memories".
@@ -185,7 +194,9 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - At `propose`, a match against current memories on the key a tombstone uses (owner, scope, the conversation for
     `session` scope, and `memoryKey`, the normalised content) returns the existing id. An `agent` memory matches on
     `agentKey` and `memoryKey`, whoever wrote it.
-  - On a key hit nothing new is stored and `memory.proposed` logs `duplicateOf`.
+  - A key hit counts only against a memory that is `servableTo` the proposing run. On such a hit nothing new is
+    stored and `memory.proposed` logs `duplicateOf`. An existing `agent` memory whose source this reader cannot
+    open is not a hit: the new proposal is stored with its own source, so the fact stays recallable from it.
   - The same fact said in a second conversation does not hit the key, because the key holds the conversation for
     `session` scope. It is stored as that conversation's own `session` memory, the only way the second conversation
     can recall it (`recallableFor` requires the conversation to match).
@@ -201,6 +212,10 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - its origin is `user` and its label is first party (the person typed it);
   - the old one is superseded (kept for audit, never recalled);
   - the old wording is buried, so the after-turn pass cannot learn it again.
+- A correction always retires its target, even when D3 would call its text a duplicate. If the edited text matches
+  another current memory, the target is superseded by that memory (`supersededBy` names it) and nothing new is
+  stored; otherwise the correction is stored and `replaces` the target. Either way the old wording is never left
+  current.
 - The row keeps its place in the list, and the person sees one memory, not two.
 - Deleting the edited memory deletes its chain, as a correction's delete does today.
 
@@ -262,9 +277,10 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - Vectors are stored through `IVectorDBService` in a per-org memory collection, on all four stores.
   - Candidates are the union of lexical and dense top-k, fused by RRF, then optionally a cross-encoder reranks to the
     20.
-  - The dense query applies `servableTo`'s indexable parts (D2) as a filter before top-k, so memories the run may
-    not receive cannot crowd out the ones it may: in a shared conversation, the person's `user` memories never take
-    the slots of the `agent` memories it is served.
+  - The dense query fetches 50 candidates with `servableTo`'s indexable parts (D2) as a filter before top-k, and,
+    as D2's search does, keeps fetching pages until it holds 50 that pass the whole rule, including the source
+    label, or has checked 1,000. The rule this enforces: a memory the run may receive is never displaced from the
+    candidates by one it may not, up to that stated cap.
   - After fusion the whole of `servableTo` runs again, including the source-label check (`passingTurns`): MemLeak's
     hard gate, with the scope-aware rule instead of bare owner equality, which would drop the `agent` memories D2
     serves. The pre-filter is for recall; this check is for access.
