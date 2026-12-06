@@ -685,11 +685,15 @@ class TestPlaceholderSweep:
         await connector._sweep_placeholder_records("org-1")
         assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
         reads_before = len(atlassian_api.calls("GET", restriction))
+        version, revision = db.records["5"].version, db.records["5"].external_revision_id
 
         await connector._sweep_placeholder_records("org-1")
 
         assert len(atlassian_api.calls("GET", restriction)) > reads_before, "its restrictions are read again"
         assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"], "its grants stay"
+        assert (db.records["5"].version, db.records["5"].external_revision_id) == (version, revision), (
+            "an unchanged page keeps its version and revision"
+        )
 
     async def test_a_full_sync_ends_with_the_sweep(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
