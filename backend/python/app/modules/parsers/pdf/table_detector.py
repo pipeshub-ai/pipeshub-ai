@@ -42,6 +42,10 @@ _GATE_PICTURE_LABELS = (1, 18)  # image, chart
 # above these. Lower sends more pages (slower, a little more recall).
 _GATE_MIN_SCORE = float(os.environ.get("PDF_TABLE_GATE_TABLE_SCORE", "0.2"))
 _GATE_PICTURE_MIN_SCORE = float(os.environ.get("PDF_TABLE_GATE_PICTURE_SCORE", "0.3"))
+# An image or chart smaller than this fraction of the page (an admonition icon,
+# a bullet glyph, a logo) doesn't send the page to heron on its own: on manuals
+# such icons sent a third of all pages to heron for no table and no figure.
+_GATE_PICTURE_MIN_AREA = float(os.environ.get("PDF_TABLE_GATE_PICTURE_AREA", "0.005"))
 _GATE_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _GATE_STD = np.array([0.229, 0.224, 0.225], np.float32)
 
@@ -101,10 +105,12 @@ def _gate_passes(sess: "InferenceSession", img_rgb: np.ndarray) -> bool:
         "image": x,
         "scale_factor": np.array([[_GATE_SIZE / h, _GATE_SIZE / w]], np.float32),
     })[0]
+    min_area = _GATE_PICTURE_MIN_AREA * w * h
     return any(
         (int(c) == _GATE_TABLE_LABEL and s >= _GATE_MIN_SCORE)
-        or (int(c) in _GATE_PICTURE_LABELS and s >= _GATE_PICTURE_MIN_SCORE)
-        for c, s, *_ in out
+        or (int(c) in _GATE_PICTURE_LABELS and s >= _GATE_PICTURE_MIN_SCORE
+            and (x1 - x0) * (y1 - y0) >= min_area)
+        for c, s, x0, y0, x1, y1 in out
     )
 
 
@@ -115,31 +121,46 @@ def detect_layout_boxes(
     (x0, y0, x1, y1) with scores, or None when no model is available. Fractions,
     because a raster's nominal scale can disagree with pdfplumber's page size
     (e.g. pages with a non-default UserUnit)."""
+    return detect_layout_boxes_batch([img_rgb])[0]
+
+
+def detect_layout_boxes_batch(
+    imgs_rgb: list[np.ndarray],
+) -> list[Optional[dict[str, list[tuple[tuple[float, float, float, float], float]]]]]:
+    """``detect_layout_boxes`` of each image, with one heron call for all the pages
+    the gate passes: the same boxes as page by page, for less CPU per page."""
     heron = None if os.environ.get("PDF_TABLE_MODEL", "heron") == "off" else _session("heron")
     if heron is None:
-        return None
+        return [None] * len(imgs_rgb)
     try:
         gate = _session("gate")
-        if gate is not None and not _gate_passes(gate, img_rgb):
-            return {"table": [], "picture": [], "caption": []}
-        h, w = img_rgb.shape[:2]
-        x = cv2.resize(img_rgb, (_HERON_SIZE, _HERON_SIZE), interpolation=cv2.INTER_CUBIC)
+        todo = [i for i, img in enumerate(imgs_rgb) if gate is None or _gate_passes(gate, img)]
+        if not todo:
+            return [{"table": [], "picture": [], "caption": []} for _ in imgs_rgb]
+        sizes = [imgs_rgb[i].shape[1::-1] for i in todo]  # (w, h)
         labels, boxes, scores = heron.run(None, {
-            "images": np.ascontiguousarray(x.transpose(2, 0, 1)[None]),
-            "orig_target_sizes": np.array([[w, h]], np.int64),
+            "images": np.ascontiguousarray(np.stack([
+                cv2.resize(imgs_rgb[i], (_HERON_SIZE, _HERON_SIZE), interpolation=cv2.INTER_CUBIC).transpose(2, 0, 1)
+                for i in todo
+            ])),
+            "orig_target_sizes": np.array(sizes, np.int64),
         })
     except Exception as e:
         logger.warning("Table model failed on a page, using rule-based tables: %s", e)
-        return None
+        return [None] * len(imgs_rgb)
 
-    def pick(label: int, min_score: float) -> list[tuple[tuple[float, float, float, float], float]]:
+    def pick(k: int, label: int, min_score: float) -> list[tuple[tuple[float, float, float, float], float]]:
+        w, h = sizes[k]
         return [
             ((float(b[0]) / w, float(b[1]) / h, float(b[2]) / w, float(b[3]) / h), float(s))
-            for lab, b, s in zip(labels[0], boxes[0], scores[0])
+            for lab, b, s in zip(labels[k], boxes[k], scores[k])
             if int(lab) == label and s >= min_score
         ]
-    return {
-        "table": pick(_HERON_TABLE_LABEL, _TABLE_MIN_SCORE),
-        "picture": pick(_HERON_PICTURE_LABEL, _PICTURE_MIN_SCORE),
-        "caption": pick(_HERON_CAPTION_LABEL, _PICTURE_MIN_SCORE),
-    }
+    out: list[Optional[dict]] = [{"table": [], "picture": [], "caption": []} for _ in imgs_rgb]
+    for k, i in enumerate(todo):
+        out[i] = {
+            "table": pick(k, _HERON_TABLE_LABEL, _TABLE_MIN_SCORE),
+            "picture": pick(k, _HERON_PICTURE_LABEL, _PICTURE_MIN_SCORE),
+            "caption": pick(k, _HERON_CAPTION_LABEL, _PICTURE_MIN_SCORE),
+        }
+    return out

@@ -110,6 +110,9 @@ _RASTER_WINDOW_PAGES = 16
 # (~1.5 MB each), so a wider window means fewer whole-document opens per render.
 MODEL_DPI = 72
 MODEL_RASTER_WINDOW_PAGES = 32
+# Pages per layout-model call: a batch gives the same boxes for ~10% less CPU a
+# page. A divisor of MODEL_RASTER_WINDOW_PAGES, so a batch stays in one window.
+MODEL_BATCH_PAGES = 4
 
 # A page carrying more vector primitives than this is a CAD/GIS drawing sheet
 # rather than a document page, and has no document layout to recover: the
@@ -2910,11 +2913,32 @@ def _detect_model_boxes(
         # in-thread renders corrupt it for the life of the process. Without a
         # cache each page reopens the whole PDF in the worker, which is
         # quadratic in its length (a 1,216-page PDF: 205 s -> 656 s).
+        if raster_cache is not None and raster_cache._num_pages:
+            return _batched_model_boxes(int(getattr(page, "page_number", 1)), raster_cache)
         img, _ = _rasterize_page(page, MODEL_DPI, pdf_path=pdf_path, raster_cache=raster_cache)
         return detect_layout_boxes(img)
     except Exception as e:
         logger.warning("Page render for the table model failed, using rule-based tables: %s", e)
         return None
+
+
+# The current batch of model boxes for each document's model raster cache.
+_MODEL_BOXES: "weakref.WeakKeyDictionary[DocumentRasterCache, dict[int, Any]]" = weakref.WeakKeyDictionary()
+
+
+def _batched_model_boxes(page_number: int, raster_cache: DocumentRasterCache) -> Optional[dict[str, list[Any]]]:
+    """``page_number``'s model boxes, computed with the next MODEL_BATCH_PAGES - 1
+    pages in one model call. Pages are parsed in order, so the rest are used next;
+    a page that turns out not to need boxes (no words) costs its model run."""
+    from app.modules.parsers.pdf.table_detector import detect_layout_boxes_batch
+
+    batch = _MODEL_BOXES.setdefault(raster_cache, {})
+    if page_number not in batch:
+        numbers = range(page_number, min(page_number + MODEL_BATCH_PAGES - 1, raster_cache._num_pages) + 1)
+        imgs = [raster_cache.get(n)[0] for n in numbers]
+        batch.clear()
+        batch.update(zip(numbers, detect_layout_boxes_batch(imgs)))
+    return batch[page_number]
 
 
 def _prefer_model_tables(
