@@ -177,8 +177,8 @@ async def _digest(w: W) -> str:
         parameters=_mine(w))
     def canon(value: Any) -> str:  # noqa: ANN401
         return json.dumps(value, sort_keys=True, default=str)
-    # Neo4j orders neither labels() nor collect()'s rows; lists inside properties keep their order.
-    rows = [{**row, "labels": sorted(row["labels"]), "out": sorted(row["out"], key=canon)} for row in rows]
+    # Neo4j orders neither labels() nor collect()'s rows, and a record and its type node share an id; lists inside properties keep their order.
+    rows = sorted(({**row, "labels": sorted(row["labels"]), "out": sorted(row["out"], key=canon)} for row in rows), key=canon)
     return hashlib.sha256(canon(rows).encode()).hexdigest()
 
 
