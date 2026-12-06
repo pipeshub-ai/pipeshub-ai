@@ -330,7 +330,7 @@ class TestEnableDisable:
 
     async def test_disable_unknown_skill_is_404(self, graph: _LifecycleGraphProvider) -> None:
         req = _request("user-a", "org-1", graph)
-        with pytest.raises(HTTPException) as exc:
+        with _as_role("member"), pytest.raises(HTTPException) as exc:
             await disable_skill(req, "nope")
         assert exc.value.status_code == 404
 

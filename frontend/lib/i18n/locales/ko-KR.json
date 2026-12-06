@@ -951,6 +951,7 @@
     "clearSearch": "검색 지우기",
     "rowActions": {
       "open": "열기",
+      "details": "Details",
       "preview": "미리 보기",
       "goToParent": "상위 폴더로 이동",
       "goToNamed": "{{name}}(으)로 이동",
@@ -1216,6 +1217,14 @@
     "failedToLoad": "불러오기 실패",
     "generatingTitle": "채팅 생성 중…",
     "newChat": "새 채팅",
+    "temporaryChat": "임시 채팅",
+    "temporaryChatToggleAria": "임시 또는 시크릿 채팅 시작",
+    "temporaryChatTooltip": "임시 채팅을 시작합니다. 기록이나 검색에 저장되지 않습니다.",
+    "temporaryChatClose": "임시 채팅 닫기",
+    "temporaryChatDeleted": "임시 채팅이 삭제되었습니다",
+    "temporaryChatNoticeSaved": "채팅 기록이나 검색에 나타나지 않으며, 공유·고정·포크할 수 없습니다.",
+    "temporaryChatNoticeDeleted": "닫으면 삭제되며, 늦어도 24시간 후에는 삭제됩니다. 새로고침해도 유지됩니다.",
+    "temporaryChatPlaceholder": "무엇이든 물어보세요. 이 채팅은 저장되지 않습니다",
     "startChat": "채팅 시작",
     "backToAgents": "모든 에이전트",
     "agentSidebarLabel": "에이전트",
@@ -1245,6 +1254,7 @@
     "sidebarRunning": "백그라운드에서 처리 중",
     "sidebarRunningOpen": "처리 중",
     "pinFailed": "채팅을 고정하지 못했습니다",
+    "answerInProgressSidebar": "답변이 끝날 때까지 기다리거나 먼저 중지를 누르세요.",
     "unpinFailed": "채팅 고정을 해제하지 못했습니다",
     "export": {
       "menuItem": "내보내기",
@@ -1736,6 +1746,9 @@
       "uploadFailedNamedRetry": "{{name}}을(를) 첨부하지 못했습니다. 다시 시도해 주세요.",
       "unsupportedType": "지원하지 않는 파일 형식: {{names}}. 지원 형식: {{types}}.",
       "fileTooLarge": "파일이 너무 큽니다: {{names}}. 파일당 최대 크기는 {{maxMb}} MB입니다.",
+      "filesTooLarge": "파일이 너무 큽니다: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (최대 {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "메시지당 첨부 파일은 최대 {{max}}개입니다.",
       "pasteTruncated": "\n\n[내용이 잘렸습니다: 붙여넣은 텍스트가 최대 첨부 크기를 초과했습니다.]",
       "uploading": "업로드 중…",
@@ -2019,6 +2032,8 @@
       "kindAction": "액션",
       "showMore": "{{count}}개 더 보기",
       "askAdmin": "관리자에게 연결을 요청하세요",
+      "askOwner": "개인 액션입니다. 에이전트 소유자에게 전환을 요청하세요.",
+      "ownerUnchecked": "누가 연결할 수 있는지 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
       "serviceAccount": "이 에이전트는 자체 연결을 사용합니다. 관리자에게 Agent Builder에서 {{tools}}을(를) 연결해 달라고 요청하세요.",
       "toolsetUnavailable": "여기서 로그인을 시작할 수 없습니다. Workspace → 작업에서 연결하세요.",
       "connectedAskAgain": "연결되었습니다. 사용하려면 다시 질문하세요.",
@@ -2165,6 +2180,12 @@
         "done": "완료",
         "error": "실패"
       }
+    },
+    "webSearchOff": {
+      "title": "웹 검색이 꺼져 있습니다",
+      "adminBody": "관리자가 조직의 웹 검색을 껐습니다. 다시 사용하려면 Workspace → 웹 검색에서 켜세요.",
+      "memberBody": "조직의 웹 검색이 꺼져 있어 답변에서 웹을 사용할 수 없습니다.",
+      "openSettings": "웹 검색 설정 열기"
     },
     "webSearchSetup": {
       "title": "웹 검색이 아직 설정되지 않았습니다",
@@ -3879,11 +3900,18 @@
       "fileUploadLimit": "파일 업로드 제한",
       "fileUploadLimitLabel": "파일 업로드 제한",
       "fileUploadLimitDescription": "업로드 가능한 최대 파일 크기",
+      "responseLanguage": {
+        "title": "응답 언어",
+        "description": "채팅과 글로벌 에이전트가 이 언어로 답변합니다. Agent Builder에서 만든 에이전트는 자체 지침을 그대로 따릅니다.",
+        "default": "질문 언어에 맞춤(기본값)"
+      },
       "fileUploadLimitPlaceholder": "최대 1000",
       "callout": "변경 사항은 Knowledge Hub 및 기타 백엔드에서 적용되는 업로드를 포함한 모든 파일 업로드에 즉시 적용됩니다",
       "toasts": {
         "saveSuccess": "파일 업로드 제한이 저장되었습니다",
         "saveSuccessDescription": "나중에 제한을 변경할 수 있습니다",
+        "languageSaveSuccess": "응답 언어가 저장되었습니다",
+        "languageSaveSuccessDescription": "다음 메시지부터 새 답변에 적용됩니다",
         "saveError": "Labs 설정 업데이트에 실패했습니다",
         "discardSuccess": "편집 내용을 취소했습니다",
         "discardSuccessDescription": "변경 사항이 되돌려졌습니다"
@@ -4014,8 +4042,11 @@
       "refreshAllInstances": "모두 새로 고침",
       "refreshInstance": "인스턴스 정보 새로 고침",
       "saveConfig": "설정 저장",
-      "continueToConfiguration": "설정으로 계속 →",
+      "continueToConfiguration": "설정으로 계속",
+      "createConnector": "Create connector",
       "oauthSigningIn": "공급자를 통한 로그인을 완료해 주세요…",
+      "oauthNotConfirmed": "로그인을 확인할 수 없습니다. 창을 닫았다면 로그인을 선택하여 다시 시도하세요. 로그인을 완료했다면 이 패널을 닫았다가 다시 열어 연결됨으로 표시되는지 확인하세요.",
+      "oauthTimedOut": "로그인이 5분 후 시간 초과되었습니다. 로그인을 선택하여 다시 시도하세요.",
       "authRequiredBeforeConfig": "동기화 및 필터를 구성하기 전에 OAuth 인증을 완료하세요",
       "backToCredentials": "자격 증명으로 돌아가기",
       "backFromConfigure": "뒤로",
@@ -4138,7 +4169,11 @@
         "confirm": "커넥터 제거",
         "alreadyRemovingTitle": "이미 제거 진행 중",
         "alreadyRemovingDescription": "이 커넥터는 이미 제거되는 중입니다.",
-        "successTitle": "커넥터가 제거되었습니다",
+        "startedTitle": "{{name}} 제거 중",
+        "startedDescription": "레코드를 삭제하는 중입니다. 큰 커넥터는 몇 분 걸릴 수 있습니다.",
+        "removedTitle": "{{name}}이(가) 제거되었습니다",
+        "revertedTitle": "{{name}}을(를) 제거하지 못했습니다",
+        "revertedDescription": "원래 상태로 복원되었습니다. 다시 제거해 보세요.",
         "errorTitle": "커넥터를 제거하지 못했습니다",
         "errorDescription": "다시 시도해 주세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요."
       },
@@ -4346,6 +4381,10 @@
         "lastSynced": "마지막 동기화",
         "syncEnabled": "동기화 사용",
         "removing": "이 커넥터를 제거하는 중입니다.",
+        "removalStarted": "{{time}} 시작",
+        "removalProgress": "남은 레코드: {{records}} · {{time}} 시작",
+        "removalRetrying": "평소보다 오래 걸리고 있습니다. {{time}}에 자동으로 다시 시도합니다.",
+        "removalRetryingSoon": "평소보다 오래 걸리고 있습니다. 자동으로 다시 시도합니다.",
         "configureFirst": "동기화를 사용하려면 먼저 구성을 완료하세요.",
         "authenticateFirst": "동기화를 사용하려면 먼저 이 커넥터를 인증하세요.",
         "selected": "{{field}} 선택됨",
@@ -4377,7 +4416,9 @@
           "queuedTooltip": "빈 동기화 슬롯을 기다리는 중입니다. 슬롯이 비면 자동으로 시작됩니다.",
           "removing": "제거 중",
           "removingTooltip": "이 인스턴스는 삭제되는 중입니다."
-        }
+        },
+        "limited": "제한됨",
+        "limitedTooltip": "이 커넥터에 대한 액세스가 제한되어 있습니다. 제한이 허용하는 사람만 이 커넥터를 보거나 콘텐츠를 열 수 있습니다. 관리자는 관리할 수 있도록 여기에서 볼 수 있습니다."
       },
       "localFsDesktop": {
         "offlineToast": "동기화하려면 이 폴더를 관리하는 컴퓨터에서 PipesHub 데스크톱 앱을 여세요.",
@@ -4433,7 +4474,9 @@
         "title": "인덱싱 및 동기화 필터",
         "description": "인덱싱 필터는 항상 적용됩니다. 필요에 따라 불리언을 전환하거나 값을 조정하세요. 동기화 필터는 필요한 것만 추가하세요. 목록 및 날짜 필터는 연산자와 값을 사용하며, 해당 제약이 필요 없으면 동기화 필터를 지울 수 있습니다.",
         "syncTitle": "동기화 필터",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "인덱싱 필터",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "필터 추가",
         "incomplete": "여기에 요약을 보려면 아래 각 필터의 연산자와 값을 완성하세요.",
         "empty": "아직 필터가 없습니다. \"필터 추가\"를 사용해 지원되는 필터 중 하나를 선택하세요.",
@@ -5641,6 +5684,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "저장된 프롬프트를 불러올 수 없습니다"
+      },
       "label": "시스템 프롬프트",
       "labelDescription": "AI 어시스턴트의 동작과 성격을 정의합니다",
       "title": "사용자 지정 시스템 프롬프트",
@@ -5687,6 +5733,8 @@
       "verifyingConnection": "연결을 확인하는 중...",
       "sendImages": "LLM에 이미지 전송",
       "sendImagesDescription": "웹 검색 중 이미지를 LLM에 전송할지 여부를 제어합니다",
+      "enabledTitle": "웹 검색 사용",
+      "enabledDescription": "구성된 공급자를 삭제하지 않고 웹 검색을 끕니다. 다시 켜면 공급자를 사용할 수 있습니다.",
       "imageSettingsTitle": "이미지",
       "imageSettingsDescription": "어시스턴트가 읽는 웹 페이지의 이미지 중 무엇을 볼지",
       "maxImages": "페이지당 최대 이미지 수",
@@ -5702,6 +5750,8 @@
         "saveSuccessDescription": "변경 사항이 성공적으로 적용되었습니다.",
         "saveError": "웹 검색 설정 저장에 실패했습니다",
         "imagesEnabled": "이미지가 LLM에 전송됩니다",
+        "enabled": "웹 검색이 사용 설정되었습니다",
+        "disabled": "웹 검색이 사용 중지되었습니다",
         "imagesDisabled": "이미지가 LLM에 전송되지 않습니다",
         "maxImagesUpdated": "페이지당 최대 {{count}}개의 이미지가 전송됩니다",
         "updateError": "설정 업데이트에 실패했습니다",
@@ -5740,6 +5790,10 @@
         "deleteConfiguration": "구성 삭제"
       },
       "duckduckgoWarning": "공유 서버에서는 차단되거나 속도가 제한될 수 있어 팀에는 권장하지 않습니다.",
+      "disabledNotice": {
+        "title": "웹 검색이 꺼져 있습니다.",
+        "description": "공급자는 저장되어 있지만 사용되지 않습니다. 다시 사용하려면 웹 검색 사용을 켜세요."
+      },
       "notSetUp": {
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
@@ -7009,6 +7063,7 @@
     "chatLabelNoName": "에이전트 버전 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "브라우저에서 전체 화면을 허용하지 않았습니다.",
     "sections": {
       "documentSummary": "요약",
       "documentFields": "문서",
@@ -7112,6 +7167,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint 문서 라이브러리",
         "LINK": "링크",
         "PROJECT": "프로젝트",
+        "RELEASE": "릴리스",
+        "ITERATION": "이터레이션",
         "PULL_REQUEST": "풀 리퀘스트",
         "MEETING": "회의",
         "PRODUCT": "제품",
@@ -7282,7 +7339,9 @@
       "showPassword": "비밀번호 표시",
       "hidePassword": "비밀번호 숨기기",
       "accountDisabled": "계정이 비활성화되었습니다.",
-      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다"
+      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "로그인이 PipesHub로 전송되었습니다",
@@ -7686,6 +7745,8 @@
     "loadingOptions": "옵션을 불러오는 중…",
     "refreshingOptions": "옵션을 새로 고치는 중…",
     "loadingMore": "더 불러오는 중…",
+    "loadMore": "더 불러오기",
+    "nothingYet": "아직 일치하는 항목이 없습니다. 더 살펴볼 항목이 있습니다.",
     "clear": "{{label}} 필터 지우기"
   },
   "moveFolder": {

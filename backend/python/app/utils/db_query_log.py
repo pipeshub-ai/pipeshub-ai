@@ -59,7 +59,7 @@ def expecting(*codes: str | int) -> Iterator[None]:
 
 
 # Between a caller and the client, walked through: `async with` around a unit of work, asyncio.wait_for / timeouts.
-_PLUMBING = ("contextlib", "asyncio.")
+_PLUMBING = ("contextlib", "asyncio.", "app.utils.graph_call_metrics", "app.utils.loop_bridge")  # wrappers around a client call, not its caller
 _LOOP = ("asyncio.events", "asyncio.base_events")  # the event loop running a task: nothing past it called this task
 
 

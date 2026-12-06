@@ -62,6 +62,13 @@ def make_mock_connector() -> MagicMock:
     dep.on_record_group_deleted = AsyncMock()
     dep.on_records_deleted_cascade = AsyncMock(return_value={"success": True, "failed_records": []})
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+
+    async def records_by_external_ids(connector_id: str, external_ids: list[str]) -> dict:
+        # Answers through the single read, so a test that stubs that one stubs both.
+        found = {ext: await dep.get_record_by_external_id(connector_id, ext) for ext in dict.fromkeys(external_ids)}
+        return {ext: record for ext, record in found.items() if record is not None}
+
+    dep.get_records_by_external_ids = AsyncMock(side_effect=records_by_external_ids)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_user_by_user_id = AsyncMock(return_value=None)
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -120,6 +127,7 @@ def make_mock_connector() -> MagicMock:
     c.issues.process_new_records = AsyncMock(return_value=True)
     c.issues.fetch_issues_batched = AsyncMock()
     c.issues.get_app_user_emails = AsyncMock(return_value={})
+    c.milestones.sync_milestones = AsyncMock(return_value=True)
     c.pull_requests.process_pull_request = AsyncMock(return_value=None)
     c.pull_requests.process_pull_request = AsyncMock(return_value=None)
     c.pull_requests._prs_indexing_enabled = MagicMock(return_value=True)

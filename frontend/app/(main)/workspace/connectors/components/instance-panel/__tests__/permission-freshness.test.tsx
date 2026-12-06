@@ -231,7 +231,7 @@ describe('PermissionFreshness: sync now and accessibility', () => {
     getStatus.mockResolvedValue(status({ attention: ['stale_points'], lastPermissionSync: { finishedAt: null, outcome: 'failed' }, state: 'failed' }));
     renderCard({ onSyncNow: vi.fn() });
     const sync = await screen.findByRole('button', { name: 'Sync permissions now' });
-    expect(sync.style.minHeight).toBe('44px');
+    expect(sync.className).toContain('touch-hit');
     const region = screen.getByRole('region', { name: 'Access' });
     expect(region.querySelectorAll('[aria-hidden="true"]').length).toBe(2);
   });

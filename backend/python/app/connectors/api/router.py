@@ -34,6 +34,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 
+from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -93,6 +94,7 @@ from app.config.constants.arangodb import (
     MimeTypes,
     OriginTypes,
     ProgressStatus,
+    sanitize_content_type,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
@@ -113,6 +115,11 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERSONAL_CAP_CHECK_FAILED,
+    PersonalConnectorCapReachedError,
+    PersonalConnectorCapUnavailableError,
+)
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     not_downloadable,
@@ -176,6 +183,7 @@ from app.connectors.services.connector_delete_request import request_connector_d
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.storage_release import read_pending_storage_release
 from app.connectors.services.vector_cleanup_events import (
     build_soft_delete_events,
     build_stored_document_cleanup_events,
@@ -195,7 +203,7 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
-from app.core.org_context import current_org_id, system
+from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.edition_config import (
@@ -353,6 +361,8 @@ NAME_TAKEN = "That name is already used by another connector. Pick a different n
 
 
 def _setup_failure_message(exc: ValueError) -> str:
+    if isinstance(exc, PersonalConnectorCapReachedError):
+        return str(exc)
     text = str(exc)
     if "already exists" in text:
         return NAME_TAKEN
@@ -424,8 +434,9 @@ def get_mime_type_from_record(record: Record) -> str:
         str: The MIME type
     """
     # Try to get mime_type from record
-    if hasattr(record, 'mime_type') and record.mime_type:
-        return record.mime_type
+    stored = sanitize_content_type(getattr(record, 'mime_type', None))
+    if stored:
+        return stored
 
     # Try to guess from record_name or name attribute
     record_name = getattr(record, 'record_name', None) or getattr(record, 'name', None)
@@ -1247,12 +1258,19 @@ _LOCK_STATUS_MESSAGES: dict[str, str] = {
 }
 
 
+def _check_connector_not_deleting(instance: dict[str, Any]) -> None:
+    """Raise 409 if the connector is being deleted: nothing may turn it on, change it or sync it again."""
+    if instance.get("status") == APP_STATUS_DELETING:
+        raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail="This connector is being deleted.")
+
+
 def _check_connector_not_locked(instance: dict[str, Any]) -> None:
-    """Raise 409 if the connector instance is currently locked (isLocked=True).
+    """Raise 409 if the connector instance is being deleted or currently locked (isLocked=True).
 
     Picks a descriptive message based on the current app status so the user
     understands exactly what is blocking their operation.
     """
+    _check_connector_not_deleting(instance)
     if instance.get("isLocked"):
         status = instance.get("status", "")
         detail = _LOCK_STATUS_MESSAGES.get(
@@ -3295,8 +3313,13 @@ async def reindex_single_record(
             # Only after the provider's access and disabled checks, so a caller
             # without access cannot learn from a 409 that the record exists.
             await require_connector_not_locked_for_record(record_id, graph_provider)
+            await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
 
             event_data = result.get("eventData")
+            if event_data and event_data.get("topic") == "record-events":
+                # A single file: clear any terminal status so the consumer's COMPLETED gate does not skip the event (promoted
+                # to QUEUED once published). Only after the checks above, so a refused reindex leaves the record as it was.
+                await graph_provider.update_indexing_status_for_record_ids([record_id], ProgressStatus.NOT_STARTED.value)
             event_published = False
             if event_data and request_body and request_body.get("force") is True:
                 mark_user_forced_reindex(event_data)
@@ -3433,6 +3456,7 @@ async def reindex_record_group(
 
         # Publish reindex event (router is responsible for event publishing)
         connector_id = result.get("connectorId")
+        await edition_services.admit_reindex(request, connector_id=connector_id)
         connector_name = result.get("connectorName")
         user_key = result.get("userKey")
         depth = result.get("depth", depth)
@@ -3720,7 +3744,7 @@ async def reindex_connector(
                     )
                 user_key = user.get("_key")
                 
-                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key)
+                user_role = await graph_provider.get_user_kb_permission(connector_id, user_key, org_id=org_id)
                 if user_role in ("OWNER", "WRITER", "READER"):
                     # Build minimal instance dict from app doc to continue
                     instance = {
@@ -3744,6 +3768,8 @@ async def reindex_connector(
                 status_code=409,
                 detail=f"The connector '{instance.get('name', connector_id)}' is currently disabled. Enable it and try again.",
             )
+
+        await edition_services.admit_reindex(request, connector_id=connector_id)
 
         connector_type = instance.get("type", "")
         connector_normalized = connector_type.replace(" ", "").lower()
@@ -4495,7 +4521,8 @@ async def get_active_connector_instances(request: Request) -> dict[str, Any]:
             )
         connectors = await connector_registry.get_active_connector_instances(
             user_id=user_id,
-            org_id=org_id
+            org_id=org_id,
+            is_admin=is_request_admin(request),
         )
         return {
             "success": True,
@@ -4537,7 +4564,8 @@ async def get_inactive_connector_instances(request: Request) -> dict[str, Any]:
             )
         connectors = await connector_registry.get_inactive_connector_instances(
             user_id=user_id,
-            org_id=org_id
+            org_id=org_id,
+            is_admin=is_request_admin(request),
         )
         return {
             "success": True,
@@ -5652,10 +5680,17 @@ async def create_connector_instance(
                 raise_on_error=True,
             )
         except ValueError as e:
-            logger.error("create_connector_instance rejected: %s", e, exc_info=True)
+            # The admin's input (a taken name, an unknown type): answered with a 400, not a fault.
+            logger.warning("create_connector_instance rejected: %s", e)
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=_setup_failure_message(e)
+            ) from e
+        except PersonalConnectorCapUnavailableError as e:
+            logger.error("create_connector_instance could not check the personal connector cap: %s", e, exc_info=True)
+            raise HTTPException(
+                status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+                detail=PERSONAL_CAP_CHECK_FAILED
             ) from e
         except ConnectorInstanceNotDeletedError as e:
             # The instance write failed part way and its node could not be removed (logged by the registry).
@@ -9404,6 +9439,9 @@ async def toggle_connector_instance(
                 detail="Only the creator can toggle this connector"
             )
 
+        # Before the no-change answer too: a connector being deleted is never reported as on or off.
+        _check_connector_not_deleting(instance)
+
         # Determine target status
         if toggle_type == "sync":
             current_status = bool(current_sync_status)
@@ -9784,6 +9822,43 @@ async def delete_connector_instance(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to initiate connector deletion. Please try again."
         ) from e
+
+
+@router.get("/api/v1/connectors/{connector_id}/deletion", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+async def get_connector_deletion_status(
+    connector_id: str,
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> JSONResponse:
+    """How far the removal of a connector has got, for whoever may remove it (an admin or its creator, the gate of
+    the delete). 404 once the connector is gone. ``startedAt``, ``recordsLeft`` and ``retry`` are set only while it is
+    DELETING: a status that left DELETING with the connector still there means the delete failed and was put back."""
+    container = request.app.container
+    user_id = request.state.user.get("userId")
+    org_id = bound_org_id()
+    if not user_id or not org_id:
+        raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="User not authenticated")
+    is_admin = is_request_admin(request)
+    instance = await request.app.state.connector_registry.get_connector_instance_for_deletion(
+        connector_id=connector_id, user_id=user_id, org_id=org_id, is_admin=is_admin,
+    )
+    if not instance:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+    _validate_connector_deletion_permissions(instance, user_id, is_admin=is_admin, logger=container.logger())
+    body: dict[str, Any] = {
+        "connectorId": connector_id, "status": instance.get("status"), "startedAt": None, "recordsLeft": None, "retry": None,
+    }
+    if instance.get("status") == "DELETING":
+        # A store that cannot answer is a 503: an unread intent is not "no retry".
+        intent = await await_or_503(read_pending_storage_release(container.config_service(), org_id, connector_id)) or {}
+        # The intent is recorded when the delete starts running; until then the DELETING mark's time.
+        body["startedAt"] = intent.get("requestedAt") or instance.get("updatedAtTimestamp")
+        body["recordsLeft"] = await await_or_503(graph_provider.count_nodes_by_filters(
+            CollectionNames.RECORDS.value, filters={"connectorId": connector_id, "orgId": org_id},
+        ))
+        if intent.get("attempts"):
+            body["retry"] = {"attempts": int(intent["attempts"]), "nextAttemptAt": intent.get("nextAttemptAt")}
+    return JSONResponse(content=body)
 
 
 # ============================================================================

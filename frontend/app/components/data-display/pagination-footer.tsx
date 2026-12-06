@@ -79,7 +79,7 @@ export function PaginationFooter({
         {onLimitChange && !isMobile && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <Button variant="soft" size="1" color="gray">
+              <Button variant="soft" size="1" color="gray" style={{ marginLeft: 'var(--space-2)' }}>
                 {limit}
                 <MaterialIcon name="expand_less" size={16} />
               </Button>

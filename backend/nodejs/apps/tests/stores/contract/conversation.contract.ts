@@ -163,6 +163,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row!._id).to.match(HEX);
     });
 
+    it('hides temporary chats from lists', async () => {
+      const org = fx.newId(), user = fx.newId();
+      await open(org, user, { title: 'kept' });
+      await open(org, user, {
+        title: 'hidden',
+        isTemporary: true,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      const page = await repo.listSessions(q(org, user));
+      expect(page.rows.map((r) => r.title)).to.deep.equal(['kept']);
+      expect(page.total).to.equal(1);
+    });
+
     it('hides other orgs and soft-deleted rows', async () => {
       const org = fx.newId(), other = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1428,6 +1441,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
     const list = async (org: string, user: string, part: ConversationListPart, over: { skip?: number; limit?: number; countCap?: number } = {}) =>
       repo.listConversations({ ...part, orgId: org, userId: user, sort: { lastActivityAt: -1, _id: -1 }, skip: 0, limit: 50, countCap: 0, ...over });
     const titles = (rows: Array<{ title?: string }>) => rows.map((r) => r.title).sort();
+
+    it('listConversations: a temporary chat is in no list, though its owner and its project would otherwise see it', async () => {
+      const org = fx.newId(), user = fx.newId(), project = fx.newId();
+      await open(org, user, { title: 'kept' });
+      await open(org, user, { title: 'hidden', isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+      await open(org, user, { title: 'hidden in project', isTemporary: true, expiresAt: new Date(Date.now() + 60_000), projectId: project, projectVisibility: 'project' });
+      const scope = { access: access({ kind: 'any', projectIds: [project] }) };
+      const page = await list(org, user, { scope, archived: 'no' });
+      expect(titles(page.rows)).to.deep.equal(['kept']);
+    });
 
     it('listConversations: the default rule (own, share rows, project), the archive states and the request constraints', async () => {
       const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
