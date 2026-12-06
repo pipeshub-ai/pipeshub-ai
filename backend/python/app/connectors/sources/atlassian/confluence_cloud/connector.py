@@ -6565,12 +6565,16 @@ class ConfluenceConnector(BaseConnector):
         page_id: str,
         content_type: str = "page",
         attachments_data: list[dict[str, Any]] | None = None,
+        kept_as_records: frozenset[str] = frozenset(),
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """
         Create a media fetcher callback bound to a specific Confluence page.
 
         Attachment metadata is loaded at most once per page and discarded when
-        streaming for that page completes.
+        streaming for that page completes. An image whose attachment is in
+        ``kept_as_records`` already has its own file record, which is indexed on its
+        own and linked to the page, so it is not inlined again (the parser keeps a
+        text reference where it is shown).
         """
         captured_page_id = page_id
         captured_content_type = content_type
@@ -6590,6 +6594,12 @@ class ConfluenceConnector(BaseConnector):
                     captured_page_id,
                     record_type,
                 )
+            if kept_as_records:
+                attachment_id = self._resolve_confluence_attachment_id(
+                    {"id": media_id, "filename": alt_text, "alt": alt_text}, page_attachments
+                )
+                if attachment_id and str(attachment_id) in kept_as_records:
+                    return None
             return await self._fetch_confluence_media_as_base64(
                 captured_page_id,
                 media_id,
@@ -7019,7 +7029,11 @@ class ConfluenceConnector(BaseConnector):
         content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
-        media_fetcher = self._create_confluence_media_fetcher(page_id, content_type, attachments_data=attachments_data)
+        # An image that already has a file record is linked as a child, not inlined: one indexed copy each.
+        media_fetcher = self._create_confluence_media_fetcher(
+            page_id, content_type, attachments_data=attachments_data,
+            kept_as_records=frozenset(attachment_children_map or {}),
+        )
 
         # 1. Parse ADF content to blocks (title prepended inside parse_adf as block 0)
         page_title_str = str(page_title).strip() if page_title and str(page_title).strip() else None
@@ -7030,9 +7044,6 @@ class ConfluenceConnector(BaseConnector):
             page_id=page_id,
             page_title=page_title_str,
         )
-
-        # Track attachment IDs that are used (embedded images)
-        used_attachment_ids: set[str] = set()
 
         # Helper function to resolve media from ADF to attachment IDs
         def resolve_attachment_id(media_info: dict[str, Any]) -> str | None:
@@ -7057,22 +7068,6 @@ class ConfluenceConnector(BaseConnector):
                             return att_id
 
             return None
-
-        def is_image_attachment(attachment_id: str) -> bool:
-            """Check if attachment is an image based on MIME type."""
-            _attachment_mime_types = attachment_mime_types or {}
-            mime_type = _attachment_mime_types.get(attachment_id, "")
-            return mime_type.startswith("image/")
-
-        # Images left out of the body stay attachment records
-        not_inlined = images_not_inlined(attachments_data or [])
-
-        # Track which attachments were used as images in blocks
-        if adf_dict:
-            for media_info in extract_media_from_adf(adf_dict):
-                attachment_id = resolve_attachment_id(media_info)
-                if attachment_id and is_image_attachment(attachment_id) and attachment_id not in not_inlined:
-                    used_attachment_ids.add(attachment_id)
 
         # 2. Fetch and process comments
         footer_comments: list[dict[str, Any]] = []
@@ -7255,14 +7250,13 @@ class ConfluenceConnector(BaseConnector):
                     version = comment.get("version", {})
                     author_id = version.get("authorId", "Unknown")
 
-                    # Get file attachments used in this comment (images excluded)
+                    # Attachment records used in this comment (an image with a record is linked, not inlined)
                     comment_children: list[ChildRecord] = []
                     for media_info in extract_media_from_adf(comment_body_adf):
                         attachment_id = resolve_attachment_id(media_info)
                         if attachment_id and attachment_id in (attachment_children_map or {}):
                             comment_attachment_ids.add(attachment_id)
-                            if not is_image_attachment(attachment_id) or attachment_id in not_inlined:
-                                comment_children.append(attachment_children_map[attachment_id])
+                            comment_children.append(attachment_children_map[attachment_id])
 
                     # Create BlockComment for metadata only
                     block_comment = BlockComment(
@@ -7308,14 +7302,12 @@ class ConfluenceConnector(BaseConnector):
                             for att in comment.attachments:
                                 comment_attachment_ids.add(att.id)
 
-        # 6. Build non-comment attachments (excluding embedded images)
+        # 6. Build non-comment attachments; an image shown in the body that has a record is one of them
         remaining_attachments: list[ChildRecord] = []
         if attachment_children_map:
             for attachment_id, child_record in attachment_children_map.items():
                 if attachment_id in comment_attachment_ids:
                     continue  # Used in comment
-                if attachment_id in used_attachment_ids:
-                    continue  # Embedded image - already in blocks as IMAGE
                 remaining_attachments.append(child_record)
 
         # 7. Post-process blocks (fix indices, list numbering, grouping)

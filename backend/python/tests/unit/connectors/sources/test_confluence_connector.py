@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -41,7 +42,13 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
     extract_media_from_adf,
 )
 from app.connectors.sources.atlassian.core.confluence_html import HtmlImageContext
-from app.models.blocks import BlocksContainer, ChildRecord, ChildType, GroupSubType
+from app.models.blocks import (
+    BlocksContainer,
+    BlockType,
+    ChildRecord,
+    ChildType,
+    GroupSubType,
+)
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -8747,56 +8754,65 @@ class TestParseConfluencePageToBlocks:
         )
         assert any(bg.sub_type == GroupSubType.COMMENT_THREAD for bg in container.block_groups)
 
-    @pytest.mark.asyncio
-    async def test_embedded_image_excluded_from_remaining_attachments(self):
+    @staticmethod
+    async def _parse_page_showing_an_image(children: dict[str, ChildRecord]) -> tuple[BlocksContainer, MagicMock]:
+        """Parse a page whose body shows photo.png, with photo.png and doc.pdf attached; return (blocks, datasource)."""
         c = _mk_connector()
-        adf = {
-            "type": "doc",
-            "content": [
-                {
-                    "type": "media",
-                    "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"},
-                }
-            ],
-        }
-        page_data = {"body": {"atlas_doc_format": {"value": json.dumps(adf)}}}
-        attachment_children_map = {
-            "img-1": ChildRecord(
-                child_type=ChildType.RECORD, child_id="rec-img", child_name="photo.png"
-            ),
-            "pdf-1": ChildRecord(
-                child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf"
-            ),
-        }
+        adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"}}]}
         c._fetch_page_comments_recursive = AsyncMock(return_value=[])
         c._batch_fetch_user_display_names = AsyncMock(return_value={})
+        ds = MagicMock()
+        downloads: list[str] = []
 
+        async def _download(**kwargs: object) -> AsyncIterator[bytes]:
+            downloads.append(str(kwargs.get("attachment_id")))
+            yield b"img"
+
+        ds.download_attachment = _download
+        ds.downloads = downloads
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
         container = await c._parse_confluence_page_to_blocks(
-            page_data=page_data,
+            page_data={"body": {"atlas_doc_format": {"value": json.dumps(adf)}}},
             page_id="page-4",
             page_title="Attachments Page",
             weburl="https://wiki.example.com/wiki/spaces/ENG/pages/4",
-            attachment_children_map=attachment_children_map,
+            attachment_children_map=children,
             attachment_mime_types={"img-1": "image/png", "pdf-1": "application/pdf"},
             attachments_data=[
-                {"id": "img-1", "fileId": "fid-1", "title": "photo.png"},
-                {"id": "pdf-1", "title": "doc.pdf"},
+                {"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3},
+                {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 3},
             ],
             record_type=RecordType.CONFLUENCE_PAGE,
         )
+        return container, ds
 
-        content_groups = [
-            bg for bg in container.block_groups if bg.sub_type == GroupSubType.CONTENT
-        ]
-        assert content_groups
-        child_names = [
+    @staticmethod
+    def _content_children(container: BlocksContainer) -> list[str]:
+        return [
             cr.child_name
-            for bg in content_groups
-            if bg.children_records
+            for bg in container.block_groups if bg.sub_type == GroupSubType.CONTENT and bg.children_records
             for cr in bg.children_records
         ]
-        assert "doc.pdf" in child_names
-        assert "photo.png" not in child_names
+
+    @pytest.mark.asyncio
+    async def test_shown_image_with_a_file_record_is_linked_not_inlined(self) -> None:
+        """Its record is indexed on its own, so the page links it instead of carrying a second copy."""
+        children = {
+            "img-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-img", child_name="photo.png"),
+            "pdf-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf"),
+        }
+        container, ds = await self._parse_page_showing_an_image(children)
+        assert ds.downloads == []  # never fetched to inline
+        assert all(b.type != BlockType.IMAGE for b in container.blocks)
+        assert sorted(self._content_children(container)) == ["doc.pdf", "photo.png"]
+
+    @pytest.mark.asyncio
+    async def test_shown_image_without_a_file_record_is_inlined(self) -> None:
+        children = {"pdf-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf")}
+        container, ds = await self._parse_page_showing_an_image(children)
+        assert ds.downloads == ["img-1"]
+        assert any(b.type == BlockType.IMAGE for b in container.blocks)
+        assert self._content_children(container) == ["doc.pdf"]
 
     @pytest.mark.asyncio
     async def test_inline_comments_attached_to_blocks(self):
@@ -8943,6 +8959,33 @@ class TestParseConfluencePageToBlocks:
 
 class TestSyncContentEmbeddedImages:
     """Cover _sync_content embedded image detection (connector.py 1488-1649)."""
+
+    @pytest.mark.asyncio
+    async def test_shown_image_keeps_its_stored_file_record(self) -> None:
+        """The page links the record rather than inlining the image, so a sync never removes it."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [
+            {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10},
+            {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 10},
+        ]
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments,
+            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1", version=1)))
+        stored_page = MagicMock(id="rec-p1", external_revision_id="1", is_placeholder=False)
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
+        )
+        image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
+        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[image])
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_page_skips_embedded_image_saves_pdf(self):
