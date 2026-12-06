@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.arango_only]
 
 logger = logging.getLogger("permission-role-plan-count-it")
 ARANGO_DB = "permission_plan_it"
