@@ -117,16 +117,21 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         connector = ConfluenceDataCenterConnector(
             logger, processor, GraphDataStore(logger, graph), config, connector_id, "team", "it-admin")
         yield {"graph": graph, "processor": processor, "connector": connector, "run": run, "org_id": org_id,
-               "connector_id": connector_id, "user_ids": user_ids, "pages": {}}
+               "connector_id": connector_id, "user_ids": user_ids, "user_keys": user_keys, "pages": {}}
 
 
-async def _list_users(world: dict[str, Any], keys: dict[str, str]) -> None:
-    """One user sync whose /rest/api/user/list names these people (name -> user key)."""
-    body = {"results": [{"userKey": key, "displayName": name, "email": _email(name, world["run"])}
-                        for name, key in keys.items()], "_links": {}}
-    datasource = MagicMock(get_user_list_v1=AsyncMock(return_value=SimpleNamespace(status=200, json=lambda: body)))
+async def _list_users(world: dict[str, Any], rows: list[tuple[str, str]], *, cut: bool = False) -> None:
+    """One user sync whose /rest/api/user/list names these (user key, address) rows; ``cut``: a further page fails."""
+    body = {"results": [{"userKey": key, "displayName": key, "email": email} for key, email in rows],
+            "_links": {"next": "/more"} if cut else {}}
+    pages = [SimpleNamespace(status=200, json=lambda: body)] + ([SimpleNamespace(status=500, json=dict)] if cut else [])
+    datasource = MagicMock(get_user_list_v1=AsyncMock(side_effect=pages))
     world["connector"]._get_fresh_datasource = AsyncMock(return_value=datasource)
     await world["connector"]._sync_users()
+
+
+def _people(world: dict[str, Any], **keys: str) -> list[tuple[str, str]]:
+    return [(key, _email(name, world["run"])) for name, key in keys.items()]
 
 
 async def _restricted_page(world: dict[str, Any], title: str, key: str) -> None:
@@ -154,16 +159,21 @@ async def _reads(world: dict[str, Any], name: str) -> set[str]:
     return {title for title, record_id in pages.items() if record_id in allowed}
 
 
-async def _linked_key(world: dict[str, Any], name: str) -> set[str]:
-    return {u.source_user_id for u in await world["processor"].get_all_app_users(world["connector_id"])
-            if u.email == _email(name, world["run"])}
+async def _linked_keys(world: dict[str, Any]) -> dict[str, str]:
+    """User node id -> the user key its link names."""
+    return {u.id: u.source_user_id for u in await world["processor"].get_all_app_users(world["connector_id"])}
 
 
-async def test_an_address_listed_on_a_new_key_reads_nothing_restricted_to_the_old_one(world: dict[str, Any]) -> None:
+@pytest.mark.parametrize("cut", [False, True], ids=["read_in_full", "read_cut_short"])
+async def test_an_address_listed_on_a_new_key_reads_nothing_restricted_to_the_old_one(
+    world: dict[str, Any], cut: bool,
+) -> None:
     """dave reads "old" only through a restriction naming his key. His user is deleted and his address given to a
-    new user (a new key): he still reads what the new key is named on, and "old" is not his any more. An unrelated
-    user keeps her own restricted page throughout, and two later syncs take nothing more."""
-    await _list_users(world, {"alice": "k-alice", "dave": "k-dave"})
+    new user (a new key): he still reads what the new key is named on, and "old" is not his any more, nor a page
+    restricted to the old key that the same sync reads, on a listing read in full or cut short. An unrelated user
+    keeps her own restricted page throughout, and two later syncs take nothing more."""
+    dave_node = world["user_keys"][PEOPLE.index("dave")]
+    await _list_users(world, _people(world, alice="k-alice", dave="k-dave"))
     await _restricted_page(world, "old", "k-dave")
     await _restricted_page(world, "alice's", "k-alice")
     # A restriction on the new key before that key is listed: held by its pseudo-group until then.
@@ -171,31 +181,89 @@ async def test_an_address_listed_on_a_new_key_reads_nothing_restricted_to_the_ol
     assert await _reads(world, "dave") == {"old"}
     assert await _reads(world, "alice") == {"alice's"}
 
-    await _list_users(world, {"alice": "k-alice", "dave": "k-dave-new"})
-    assert await _linked_key(world, "dave") == {"k-dave-new"}, "the person stays linked, through the new key"
+    await _list_users(world, _people(world, alice="k-alice", dave="k-dave-new"), cut=cut)
+    assert (await _linked_keys(world))[dave_node] == "k-dave-new", "the person stays linked, through the new key"
+    await _restricted_page(world, "old, read this sync", "k-dave")
+    assert await world["processor"].get_user_by_source_id("k-dave", world["connector_id"]) is None
     assert await _reads(world, "dave") == {"new, held"}
     assert await _reads(world, "alice") == {"alice's"}
 
     await _restricted_page(world, "new", "k-dave-new")
     for _ in range(2):
-        await _list_users(world, {"alice": "k-alice", "dave": "k-dave-new"})
-        assert await _linked_key(world, "dave") == {"k-dave-new"}
+        await _list_users(world, _people(world, alice="k-alice", dave="k-dave-new"))
+        assert (await _linked_keys(world))[dave_node] == "k-dave-new"
         assert await _reads(world, "dave") == {"new, held", "new"}
         assert await _reads(world, "alice") == {"alice's"}
 
 
-async def test_an_address_on_two_listed_keys_keeps_both_keys_grants(world: dict[str, Any]) -> None:
-    """One address can be on two accounts: while the old key is still listed with it, nothing is taken, sync after
-    sync, whichever key the link names."""
-    await _list_users(world, {"alice": "k-alice", "dave": "k-dave"})
+async def _add_dave_twin(world: dict[str, Any]) -> None:
+    """A second PipesHub user whose address is dave's in other case, linked to its own key."""
+    graph, org_id, run, now = world["graph"], world["org_id"], world["run"], get_epoch_timestamp_in_ms()
+    node = f"{run}-dave-twin"
+    world["user_keys"].append(node)
+    world["user_ids"]["dave-twin"] = f"user-{node}"
+    assert await graph.batch_upsert_nodes(
+        [{"id": node, "userId": f"user-{node}", "orgId": org_id, "email": _email("dave", run).upper(),
+          "fullName": "dave twin", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USERS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": node, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
+          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": node, "from_collection": CollectionNames.USERS.value, "to_id": world["connector_id"],
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": "k-dave-twin", "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+
+
+async def _as_main(world: dict[str, Any], rows: list[tuple[str, str]]) -> None:
+    """Main's user sync: every listed user linked, in listing order, then its pseudo-group moved to it."""
+    connector, processor = world["connector"], world["processor"]
+    users = [u for key, email in rows if (u := connector._transform_to_app_user(
+        {"userKey": key, "displayName": key, "email": email}))]
+    await processor.on_new_app_users(users)
+    for u in users:
+        await processor.migrate_group_to_user_by_external_id(
+            group_external_id=u.source_user_id, user_email=u.email, connector_id=world["connector_id"])
+
+
+SHARED = {
+    # Two users share dave's address (in other case) and one listed key names it: two stored, one listed.
+    "two_stored_one_listed": (True, lambda w: _people(w, alice="k-alice", dave="k-dave-new")),
+    # One stored link, two keys listed with the address: the old one still listed, and a new one.
+    "one_stored_two_listed": (False, lambda w: [*_people(w, alice="k-alice", dave="k-dave-new"),
+                                                ("k-dave", _email("dave", w["run"]))]),
+    "two_stored_two_listed": (True, lambda w: [*_people(w, alice="k-alice", dave="k-dave-new"),
+                                               ("k-dave-twin", _email("dave", w["run"]).upper())]),
+}
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["read_in_full", "read_cut_short"])
+@pytest.mark.parametrize("shape", list(SHARED))
+async def test_an_address_two_accounts_share_is_left_as_it_was(world: dict[str, Any], shape: str, cut: bool) -> None:
+    """One address can be on two accounts. While it is, on either side, the sync removes nothing and links as main's
+    sync does, over three passes: the same links, and everyone reads what they read under main's linking."""
+    twin, listing = SHARED[shape]
+    await _list_users(world, _people(world, alice="k-alice", dave="k-dave"))
+    if twin:
+        await _add_dave_twin(world)
     await _restricted_page(world, "old", "k-dave")
-    body_keys = [{"alice": "k-alice", "dave": "k-dave-new"}, {"dave": "k-dave"}]
-    run = world["run"]
-    rows = [{"userKey": k, "displayName": n, "email": _email(n, run)} for keys in body_keys for n, k in keys.items()]
-    body = {"results": rows, "_links": {}}
-    datasource = MagicMock(get_user_list_v1=AsyncMock(return_value=SimpleNamespace(status=200, json=lambda: body)))
-    world["connector"]._get_fresh_datasource = AsyncMock(return_value=datasource)
+    await _restricted_page(world, "alice's", "k-alice")
+    rows = listing(world)
+    removed: list[str] = []
+    processor = world["processor"]
+    processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: removed.append(node) or 0)
+    readers = list(world["user_ids"])
     for _ in range(3):
-        await world["connector"]._sync_users()
-        assert await _reads(world, "dave") == {"old"}
-        assert await _reads(world, "alice") == set()
+        before = await _linked_keys(world)
+        await _list_users(world, rows, cut=cut)
+        after = await _linked_keys(world)
+        seen = {n: await _reads(world, n) for n in readers}
+        # Main's linking leaves each address on the key listed last with it, whatever was stored before, so
+        # running it now changes nothing exactly when this pass linked as main would have.
+        await _as_main(world, rows)
+        assert await _linked_keys(world) == after
+        assert {n: await _reads(world, n) for n in readers} == seen
+        assert set(before) <= set(after), "a linked user lost the link"
+    assert removed == []
