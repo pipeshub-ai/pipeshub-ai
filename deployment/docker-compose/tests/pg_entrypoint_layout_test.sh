@@ -55,9 +55,22 @@ mkdir -p "$work/cg2" "$work/cg1/memory" "$work/cgmax" "$work/cg1none/memory" "$w
 echo 4294967296 > "$work/cg2/memory.max"; echo 17179869184 > "$work/cg1/memory/memory.limit_in_bytes"; echo max > "$work/cgmax/memory.max"
 echo 9223372036854771712 > "$work/cg1none/memory/memory.limit_in_bytes"
 for c in "cg2|effective_cache_size=3145728kB" "cg1|effective_cache_size=12582912kB" "cgmax|" "cg1none|" "cgnone|"; do
-  EXTRA_ENV="PG_CGROUP_DIR=$work/${c%%|*}" run "starts with cgroup ${c%%|*}" 0 ROOT/data
+  EXTRA_ENV="PG_CGROUP_DIR=$work/${c%%|*} PG_PROC_CGROUP=/nonexistent" run "starts with cgroup ${c%%|*}" 0 ROOT/data
   got="$(grep -o 'effective_cache_size=[^ ]*' <<<"$out" || true)"
   if [ "$got" = "${c#*|}" ]; then echo "ok   cgroup ${c%%|*} gives '${c#*|}'"; else echo "FAIL cgroup ${c%%|*}: got '$got', wanted '${c#*|}'"; fail=1; fi
+done
+# The host's cgroup namespace: the mount root is the host's (no limit), and /proc/self/cgroup names the container's group
+mkdir -p "$work/hv2/docker/c1" "$work/hv1/memory/docker/c1"
+echo max > "$work/hv2/memory.max"; echo 2147483648 > "$work/hv2/docker/c1/memory.max"
+echo 9223372036854771712 > "$work/hv1/memory/memory.limit_in_bytes"; echo 8589934592 > "$work/hv1/memory/docker/c1/memory.limit_in_bytes"
+echo '0::/docker/c1' > "$work/proc-v2"; printf '12:cpu,cpuacct:/docker/c1\n4:memory:/docker/c1\n' > "$work/proc-v1"
+echo '0::/' > "$work/proc-root"; echo '0::/gone' > "$work/proc-gone"
+for c in "hv2|proc-v2|effective_cache_size=1572864kB" "hv1|proc-v1|effective_cache_size=6291456kB" "cg2|proc-root|effective_cache_size=3145728kB" \
+         "cg2|proc-gone|effective_cache_size=3145728kB" "hv2|proc-gone|"; do
+  IFS='|' read -r d p want <<<"$c"
+  EXTRA_ENV="PG_CGROUP_DIR=$work/$d PG_PROC_CGROUP=$work/$p" run "starts with cgroup $d, $p" 0 ROOT/data
+  got="$(grep -o 'effective_cache_size=[^ ]*' <<<"$out" || true)"
+  if [ "$got" = "$want" ]; then echo "ok   cgroup $d, $p gives '$want'"; else echo "FAIL cgroup $d, $p: got '$got', wanted '$want'"; fail=1; fi
 done
 EXTRA_ENV="PG_CGROUP_DIR=$work/cg2 PG_EFFECTIVE_CACHE_SIZE=12GB" run "starts with PG_EFFECTIVE_CACHE_SIZE" 0 ROOT/data
 if [[ "$(grep -o "effective_cache_size=[^ ]*" <<<"$out")" == effective_cache_size=12GB ]]; then echo "ok   PG_EFFECTIVE_CACHE_SIZE overrides the limit"; else echo "FAIL PG_EFFECTIVE_CACHE_SIZE overrides the limit: $out"; fail=1; fi

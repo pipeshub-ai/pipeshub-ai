@@ -89,8 +89,15 @@ if [ "$1" = postgres ]; then
   # the container's memory limit. Default to 3/4 of that limit (PG_MEMORY_LIMIT in Compose); without a limit PostgreSQL keeps its 4GB.
   ecs="${PG_EFFECTIVE_CACHE_SIZE:-}"
   if [ -z "$ecs" ]; then
-    cg="${PG_CGROUP_DIR:-/sys/fs/cgroup}"
-    lim="$(cat "$cg/memory.max" 2>/dev/null || cat "$cg/memory/memory.limit_in_bytes" 2>/dev/null || true)"
+    cg="${PG_CGROUP_DIR:-/sys/fs/cgroup}" pcg="${PG_PROC_CGROUP:-/proc/self/cgroup}"
+    # This container's own group: the mount root in a private cgroup namespace, the path /proc/self/cgroup names under the
+    # host's (the mount root is then the host's, with no limit). Docker puts the limit on that group itself.
+    v2="$(sed -n 's/^0:://p' "$pcg" 2>/dev/null | head -1)"
+    v1="$(awk -F: '$2 ~ /(^|,)memory(,|$)/ { print $3; exit }' "$pcg" 2>/dev/null || true)"
+    lim=""
+    for f in "$cg${v2%/}/memory.max" "$cg/memory${v1%/}/memory.limit_in_bytes" "$cg/memory.max" "$cg/memory/memory.limit_in_bytes"; do
+      if [ -r "$f" ]; then lim="$(cat "$f")"; break; fi
+    done
     # "max" (cgroup v2) and cgroup v1's near-2^63 "no limit" both mean none
     case "$lim" in ''|*[!0-9]*) ;; *) [ "${#lim}" -gt 15 ] || ecs="$((lim / 4096 * 3))kB" ;; esac
   fi
