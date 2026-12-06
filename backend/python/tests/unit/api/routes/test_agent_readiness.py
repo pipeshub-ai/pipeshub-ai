@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from app.agents.constants.toolset_constants import (
@@ -16,6 +18,7 @@ from tests.support.agent_routes import (
     as_user,
     make_client,
 )
+from tests.support.log_capture import failure_line
 
 TOOLSETS = "agentToolsets"
 HAS_TOOLSET = "agentHasToolset"
@@ -422,9 +425,10 @@ class TestComputeAgentReadiness:
         (item,) = result.unavailable_tools
         assert (item.kind, item.problem, item.user_can_connect) == ("mcp", "not_found", False)
 
-    async def test_an_owner_that_cannot_be_read_is_not_taken_for_an_org_action(self) -> None:
+    async def test_an_owner_that_cannot_be_read_is_not_taken_for_an_org_action(self, caplog: pytest.LogCaptureFixture) -> None:
         """A store failure on the owner pointer must not read as "no owner": that would offer a Connect
-        for what may be someone else's personal action."""
+        for what may be someone else's personal action, or send the user to an admin who can't help.
+        Its scope is `unknown`, and the refusal says to try again. The store's words stay out of the log."""
         owner_path = get_toolset_personal_owner_path("i-pers")
 
         class OwnerUnreadable(FakeConfigService):
@@ -432,13 +436,19 @@ class TestComputeAgentReadiness:
                 if key == owner_path:
                     if not kwargs.get("raise_on_error"):
                         return None  # what the store answers for a failed read unless asked to raise
-                    raise RuntimeError("store down")
+                    raise ConnectionError("store down")
                 return await super().get_config(key, *args, **kwargs)  # type: ignore[arg-type]
 
-        agent = {"toolsets": [{"instanceId": "i-pers", "name": "jira"}]}
-        result = await compute_agent_readiness(
-            agent, {"userId": "u-bob"}, config_service=OwnerUnreadable(), agent_id="a", stubs=False,
-        )
+        agent = {"toolsets": [{"instanceId": "i-pers", "name": "jira", "instanceName": "Jira"}]}
+        with caplog.at_level("WARNING"):
+            result = await compute_agent_readiness(
+                agent, {"userId": "u-bob"}, config_service=OwnerUnreadable(), agent_id="a", stubs=False,
+            )
         assert result.can_send is False
         (item,) = result.unavailable_tools
-        assert item.user_can_connect is False
+        assert (item.scope, item.user_can_connect) == ("unknown", False)
+        assert item.wire()["scope"] == "unknown"
+        assert result.blocked_message == (
+            "This agent's actions couldn't all be checked — 'Jira'. Please try again in a moment."
+        )
+        failure_line(caplog.records, "agent.route.failed", "unavailable", logging.WARNING, "store down")

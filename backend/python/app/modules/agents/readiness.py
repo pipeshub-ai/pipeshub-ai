@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.config.configuration_service import ConfigurationService
+from app.utils import error_class
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,9 @@ MCP_SERVER_CONFIG_MISSING_CODE = "mcp_server_config_missing"
 
 TOOLSET_SCOPE_ORG = "org"
 TOOLSET_SCOPE_PERSONAL = "personal"
+# The owner pointer could not be read: the action may be someone else's personal one, so it is
+# neither offered for Connect nor sent to an admin; the user is told to try again.
+TOOLSET_SCOPE_UNKNOWN = "unknown"
 
 
 class UnavailableTool(BaseModel):
@@ -42,10 +46,10 @@ class UnavailableTool(BaseModel):
     # The caller can fix it themselves: never for a shared credential, or a
     # server that no longer exists.
     user_can_connect: bool = False
-    # An action's instance scope: "org" (admin-created, anyone may connect it in
-    # Workspace → Actions) or "personal" (one user's own instance, which only its
-    # owner can connect). MCP items keep the default.
-    scope: Literal["org", "personal"] = "org"
+    # An action's instance scope: "org" (admin-created; `user_can_connect` says whether the caller
+    # may connect it) or "personal" (one user's own instance, which only its owner can connect),
+    # or "unknown" when its owner could not be read. MCP items keep the default.
+    scope: Literal["org", "personal", "unknown"] = "org"
 
     def wire(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True)
@@ -111,21 +115,30 @@ class AgentReadiness(BaseModel):
             )
         if kind == "toolset":
             # Someone else's personal action: its id is in no one else's registry, so connecting it is
-            # not the caller's next step. Only the agent's owner (or an administrator) can fix it.
+            # not the caller's next step. Only the agent's owner (or an administrator) can fix it. An action
+            # whose owner could not be read is neither: the caller is told to try again.
             theirs = [item for item in items if item.scope == TOOLSET_SCOPE_PERSONAL and not item.user_can_connect]
-            rest = [item for item in items if item not in theirs]
-            if theirs:
-                message = (
-                    f"This agent uses personal actions that only their owner can use — "
-                    f"{_quoted([item.display_name for item in theirs])}. "
-                    "Ask the agent's owner to switch them to organization actions, or to have an administrator add one."
-                )
+            unchecked = [item for item in items if item.scope == TOOLSET_SCOPE_UNKNOWN]
+            rest = [item for item in items if item not in theirs and item not in unchecked]
+            if theirs or unchecked:
+                sentences = []
+                if theirs:
+                    sentences.append(
+                        f"This agent uses personal actions that only their owner can use — "
+                        f"{_quoted([item.display_name for item in theirs])}. "
+                        "Ask the agent's owner to switch them to organization actions, or to have an administrator add one."
+                    )
+                if unchecked:
+                    sentences.append(
+                        f"This agent's actions couldn't all be checked — "
+                        f"{_quoted([item.display_name for item in unchecked])}. Please try again in a moment."
+                    )
                 if rest:
-                    message += (
-                        f" It also requires these actions to be set up — {_problems(rest, kind)}. "
+                    sentences.append(
+                        f"It also requires these actions to be set up — {_problems(rest, kind)}. "
                         "Connect them in Workspace → Actions."
                     )
-                return message
+                return " ".join(sentences)
             return (
                 f"This agent requires the following actions to be set up — {_problems(items, kind)}. "
                 "Please connect your actions in Workspace → Actions before using this agent."
@@ -166,7 +179,7 @@ async def _toolset_scope(
     executing_user_id: str,
     *,
     agent_owned: bool,
-) -> tuple[Literal["org", "personal"], bool]:
+) -> tuple[Literal["org", "personal", "unknown"], bool]:
     """An agent action's instance scope, and whether the executing user can connect it themselves.
 
     An org instance (admin-created) is connectable by anyone in Workspace → Actions. A personal
@@ -174,9 +187,9 @@ async def _toolset_scope(
     registry, so another user cannot connect it. The owner pointer at
     ``/services/toolset-personal-owners/{instanceId}`` names a personal instance; only a read that
     succeeds and finds none means an org instance (records from before scopes existed read as org).
-    A read that fails is not taken for an org instance: nobody is offered a Connect for an action
-    that may be someone else's. A service account's credentials are the agent's, so no user
-    connects them here.
+    A read that fails gives ``unknown``, never org: nobody is offered a Connect for an action that may
+    be someone else's, or sent to an admin who could not connect it either. A service account's
+    credentials are the agent's, so no user connects them here.
     """
     if agent_owned or not instance_id:
         return (TOOLSET_SCOPE_ORG, False)
@@ -187,8 +200,12 @@ async def _toolset_scope(
             get_toolset_personal_owner_path(str(instance_id)), raise_on_error=True,
         )
     except Exception as exc:
-        logger.warning("Could not read the owner of action instance '%s': %s", instance_id, exc)
-        return (TOOLSET_SCOPE_ORG, False)
+        # No error text: the store's can quote what it read.
+        error_class.log_failure(
+            logger, "agent.route.failed", exc, op="read_action_owner", instance_id=str(instance_id),
+            include_error_text=False,
+        )
+        return (TOOLSET_SCOPE_UNKNOWN, False)
     if isinstance(owner, dict) and owner.get("userId"):
         return (TOOLSET_SCOPE_PERSONAL, owner.get("userId") == executing_user_id)
     return (TOOLSET_SCOPE_ORG, True)

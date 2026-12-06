@@ -39,9 +39,14 @@ describe('enterprise_search/schema unavailableTools', () => {
       seq: 1,
       messageType: 'bot_response',
       content: 'x',
-      unavailableTools: [{ ...gmail, userCanConnect: false, scope: 'personal' }, { ...gmail, instanceId: 'i-x', scope: 'everyone' }],
+      unavailableTools: [
+        { ...gmail, userCanConnect: false, scope: 'personal' },
+        { ...gmail, instanceId: 'i-x', scope: 'everyone' },
+        { ...gmail, instanceId: 'i-u', userCanConnect: false, scope: 'unknown' },
+      ],
     })
     expect(doc.toObject().unavailableTools[0]).to.deep.equal({ ...gmail, userCanConnect: false, scope: 'personal' })
+    expect(doc.toObject().unavailableTools[2]).to.deep.equal({ ...gmail, instanceId: 'i-u', userCanConnect: false, scope: 'unknown' })
     // eslint-disable-next-line @typescript-eslint/no-deprecated -- the schema check alone, synchronously
     expect(Object.keys(doc.validateSync()?.errors ?? {})).to.deep.equal(['unavailableTools.1.scope'])
   })

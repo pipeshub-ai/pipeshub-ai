@@ -119,6 +119,28 @@ class TestACall:
         assert again.data == out.data
         assert context.tool_state[NEEDED_TOOLS_STATE_KEY] == [{**_JIRA, "needed": True}, {**_WIKI, "needed": True}]
 
+    async def test_a_call_says_the_same_as_the_description_for_each_scope(self) -> None:
+        """What a call tells the model to relay matches the stub's description: someone else's personal action
+        sends the user to its owner, an action whose owner couldn't be read says to try again, and only an org
+        action nobody here can connect names an admin. A group chat and a 1:1 build the stubs alike."""
+        theirs = {**_JIRA, "userCanConnect": False, "scope": "personal"}
+        unknown = {**_JIRA, "instanceId": "i-unk", "displayName": "Confluence", "name": "confluence",
+                   "userCanConnect": False, "scope": "unknown"}
+        org = {**_JIRA, "instanceId": "i-org", "displayName": "Slack", "name": "slack",
+               "userCanConnect": False, "scope": "org"}
+        registry, _, (n_theirs, n_unknown, n_org) = _stubs([theirs, unknown, org])
+        said = {
+            label: (registry.resolve_by_name(n).description, str((await registry.resolve_by_name(n)()).data))
+            for label, n in (("theirs", n_theirs), ("unknown", n_unknown), ("org", n_org))
+        }
+        for text in said["theirs"]:
+            assert "owner" in text and "admin" not in text
+        for text in said["unknown"]:
+            assert "try again" in text and "admin" not in text and "owner" not in text
+        for text in said["org"]:
+            assert "admin" in text
+        assert "Connect button" not in "".join(t for pair in said.values() for t in pair)
+
     async def test_runs_nothing_whatever_it_is_given(self) -> None:
         registry, context, (jira,) = _stubs([_JIRA])
         context.toolset_configs = {"i-jira": {"isAuthenticated": True, "apiToken": "SECRET-TOKEN"}}

@@ -2033,6 +2033,7 @@
       "showMore": "显示另外 {{count}} 个",
       "askAdmin": "请管理员连接",
       "askOwner": "个人操作。请让智能体的所有者进行切换。",
+      "ownerUnchecked": "无法确认谁可以连接它。请稍后重试。",
       "serviceAccount": "此智能体使用自己的连接。请管理员在 Agent Builder 中连接 {{tools}}。",
       "toolsetUnavailable": "无法在此处开始登录。请在 Workspace → 操作 中连接。",
       "connectedAskAgain": "已连接。再问一次即可使用。",

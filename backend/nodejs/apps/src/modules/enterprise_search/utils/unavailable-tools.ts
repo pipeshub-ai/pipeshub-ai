@@ -40,7 +40,9 @@ const toolOf = (raw: unknown): IUnavailableTool | null => {
     ...(authMode !== undefined && { authMode }),
     sharedCredential: item.sharedCredential === true,
     userCanConnect: item.userCanConnect === true,
-    ...((item.scope === 'org' || item.scope === 'personal') && {
+    ...((item.scope === 'org' ||
+      item.scope === 'personal' ||
+      item.scope === 'unknown') && {
       scope: item.scope,
     }),
     ...(item.needed === true && { needed: true }),

@@ -14927,11 +14927,14 @@ components:
           description: The requester can connect it themselves.
         scope:
           type: string
-          enum: [org, personal]
+          enum: [org, personal, unknown]
           description: |
-            An action's instance: the organization's (`org`, anyone may
-            connect it), or one person's own (`personal`, only they can). MCP
-            servers always read `org`. An answer saved before scopes has none.
+            An action's instance: the organization's (`org`), or one person's
+            own (`personal`, only they can connect it); `userCanConnect` says
+            whether the requester can.
+            `unknown` when its owner could not be read: nobody is offered
+            Connect. MCP servers always read `org`. An answer saved before
+            scopes has none.
         needed:
           type: boolean
           description: |

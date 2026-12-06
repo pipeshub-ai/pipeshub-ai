@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import {
   connectableHere,
+  ownerUnchecked,
   parseUnavailableTools,
   someoneElsesPersonalAction,
   toolsUnavailableNotice,
@@ -64,11 +65,22 @@ describe('tools_unavailable event', () => {
 });
 
 describe('an action’s scope', () => {
-  it('keeps org or personal, and nothing else', () => {
-    expect(parseUnavailableTools([{ ...GMAIL, scope: 'personal' }, { ...GITHUB, scope: 'everyone' }])).toEqual([
-      { ...GMAIL, scope: 'personal' },
-      GITHUB,
-    ]);
+  it('keeps org, personal or unknown, and nothing else', () => {
+    expect(
+      parseUnavailableTools([
+        { ...GMAIL, scope: 'personal' },
+        { ...GITHUB, scope: 'everyone' },
+        { ...GMAIL, instanceId: 'i-u', scope: 'unknown' },
+      ]),
+    ).toEqual([{ ...GMAIL, scope: 'personal' }, GITHUB, { ...GMAIL, instanceId: 'i-u', scope: 'unknown' }]);
+  });
+
+  it('names an action whose owner could not be checked, which nobody here can connect', () => {
+    const unchecked = { ...GMAIL, userCanConnect: false, scope: 'unknown' as const };
+    expect(ownerUnchecked(unchecked)).toBe(true);
+    expect(connectableHere(unchecked, false)).toBe(false);
+    expect(someoneElsesPersonalAction(unchecked)).toBe(false);
+    expect(ownerUnchecked({ ...GMAIL, userCanConnect: false, scope: 'org' })).toBe(false);
   });
 
   it('names another person’s own action, which nobody here can connect', () => {

@@ -2033,6 +2033,7 @@
       "showMore": "{{count}}개 더 보기",
       "askAdmin": "관리자에게 연결을 요청하세요",
       "askOwner": "개인 액션입니다. 에이전트 소유자에게 전환을 요청하세요.",
+      "ownerUnchecked": "누가 연결할 수 있는지 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
       "serviceAccount": "이 에이전트는 자체 연결을 사용합니다. 관리자에게 Agent Builder에서 {{tools}}을(를) 연결해 달라고 요청하세요.",
       "toolsetUnavailable": "여기서 로그인을 시작할 수 없습니다. Workspace → 작업에서 연결하세요.",
       "connectedAskAgain": "연결되었습니다. 사용하려면 다시 질문하세요.",
