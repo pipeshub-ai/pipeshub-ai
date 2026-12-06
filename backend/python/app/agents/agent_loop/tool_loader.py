@@ -225,6 +225,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
         and allowed_sql_connector_ids
     ):
         try:
+            from app.services.artifact_registry import Actor
             from app.utils.execute_query import create_execute_query_tool
             execute_query_tool = create_execute_query_tool(
                 config_service=config_service,
@@ -233,6 +234,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 conversation_id=state.get("conversation_id"),
                 blob_store=state.get("blob_store"),
                 user_id=knowledge_user_id_of(state),
+                run_id=Actor.from_context(context).run_id,
                 allowed_connector_ids=allowed_sql_connector_ids,
                 artifact_owner_user_id=artifact_owner_id(state),
             )
@@ -543,8 +545,17 @@ class PipesHubToolLoader:
             if ui_only:
                 tools = [t for t in tools if TAG_UI_ONLY not in t.tags]
                 log_event(logger, "toolset.ui_tools_withheld", level=logging.DEBUG, toolset=ts_name, tools=len(ui_only))
+        # Tools merged into another this request: still callable by
+        # their old name, never offered (``retired_tools_for_request``).
+        retired = (
+            instance.retired_tools_for_request(toolset.tools)
+            if callable(getattr(ts_class, "retired_tools_for_request", None)) else []
+        )
         is_internal = ts_meta.get("isInternal", False)
         selected = None if is_internal else PipesHubToolLoader._selected_tool_names(ts_name, context.agent_toolsets)
+        if selected is not None and retired:
+            # An agent saved with a merged tool picked gets what it was merged into.
+            selected = selected | {successor for t, successor in retired if _short_name(t) in selected}
         if selected is not None:
             # Same name the agent builder lists and saves: the last segment of the @tool path.
             tools = [t for t in tools if t.declared_path.rsplit("/", 1)[-1] in selected]
@@ -601,6 +612,16 @@ class PipesHubToolLoader:
                     t.declared_path.rsplit("/", 1)[-1],
                 )
 
+        for t, _ in retired:
+            if selected is not None and _short_name(t) not in selected:
+                continue
+            try:
+                registry.register_hidden_tool(t, extra_tags=provider_tags)
+            except (DuplicateToolPathError, DuplicateToolNameError):
+                continue
+        if retired:
+            log_event(logger, "toolset.retired_tools_callable", level=logging.DEBUG, toolset=ts_name, tools=len(retired))
+
         registered_names = [t.name for t in toolset.tools if registry.has(t.name)]
         if registered_names:
             try:
@@ -651,6 +672,11 @@ class PipesHubToolLoader:
                 return None
             selected |= picked
         return selected or None
+
+
+def _short_name(tool: "Tool") -> str:
+    """The name the agent builder lists and saves: the last segment of the @tool path."""
+    return tool.declared_path.rsplit("/", 1)[-1]
 
 
 __all__ = ["PipesHubToolLoader", "toolset_provider_tags"]

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,7 @@ from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.utils.api_call import ApiCallError
 
 if TYPE_CHECKING:
+    import logging
     from collections.abc import Iterator, Mapping
 
 RETRY_NOT_BEFORE_FIELD = "retryNotBefore"
@@ -108,6 +110,78 @@ def rate_limit_retry_after(exc: BaseException) -> float | None:
     return None
 
 
+def connector_pause_requested(exc: BaseException) -> bool:
+    """Whether the 429 said its wait holds for every record of the connector (``SOURCE_PAUSED_SCOPE_HEADER``)."""
+    return any(isinstance(cause, ApiCallError) and cause.connector_paused for cause in _causes(exc))
+
+
+# The longest one answer pauses a whole connector: an hourly window plus a minute of
+# clock skew. A wrong or huge Retry-After cannot stall every record of a connector for
+# longer; the record that carried it still waits its full Retry-After.
+MAX_CONNECTOR_PAUSE_S = 3660.0
+
+
+class ConnectorPauseGate:
+    """Connectors whose source said none of their records can be served before a time.
+
+    A record of a paused connector is put back in line without a fetch, so a spent
+    quota costs one refused fetch per worker, not one per queued record. Kept in
+    memory: after a restart each worker learns the pause again from one refusal, and
+    the records already waiting are in the store. Entries whose time has passed are
+    dropped as they are read.
+    """
+
+    def __init__(self, logger: logging.Logger) -> None:
+        self._logger = logger
+        self._until_ms: dict[str, int] = {}
+        self._held: dict[str, int] = {}
+        # The consumers' worker threads share one record handler.
+        self._lock = threading.Lock()
+
+    def hold(self, connector_id: str, now_ms: int) -> float | None:
+        """Seconds the connector stays paused; None when it is not paused."""
+        with self._lock:
+            until = self._until_ms.get(connector_id)
+            if until is None:
+                return None
+            if until <= now_ms:
+                self._end(connector_id)
+                return None
+            return (until - now_ms) / 1000
+
+    def count_held(self, connector_id: str) -> None:
+        """Count a record the pause put back in line, once it is stored waiting."""
+        with self._lock:
+            if connector_id in self._until_ms:
+                self._held[connector_id] = self._held.get(connector_id, 0) + 1
+
+    def pause(self, connector_id: str, retry_after_s: float, now_ms: int) -> None:
+        """Pause the connector for ``retry_after_s`` (capped), never shortening a pause in force."""
+        until = now_ms + math.ceil(min(max(0.0, retry_after_s), MAX_CONNECTOR_PAUSE_S) * 1000)
+        with self._lock:
+            current = self._until_ms.get(connector_id)
+            if current is not None and current > now_ms:
+                self._until_ms[connector_id] = max(current, until)
+                return
+            if current is not None:
+                self._end(connector_id)
+            self._until_ms[connector_id] = until
+        self._logger.info(
+            "Connector %s is paused by its source until %s: its records are put back in line "
+            "until then without being fetched",
+            connector_id, until,
+        )
+
+    def _end(self, connector_id: str) -> None:
+        until = self._until_ms.pop(connector_id, None)
+        held = self._held.pop(connector_id, 0)
+        if held:
+            self._logger.info(
+                "Connector %s was paused by its source until %s; %d record(s) were put back in line meanwhile",
+                connector_id, until, held,
+            )
+
+
 def is_deferred_until_later(record: Mapping[str, object], now_ms: float) -> bool:
     """Whether the record was handed back for a wait that is not over yet (``deferredUntilMs`` in the future)."""
     until = _number(record.get(DEFERRED_UNTIL_FIELD))
@@ -147,6 +221,34 @@ def provider_rate_limit_wait(exc: BaseException) -> float | None:
         wait = getattr(cause, "retry_after", None)
         if getattr(cause, "rate_limited", False) is True and isinstance(wait, (int, float)) and not isinstance(wait, bool):
             return max(0.0, float(wait)) if math.isfinite(float(wait)) else None
+    # The model gateway refused for budget: it names no wait, so the hand-back's own growing backoff sets it, bounded by
+    # the same total as a rate limit.
+    from app.services.messaging.error_classifier import is_budget_refusal
+
+    if is_budget_refusal(exc):
+        return 0.0
+    return None
+
+
+def provider_refusal_wait(exc: BaseException) -> float | None:
+    """Seconds until a model provider may serve again when ``exc`` (or a cause) is a call it refused before any request left
+    (``LLMUnavailableError`` with ``sent=False``: the circuit is open, or the call was not let out); None otherwise.
+
+    Nothing was sent, so the record is not at fault and no attempt of it was used: it waits for the provider instead of failing.
+    A failure after a request went out (``sent=True``) stays an ordinary counted one: the document may have caused it."""
+    from app.utils.llm import LLMUnavailableError
+
+    # The operation's own error and what it was raised from (``__cause__``), never ``__context__``: an error raised while a refusal was
+    # being handled is not the refusal.
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        nxt = cause.__cause__
+        if isinstance(cause, LLMUnavailableError) and cause.sent is False and getattr(cause, "rate_limited", False) is not True:
+            wait = cause.retry_after
+            return max(0.0, float(wait)) if isinstance(wait, (int, float)) and math.isfinite(float(wait)) else 0.0
+        cause = nxt
     return None
 
 

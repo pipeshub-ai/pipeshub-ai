@@ -13,6 +13,7 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import mongoose from 'mongoose';
 import { scheduledConversationOrigin } from '../../../src/modules/agent-harness/transport/scheduled-turn-mark';
 import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import {
@@ -30,7 +31,7 @@ import {
   markConversationFailed,
   saveCompleteConversation,
 } from '../../../src/modules/enterprise_search/utils/utils';
-import { historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { sealedHistoryTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import {
   EMPTY_LEDGER,
   extendLedger,
@@ -52,6 +53,7 @@ import type { Tx } from '../../../src/libs/repositories/uow';
 import {
   PgStack,
   hexOrg,
+  inOrg,
   pgBins,
   pgSuite,
   scopedStore,
@@ -105,7 +107,7 @@ class LegacyWriter {
         ledger,
         written.map((message) => ({
           seq: message.seq,
-          turns: JSON.parse(JSON.stringify(historyTurns(message))) as Array<
+          turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<
             Record<string, unknown>
           >,
           provenance: null,
@@ -215,6 +217,15 @@ class LegacyWriter {
   }
 }
 
+const UNAVAILABLE = {
+  kind: 'mcp',
+  instanceId: 'jira-1',
+  displayName: 'Jira',
+  problem: 'not_authenticated',
+  sharedCredential: false,
+  userCanConnect: true,
+};
+
 const answer = (
   text: string,
   extra: Record<string, unknown> = {},
@@ -243,6 +254,7 @@ const answer = (
     referenceData: [
       { name: 'PROJ-1', id: '1', app: 'jira', metadata: { key: 'PROJ-1' } },
     ],
+    unavailableTools: [UNAVAILABLE],
     ...extra,
   },
   questions: [],
@@ -356,7 +368,40 @@ for (const bin of pgBins()) {
         const citations = (
           await transactAs(() => repo().getCitations(citationIds, org), org)
         ).sort((a, b) => a.content.localeCompare(b.content));
-        return comparable({ row, messages, citations });
+        // The history a model is sent seals each row with its id and version, so two writes of one conversation never
+        // share a ledger digest: each must be the one its own stored rows give.
+        const ledger = row?.harnessLedger;
+        expect(ledger, 'the session keeps its ledger').to.not.equal(undefined);
+        expect(ledger, 'the ledger accounts for the stored rows').to.deep.equal(
+          extendLedger(
+            { ...EMPTY_LEDGER },
+            messages.map((m) => ({
+              seq: m.seq,
+              turns: JSON.parse(
+                JSON.stringify(sealedHistoryTurns(m as unknown as IMessage)),
+              ) as Array<Record<string, unknown>>,
+            })),
+            ledger!.seq,
+          ),
+        );
+        // Every row carries a change stamp taken from its session's counter, in write order and never past it (a stamp past
+        // the counter would be handed out again). The two paths take different numbers of stamps, so the values are not
+        // compared between them, nor the counters they end at.
+        const sessionRev = (await transactAs(() => repo().findById(sessionId), org))!.rev as number;
+        const stamps = messages.map((m) => m.changeRev as number);
+        expect(stamps.every((r) => Number.isInteger(r) && r > 0 && r <= sessionRev), `stamps ${String(stamps)} within rev ${sessionRev}`).to.equal(true);
+        expect([...stamps].sort((a, b) => a - b), 'stamps follow the write order').to.deep.equal(stamps);
+        const session: Record<string, unknown> = { ...row?.session };
+        delete session.rev;
+        return comparable({
+          row: { ...row, session, harnessLedger: { ...ledger, digest: 'digest' } },
+          messages: messages.map((m) => {
+            const copy: Record<string, unknown> = { ...m };
+            delete copy.changeRev;
+            return copy;
+          }),
+          citations,
+        });
       };
 
       /** Each step in a unit of its own, as admission and the ending commit run them. */
@@ -501,6 +546,57 @@ for (const bin of pgBins()) {
         });
       });
 
+      it('a terminal save with neither a unit nor a lease keeps no answer or citation when its session write fails', async () => {
+        const org = hexOrg(), owner = hexOrg();
+        const sessionId = await newSession(org, owner);
+        const chat = (await conversations.findHarnessSession(sessionId, org))!.session;
+        // The session write matches nothing (as after a concurrent delete) once the answer and its citations are written.
+        const real = getConversationRepository();
+        setConversationRepository(
+          Object.assign(Object.create(real) as object, { patchTurnSession: () => Promise.resolve(false) }) as ConversationRepository,
+        );
+        const before = await transactAs(() => repo().countMessages(sessionId, org), org);
+        const cited = {
+          answer: 'Ship it.',
+          citations: [{ content: 'plan', chunkIndex: 0, citationType: 'vectordb|document', metadata: { recordId: 'r1' } }],
+        } as unknown as IAIResponse;
+        let failed: unknown;
+        // The install runs on this store, so a unit the save opens is a PostgreSQL one.
+        const docStore = process.env.DOC_STORE;
+        process.env.DOC_STORE = 'postgres';
+        try {
+          await inOrg(org, () => saveCompleteConversation(chat, cited, org, null)).catch((e: unknown) => (failed = e));
+        } finally {
+          setConversationRepository(real);
+          if (docStore === undefined) delete process.env.DOC_STORE;
+          else process.env.DOC_STORE = docStore;
+        }
+        expect((failed as Error | undefined)?.message).to.equal('Failed to update conversation');
+        expect(await transactAs(() => repo().countMessages(sessionId, org), org)).to.equal(before);
+        const citations = await stack.admin((c) =>
+          c.query<{ n: number }>('SELECT count(*)::int AS n FROM conversation.citations WHERE org_id = $1', [org]),
+        );
+        expect(citations.rows[0]!.n).to.equal(0);
+      });
+
+      it('stores and reads the tools an answer ran without on PostgreSQL alone, with no Mongoose call', async () => {
+        const org = hexOrg();
+        // Without a connection, any Mongoose query now throws instead of waiting.
+        const buffering: unknown = mongoose.get('bufferCommands');
+        mongoose.set('bufferCommands', false);
+        try {
+          const sessionId = await conversation(org, hexOrg(), hexOrg(), leanWrite(org));
+          const rows = await transactAs(
+            (tx) => repo().listMessages(sessionId, { orgId: org }, tx),
+            org,
+          );
+          expect(rows[1]!.dto.unavailableTools).to.deep.equal([UNAVAILABLE]);
+          expect(rows[0]!.dto).to.not.have.property('unavailableTools');
+        } finally {
+          mongoose.set('bufferCommands', buffering as boolean);
+        }
+      });
+
       it('PERFE2-7 on PostgreSQL: the next import reads the history the ledger accounts for', async () => {
         const org = hexOrg(),
           owner = hexOrg();
@@ -579,6 +675,7 @@ for (const bin of pgBins()) {
         const bound = await bind(writer, 'collaborator');
         expect(bound).to.deep.equal({
           ownerId: owner,
+          readByOthers: true,
           shared: true,
           accounted: { lastSeq: 0, ledger: EMPTY_LEDGER },
         });
@@ -1025,6 +1122,86 @@ for (const bin of pgBins()) {
         expect(question!.command).to.deep.include({
           name: 'review',
           typed: '/review',
+        });
+        const left = (
+          await conversations.listMessages(sessionId, { orgId: org })
+        ).map((r) => r.dto.content);
+        expect(left).to.deep.equal(['first', 'One.']);
+      });
+
+      it("regenerate: a failed run's error row is its answer, and Try again takes its turn back", async () => {
+        const org = hexOrg(),
+          owner = hexOrg();
+        const sessionId = await newSession(org, owner);
+        const ref = { orgId: org, sessionId };
+        await transactAs(
+          (tx) =>
+            lean.appendUserTurn(
+              ref,
+              { query: 'first', chatMode: 'quick', attachments: [] },
+              tx,
+            ),
+          org,
+        );
+        await transactAs(
+          (tx) =>
+            lean.saveRunTranscript(
+              runOf(org, sessionId, owner),
+              answer('One.'),
+              tx,
+            ),
+          org,
+        );
+        await transactAs(
+          (tx) =>
+            lean.appendUserTurn(
+              ref,
+              { query: 'second', chatMode: 'quick', attachments: [] },
+              tx,
+            ),
+          org,
+        );
+        await transactAs(
+          (tx) =>
+            lean.saveRunTranscript(
+              runOf(org, sessionId, owner),
+              {
+                kind: 'failure',
+                code: 'model_failed',
+                message: 'The model did not answer.',
+              } as RunTranscript,
+              tx,
+            ),
+          org,
+        );
+        const rows = (
+          await conversations.listMessages(sessionId, { orgId: org })
+        ).map((r) => [r.dto._id, r.dto.messageType]);
+        expect(rows.map(([, type]) => type)).to.deep.equal([
+          'user_query',
+          'bot_response',
+          'user_query',
+          'error',
+        ]);
+        const failed = rows[3]![0]!;
+        const earlier = rows[1]![0]!;
+        expect(
+          await transactAs((tx) => lean.hasAnswer(ref, failed, tx), org),
+        ).to.equal(true);
+        expect(
+          await transactAs(
+            (tx) => lean.retractLastAnswer(ref, earlier, tx),
+            org,
+          ),
+          'not the last answer',
+        ).to.equal(null);
+        const question = await transactAs(
+          (tx) => lean.retractLastAnswer(ref, failed, tx),
+          org,
+        );
+        expect(question).to.deep.include({
+          query: 'second',
+          chatMode: 'quick',
         });
         const left = (
           await conversations.listMessages(sessionId, { orgId: org })

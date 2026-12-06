@@ -9,8 +9,11 @@ import logging
 import sys
 from typing import TYPE_CHECKING
 
+import aiokafka.errors as aiokafka_errors
+import asyncpg.exceptions as asyncpg_exceptions
 import httpx
 import pytest
+import redis.exceptions as redis_exceptions
 
 from app.agent_loop_lib.core.exceptions import RunCancelled, TransportError
 from app.agents.mcp.errors import MCPHttpStatusError
@@ -585,6 +588,13 @@ class TestChainHas:
         assert EC.chain_has(outer, KeyError, ValueError) is True
         assert EC.chain_has(outer, KeyError) is False
 
+    def test_chain_or_members_have_reads_through_groups(self) -> None:
+        group = ExceptionGroup("g", [ConnectionError("a"), _chained(RuntimeError("member"), OSError("inner"))])
+        outer = _chained(RuntimeError("outer"), group)
+        assert EC.chain_has(outer, OSError) is False
+        assert EC.chain_or_members_have(outer, OSError) is True
+        assert EC.chain_or_members_have(outer, KeyError) is False
+
     def test_chain_link_is_the_first_match(self) -> None:
         inner = OSError("inner")
         middle = _chained(ValueError("middle"), inner)
@@ -721,6 +731,66 @@ class TestRetryLater:
         group = ExceptionGroup("g", [member])
         member.__cause__ = group
         assert EC.retry_later(group) is False
+
+
+class TestStoreDrivers:
+    """The broker's and the stores' own driver errors (aiokafka, redis-py, asyncpg): none derives from the builtin
+    ``ConnectionError`` or ``TimeoutError``, so each is named."""
+
+    @pytest.mark.parametrize(("exc", "cls"), [
+        (aiokafka_errors.KafkaConnectionError("broker down"), "unavailable"),
+        (aiokafka_errors.NodeNotReadyError("node 1"), "unavailable"),
+        (aiokafka_errors.KafkaTimeoutError(), "timeout"),
+        (aiokafka_errors.RequestTimedOutError(), "timeout"),
+        (redis_exceptions.ConnectionError("refused"), "unavailable"),
+        (redis_exceptions.BusyLoadingError("loading"), "unavailable"),
+        (redis_exceptions.TimeoutError("timed out"), "timeout"),
+        (asyncpg_exceptions.PostgresConnectionError("lost"), "unavailable"),
+        (asyncpg_exceptions.ConnectionDoesNotExistError("closed"), "unavailable"),
+        (asyncpg_exceptions.ConnectionFailureError("failed"), "unavailable"),
+        (asyncpg_exceptions.TooManyConnectionsError("full"), "unavailable"),
+        # a PostgreSQL restart (57P01-57P03), as core/db/pool.lost_state counts it
+        (asyncpg_exceptions.AdminShutdownError("terminating connection"), "unavailable"),
+        (asyncpg_exceptions.CrashShutdownError("crash"), "unavailable"),
+        (asyncpg_exceptions.CannotConnectNowError("starting up"), "unavailable"),
+    ], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else v)
+    def test_an_outage_or_a_timeout_is_retry_later(self, exc: BaseException, cls: str) -> None:
+        assert EC.classify_error(exc) == cls
+        assert EC.retry_later(exc) is True
+        assert EC.retry_later(_chained(RuntimeError("publish failed"), exc)) is True
+
+    @pytest.mark.parametrize("exc", [
+        # redis-py derives a refused password from its ConnectionError: our configuration, not an outage
+        redis_exceptions.AuthenticationError("invalid password"),
+        redis_exceptions.AuthorizationError("NOPERM"),
+        redis_exceptions.NoPermissionError("NOPERM"),
+        redis_exceptions.ResponseError("WRONGTYPE"),
+        aiokafka_errors.KafkaError("x"),
+        aiokafka_errors.UnknownTopicOrPartitionError(),
+        asyncpg_exceptions.UniqueViolationError("duplicate"),
+        asyncpg_exceptions.PostgresError("x"),
+    ], ids=lambda v: type(v).__name__)
+    def test_a_refusal_or_an_answer_is_not(self, exc: BaseException) -> None:
+        assert EC.classify_error(exc) == "internal"
+        assert EC.retry_later(exc) is False
+
+    @pytest.mark.parametrize("refusal", [
+        redis_exceptions.AuthenticationError("WRONGPASS"), redis_exceptions.AuthorizationError("NOPERM"),
+        redis_exceptions.NoPermissionError("NOPERM"),  # an ACL refusal: a ResponseError, not a ConnectionError
+    ], ids=lambda v: type(v).__name__)
+    def test_a_redis_refusal_raised_while_reconnecting_is_still_not_an_outage(self, refusal: BaseException) -> None:
+        refusal.__context__ = redis_exceptions.ConnectionError("connection reset")
+        assert EC.classify_error(refusal) == "internal"
+        assert EC.retry_later(refusal) is False
+
+    def test_a_bug_raised_from_a_driver_outage_is_still_a_bug(self) -> None:
+        assert EC.retry_later(_chained(KeyError("k"), redis_exceptions.ConnectionError("down"))) is False
+
+    def test_an_unloaded_driver_is_not_imported(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for module in ("aiokafka.errors", "redis.exceptions", "asyncpg.exceptions"):
+            monkeypatch.delitem(sys.modules, module)
+        assert EC.classify_error(RuntimeError("x")) == "internal"
+        assert not {"aiokafka.errors", "redis.exceptions", "asyncpg.exceptions"} & set(sys.modules)
 
 
 class TestAttemptEach:

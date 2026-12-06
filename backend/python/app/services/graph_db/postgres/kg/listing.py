@@ -16,6 +16,13 @@ from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_ke
 # sort field -> (column, whether it is text compared as bytes: the order of the code points)
 SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updatedAt": ("updated_ms", "updated_ms"), "createdAt": ("created_ms", "created_ms"), "sizeInBytes": ("size_bytes", "size_bytes")}
 LIVE = "r.kind IN (2, 3) AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"        # as the partial indexes spell it
+
+
+def held_elsewhere(a: str) -> str:
+    """Row ``a``'s id is held by kg in another of apps, groups and records: a seek of ``records_id`` per other collection, the seek ``read.BY_ID`` reads every
+    collection by (any row of the id: deleted, placeholder or alien too). ``read.decide`` sends such an id to the walk ("ambiguous"), and a literal so held is not vouched for."""
+    return (f"EXISTS (SELECT 1 FROM unnest('{{1,2,3}}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = {a}.org_id AND k.coll = o.coll "
+            f"AND k.id >= {a}.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> {a}.coll AND t.id = {a}.id)")
 # The bytes of name_sort the name indexes key on (kg_0009): a name is unbounded and a btree entry is not. Ordering by (prefix, name_sort) is ordering by name_sort.
 NAME_PREFIX = 1024
 COLS = "r.sk, r.coll, r.id, r.kind, r.folder, r.placeholder, r.hide_children, r.parent_sk, r.group_sk, r.name_key, r.name_sort, r.updated_ms, r.created_ms, r.size_bytes, r.r13, r.path IS NOT NULL AS has_path, r.class_id, r.fence_job IS NOT NULL AS fenced, r.app_sk, r.deleted, r.alien"
@@ -121,6 +128,26 @@ WITH_CHILDREN = ("(r.kind = 2 OR r.folder OR EXISTS (SELECT 1 FROM kg.records k 
 # The graph nodes of the connector ``$1`` a name search can match (``graph.records_by_name``, graph_0022: a trigram index of the nodes' names): ``$2`` a pattern
 # of :func:`name_pattern`, ``$3`` nodes at most.
 NAME_NODES = "/* pipeshub:kg.listing_name_nodes */ SELECT coll, node_id FROM graph.records_by_name($1, $2, $3)"
+# A name search common enough that the walk of the sort order meets its rows at once, told before the trigram read: that read builds the whole bitmap of its pattern
+# (about 3 million entries for one common trigram of a 10M org, 330 ms) whatever its limit, only for the listing to walk anyway past NAME_HITS_MAX matches. ``$3`` rows of
+# the connector spread evenly over its keys (one seek of records_app each: the first rows by key are its oldest, often its folders), and how many of them the search keeps
+# by its own condition (``filters_sql``). Each row counts once: probes that fall in a gap of the keys (keys are shared by every node of the org) all land on the row
+# after it, so a connector whose keys hold a wide gap returns fewer rows than probes.
+def name_sample_sql(query: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(DISTINCT r.sk) AS seen, count(DISTINCT r.sk) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
+            "FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b CROSS JOIN generate_series(0, $3 - 1) AS g(i) "
+            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
+            "ORDER BY r.sk LIMIT 1) r")
+
+
+# How many of the connector's first ``$3`` rows by key are live and kept by the search (``filters_sql``): the read is bounded by the rows it reads (live or not, so a
+# connector of many deleted rows cannot stretch it), not by the matches. More than NAME_HITS_MAX of them is proof that the trigram read would hand on more than it may,
+# so the listing would walk anyway.
+def name_proof_sql(query: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_proof */ SELECT count(*) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
+            "FROM (SELECT r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $3) r")
+
+
 # The keys ('code:id') of the connector's nodes whose changes the projection has not taken yet (the capture logs a node under its connector, and under the
 # one it left), ``$3`` at most: their kg rows may still hold the names the graph no longer has, which the listing's search reads.
 NAME_PENDING = ("/* pipeshub:kg.listing_name_pending */ SELECT e AS key FROM kg.graph_changes c CROSS JOIN LATERAL unnest(c.ends) AS e "
@@ -196,15 +223,28 @@ PAGE_RESTORE = ("/* pipeshub:kg.page_restore */ SELECT set_config('enable_sort',
                 "set_config('jit', $4, true)")
 
 
+_OTHER_SORT_KEYS = {"name_key", "name_sort", "size_bytes"}      # columns of COLS only a sort reads
+
+
+def page_cols(field_: str) -> str:
+    """:data:`COLS` less the sort keys of the other sorts (a window reads up to WINDOW_MAX rows a connector, each decoded on the event loop; the name keys are its widest
+    columns). The page's rows read their own sort's keys (the order, the cursor) and the dates (the row's ``createdAt`` and ``updatedAt``), never another sort's."""
+    keep = set(SORTS[field_])
+    return ", ".join(c for c in COLS.split(", ") if c[2:] in keep or c[2:] not in _OTHER_SORT_KEYS)
+
+
 def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
-             *, mark: str | None = None) -> str:
+             *, mark: str | None = None, held_twice: bool = False) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
     on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok`` of every row of the window, in the window's order. ``scopes`` replaces the connector's live
     rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children. ``mark``, when given, is a condition on
     ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
     o = order(field_, sort_dir, direction)
     base = [(ROWS, f"r.app_sk = $2 AND {LIVE}")] if scopes is None else scopes
-    cols = COLS if mark is None else f"{COLS}, ({mark}) AS hit"
+    cols = page_cols(field_)
+    cols = cols if mark is None else f"{cols}, ({mark}) AS hit"
+    if held_twice:      # ``ambiguous``: :func:`held_elsewhere` of each row
+        cols += f", {held_elsewhere('r')} AS ambiguous"
     reads = [f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
     if len(reads) == 1 and admit is None:
         return "/* pipeshub:kg.listing_page */ " + reads[0][1:-1]
@@ -222,10 +262,11 @@ def scan_sql(where: str, last: str) -> str:
 
 # The connector's classes as one JSON object (id -> clauses) beside how many there are: a listing reads tens of thousands of them per page, and one document decodes in a
 # fraction of the time a row each takes.
-# Counted first, up to ``$3``, by the connector's range of scope_classes_app (kg_0032; in its order, so the plan is that index): a connector with more classes than a page
-# evaluates is refused without reading or aggregating them, and the classes of a small connector (a collection has one) are read without passing the organisation's.
+# Counted first, then read, each up to ``$3`` by the connector's range of scope_classes_app (kg_0032) in its order, so the plan is that index whatever the statistics say
+# (read unordered, statistics after a large churn of other connectors' classes made the read a bitmap scan of the organisation's classes): a connector with more classes than
+# a page evaluates is refused without reading or aggregating them, and the classes of a small connector (a collection has one) are read without passing the organisation's.
 CLASSES = """/* pipeshub:kg.listing_classes */ SELECT k.n, CASE WHEN k.n < $3 THEN (SELECT coalesce(json_object_agg(c.id, c.clauses), '{}')::text
-    FROM kg.scope_classes c WHERE c.org_id = $1 AND c.app_sk = $2) ELSE '{}' END AS doc
+    FROM (SELECT c.id, c.clauses FROM kg.scope_classes c WHERE c.org_id = $1 AND c.app_sk = $2 ORDER BY c.app_sk, c.id LIMIT $3) c) ELSE '{}' END AS doc
     FROM (SELECT count(*) AS n FROM (SELECT 1 FROM kg.scope_classes WHERE org_id = $1 AND app_sk = $2 ORDER BY id LIMIT $3) x) k"""
 # The same for the classes ``$3`` only, those of the connector ``$2``: each by a seek of the key (as ``read.CLASSES``), so that stale statistics cannot turn it into a read of the org.
 CLASSES_OF = """/* pipeshub:kg.listing_classes_of */ SELECT count(*) AS n, coalesce(json_object_agg(c.id, c.clauses), '{}')::text AS doc FROM unnest($3::bigint[]) AS q(id)
@@ -414,7 +455,7 @@ def browse_undecided_probe_sql(where: str, app_param: str, links: str | None, cl
     child of a wide node), and the linked ones by their keys, tested whole (``classes_param``: the unvouched classes, given with ``links``). ``$3`` of them at most."""
     prim = f"r.org_id = $1 AND r.parent_sk = $2 AND {BROWSE_LIVE}"
     parts = [f"(SELECT {COLS} FROM {ROWS} WHERE {prim} AND ({_NOT_DECIDED} OR r.app_sk IS NULL){where}{_limit('$3')})",
-             # the organisation's other connectors (their keys: a handful, never deleted) and each one's children of the node, by records_child_app (its predicate's
+             # the organisation's other connectors (their keys: a handful; a gone one's is dropped once nothing names it, kg.gone) and each one's children of the node, by records_child_app (its predicate's
              # ``app_sk IS NOT NULL`` spelt out, so that the planner proves it from the statement's text, not from the join)
              f"(SELECT r.* FROM kg.node_keys a CROSS JOIN LATERAL (SELECT {COLS} FROM {ROWS} WHERE {prim} AND r.app_sk IS NOT NULL AND r.app_sk = a.sk{where}{_limit('$3')}) r "
              f"WHERE a.org_id = $1 AND a.coll = 1 AND a.sk <> {app_param}::bigint{_limit('$3')})"]
@@ -485,6 +526,11 @@ CHAIN_GRANTED = """/* pipeshub:kg.chain_granted */ SELECT r.sk, r.id, r.kind, r.
     CROSS JOIN LATERAL (SELECT n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = (CASE r.coll WHEN 2 THEN 'recordGroups' ELSE 'records' END) AND n.id = r.id LIMIT 1) n
     WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[]) AND r.app_sk = (SELECT a.sk FROM kg.node_keys a WHERE a.org_id = $1 AND a.coll = 1 AND a.id = $3)
       AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien AND coalesce(n.doc->>'accessRule', 'OPEN') = 'OPEN'"""
+# The rows among ids ``$2`` of the connector ``$3`` that ``CHAIN_GRANTED`` could return, with their sort keys and nothing of the graph: the root's bounded chain-top walk orders the
+# grants by them and decides them a window at a time (``KhBrowseMixin._kh_root_tops_walked``).
+CHAIN_ORDER = """/* pipeshub:kg.chain_order */ SELECT r.sk, r.id, r.name_key, r.name_sort, r.updated_ms, r.created_ms, r.size_bytes FROM kg.records r
+    WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[]) AND r.app_sk = (SELECT a.sk FROM kg.node_keys a WHERE a.org_id = $1 AND a.coll = 1 AND a.id = $3)
+      AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"""
 CHAIN_ROWS = """/* pipeshub:kg.chain_rows */ SELECT r.sk, r.id, r.kind, r.parent_sk, r.group_sk, r.deleted FROM kg.records r
     WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[])"""
 CHAIN_BY_SK = "/* pipeshub:kg.chain_by_sk */ SELECT r.sk, r.kind, r.parent_sk, r.deleted, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[])"

@@ -15,6 +15,7 @@ import KnowledgeBasePage from '../page';
 import KnowledgeBaseSidebarSlot from '../../@sidebar/knowledge-base/page';
 import { loadMoreNodeChildrenPage, loadMoreRootAppList } from '../utils/sidebar-paginated-fetch';
 import { mergeChildrenIntoTree } from '../utils/tree-builder';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 import type { EnhancedFolderTreeNode, KnowledgeHubNode, NodePermissions } from '../types';
 import {
   collection,
@@ -174,6 +175,18 @@ vi.mock('@/config', async (importOriginal) => {
     }),
   };
 });
+
+// The chat composer at the foot of the page reads the org's models and whether web search is set up when it
+// mounts. No case here answers those reads, and a failed one shows an error toast of its own.
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => null,
+  useWebSearchSwitchedOff: () => false,
+  useWebSearchOrgOff: () => false,
+}));
+vi.mock('@/chat/utils/fetch-models-for-context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/chat/utils/fetch-models-for-context')>()),
+  fetchModelsForContext: async () => [],
+}));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({
   LottieLoader: ({ label }: { label?: string }) => <div role="status">{label ?? 'Loading'}</div>,
@@ -443,7 +456,7 @@ describe('Knowledge base page — collections list', () => {
   });
 
   it('tells the user when the collections could not be loaded', async () => {
-    api.hub.getNavigationNodes.mockRejectedValue(new Error('offline'));
+    api.hub.getNavigationNodes.mockRejectedValue(new Error('socket hang up'));
     openAt('/knowledge-base');
 
     await waitFor(() =>
@@ -1226,7 +1239,13 @@ describe('Knowledge base page — failures the user must be able to recover from
     {
       outcome: 'the delete itself fails',
       setup: () => api.kb.deleteNode.mockRejectedValue(new Error('')),
-      message: 'Failed to delete file',
+      message: "Failed to delete file — That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    },
+    {
+      outcome: 'our own guard refuses it before any request, naming the id',
+      setup: () =>
+        api.kb.deleteNode.mockRejectedValue(new Error('Cannot delete "rec-spec": node type record without its collection')),
+      message: "Failed to delete file — That didn't work. Try again. If it keeps happening, contact your workspace admin.",
     },
   ])('calls a deleted record a file when $outcome', async ({ setup, message }) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1245,6 +1264,33 @@ describe('Knowledge base page — failures the user must be able to recover from
 
     await waitFor(() => expect(toastTexts()).toContain(message));
     expect(toastTexts().some((t) => t.includes('collection'))).toBe(false);
+  });
+
+  it("says why a delete was refused, in the server's words, and keeps the dialog open", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    withCollections([ENGINEERING]);
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+    api.kb.deleteNode.mockRejectedValue(
+      serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Only an owner can delete this collection', 'req-del-1')),
+    );
+
+    act(() =>
+      useKnowledgeBaseStore.setState({
+        pendingSidebarAction: { type: 'delete', nodeId: 'kb-eng', nodeName: 'Engineering', nodeType: 'app' },
+      }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    typeInto(within(dialog).getByRole('textbox'), 'DELETE');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Delete/ }));
+
+    await waitFor(() =>
+      expect(toastTexts()).toContain(
+        'Failed to delete collection — Only an owner can delete this collection. Reference: req-del-1',
+      ),
+    );
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(toastTexts()).not.toContain('"Engineering" deleted successfully');
   });
 
   it('keeps an open folder open when "load more" brings in another collection', async () => {
@@ -1382,7 +1428,8 @@ describe('Knowledge base page — working with files', () => {
     expect(api.kb.streamRecord).toHaveBeenCalledWith('rec-spec', undefined);
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Close preview' }));
-    expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull();
+    // It slides out before it goes.
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull());
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
   });
 
@@ -1867,6 +1914,26 @@ describe('Knowledge base page — uploading', () => {
       const item = useUploadStore.getState().items.find((i) => i.name === 'a.txt');
       expect(item?.status).toBe('failed');
       expect(item?.errors).toContain('The upload was interrupted. Check your connection and upload again.');
+    });
+  });
+
+  it("fails the batch with the reason in a relayed `{ error: { message } }` frame", async () => {
+    await openEngineering();
+    const a = fileOfSize('a.txt', 10);
+    upload.items = [{ id: 'u1', name: a.name, size: a.size, type: 'file', file: a }];
+    api.kb.streamUpload.mockImplementation(
+      async (_kb: string, _folder: string | null, _files: File[], _meta: unknown, opts: { onEvent: (e: unknown) => void }) => {
+        opts.onEvent({ event: 'error', data: { error: { code: 'QUOTA', message: 'Storage quota reached for this collection' } } });
+      },
+    );
+
+    await chooseFromNewMenu('Upload data');
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload chosen files' }));
+
+    await waitFor(() => {
+      const item = useUploadStore.getState().items.find((i) => i.name === 'a.txt');
+      expect(item?.status).toBe('failed');
+      expect(item?.errors).toContain('Storage quota reached for this collection');
     });
   });
 
@@ -2546,6 +2613,23 @@ describe('Knowledge base sidebar — folders stay usable after the collection li
     sidebar = within(view.container).getByTestId('sidebar-slot');
   }
 
+  it("says why a sidebar rename was refused, in the server's words", async () => {
+    withCollections([ENGINEERING]);
+    api.hub.getNodeChildren.mockImplementation(async () => hubResponse([DESIGNS, SPECS_DIR]));
+    api.kb.renameNode.mockRejectedValue(
+      serverRefusal(409, nodeError('HTTP_CONFLICT', 'A folder named Archive already exists here', 'req-ren-1')),
+    );
+    openEngineeringWithSidebar();
+    await waitFor(() => expect(childIdsOf('kb-eng')).toEqual(['folder-designs', 'folder-specs']));
+
+    await renameInSidebar('Specs', 'Archive');
+
+    await waitFor(() =>
+      expect(toastTexts()).toContain('Failed to rename — A folder named Archive already exists here. Reference: req-ren-1'),
+    );
+    expect(toastTexts()).not.toContain('Folder renamed successfully');
+  });
+
   it('says a sidebar rename worked when only the list reload fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     withCollections([ENGINEERING]);
@@ -2620,6 +2704,24 @@ describe('Knowledge base sidebar — folders stay usable after the collection li
       await loadMoreNodeChildrenPage('kb-eng');
     });
     expect(childIdsOf('kb-eng')).toEqual(folders.map((f) => f.id));
+  });
+
+  it('says why "load more" failed when the server refuses the listing', async () => {
+    const folders = numberedFolders(30, 'kb-eng');
+    withCollections([ENGINEERING]);
+    api.hub.getNodeChildren.mockImplementation(hubChildrenFake(() => ({ 'kb-eng': folders })));
+    api.hub.loadFolderData.mockResolvedValue(engineeringFirstPage(folders.slice(0, 3)));
+    openWithSidebarAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await waitFor(() => expect(childIdsOf('kb-eng')).toEqual(folders.slice(0, 20).map((f) => f.id)));
+
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getNodeChildren.mockRejectedValue(
+      serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', 'This folder has too many items to list. Narrow it with a filter.')),
+    );
+    await act(async () => {
+      await loadMoreNodeChildrenPage('kb-eng');
+    });
+    expect(toastTexts()).toContain('Could not load more items — This folder has too many items to list. Narrow it with a filter.');
   });
 
   it('lists a small collection once: the sidebar reuses the table listing', async () => {

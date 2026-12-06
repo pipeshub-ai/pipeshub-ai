@@ -1332,6 +1332,23 @@ class TestGetOrgApps:
         result = await connected_provider.get_org_apps("org1")
         assert result == []
 
+    @pytest.mark.parametrize("org_id", ["", None])
+    async def test_no_org_id_is_no_apps_without_a_query(self, connected_provider, org_id) -> None:
+        connected_provider.http_client.execute_aql.side_effect = AssertionError("no query for a blank org")
+        assert await connected_provider.get_org_apps(org_id, raise_on_error=True) == []
+        connected_provider.http_client.execute_aql.assert_not_called()
+
+    async def test_the_org_id_is_a_bind_variable_never_query_text(self, connected_provider) -> None:
+        org = "org1' RETURN 1 //"
+        connected_provider.http_client.execute_aql.return_value = []
+        await connected_provider.get_org_apps(org, app_ids=["a"])
+        call = connected_provider.http_client.execute_aql.await_args
+        query = call.args[0]
+        bind_vars = call.kwargs.get("bind_vars") or (call.args[1] if len(call.args) > 1 else None)
+        assert org not in query and "org1" not in query
+        assert bind_vars["org_id"] == org
+        assert bind_vars["app_ids"] == ["a"]
+
 
 # ===================================================================
 # get_departments
@@ -2781,7 +2798,7 @@ class TestDeleteLocalFsRecord:
 
 
 # ===================================================================
-# _collect_connector_entities  (lines 7675-7763)
+# collect_connector_entities  (lines 7675-7763)
 # ===================================================================
 
 class TestCollectConnectorEntities:
@@ -2792,7 +2809,7 @@ class TestCollectConnectorEntities:
             ["role1"],
             ["grp1"],
         ]
-        result = await connected_provider._collect_connector_entities(
+        result = await connected_provider.collect_connector_entities(
             "c1", include_virtual_record_ids=True
         )
         assert result["record_keys"] == ["r1", "r2"]
@@ -2820,7 +2837,7 @@ class TestCollectConnectorEntities:
             [],
             [],
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["virtual_record_ids"] == []
         assert result["record_keys"] == ["r1"]
 
@@ -2839,7 +2856,7 @@ class TestCollectConnectorEntities:
             [],
             [],
         ]
-        result = await connected_provider._collect_connector_entities(
+        result = await connected_provider.collect_connector_entities(
             "c1", include_virtual_record_ids=True
         )
         assert result["virtual_record_ids"] == ["vr-shared", "vr-other"]
@@ -2850,7 +2867,7 @@ class TestCollectConnectorEntities:
         connected_provider.http_client.execute_aql.side_effect = [
             None, None, None, None,
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["record_keys"] == []
         assert result["record_ids"] == []
         assert result["virtual_record_ids"] == []
@@ -2864,7 +2881,7 @@ class TestCollectConnectorEntities:
             [{"_key": "r1"}, {"_key": "r2", "virtualRecordId": None}],
             [], [], [],
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["record_keys"] == ["r1", "r2"]
         assert result["virtual_record_ids"] == []
 
@@ -2872,7 +2889,7 @@ class TestCollectConnectorEntities:
         connected_provider.http_client.execute_aql.side_effect = [
             [], [], [], [],
         ]
-        await connected_provider._collect_connector_entities("c1", transaction="txn1")
+        await connected_provider.collect_connector_entities("c1", transaction="txn1")
         for call in connected_provider.http_client.execute_aql.call_args_list:
             assert call.kwargs.get("txn_id") == "txn1"
 
@@ -3220,21 +3237,18 @@ class TestDeleteNodesByConnectorId:
 # ===================================================================
 
 class TestDeleteSyncPointsByConnectorId:
-    async def test_delegates_to_delete_nodes_by_connector_id(self, connected_provider):
-        connected_provider._delete_nodes_by_connector_id = AsyncMock(return_value=(5, True))
+    async def test_deletes_the_connectors_sync_points_but_the_lasting_ones(self, connected_provider):
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1] * 5)
         deleted, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-        assert deleted == 5
-        assert success is True
-        connected_provider._delete_nodes_by_connector_id.assert_called_once_with(
-            transaction=None, connector_id="c1", collection="syncPoints"
-        )
+        assert (deleted, success) == (5, True)
+        kwargs = connected_provider.http_client.execute_aql.await_args.kwargs
+        assert kwargs["bind_vars"] == {"@collection": "syncPoints", "connector_id": "c1"}
+        assert "doc.keepOnFullSync != true" in kwargs["query"]
 
     async def test_forwards_transaction(self, connected_provider):
-        connected_provider._delete_nodes_by_connector_id = AsyncMock(return_value=(0, True))
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
         await connected_provider.delete_sync_points_by_connector_id("c1", transaction="txn1")
-        connected_provider._delete_nodes_by_connector_id.assert_called_once_with(
-            transaction="txn1", connector_id="c1", collection="syncPoints"
-        )
+        assert connected_provider.http_client.execute_aql.await_args.kwargs["txn_id"] == "txn1"
 
 
 # ===================================================================
@@ -3243,7 +3257,7 @@ class TestDeleteSyncPointsByConnectorId:
 
 class TestDeleteConnectorSyncEdges:
     async def test_success(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": ["records/r1", "records/r2"]}
         )
         connected_provider._delete_all_edges_for_nodes = AsyncMock(return_value=(10, []))
@@ -3252,7 +3266,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is True
 
     async def test_no_entities(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": []}
         )
         deleted, success = await connected_provider.delete_connector_sync_edges("c1")
@@ -3260,7 +3274,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is True
 
     async def test_partial_edge_failure(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": ["records/r1"]}
         )
         connected_provider._delete_all_edges_for_nodes = AsyncMock(
@@ -3271,7 +3285,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is False
 
     async def test_exception(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             side_effect=Exception("fail")
         )
         deleted, success = await connected_provider.delete_connector_sync_edges("c1")
@@ -3279,7 +3293,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is False
 
     async def test_uses_correct_sync_edge_collections(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": ["records/r1"]}
         )
         connected_provider._delete_all_edges_for_nodes = AsyncMock(return_value=(0, []))
@@ -3417,7 +3431,7 @@ class TestDeleteConnectorInstance:
 
     async def test_isoftype_collect_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_ids": [],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": [],
@@ -3436,7 +3450,7 @@ class TestDeleteConnectorInstance:
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
         # Nothing was written during the delete, so its sweep finds nothing left at once.
         connected_provider._count_connector_blocks_and_stage_states = AsyncMock(return_value=0)
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_ids": [],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": [],
@@ -3491,7 +3505,7 @@ class TestDeleteConnectorInstance:
 
     async def test_critical_record_deletion_failure_rolls_back(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1"], "record_ids": ["records/r1"],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": ["records/r1"],
@@ -3518,7 +3532,7 @@ class TestDeleteConnectorInstance:
 
     async def test_uses_provided_transaction(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_ids": [],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": [],
@@ -3703,32 +3717,32 @@ class TestGetKbContextForRecord:
 class TestGetUserKbPermission:
     async def test_owner(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["OWNER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "OWNER"
 
     async def test_no_permission_null(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [None]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     async def test_no_permission_empty(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     async def test_exception_raises(self, connected_provider):
         """A caller must answer 500 during an outage, not a misleading 403."""
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "u1")
+            await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
     async def test_a_retired_role_reads_as_reader(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["FILEORGANIZER"]
-        assert await connected_provider.get_user_kb_permission("kb1", "u1") == "READER"
+        assert await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1") == "READER"
 
     async def test_correct_bind_vars(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        await connected_provider.get_user_kb_permission("kb1", "u1")
+        await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         call_kwargs = connected_provider.http_client.execute_aql.call_args
         bv = call_kwargs.kwargs["bind_vars"]
         assert bv["kb_id"] == "kb1"
@@ -3738,7 +3752,7 @@ class TestGetUserKbPermission:
 
     async def test_writer_role(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["WRITER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "WRITER"
 
 

@@ -269,6 +269,27 @@ class TestDiscoverTools:
                 await discover_tools(config, {})
 
 
+async def test_a_server_error_from_the_retry_masks_the_refreshed_token() -> None:
+    from mcp.shared.exceptions import MCPError
+
+    from app.agents.mcp import discovery
+    from app.agents.mcp.errors import MCPHttpStatusError
+    from app.agents.mcp.models import OAuthTokens
+
+    instance = {"_id": "inst-1", "orgId": "org-1", "createdBy": "user-1", "name": "Server", "transport": "streamable_http",
+                "url": "https://mcp.example.com/mcp", "authMode": MCPAuthMode.OAUTH.value}
+    auth = {"isAuthenticated": True, "oauthTokens": {"accessToken": "at-old"}}
+    new_token = "q7Rz2mXv9LpT4wKsN3bY"
+    answer = MCPError(-32603, f"token {new_token} lacks tools:read")
+    with patch.object(discovery, "discover_tool_listing", new=AsyncMock(side_effect=[MCPHttpStatusError(401), answer])), \
+         patch.object(discovery, "refresh_credential_record", new=AsyncMock(return_value=OAuthTokens(access_token=new_token))):
+        with pytest.raises(MCPError) as raised:
+            await discovery._discover_listing_for_owner(instance, auth, "user-1", MagicMock())
+
+    assert raised.value.message == "token [REDACTED] lacks tools:read"
+    assert new_token not in str(raised.value)
+
+
 async def test_a_401_then_refresh_is_a_debug_line_naming_the_server(caplog: pytest.LogCaptureFixture) -> None:
     """The refresh's own `credential_refresh.end` (INFO) says it happened; this line adds nothing at INFO."""
     from app.agents.mcp import discovery

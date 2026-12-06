@@ -133,7 +133,7 @@ describe('OrgController', () => {
       await controller.checkOrgExistence(res);
 
       expect(res.status.calledWith(200)).to.be.true;
-      expect(res.json.calledWith({ exists: true })).to.be.true;
+      expect(res.json.calledWith(sinon.match({ exists: true }))).to.be.true;
     });
 
     it('should return exists: false when no orgs exist', async () => {
@@ -142,7 +142,45 @@ describe('OrgController', () => {
       await controller.checkOrgExistence(res);
 
       expect(res.status.calledWith(200)).to.be.true;
-      expect(res.json.calledWith({ exists: false })).to.be.true;
+      expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true;
+    });
+
+    it('says whether telemetry is recorded, so sign-up shows the notice only when something is sent', async () => {
+      sinon.stub(Org, 'countDocuments').resolves(0);
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG;
+      try {
+        process.env.TELEMETRY_COLLECTION_FLAG = 'false';
+        await controller.checkOrgExistence(res);
+        expect(res.json.lastCall.args[0]).to.deep.equal({ exists: false, telemetry: false });
+
+        process.env.TELEMETRY_COLLECTION_FLAG = 'true';
+        await controller.checkOrgExistence(res);
+        expect(res.json.lastCall.args[0]).to.deep.equal({ exists: false, telemetry: true });
+      } finally {
+        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG;
+        else process.env.TELEMETRY_COLLECTION_FLAG = saved;
+      }
+    });
+
+    it('a removed or erased organisation (its tombstone) is not counted, so a new one can be made', async () => {
+      // One tombstone: counted only by a count that does not leave removed organisations out.
+      const count = sinon
+        .stub(Org, 'countDocuments')
+        .callsFake(((filter?: { isDeleted?: { $ne?: unknown } }) =>
+          Promise.resolve(filter?.isDeleted?.$ne === true ? 0 : 1)) as never);
+
+      await controller.checkOrgExistence(res);
+      expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true;
+
+      // An address with no domain stops the create right after the check.
+      req.container = { get: sinon.stub() };
+      req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
+      const created = await controller.createOrg(req, res).then(
+        () => null,
+        (error: Error) => error,
+      );
+      expect(created?.message).to.include('Please specify a correct domain name');
+      expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
     });
   });
 
@@ -308,6 +346,8 @@ describe('OrgController', () => {
     });
 
     it('should soft delete org and publish event', async () => {
+      // The deactivation reads the process-wide lifecycle service, which another test may have installed.
+      sinon.stub(controller as unknown as { deactivateDeletedOrg: () => Promise<void> }, 'deactivateDeletedOrg').resolves();
       const mockOrg = {
         _id: '507f1f77bcf86cd799439012',
         registeredName: 'Acme Corporation Ltd',
@@ -1023,6 +1063,33 @@ describe('OrgController', () => {
       expect(event!.props).to.include({ channel: 'direct', referrer_domain: 'news.ycombinator.com' });
     });
 
+    it('marks the org_created event when the admin ticked "Don\'t email me", and only then', async () => {
+      sinon.stub(Org, 'countDocuments').resolves(0);
+      sinon.stub(Org.prototype, 'save').resolves();
+      sinon.stub(Users.prototype, 'save').resolves();
+      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserGroups.prototype, 'save').resolves();
+      sinon.stub(OrgAuthConfig.prototype, 'save').resolves();
+      sinon.stub(Org, 'updateOne').resolves({} as any);
+      const optOut = async (contactOptOut: unknown) => {
+        req.body = {
+          accountType: 'individual',
+          contactEmail: 'admin@example.com',
+          adminFullName: 'Admin User',
+          password: 'ValidPass1!',
+          contactOptOut,
+        };
+        eventBuffer.drain();
+        await controller.createOrg(req, res);
+        const [event] = eventBuffer.drain().filter((e) => e.event === 'org_created');
+        return event!.props!.contact_opt_out;
+      };
+
+      expect(await optOut(true)).to.equal(true);
+      expect(await optOut(undefined)).to.equal(false);
+      expect(await optOut('true')).to.equal(false);
+    });
+
     it('delivers the new org and admin events as soon as they are stored, not at the next poll', async () => {
       req.body = {
         accountType: 'individual',
@@ -1729,6 +1796,8 @@ describe('OrgController - additional coverage', () => {
 
   describe('deleteOrganization - event publishing', () => {
     it('should publish OrgDeletedEvent with orgId', async () => {
+      // The deactivation reads the process-wide lifecycle service, which another test may have installed.
+      sinon.stub(controller as unknown as { deactivateDeletedOrg: () => Promise<void> }, 'deactivateDeletedOrg').resolves();
       req.body = { confirmName: 'Acme' }
       const mockOrg = {
         _id: '507f1f77bcf86cd799439012',
@@ -2425,14 +2494,14 @@ describe('OrgController - additional coverage 2', () => {
       sinon.stub(Org, 'countDocuments').resolves(1)
 
       await controller.checkOrgExistence(res)
-      expect(res.json.calledWith({ exists: true })).to.be.true
+      expect(res.json.calledWith(sinon.match({ exists: true }))).to.be.true
     })
 
     it('should return exists: false when no orgs', async () => {
       sinon.stub(Org, 'countDocuments').resolves(0)
 
       await controller.checkOrgExistence(res)
-      expect(res.json.calledWith({ exists: false })).to.be.true
+      expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true
     })
   })
 

@@ -29,7 +29,8 @@
 #   postgres      — PostgreSQL + PgBouncer (opt-in; the app uses it only with docker-compose.postgres-docstore.yml or
 #                   docker-compose.postgres-only.yml, see ./postgres/README.md)
 #   postgres-migrate — the schema migration job (needs the `postgres` profile too)
-#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md)
+#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md;
+#                   install.sh adds it wherever PostgreSQL runs, PIPESHUB_PG_METRICS=off leaves it out)
 #   search-searxng — SearXNG metasearch (then add SearXNG at http://searxng:8080 under
 #                    Workspace → Web search)
 #   fetch-crawl4ai — Crawl4AI page reader for JavaScript-heavy sites (then add Crawl4AI at
@@ -121,9 +122,15 @@ services:
     # process without it may not signal uid 1000, so `docker stop` killed the
     # container at once instead of draining durable runs (R43SOCK-FU-3).
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL]
-    # Durable agent runs drain on stop (finish the boundary, commit, yield):
-    # the process monitor waits up to 40 s for them before stopping Node, which
-    # then drains in-flight requests for up to 8 s before closing its stores.
+    # Durable agent runs and indexing drain on stop (finish the boundary,
+    # commit, yield; indexing: SHUTDOWN_TASK_TIMEOUT, 20 s, then a release of up
+    # to 10 s, so its attempts are finished by about 31 s, except one whose
+    # task does not unwind within the release or whose finishing write a
+    # second cancel cuts short: that one stays counted, as after a crash): the
+    # process monitor waits up to 40 s for them before stopping Node, which then has
+    # up to 20 s to drain in-flight requests and close its stores. Indexing's
+    # teardown after the release (up to about 10 s more) can use up the
+    # connector's share of the wait.
     stop_grace_period: 60s
     # build: is used only when `docker compose up --build` (or install.sh --build) is run.
     # It is ignored for the default prebuilt-image path. context is the repo root.
@@ -223,6 +230,8 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
+      - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.
@@ -573,6 +582,14 @@ services:
       - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
       - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
       - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
+      # GitHub code sync over git smart HTTP (per-file REST is the fallback). GITHUB_FULL_SYNC_CONTENT_SOURCE: auto
+      # (default) uses git when it is cheaper and falls back to REST on any failure; api turns git off. The cache of fetched
+      # repositories and its scratch indexes live in the data volume, so they survive a restart and are shared by the
+      # replicas that mount it. PIPESHUB_CONNECTOR_CACHE_MAX_BYTES caps the cache (empty: the volume's free space).
+      - GITHUB_FULL_SYNC_CONTENT_SOURCE=${GITHUB_FULL_SYNC_CONTENT_SOURCE:-auto}
+      - PIPESHUB_CONNECTOR_CACHE_DIR=${PIPESHUB_CONNECTOR_CACHE_DIR:-/data/pipeshub/connector-cache}
+      - PIPESHUB_CONNECTOR_SCRATCH_DIR=${PIPESHUB_CONNECTOR_SCRATCH_DIR:-/data/pipeshub/connector-scratch}
+      - PIPESHUB_CONNECTOR_CACHE_MAX_BYTES=${PIPESHUB_CONNECTOR_CACHE_MAX_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
@@ -586,6 +603,9 @@ services:
       # Skip per-sentence embeddings unless the block has more than this many
       # words (default 100). Set 0 to split every multi-sentence block.
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
+      # Skip sentence points with fewer letters and digits than this (default 5),
+      # such as `}` or `try {` cut from code. Set 0 to keep them all.
+      - EMBED_SENTENCE_MIN_ALNUM=${EMBED_SENTENCE_MIN_ALNUM:-}
       # Vector points per record: A (default), B (one per text block), C (B plus
       # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
       # default 32, sentence points a block; a block over 50,000 characters or longer than
@@ -593,6 +613,9 @@ services:
       # See docs/indexing-service.md.
       - EMBED_POINT_POLICY=${EMBED_POINT_POLICY:-A}
       - EMBED_SENTENCE_POINTS_PER_BLOCK=${EMBED_SENTENCE_POINTS_PER_BLOCK:-}
+      # Under A, a block with more sentences than this (default 256) has them packed
+      # into that many windows; no text is dropped.
+      - EMBED_SENTENCE_POINTS_CAP=${EMBED_SENTENCE_POINTS_CAP:-}
       # Vector storage layout, traffic and self-correction; empty means the built-in default
       # (docs/deployment/vector-storage-autotune.md, docs/indexing-service.md knob table).
       - VECTOR_STORAGE_PRESET=${VECTOR_STORAGE_PRESET:-}
@@ -616,6 +639,8 @@ services:
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
+      - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
       # Longest input of a hosted embedding model, in tokens (default 8191); the
@@ -757,6 +782,9 @@ services:
       - CODE_FILE_CLASSIFICATION=${CODE_FILE_CLASSIFICATION:-true}
 
       - VECTOR_COLLECTION_STRATEGY=${VECTOR_COLLECTION_STRATEGY:-single}
+
+      # Pushed repository mirrors, on the data volume so a recreated container keeps them (the home folder is not a volume).
+      - PIPESHUB_LOCAL_REPO_STORE=${PIPESHUB_LOCAL_REPO_STORE:-/data/pipeshub/local-repos}
 
     depends_on:
       qdrant:
@@ -1100,6 +1128,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
+        restart: true
     networks:
       - pipeshub
     healthcheck:
@@ -1142,7 +1172,7 @@ services:
     networks:
       - pipeshub
 
-  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (opt-in, together with `postgres`). Both exporters log in
+  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (with `postgres`; install.sh turns it on). Both exporters log in
   # as pipeshub_monitor, a member of pg_monitor and nothing else (no privilege on any table of ours), which the postgres service creates
   # when PG_MONITOR_PASSWORD is set; with it empty they cannot log in. Scrape http://<host>:9187/metrics (server: connections, locks,
   # long transactions, replication and WAL, dead rows, autovacuum, wraparound) and :9127/metrics (pooler: client waits, pool use).
@@ -1385,7 +1415,7 @@ services:
       - QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER=8
       - QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD=10000  # KB, not points: memory-map any segment over 10 MB
       - QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB=20000
-      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=256
+      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=32
       - QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE=1000
     volumes:
       - qdrant_storage:/qdrant/storage
@@ -1755,6 +1785,9 @@ services:
     restart: always
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-}
+      # ArangoDB sizes its caches and reports its memory from the HOST's RAM, whatever the container limit is; the app derives its
+      # per-statement budgets from what the server reports. Tell it the container's own limit (the one set below).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     networks:
@@ -1772,7 +1805,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${ARANGO_MEMORY_LIMIT:-4G}
+          memory: 4G
           pids: 4096
   neo4j:
     <<: *hardened
@@ -1794,12 +1827,17 @@ services:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
-      - NEO4J_dbms_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-1G}
-      - NEO4J_dbms_memory_heap_max__size=${NEO4J_HEAP_MAX:-2G}
+      # Heap, page cache, direct memory and transaction memory are derived from the container's memory limit by
+      # ./neo4j/memory-entrypoint.sh. These three only pin one when set; whatever is left empty is derived from what remains.
+      - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-}
+      - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP_MAX:-}
       # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
       - NEO4J_dbms_cypher_min__replan__interval=${NEO4J_MIN_REPLAN_INTERVAL:-30m}
-      - NEO4J_dbms_memory_pagecache_size=${NEO4J_PAGECACHE:-1G}
+      - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-}
+    entrypoint: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    command: ["neo4j"]
     volumes:
+      - ./neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro
       - neo4j_data:/data
       - neo4j_logs:/logs
     networks:
@@ -1809,7 +1847,7 @@ services:
         limits:
           pids: 4096
           cpus: '4'
-          # 2G heap + 1G page cache still needs JVM/native headroom.
+          # The heap and page cache are derived from this (at least 3977M).
           memory: ${NEO4J_MEMORY_LIMIT:-4G}
         reservations:
           cpus: '2'

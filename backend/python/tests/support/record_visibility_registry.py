@@ -76,8 +76,13 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "find_next_queued_duplicate": (Rule.LIVE, "dedup never hands work to a trashed record"),
     "update_queued_duplicates_status": (Rule.LIVE, "dedup never copies status onto a trashed record"),
     "get_failed_records_by_org": (Rule.LIVE, "retrying a trashed record would re-index it"),
+    "get_slack_message_records_in_span": (
+        Rule.LIVE, "the Slack reconcile deletes what it returns; a trashed record is already gone",
+    ),
     "get_records_by_record_group": (Rule.LIVE, "reindex keyset walk"),
     "get_records_by_parent_record": (Rule.LIVE, "reindex keyset walk"),
+    "sample_record_ids_in_group": (Rule.LIVE, "access sample of a code repository"),
+    "get_records_owned_by": (Rule.LIVE, "a returning owner's records read again as it: one in the trash stays closed until it comes back"),
     "get_record_by_weburl": (Rule.LIVE, "resolves links and agent references"),
     "get_records_by_weburls": (Rule.LIVE, "joins a record to the records at the addresses it pastes"),
     "get_address_links_batch": (Rule.LIVE, "shown to the model as what mentions a record and what it mentions"),
@@ -87,6 +92,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_entity_candidate_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
     "page_record_ids_by_type": (Rule.LIVE, "the record-people backfill links live records only"),
     "get_permitted_entity_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
+    "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (
         Rule.LIVE, "the Location trail's ancestor check: the access check admits no trashed folder",
@@ -112,6 +119,10 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.ALL,
         "per-user sync drops grants a user lost and deletes records nobody holds; a trashed record's grant goes too",
     ),
+    "get_records_without_grants": (
+        Rule.ALL, "a record nobody can read goes whether or not it is in the trash; the delete then follows the trash flag",
+    ),
+    "get_unseen_records_to_keep": (Rule.ALL, "reports trashed records on purpose, so a full sync never deletes them"),
     "get_file_record_by_id": (Rule.ALL, _BY_KEY),
     "get_record_by_path": (Rule.ALL, _SYNC_LOOKUP),
     "get_records_by_file_path": (
@@ -228,6 +239,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "delete_record": (Rule.WRITE, ""),
     "delete_record_by_external_id": (Rule.WRITE, "looks the record up with ALL; LIVE for a soft delete"),
     "remove_user_access_to_record": (Rule.WRITE, "looks the record up with ALL"),
+    "remove_grants_on_records_owned_by": (Rule.WRITE, "takes the grants off trashed records too, so a restored one stays closed"),
     "delete_records_recursive": (Rule.WRITE, ""),
     "delete_single_record": (Rule.WRITE, ""),
     "soft_delete_records": (Rule.WRITE, "marks live records only"),

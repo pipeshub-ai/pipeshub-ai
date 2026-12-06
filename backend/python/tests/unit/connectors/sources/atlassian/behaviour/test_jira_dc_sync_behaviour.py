@@ -27,7 +27,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import AccessRule, CollectionNames
 from app.connectors.core.sync import sync_runner
-from app.connectors.sources.atlassian.core.jira_issue_security import (
+from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
     SchemeKnowledge,
 )
@@ -36,6 +36,7 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
     DC_EPIC_LINK_SCHEMA_CUSTOM,
     MAX_FAILED_ISSUE_ATTEMPTS,
     JiraDataCenterConnector,
+    _non_user_rows,
     _parse_jira_dc_user_list_page,
 )
 from app.connectors.sources.atlassian.jira_data_center_personal.connector import (
@@ -1158,6 +1159,27 @@ class TestUserDirectoryFallbacks:
         users, cursor = _parse_jira_dc_user_list_page(payload)
         assert [u["key"] for u in users] == expected_keys
         assert cursor == expected_cursor
+
+    def test_a_row_that_is_not_a_user_leaves_whoever_it_was_unknown(self) -> None:
+        """The row is dropped and the read goes on, but it may be anyone: a listing that read it never shows an
+        address it does not hold as absent."""
+        from types import SimpleNamespace
+
+        from app.connectors.core.base.connector.source_user_listing import Presence
+
+        assert _non_user_rows([{"key": "a"}, "junk", None]) == 2
+        assert _non_user_rows({"values": [{"key": "a"}, 7]}) == 1
+        assert _non_user_rows({"users": [{"key": "a"}]}) == 0
+        state = SimpleNamespace(
+            _user_bulk_incomplete=False, _user_bulk_forbidden=False, _user_read_unfinished=False,
+            _user_list_end_unsaid=False, _user_list_rows_dropped=0,
+        )
+        rows = [{"key": "a", "emailAddress": "a@example.com"}]
+        assert JiraDataCenterConnector._listing_of(state, rows, {}).presence("x@example.com") is Presence.ABSENT
+        state._user_list_rows_dropped = 1
+        listing = JiraDataCenterConnector._listing_of(state, rows, {})
+        assert listing.presence("x@example.com") is Presence.UNKNOWN
+        assert listing.presence("a@example.com") is Presence.PRESENT
 
 
 class TestDeletions:
@@ -3486,6 +3508,32 @@ class TestBrowseHolders:
         project_searches = [jql for jql in search.jql[searched:] if 'project = "ENG"' in jql]
         assert project_searches and all("updated >=" in jql for jql in project_searches), (
             "the incremental pass alone (its date predicate), no project re-read")
+
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_a_gated_sync_stores_the_issues_and_reads_no_access_from_jira(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        first_page_eng(search)
+        db.skips_permission_writes = _no_licence
+        connector, _ = await make_connector(db, store)
+
+        await connector.run_sync()
+
+        assert len(tickets(db)) == 3
+        assert db.record_group_permissions == {"10000": []}, "the project carries no grant of its own"
+        assert db.groups_saved == {} and db.app_roles == {}
+        assert _access_reads(jira, "permissionscheme", "/role", "groups/picker", "issuesecurity") == []
 
 
 async def make_personal_connector(db: JiraRecordsDb, store: FakeCheckpointStore) -> JiraDataCenterPersonalConnector:

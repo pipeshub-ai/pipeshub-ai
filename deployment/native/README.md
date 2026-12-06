@@ -1,7 +1,7 @@
 # Native install (no Docker)
 
-PipesHub on one computer without containers: the bundled PostgreSQL (pgvector), the Python services, the placement and fold
-workers and the Node API, started by a launcher. Every store runs on PostgreSQL, with the settings of
+PipesHub on one computer without containers: the bundled PostgreSQL (pgvector), the Python services, the placement, fold and
+upkeep workers and the Node API, started by a launcher. Every store runs on PostgreSQL, with the settings of
 `deployment/docker-compose/docker-compose.postgres-only.yml`, and every process listens on 127.0.0.1 on ports the launcher picks.
 
 ```
@@ -30,7 +30,8 @@ Data defaults to `~/Library/Application Support/PipesHub` (macOS) or `${XDG_DATA
 3. Creates the `pipeshub` database if missing and gives every login that exists its password from `secrets.json`, then
    `python -m db.bootstrap_roles` (the administrator login; creates the missing logins) and `python -m db.migrate` (the migrate login). Every start, so an upgrade migrates. If a step fails, nothing else starts.
 4. Starts query, connectors, indexing, embedding and docling (`python -m app.<service>_main`), each as its own database login, as
-   `process_monitor.sh` does; `db.maintain placement --watch` and `fold --watch`; then the API (`node dist/index.js`).
+   `process_monitor.sh` does; `db.maintain placement --watch`, `fold --watch` and `upkeep --watch` (the rows of deleted vector
+   collections, group-gc and the nightly); then the API (`node dist/index.js`).
 5. Waits for `/api/v1/health`.
 
 `secrets.json` (0600) holds the generated passwords and signing secrets. They are passed to the processes in their environment, never

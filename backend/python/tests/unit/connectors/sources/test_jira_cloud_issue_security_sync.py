@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AccessRule
-from app.connectors.sources.atlassian.core.jira_issue_security import (
+from app.ee.permission_sync.jira_issue_security import (
     LEVEL_MEMBERS_UNREAD,
     UNREADABLE_AUTH,
     UNREADABLE_PERMISSION,
@@ -36,10 +36,10 @@ from app.connectors.sources.atlassian.jira_cloud.connector import (
     ANONYMOUS_READ_PAGES,
     ISSUE_PLACEMENT,
     ISSUE_SEARCH_FIELDS,
-    UNREAD_SYNCS_BEFORE_CLOSE,
     JiraConnector,
     _ParentLevel,
 )
+from app.ee.permission_sync.jira_cloud import UNREAD_SYNCS_BEFORE_CLOSE
 from app.models.entities import AppUser, RecordType, TicketRecord
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationOutcome
@@ -71,6 +71,7 @@ def _resp(status: int = 200, body: object = None) -> MagicMock:
 
 def _connector() -> JiraConnector:
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-1"
     for name in ("on_new_records", "on_record_content_update", "on_new_record_groups"):
         setattr(dep, name, AsyncMock())
@@ -571,7 +572,7 @@ async def test_leveled_issue_jql_is_level_is_not_empty() -> None:
 
 @pytest.mark.asyncio
 async def test_the_failure_counter_is_not_reset_before_the_reread() -> None:
-    """R2-2: an issue that failed in the main walk still blocks saving the digests."""
+    """an issue that failed in the main walk still blocks saving the digests."""
     async def fail_in_main_walk(c: JiraConnector, calls: list) -> None:
         if len(calls) == 1:
             c._issue_build_failures += 1
@@ -584,7 +585,7 @@ async def test_the_failure_counter_is_not_reset_before_the_reread() -> None:
 
 @pytest.mark.asyncio
 async def test_a_stub_of_a_leveled_ancestor_takes_its_level_s_group() -> None:
-    """R2-1: browsing lists stubs, so a stub must carry its issue's level, not the open project rule. It takes the level's
+    """browsing lists stubs, so a stub must carry its issue's level, not the open project rule. It takes the level's
     group, so a holder leaving the level loses it with the group's write."""
     c = _connector()
     c._issue_security[PROJECT_ID] = _present()
@@ -950,7 +951,7 @@ class TestAReindexReadsOnlyTheGroupsItsIssuesNeed:
         """Unread is never read as "not a member" nor as "a member": the reporter gets no grant and the next sync decides."""
         c, pages, point = self._reindex(TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}])
         cache: dict = {}
-        with patch("app.connectors.sources.atlassian.jira_cloud.connector.REINDEX_GROUP_READS", 1):
+        with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 1):
             await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, cache)
             c.data_source.get_issue = AsyncMock(return_value=_resp(
                 200, _issue({"id": "10103", "name": "Everyone"}, updated="2025-01-01T00:00:00.000+0000", issue_id="1002")))
@@ -968,7 +969,7 @@ class TestAReindexReadsOnlyTheGroupsItsIssuesNeed:
         subtask["fields"]["issuetype"] = {"name": "Sub-task", "subtask": True, "hierarchyLevel": -1}
         c, pages, point = self._reindex(subtask, [{"type": "reporter"}])
         cache: dict = {}
-        with patch("app.connectors.sources.atlassian.jira_cloud.connector.REINDEX_GROUP_READS", 1):
+        with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 1):
             await c._check_and_fetch_updated_issue(_stored_ticket(id="rid-3", external_record_id="1003"),
                                                    {"acc-1": _users()[0]}, cache)
             assert pages == []
@@ -1081,7 +1082,7 @@ class TestAReindexResolvesProjectRolesAndLeads:
     @pytest.mark.asyncio
     async def test_a_role_group_past_the_cap_leaves_the_role_unknown(self) -> None:
         """Never read as a role without that group's members: the reporter gets no grant and the next sync decides."""
-        with patch("app.connectors.sources.atlassian.jira_cloud.connector.REINDEX_GROUP_READS", 0):
+        with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 0):
             _, ((record, perms),), pages, point = await self._run(self.ROLE, actors=[{
                 "type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-big"}}])
         assert (pages, record.access_rule, perms) == ([], AccessRule.STRICT, [])
@@ -1701,6 +1702,30 @@ class TestStoriesUnderTheirEpic:
                            parent_external_record_id=None)
         story = await _story_record(c, [_story()], existing=stored)
         assert story.parent_external_record_id is None
+        assert c._parents_to_retry == {"2001"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filed_under", ["2001", None])
+    async def test_unlicensed_a_story_stays_where_it_was_filed_and_its_epic_is_not_retried(self, filed_under) -> None:
+        """Unlicensed, the Browse holders are not read by design (``browse_holders`` None): that is not a failed epic
+        read. Queued for retry, the epic would make every later unlicensed sync re-read all its children."""
+        c = _connector()
+        c._get_fresh_datasource = AsyncMock()
+        unlicensed = IssueSecurityContext(knowledge=SchemeKnowledge.NONE, enforce=False, unlicensed=True,
+                                          browse_holders=None)
+        stored = MagicMock(id="rid", version=1, source_updated_at=0, is_placeholder=False,
+                           parent_external_record_id=filed_under)
+        story = await _story_record(c, [_epic(), _story()], context=unlicensed, existing=stored)
+        assert story.parent_external_record_id == filed_under
+        assert c._parents_to_retry == set()
+
+    @pytest.mark.asyncio
+    async def test_unlicensed_a_failed_epic_read_is_still_retried(self) -> None:
+        c = _connector()
+        c._get_fresh_datasource = AsyncMock(return_value=_bulk_fetch(_resp(500)))
+        unlicensed = IssueSecurityContext(knowledge=SchemeKnowledge.NONE, enforce=False, unlicensed=True,
+                                          browse_holders=None)
+        await _story_record(c, [_story()], context=unlicensed)
         assert c._parents_to_retry == {"2001"}
 
     @pytest.mark.asyncio
@@ -2435,7 +2460,7 @@ async def _roles_at(points: _KeptSyncPoints, now_ms: int, *, roles: dict | None)
     c.issues_sync_point = points
     c.notify = AsyncMock()
     c._app_roles_forbidden, c._app_roles_mapping = roles is None, roles or {}
-    with patch("app.connectors.sources.atlassian.jira_cloud.connector.get_epoch_timestamp_in_ms", return_value=now_ms):
+    with patch("app.ee.permission_sync.jira_cloud.get_epoch_timestamp_in_ms", return_value=now_ms):
         await c._read_level_roles()
     return c
 
@@ -3097,6 +3122,23 @@ class TestAnonymousBrowseReachesEveryone:
         c._read_anonymously = AsyncMock(side_effect=answers)
         await c._admit_everyone_to_public_projects(self.PUBLIC + other, written_in_full=True)
         assert c.data_entities_processor.withdraw_team_app_edge.await_count == int(closed)
+        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hours_ago", [1, 25], ids=["fresh", "a_day_old"])
+    async def test_an_unlicensed_sync_leaves_the_confirmation_as_saved(self, hours_ago: float) -> None:
+        """Without a licence key every project comes back with no grants and the edge stays as stored, so the saved
+        confirmation stays too: zeroed, the first licensed sync would close the open edge before reading a project,
+        and a day-old one would tell the owner of a closing that did not happen."""
+        c = self._gated(confirmed_hours_ago=hours_ago)
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+        saved = dict(c.stored[ANONYMOUS_GATE_KEY])
+        await c._expire_org_gate()
+        await c._admit_everyone_to_public_projects([(self.PUBLIC[0][0], [])], written_in_full=True)
+        await c._settle_org_gate(set())
+        assert c.stored[ANONYMOUS_GATE_KEY] == saved
+        c.issues_sync_point.update_sync_point.assert_not_awaited()
+        c.notify_and_wait.assert_not_awaited()
         c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -4471,7 +4513,7 @@ async def test_a_reindex_reads_no_add_on_group_of_a_role_and_leaves_the_cap_to_t
     c.data_source.get_project_role = AsyncMock(return_value=_resp(200, {"id": 10002, "actors": [
         {"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-addons", "name": "atlassian-addons-admin"}},
         {"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-1", "name": "devs"}}]}))
-    with patch("app.connectors.sources.atlassian.jira_cloud.connector.REINDEX_GROUP_READS", 1):
+    with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 1):
         record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
     assert pages == ["group-1"]
     assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])

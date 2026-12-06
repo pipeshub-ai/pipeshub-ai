@@ -7,6 +7,7 @@ import Citation from '../../../../src/modules/enterprise_search/schema/citation.
 import { Conversation } from '../../../../src/modules/enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
+import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema';
 import { HarnessConversationEraser } from '../../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
 import { FakeChatAttachments } from '../../agent-harness/support/chat-attachments';
 
@@ -20,9 +21,12 @@ const citationId = (n: number) =>
 describe('HarnessConversationEraser', () => {
   afterEach(() => sinon.restore());
 
-  const stubWorld = (messages: unknown[]) => {
+  // `inUse`: the messages of other conversations that cite this one's citations (the citation in-use check).
+  const stubWorld = (messages: unknown[], closures = 0, inUse: unknown[] = []) => {
     const read = sinon.stub().returns({ lean: sinon.stub().resolves(messages) });
-    const find = sinon.stub(ChatSessionMessage, 'find').returns({ read } as never);
+    const find = sinon
+      .stub(ChatSessionMessage, 'find')
+      .returns({ read, lean: sinon.stub().resolves(inUse) } as never);
     const citations = sinon
       .stub(Citation, 'deleteMany')
       .callsFake(((filter: { _id: { $in: unknown[] } }) =>
@@ -38,10 +42,13 @@ describe('HarnessConversationEraser', () => {
       .stub(AgentConversation, 'deleteOne')
       .resolves({} as never);
     const notices = sinon.stub(Notifications, 'deleteMany').resolves({ deletedCount: 1 } as never);
+    const removeClosures = sinon
+      .stub(ChatAnswerClosure, 'deleteMany')
+      .resolves({ deletedCount: closures } as never);
     sinon.stub(ChatSession, 'findOne').returns({
       read: sinon.stub().returns({ lean: sinon.stub().resolves({ userId: new Types.ObjectId() }) }),
     } as never);
-    return { find, read, citations, removeMessages, removeSession, legacy, agentLegacy, notices };
+    return { find, read, citations, removeMessages, removeSession, legacy, agentLegacy, notices, removeClosures };
   };
 
   it('erases nothing for malformed ids', async () => {
@@ -94,6 +101,8 @@ describe('HarnessConversationEraser', () => {
       expect(String(filter.orgId)).to.equal(ORG);
       expect(options).to.deep.equal(MAJORITY);
     }
+    // A restore that raced the erasure keeps its session row.
+    expect((world.removeSession.firstCall.args[0] as unknown as Record<string, unknown>).isDeleted).to.equal(true);
     // CLEANUP-3: a scheduled run's inbox notice links to the conversation by id.
     const [noticeFilter, noticeOptions] = world.notices.firstCall.args as unknown as [
       { orgId: Types.ObjectId; 'payload.conversationId': string },
@@ -102,6 +111,26 @@ describe('HarnessConversationEraser', () => {
     expect(String(noticeFilter.orgId)).to.equal(ORG);
     expect(noticeFilter['payload.conversationId']).to.equal(SESSION);
     expect(noticeOptions).to.deep.equal(MAJORITY);
+  });
+
+  it("removes the chat's stored answer closures after its messages and before the session, and counts them", async () => {
+    const world = stubWorld([{}, {}], 2);
+
+    const counts = await new HarnessConversationEraser(new FakeChatAttachments()).erase(ORG, SESSION);
+
+    expect(counts).to.deep.equal({ citations: 0, messages: 2, sessions: 1, attachments: 0, attachmentBlobs: 0, answerClosures: 2 });
+    const [filter, options] = world.removeClosures.firstCall.args as unknown as [
+      Record<string, Types.ObjectId>,
+      unknown,
+    ];
+    expect(Object.keys(filter).sort()).to.deep.equal(['orgId', 'sessionId']);
+    expect(filter.orgId).to.be.instanceOf(Types.ObjectId);
+    expect(String(filter.orgId)).to.equal(ORG);
+    expect(filter.sessionId).to.be.instanceOf(Types.ObjectId);
+    expect(String(filter.sessionId)).to.equal(SESSION);
+    expect(options).to.deep.equal(MAJORITY);
+    expect(world.removeMessages.calledBefore(world.removeClosures)).to.equal(true);
+    expect(world.removeClosures.calledBefore(world.removeSession)).to.equal(true);
   });
 
   it('deletes citations in batches of a thousand', async () => {
@@ -115,9 +144,24 @@ describe('HarnessConversationEraser', () => {
     expect(world.citations.callCount).to.equal(3);
     const sizes = world.citations
       .getCalls()
-      .map((call) => (call.args[0] as { _id: { $in: unknown[] } })._id.$in.length);
+      .map((call) => (call.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.length);
     expect(sizes).to.deep.equal([1_000, 1_000, 1]);
     expect(counts.citations).to.equal(2_001);
+  });
+
+  it('keeps a citation another conversation still cites', async () => {
+    const shared = citationId(1);
+    const world = stubWorld(
+      [{ citations: [{ citationId: shared }, { citationId: citationId(2) }] }],
+      0,
+      [{ citations: [{ citationId: shared }] }],
+    );
+
+    const counts = await new HarnessConversationEraser(new FakeChatAttachments()).erase(ORG, SESSION);
+
+    const [filter] = world.citations.firstCall.args as unknown as [{ _id: { $in: unknown[] } }];
+    expect(filter._id.$in.map(String)).to.deep.equal([String(citationId(2))]);
+    expect(counts.citations).to.equal(1);
   });
 
   it('issues no citation delete when the messages cite nothing', async () => {

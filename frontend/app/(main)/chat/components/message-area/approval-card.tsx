@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { maskedReason, previewPayload, safeText, sourceHref } from '../../approval-preview';
 import { PreviewValue } from './preview-value';
 import { ScheduleChangeCall, ScheduleSummary, useCardSchedule, useScheduleChangeWords } from './schedule-summary';
+import { MemoryForgetSummary } from './memory-forget-summary';
 import { DisplaySafetyNote, MarkedText } from './display-safety';
 import {
   allowConversationText,
@@ -17,6 +18,7 @@ import {
   interactionTitle,
   interactionWhy,
   isClone,
+  isForgetMemory,
   isSiteUpload,
   scheduleToolOf,
   type ScheduleTool,
@@ -92,13 +94,23 @@ export function refusalKey(code: string): string | undefined {
 /** WP-39's refusal of an edit that carries a pasted key or password. */
 export const EDIT_HAS_SECRET = harnessHttpCode('EDIT_HAS_SECRET');
 
+/**
+ * A refused decision's sentence: this build's words for its code, else the server's readable reason (`message`),
+ * else the generic line.
+ */
+export function refusalText(t: (key: string) => string, code: string, message?: string | null): string {
+  const key = refusalKey(code);
+  if (key) return t(key);
+  return message?.trim() || t('approvalCard.failed');
+}
+
 /** The refusal line under a card: a secret in an edit points at the Actions page, anything else is one sentence. */
-export function RefusalLine({ code }: { code: string }) {
+export function RefusalLine({ code, message }: { code: string; message?: string | null }) {
   const { t } = useTranslation();
   if (code === EDIT_HAS_SECRET) return <SecretInEditNotice refused />;
   return (
     <Text size="2" color="red" role="alert">
-      {t(refusalKey(code) ?? 'approvalCard.failed')}
+      {refusalText(t, code, message)}
     </Text>
   );
 }
@@ -223,7 +235,19 @@ export function WhatWillBeSent({ args }: { args: string }) {
 }
 
 /** The call's arguments as its card shows them: a schedule or its change in words, any other call as labelled values. */
-function CallPreview({ args, schedule, current }: { args: string; schedule: ScheduleTool | null; current?: unknown }) {
+function CallPreview({
+  args,
+  schedule,
+  current,
+  forget = false,
+}: {
+  args: string;
+  schedule: ScheduleTool | null;
+  current?: unknown;
+  forget?: boolean;
+}) {
+  // ADR-MEM-04 D2: a forget shows the memory in its owner's words, never its id.
+  if (forget) return <MemoryForgetSummary args={args} />;
   const fallback = <WhatWillBeSent args={args} />;
   if (schedule === 'create') return <ScheduleSummary args={args} fallback={fallback} />;
   if (schedule !== null) return <ScheduleChangeCall tool={schedule} args={args} current={current} fallback={fallback} />;
@@ -341,6 +365,7 @@ export function ApprovalCard({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const schedule = scheduleToolOf(approval);
+  const forget = isForgetMemory(approval);
   const change = schedule === 'update' || schedule === 'delete' ? schedule : null;
   const current = useCardSchedule(change, approval.args, approval.schedule);
   // ADR-SCH-03 D5: a schedule change is titled with what it does to which schedule ("Pause Standup summary").
@@ -363,10 +388,11 @@ export function ApprovalCard({
   );
   // ADR-GRANT-01 D9: allowing a call for the whole chat is the run's own person's decision, never another participant's.
   // A schedule tool asks every time (ADR-SCH-01 D2, ADR-SCH-03 D5): never for the conversation, never as a rule.
+  // A forget asks every time too (ADR-MEM-04 D1).
   const offerConversation =
-    schedule === null && conversationChoice && offersConversation(approval.reason) && canApprove && authority?.edit !== false;
+    schedule === null && !forget && conversationChoice && offersConversation(approval.reason) && canApprove && authority?.edit !== false;
   // Main's "Don't ask again" (BUGS-B): the answer becomes the person's own rule, so only in their conversation.
-  const offerRule = schedule === null && (ruleChoice ?? conversationChoice) && approval.reason?.ruleGrant === true;
+  const offerRule = schedule === null && !forget && (ruleChoice ?? conversationChoice) && approval.reason?.ruleGrant === true;
   const [remember, setRemember] = useState(false);
   const [denying, setDenying] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -509,7 +535,7 @@ export function ApprovalCard({
           <EditedReceipt
             args={approval.args}
             editedArgs={edited}
-            renderAll={(args) => <CallPreview args={args} schedule={schedule} current={current} />}
+            renderAll={(args) => <CallPreview args={args} schedule={schedule} current={current} forget={forget} />}
           />
         ) : effect?.diff ? (
           // UX-03: an edit shows what it changes; its arguments are the same text before and after.
@@ -517,11 +543,11 @@ export function ApprovalCard({
         ) : clone ? (
           <CloneSummary approval={approval} />
         ) : siteUpload ? null : (
-          <CallPreview args={approval.args} schedule={schedule} current={current} />
+          <CallPreview args={approval.args} schedule={schedule} current={current} forget={forget} />
         )}
         {effect?.costEstimate ? <EffectCost usd={effect.costEstimate.usd} /> : null}
         {!argsHidden && reason ? <Sources reason={reason} /> : null}
-        {approval.errorCode ? <RefusalLine code={approval.errorCode} /> : null}
+        {approval.errorCode ? <RefusalLine code={approval.errorCode} message={approval.errorMessage} /> : null}
         {open ? (
           <ApprovalAskNote
             reason={approval.reason}

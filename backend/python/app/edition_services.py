@@ -16,11 +16,20 @@ if TYPE_CHECKING:
     )
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
     from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
+    from app.services.janitor.settings import RetentionSettings
 
 # Which indexing lane a connector is given on Redis Streams, whether an
 # administrator may move it, and which pool of lanes an org belongs in. An
 # edition can replace any of them: pin a connector to a lane of its own, weight
 # lanes, allow admin moves, or keep a group of orgs on lanes of their own.
+# Which callers an agent route admits (see app.modules.agents.caller_policy).
+from app.modules.agents.caller_policy import default_agent_caller_policy
+
+# Chat and agent-loop hooks (see app.modules.agents.chat_extension).
+from app.modules.agents.chat_extension import default_chat_extension
+
+# SQL table and query-result hooks (see app.modules.agents.sql_extension).
+from app.modules.agents.sql_extension import default_sql_extension
 from app.services.messaging.lanes.assignment_policy import (
     admin_lane_move_allowed as admin_lane_move_allowed,
 )
@@ -30,6 +39,47 @@ from app.services.messaging.lanes.assignment_policy import (
 from app.services.messaging.lanes.assignment_policy import (
     lane_pool_for_org as lane_pool_for_org,
 )
+
+chat_extension = default_chat_extension
+sql_extension = default_sql_extension
+agent_caller_policy = default_agent_caller_policy
+
+
+async def extra_request_scopes(
+    graph_provider: "IGraphDBProvider",
+    user_key: str,
+    org_id: str,
+    filters: "Mapping[str, Any] | None",
+) -> "list[RowScope]":
+    """Further scopes a cited record must lie in, each deciding by a test of the row (``RowScope.admits``)
+    rather than by an expanded set of ids. They are ANDed with the selection and the bounds. None here."""
+    return []
+
+
+async def extra_vector_narrowing(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    user_key: str,
+    filters: "Mapping[str, Any] | None",
+) -> "VectorNarrowing | None":
+    """One more condition for the vector filter (``VectorNarrowing``: a field and its values), ANDed in so it only narrows: the access
+    check still decides every hit. None here: the filter is what the containers and the selection make it."""
+    return None
+
+
+async def row_ancestors(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    rows: "Sequence[Mapping[str, Any]]",
+) -> "dict[str, list[str]]":
+    """The ids above each row, by row id: its parents, the folders and groups on the way up, and its app. Asked once
+    for a whole batch of rows, and only when a scope sets ``needs_ancestors`` (see ``RowScope``). None here."""
+    return {}
+
+
+def sa_forces_org_sharing() -> bool:
+    """Service-account agents are always shared with the whole org."""
+    return True
 
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
 # (the sandbox broker's image check) loaded the Neo4j driver, pandas and the connectors' token services with them,
@@ -129,6 +179,28 @@ async def pre_sync_hook(app_container, logger) -> None:
     pass
 
 
+def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, **options: object) -> "GraphSkillStore":
+    """The agent skill store a request or the builtin seeder opens. OSS: the graph store, whose builtins
+    are the skills the seeder wrote and whose other skills are their creator's."""
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+
+    return GraphSkillStore(graph_provider, org_id, user_id, **options)
+
+
+def skill_visible_to(doc: "Mapping[str, Any]", viewer: str | None, account_id: str | None = None) -> bool:
+    """Who may see a skill, the rule of the store `skill_store` opens."""
+    from app.agents.agent_loop.skills.graph_store import skill_visible_to as rule
+
+    return rule(doc, viewer, account_id)
+
+
+async def skills_shown_with_an_agent(
+    skills: list[dict[str, Any]], org_id: str, user_key: str, graph_provider: "IGraphDBProvider",
+) -> list[dict[str, Any]]:
+    """The skill entries an agent shows the caller. OSS: every entry as stored."""
+    return skills
+
+
 def get_data_entities_processor_cls():
     """Return the DataSourceEntitiesProcessor class for this edition."""
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -138,20 +210,29 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from langchain_core.embeddings import Embeddings
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.services.graph_db.interface.graph_db_provider import (
+        IGraphDBProvider,
+        RowScope,
+    )
+    from app.services.janitor.org_redis_keys import OrgRedisKeyPurger
+    from app.services.janitor.task import JanitorTask
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
     from app.services.messaging.scheduling.interface import IndexingFairness
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
     from app.services.model_identity.groups import GroupMembershipResolver
+    from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -186,6 +267,17 @@ def split_record_continuation(
 def configure_app(app: "FastAPI", service: str) -> None:
     """Edition setup on a freshly built FastAPI app. `service` names the process. OSS: no-op."""
     pass
+
+
+def extra_retained_streams() -> tuple[str, ...]:
+    """Streams an edition produces beyond ``Topic`` and the Node topics, for the Redis Streams trimmer. OSS: none."""
+    return ()
+
+
+def external_stream_max_age_ms(settings: "RetentionSettings | None" = None) -> dict[str, int]:
+    """Retained streams a reader outside PipesHub consumes, with the longest an entry stays (ms) while no group reads
+    the stream, from ``settings`` (the stored ``dataRetention``) when given. The janitor never removes their groups. OSS: none."""
+    return {}
 
 
 def decorate_chat_model(model: "BaseChatModel", provider: str, model_name: str, config: dict) -> "BaseChatModel":
@@ -237,6 +329,12 @@ def get_web_access_gate() -> "WebAccessGate":
 
     return DefaultWebAccessGate()
 
+
+
+def entity_sweep_collections() -> dict[str, str]:
+    """Entity types of this edition whose points the entity index sweep also checks, mapped to the node
+    collection that holds them. OSS: none beyond the shared ones."""
+    return {}
 
 
 def harness_edition() -> "HarnessEdition":
@@ -298,3 +396,39 @@ async def stop_sync_reaper(task) -> None:
 
 def sync_executor_enabled() -> bool:
     return False
+
+
+def connector_deleted_hook(app_container: Any) -> "Callable[[str, str], Awaitable[None]] | None":  # noqa: ANN401 - an untyped dependency-injection object
+    """Called as ``hook(org_id, connector_id)`` once a connector's graph delete is done. OSS: nothing more to clean."""
+    return None
+
+
+async def janitor_settings_config(app_container: Any) -> "ConfigurationService":  # noqa: ANN401 - an untyped dependency-injection object
+    """The config service the janitor reads ``dataRetention`` through. OSS: the service's own."""
+    return app_container.config_service()
+
+
+async def janitor_extra_tasks(app_container: Any, graph_provider: "IGraphDBProvider | None") -> list["JanitorTask"]:  # noqa: ANN401 - an untyped dependency-injection object
+    """Janitor tasks an edition runs after the shared ones (``app.services.janitor.registry``). OSS: none."""
+    return []
+
+
+def org_redis_key_purgers() -> list["OrgRedisKeyPurger"]:
+    """The edition's own per-organisation Redis keys, which the janitor's ``orgRedisKeys`` task removes once their
+    organisation is gone. OSS: none."""
+    return []
+
+
+def org_purge_extension(app_container: Any) -> "OrgPurgeExtension":  # noqa: ANN401 - an untyped dependency-injection object
+    """What an org purge erases beyond the shared steps (``app.services.principal_lifecycle.org_purge``). OSS: nothing:
+    the settings outside the per-connector and per-toolset keys are the install's, and a new org reuses them."""
+    from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
+
+    return OrgPurgeExtension()
+
+
+async def admit_reindex(
+    request: "Request", *, connector_id: str | None = None, record_id: str | None = None, depth: int = 0,
+) -> None:
+    """Called once a reindex has passed the caller's access checks, before it is queued. Raises
+    ``HTTPException`` to refuse it. OSS: admits every one."""
