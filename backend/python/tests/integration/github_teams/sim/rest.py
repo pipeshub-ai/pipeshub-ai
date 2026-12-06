@@ -32,6 +32,7 @@ from tests.integration.github_teams.sim.model import (
     Call,
     Fault,
     Issue,
+    Milestone,
     Org,
     PullRequest,
     Repo,
@@ -98,6 +99,14 @@ def issue_obj(i: Issue) -> dict[str, Any]:
                      url=f"{API}/repos/{i.repo.full_name}/issues/{i.number}", comments=len(i.comments),
                      parent_issue_url=(f"{API}/repos/{i.parent.repo.full_name}/issues/{i.parent.number}"
                                        if i.parent and not i.parent.deleted else None))
+
+
+def milestone_obj(m: Milestone, repo: Repo) -> dict[str, Any]:
+    return spec.make("milestone", id=m.id, number=m.number, title=m.title, state=m.state,
+                     due_on=iso(m.due_on) if m.due_on else None, closed_at=iso(m.closed_at) if m.closed_at else None,
+                     created_at=iso(m.created_at), updated_at=iso(m.updated_at),
+                     html_url=f"https://github.com/{repo.full_name}/milestone/{m.number}",
+                     url=f"{API}/repos/{repo.full_name}/milestones/{m.number}")
 
 
 def pr_as_issue(p: PullRequest) -> dict[str, Any]:
@@ -533,6 +542,17 @@ def list_issues(s, viewer, p, q) -> Response:
     rows.sort(key=key, reverse=q.get("direction", "desc") == "desc")
     chunk, links = _issues_page(s, rows, key, q, f"/repos/{p['owner']}/{p['repo']}/issues")
     return 200, [pr_as_issue(r) if isinstance(r, PullRequest) else issue_obj(r) for r in chunk], links
+
+
+@route("GET", "/repos/{owner}/{repo}/milestones")
+def list_milestones(s, viewer, p, q) -> Response:
+    repo = _repo(s, viewer, p)
+    state = q.get("state", "open")
+    rows = [m for m in repo.milestones.values() if state == "all" or m.state == state]
+    # GitHub's default order: due_on ascending, milestones without one last.
+    rows.sort(key=lambda m: (m.due_on is None, m.due_on or 0, m.number), reverse=q.get("direction", "asc") == "desc")
+    page, links = paginate(rows, q, f"/repos/{p['owner']}/{p['repo']}/milestones")
+    return 200, [milestone_obj(m, repo) for m in page], links
 
 
 def _issues_page(s, rows: list[Any], key: Callable[[Any], tuple], q: dict[str, str],

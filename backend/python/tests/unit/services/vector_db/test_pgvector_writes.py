@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 
@@ -56,6 +57,26 @@ def test_prepare_refuses_what_it_cannot_write() -> None:
         writes.prepare([VectorPoint(id="nope", dense_vector=[1.0], payload={"metadata": {"orgId": A}})])
     with pytest.raises(PgVectorError, match="no dense vector"):
         writes.prepare([VectorPoint(id=str(uuid.UUID(int=1)), payload={"metadata": {"orgId": A}})])
+
+
+def test_a_dotted_metadata_key_is_merged_key_by_key() -> None:
+    doc, _ = writes._merge_args({"metadata.recordType": "PROJECT", "connectorIds": ["c"], "x": 1})
+    assert json.loads(doc) == {"x": 1, "metadata": {"recordType": "PROJECT"}}
+    with pytest.raises(PgVectorError, match="may not change"):
+        writes._merge_args({"metadata.entityId": "other"})
+    with pytest.raises(PgVectorError, match="both whole and by key"):
+        writes._merge_args({"metadata": {"a": 1}, "metadata.b": 2})
+
+
+@pytest.mark.asyncio
+async def test_a_metadata_key_merge_keeps_the_rest_of_the_metadata() -> None:
+    tx = RecordingTx()
+    await writes.merge_payload(tx, A, 1, {"metadata.recordType": "PROJECT"}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"k": 1}, None, [uuid.UUID(int=1)])
+    deep, shallow = tx.sql
+    assert "jsonb_set(pt.payload || ($3::jsonb - 'metadata'), '{metadata}'" in deep
+    assert "pt.payload->'metadata'" in deep
+    assert "SET payload = pt.payload || $3::jsonb," in shallow
 
 
 def test_a_payload_merge_cannot_move_a_point() -> None:
