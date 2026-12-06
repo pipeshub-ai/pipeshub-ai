@@ -74,15 +74,16 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       { messageType: 'user_query', content: 'q' },
     );
     const [a] = await repo.appendMessages(s._id, org, [{ messageType: 'bot_response', content: 'The launch is on the 3rd.', requestedBy: dana } as never]);
+    if (!a) throw new Error('appendMessages returned no message');
     const ref = { orgId: org, sessionId: s._id, messageId: a._id };
     const ver = (a.labelVer as string | undefined) ?? 'legacy';
     for (const by of [bob, carol]) {
       expect(await repo.addShareRequest(ref, a.labelVer as string | undefined, { by, at: new Date(), ver, state: 'open' }, null)).to.equal(true);
     }
-    const stamps = async () => ({
-      rev: (await ChatSession.findById(s._id).lean<{ rev?: number }>())?.rev,
-      changeRev: (await ChatSessionMessage.findById(a._id).lean<{ changeRev?: number }>())?.changeRev,
-    });
+    const stamps = async () => {
+      const m = await ChatSessionMessage.findById(a._id).lean<{ changeRev?: number; updatedAt?: Date }>();
+      return { rev: (await ChatSession.findById(s._id).lean<{ rev?: number }>())?.rev, changeRev: m?.changeRev, updatedAt: m?.updatedAt?.getTime() };
+    };
     const before = await stamps();
     expect(await repo.closeShareRequests(ref, { ver, state: 'dismissed', by: [bob], quiet: true })).to.deep.equal([bob]);
     expect(await stamps(), 'quiet').to.deep.equal(before);
