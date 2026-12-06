@@ -212,7 +212,7 @@ def get_data_entities_processor_cls():
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from langchain_core.embeddings import Embeddings
     from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -448,3 +448,10 @@ def org_purge_extension(app_container: Any) -> "OrgPurgeExtension":  # noqa: ANN
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
 
     return OrgPurgeExtension()
+
+
+async def admit_reindex(
+    request: "Request", *, connector_id: str | None = None, record_id: str | None = None, depth: int = 0,
+) -> None:
+    """Called once a reindex has passed the caller's access checks, before it is queued. Raises
+    ``HTTPException`` to refuse it. OSS: admits every one."""

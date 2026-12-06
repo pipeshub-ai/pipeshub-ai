@@ -476,6 +476,7 @@ class MCPSessionManager:
             server.instance_id, server.owner_id, self._context.config_service,
             stale_access_token=rejected_token, org_id=self._context.org_id,
         )
+        server.replaced_auth.append(server.auth or {})
         # The rest of the record (its `connectedAt`, which the tool cache checks) stays.
         server.auth = {
             **(server.auth or {}),

@@ -167,6 +167,7 @@ from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
+from app.utils import graph_call_metrics
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.gc_startup import freeze_startup_heap
@@ -3999,6 +4000,8 @@ async def health_check(request: Request) -> JSONResponse:
 
         if (eviction_warning := eviction_policy_warning()) is not None:
             content["redis"] = {"evictionPolicyWarning": eviction_warning}
+        # Where graph time goes in this process: per statement, server vs pool vs client.
+        content["graph_calls"] = graph_call_metrics.snapshot()
         # The gateway's cap: its use, wait and hold time, rate-limit retries.
         content["indexing_llm"] = indexing_llm_stats()
         # Which connector is on which Redis Streams lane, from the last lane
