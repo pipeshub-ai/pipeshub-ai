@@ -12471,11 +12471,13 @@ components:
             applicable; otherwise `null`.
         author:
           nullable: true
+          type: object
           description: Who wrote the record. Record rows only; `null` or absent for apps, groups and folders, and when no author is known.
           allOf:
             - $ref: '#/components/schemas/KnowledgeHubPersonRef'
         lastModifiedBy:
           nullable: true
+          type: object
           description: Who last changed the record. Record rows only; `null` or absent otherwise.
           allOf:
             - $ref: '#/components/schemas/KnowledgeHubPersonRef'
@@ -17278,11 +17280,13 @@ components:
           allOf:
             - $ref: '#/components/schemas/ResultPerson'
           nullable: true
+          type: object
           description: Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
         lastModifiedBy:
           allOf:
             - $ref: '#/components/schemas/ResultPerson'
           nullable: true
+          type: object
           description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
     ResultPerson:
       type: object
@@ -18085,11 +18089,13 @@ components:
           allOf:
             - $ref: '#/components/schemas/ResultPerson'
           nullable: true
+          type: object
           description: Added when the conversation is read, for the viewer and only for a record they can read; never stored. Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
         lastModifiedBy:
           allOf:
             - $ref: '#/components/schemas/ResultPerson'
           nullable: true
+          type: object
           description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
     PersistedSemanticSearchCitation:
       type: object
