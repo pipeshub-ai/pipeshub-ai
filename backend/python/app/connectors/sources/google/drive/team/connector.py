@@ -3827,7 +3827,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Once per shared drive, every member lists it from the start. An earlier version gave a reader an item's
         permission list did not name a grant of their own on it, standing in for their drive membership, and that
         grant outlasted a limit or a removal from the drive. Read again, each item gets its exact list, and the
-        limited folders found are checked below (_clear_cut_out_grants_below_limited_folders)."""
+        limited folders found are checked below (_clear_cut_out_grants_below_limited_folders). Not while unlicensed:
+        that cleanup is skipped, so the drives would be listed in full on every run; the first licensed run does it."""
+        if await self._copies_no_source_access():
+            return
         marker = await self.drive_delta_sync_point.read_sync_point(STAND_IN_CLEANUP_SYNC_POINT_KEY) or {}
         done = set(marker.get(STAND_IN_CLEANED_DRIVES) or [])
         for drive_id in sorted(self._synced_drive_ids - done):

@@ -547,7 +547,14 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         self._health.skipped(f"members of {entry.path_lower}", "could not be read; stored access kept")
                 if new_permissions:
                     self._note_grant_emails(new_permissions)
-            file_record.is_shared = bool(getattr(entry, "sharing_info", None)) or bool(new_permissions)
+            # Unlicensed, no member is read, so Dropbox's own flag says whether the file is shared with members:
+            # the shared-items indexing filter still applies to it.
+            gated_shared = (
+                is_file
+                and getattr(entry, "has_explicit_shared_members", None) is True
+                and await self._copies_no_source_access()
+            )
+            file_record.is_shared = bool(getattr(entry, "sharing_info", None)) or bool(new_permissions) or gated_shared
             file_record.inherit_permissions = True
             file_record.rewrite_permissions = new_permissions is not None
 

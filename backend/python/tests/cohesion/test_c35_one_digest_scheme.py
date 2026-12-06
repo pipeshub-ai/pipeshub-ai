@@ -104,7 +104,7 @@ ALLOWED: dict[str, str] = {
     "harness_core/artifacts/types.py:publish_intent_id": (
         "publish intent ids already journaled and stored; a new scheme would not find a retried intent"
     ),
-    "app/connectors/sources/google/drive/team/connector.py:_owner_view": (
+    "app/ee/permission_sync/google_drive_workspace.py:_owner_view": (
         "main's Google Drive domain-share reach check (#5726): how a file looked, stored with each candidate and "
         "compared on the next run; a new scheme makes every candidate wait one more run (outside the harness)"
     ),

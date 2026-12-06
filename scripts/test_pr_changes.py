@@ -518,14 +518,14 @@ class TestExtraConnectorRoots(unittest.TestCase):
     def test_without_the_file_nothing_changes(self) -> None:
         plain = self._load(None)
         self.assertEqual(plain.CONNECTOR_ROOTS, pc.CONNECTOR_ROOTS[:3])
-        self.assertEqual(plain.CONNECTOR_CORE, ("backend/python/app/connectors/core",))
+        self.assertEqual(plain.CONNECTOR_CORE, ("backend/python/app/connectors/core", "backend/python/app/ee/permission_sync"))
         extra = "backend/python/app/more/sources/s3/x.py"
         self.assertEqual(plain._integration_shards_for(extra), plain._integration_shards_for("backend/python/app/x.py"))
 
     def test_a_folder_under_an_extra_root_follows_its_connectors_rule(self) -> None:
         more = self._load("# downstream\nroot backend/python/app/more/sources/\n\ncore backend/python/app/more/core  # framework\n")
         self.assertEqual(more.CONNECTOR_ROOTS[3:], ("backend/python/app/more/sources",))
-        self.assertEqual(more.CONNECTOR_CORE[1:], ("backend/python/app/more/core",))
+        self.assertEqual(more.CONNECTOR_CORE[2:], ("backend/python/app/more/core",))
         for name in ("s3", "jira"):
             with self.subTest(name=name):
                 self.assertEqual(
@@ -557,7 +557,7 @@ class TestExtraConnectorRoots(unittest.TestCase):
     def test_listed_paths_are_normalised(self) -> None:
         more = self._load("root ./tools/connectors/\ncore tools//framework\n")
         self.assertEqual(more.CONNECTOR_ROOTS[3:], ("tools/connectors",))
-        self.assertEqual(more.CONNECTOR_CORE[1:], ("tools/framework",))
+        self.assertEqual(more.CONNECTOR_CORE[2:], ("tools/framework",))
 
     def test_a_path_that_leaves_the_repository_or_names_no_folder_stops_the_script(self) -> None:
         for bad in ("root /tools/connectors\n", "root ../connectors\n", "core tools/../framework\n", "root ./\n", "core .\n"):

@@ -104,6 +104,41 @@ async def test_licensed_drive_still_settles_limited_folders() -> None:
     connector._load_limited_pending.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_a_removal_the_licence_gate_skipped_leaves_the_folder_pending() -> None:
+    """A lapse after the entry check: the members' grants were not removed, so the folder is not settled."""
+    connector = _connector(GoogleDriveWorkspacePermissionsMixin, gated=True)
+    connector._drive_member_email_list = AsyncMock(return_value=["member@example.com"])
+    connector._drive_manager_emails = AsyncMock(return_value=[])
+    connector._drive_members_unread, connector._drive_sharers_unread = set(), set()
+    connector.data_entities_processor.remove_user_grants_from_records = AsyncMock(return_value=0)
+    state: dict[str, object] = {"after": None, "stripped": False, "retry": []}
+
+    done = await connector._clear_cut_out_grants_below(
+        "drive-1", "folder-1", state, [10], {"folder-1": [MagicMock(external_record_id="child-1", id="rec-1")]},
+    )
+
+    assert done is False and state["stripped"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gated", [True, False])
+async def test_the_one_time_drive_relist_waits_for_a_licence(gated: bool) -> None:
+    """Its cleanup is skipped while unlicensed, so relisting then would list every drive in full on every run."""
+    from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+
+    connector = MagicMock()
+    connector._copies_no_source_access = AsyncMock(return_value=gated)
+    connector.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={})
+    connector._synced_drive_ids = {"drive-1"}
+    connector._read_drive_again = AsyncMock()
+    connector._upgrade_drives = set()
+
+    await GoogleDriveTeamConnector._list_drives_again_once(connector)
+
+    assert connector._read_drive_again.await_count == (0 if gated else 1)
+
+
 @pytest.mark.parametrize(
     ("personal", "mixin"),
     [

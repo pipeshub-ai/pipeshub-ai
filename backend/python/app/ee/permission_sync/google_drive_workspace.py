@@ -787,6 +787,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             await self.data_entities_processor.remove_user_grants_from_records(
                 [r.id for r in below if r.id], cut, self.connector_id
             )
+            if await self._copies_no_source_access():
+                return False  # the licence lapsed and the removal was skipped: the folder waits for a licensed run
             state.update(after=None, stripped=True, retry=[])
         read_as = {"inherited_permissions_disabled": False, "inherits_from_drive": True, "item_drive_id": drive_id}
 
