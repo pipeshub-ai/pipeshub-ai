@@ -1552,6 +1552,59 @@ class TestFetchUsersPhases:
         calls.remove.assert_not_awaited()
         connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
 
+    @staticmethod
+    def _fresh_link_pass(get_all_app_users: AsyncMock) -> tuple[JiraConnector, MagicMock]:
+        """A connector instance that has run no sync (nothing in memory), for a link pass whose user read is real."""
+        connector = _make_connector()
+        assert connector._stored_app_users == []
+        connector.data_source = MagicMock()
+        connector.data_entities_processor.get_all_app_users = get_all_app_users
+        connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[
+            MagicMock(email="d@x.com", source_user_id=None, full_name="d")])
+        mock_ds = MagicMock()
+        mock_ds.get_all_users = _then_empty(_make_mock_response(200, [
+            {"accountId": "old", "accountType": "atlassian", "active": False, "displayName": "d"},
+            {"accountId": "new", "accountType": "atlassian", "active": True, "emailAddress": "d@x.com", "displayName": "d"},
+        ]))
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        connector._fetch_application_roles_to_groups_mapping = AsyncMock(return_value={})
+        connector._keep_licensed_users = AsyncMock(side_effect=lambda users, _mapping: users)
+        connector._note_newly_listed = AsyncMock(return_value=[])
+        connector._sync_user_groups = AsyncMock(return_value=None)
+        connector._list_projects_with_filter = AsyncMock(return_value=[])
+        connector._sync_project_lead_roles = AsyncMock()
+        calls = MagicMock()
+        calls.attach_mock(AsyncMock(return_value=2), "remove")
+        calls.attach_mock(AsyncMock(), "link")
+        connector.data_entities_processor.remove_user_access_to_connector = calls.remove
+        connector.data_entities_processor.on_new_app_users = calls.link
+        return connector, calls
+
+    @pytest.mark.asyncio
+    async def test_a_link_pass_on_a_fresh_instance_reads_the_stored_links_and_strips_before_linking(self) -> None:
+        """The link pass reads the stored links itself (``_fetch_users``), so an instance that ran no sync still sees
+        the address held by the old account and removes its grants before linking the new one."""
+        stored = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
+        read = AsyncMock(return_value=[stored])
+        connector, calls = self._fresh_link_pass(read)
+
+        await connector._link_users_groups_and_roles()
+
+        read.assert_awaited_once_with("conn-jira-cov", raise_on_error=True)
+        assert [c[0] for c in calls.mock_calls] == ["remove", "link"]
+        calls.remove.assert_awaited_once_with("conn-jira-cov", "d@x.com")
+        assert [u.source_user_id for u in calls.link.await_args.args[0]] == ["new"]
+
+    @pytest.mark.asyncio
+    async def test_a_link_pass_whose_read_of_the_stored_links_fails_links_nobody(self) -> None:
+        connector, calls = self._fresh_link_pass(AsyncMock(side_effect=GraphQueryError("graph down")))
+
+        with pytest.raises(GraphQueryError):
+            await connector._link_users_groups_and_roles()
+
+        calls.remove.assert_not_awaited()
+        calls.link.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_a_stored_account_gone_from_the_directory_is_ineligible(self) -> None:
         connector = _make_connector()
