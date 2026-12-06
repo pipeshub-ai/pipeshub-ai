@@ -81,6 +81,9 @@ def _session(name: str) -> Optional["InferenceSession"]:
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = _threads()
                 opts.inter_op_num_threads = 1
+                # Idle threads otherwise busy-wait after each run, taking CPU from the
+                # page work between model calls and from the other parse lanes.
+                opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 _sessions[name] = ort.InferenceSession(
                     path, opts, providers=["CPUExecutionProvider"]
                 ) if path else None

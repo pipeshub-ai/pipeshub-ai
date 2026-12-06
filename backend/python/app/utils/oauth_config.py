@@ -6,12 +6,23 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional  # noqa: UP035 - keep aliases for legacy callers
 from urllib.parse import quote, urlparse
 
+from yarl import URL
+
 from app.config.configuration_service import ConfigurationService
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthStoreUnavailableError,
 )
 from app.connectors.core.constants import AuthFieldKeys
+from app.connectors.sources.web.address_guard import is_allowed_host
+from app.utils.url_fetcher import (
+    PRIVATE_ADDRESS_SWITCH_ENV,
+    FetchError,
+    check_http_url_without_resolving,
+    is_never_allowed_address,
+    literal_ip,
+    private_addresses_blocked,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -334,16 +345,151 @@ def register_oauth_url_rule(connector_type: str, rule: OAuthUrlRule) -> None:
     _OAUTH_URL_RULES[connector_type.replace(" ", "").lower()] = rule
 
 
+# ---------------------------------------------------------------------------
+# OAuth-app destination-URL validation
+# ---------------------------------------------------------------------------
+
+# The URL fields an OAuth app's code exchange and refresh send the client secret to.
+# A value saved here decides where that secret travels, so each is validated on save.
+_OAUTH_DESTINATION_URL_KEYS = ("tokenUrl", "authorizeUrl", "instanceUrl")
+
+# Hosts Salesforce owns: login and My Domain on salesforce.com, Lightning and Experience
+# sites on force.com, Government Cloud Plus on salesforce.mil.
+_SALESFORCE_OAUTH_DESTINATION_DOMAINS = ("salesforce.com", "force.com", "salesforce.mil")
+
+
+def _oauth_destination_error(key: str) -> str:
+    if private_addresses_blocked():
+        where = f"a public address ({PRIVATE_ADDRESS_SWITCH_ENV} is on)"
+    else:
+        where = "not this server (localhost or loopback), a link-local or a cloud metadata address"
+    return (
+        f"The OAuth app's {key} must be an https URL with no user name or password in it, "
+        f"on a host this server may reach: {where}."
+    )
+
+
+def _refuse_unreachable_destination(key: str, host: str) -> None:
+    """Refuse a destination host that the token request would be refused anyway, so the
+    admin hears it on save instead of at sign-in.
+
+    The rule is the deployment's rule for hosts an admin types, the one ``OAuthProvider``'s
+    session holds every request to against the address it connects to: this server
+    (loopback, ``localhost``), link-local, cloud metadata, multicast, reserved and unspecified
+    addresses never; private ones only while PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on, so a
+    self-hosted Jira, Confluence or GitLab on the deployment's own network still works. An
+    address is read the way the socket layer reads it, legacy spellings (``2130706433``,
+    ``127.1``) and a trailing dot included. A host listed in WEB_CONNECTOR_ALLOWED_HOSTS is
+    held to link-local and metadata only, as at sign-in. Names are not looked up here: the
+    session checks what a name resolves to on every request, redirects included."""
+    name = host.removesuffix(".")
+    ip = literal_ip(name) if name else None
+    if is_allowed_host(name):
+        if ip is not None and is_never_allowed_address(ip):
+            raise ValueError(_oauth_destination_error(key))
+        return
+    allow_private = not private_addresses_blocked()
+    target = name if ip is None else (f"[{ip}]" if ip.version == 6 else str(ip))
+    try:
+        check_http_url_without_resolving(
+            f"https://{target}/", block_non_global=not allow_private, allow_private=allow_private
+        )
+    except FetchError:
+        raise ValueError(_oauth_destination_error(key)) from None
+
+
+def _salesforce_destination_error(key: str) -> str:
+    return (
+        f"The Salesforce OAuth app's {key} must be an https URL on a Salesforce host, such "
+        "as https://login.salesforce.com or https://yourcompany.my.salesforce.com."
+    )
+
+
+def _oauth_destination_https_host(key: str, value: object, error: Callable[[str], str]) -> str:
+    """Return the lowercase host of a non-blank https destination URL, or "" when blank.
+
+    A token or authorize endpoint carries a path (``/services/oauth2/token``), so a path or
+    query is allowed; only the scheme and host are constrained. Embedded credentials and a
+    missing host are rejected. The host is the one aiohttp dials: yarl folds it (IDNA with
+    NFKC) first, so ``169。254。169。254`` is read as 169.254.169.254. Raises
+    ValueError(``error(key)``)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(error(key))
+    raw = value.strip()
+    if not raw:
+        return ""
+    if any(ch.isspace() or ch == "\\" or ord(ch) < 0x20 for ch in raw):
+        raise ValueError(error(key))
+    try:
+        parsed = urlparse(raw)
+        port = parsed.port
+        host = (URL(raw).raw_host or "").lower()
+    except ValueError:
+        raise ValueError(error(key)) from None
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port == 0
+        or not host
+    ):
+        raise ValueError(error(key))
+    return host
+
+
+def validate_oauth_destinations(connector_type: str, settings: dict[str, Any] | None) -> None:
+    """Refuse an OAuth app whose destination URLs could leak the client secret or reach inside.
+
+    ``tokenUrl``, ``authorizeUrl`` and ``instanceUrl`` each receive the client secret from the
+    server, so every value present must be an https URL with no credentials in it, on a host the
+    deployment lets this server reach (see ``_refuse_unreachable_destination``): never this
+    server, a link-local or a cloud metadata address such as 127.0.0.1, ::1 or 169.254.169.254
+    (SSRF), and a private one such as 10.0.0.5 only while private addresses are allowed. For
+    Salesforce the host must also be one Salesforce owns, the same rule its Login and Instance
+    URLs already follow. Runs for every connector type, those with no rule of their own
+    included, so a custom OAuth app cannot be aimed inside either. Raises ValueError with a
+    message an admin can act on; the caller turns it into a 400. A personal app is held to
+    public addresses on top of this by its caller."""
+    settings = settings or {}
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        host = _oauth_destination_https_host(key, settings.get(key), _oauth_destination_error)
+        if host:
+            _refuse_unreachable_destination(key, host)
+    _check_salesforce_destinations(connector_type, settings)
+
+
+def _check_salesforce_destinations(connector_type: str, settings: dict[str, Any]) -> None:
+    """For the Salesforce connector, refuse a destination URL that is not https on a host
+    Salesforce owns. Other connector types are left alone."""
+    if (connector_type or "").replace(" ", "").lower() != "salesforce":
+        return
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        host = _oauth_destination_https_host(key, settings.get(key), _salesforce_destination_error)
+        if host and (
+            not any(host.endswith(f".{domain}") for domain in _SALESFORCE_OAUTH_DESTINATION_DOMAINS)
+            or not all(_DNS_LABEL.match(label) for label in host.split("."))
+        ):
+            raise ValueError(_salesforce_destination_error(key))
+
+
 def check_oauth_url_settings(connector_type: str, settings: dict[str, Any] | None) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.check(settings or {})
+    validate_oauth_destinations(connector_type, settings)
 
 
 def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.pin(flow_config)
+    # Runs before every code exchange, refresh and revoke, so a Salesforce destination saved
+    # before the save-time check (or by a path that skips it) cannot keep receiving the secret.
+    # The address rule needs no repeat here: the token request's session enforces it on the
+    # address it connects to.
+    _check_salesforce_destinations(connector_type, flow_config)
 
 
 def carry_oauth_url_settings(connector_type: str, source: dict[str, Any], flow_config: dict[str, Any]) -> None:

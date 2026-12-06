@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import ipaddress
+import logging
 import os
 import re
 import shutil
@@ -49,7 +50,9 @@ from app.utils.aimodels import (
     require_public_endpoint,
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
+from app.utils.error_class import classify_error
 from app.utils.log_redaction import redact_error_for_log
+from app.utils.model_egress import EndpointRefused
 from app.utils.openai_hosts import (
     endpoint_path_problem,
     is_openai_api_url,
@@ -153,6 +156,25 @@ def _llm_health_check_needs_outbound(provider: str, configuration: dict[str, Any
         endpoint = configuration.get("endpoint") or configuration.get("baseUrl") or ""
         return not _endpoint_is_local(str(endpoint))
     return True
+
+
+def _log_health_failure(logger: logging.Logger, exc: BaseException, msg: str, *args: object) -> None:
+    """A provider that is busy or down, or settings the admin has to fix, is answered to the admin
+    and logged as a WARNING; a failure classed as PipesHub's own stays an ERROR."""
+    log = logger.error if classify_error(exc) == "internal" else logger.warning
+    log(msg, *args)
+
+
+def _refused_endpoint(exc: BaseException) -> EndpointRefused | None:
+    """The deployment's own refusal to dial the model endpoint, wherever an SDK wrapped it."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, EndpointRefused):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _looks_like_connectivity_error(exc: BaseException) -> bool:
@@ -569,6 +591,15 @@ async def _model_setup_failed_response(
         return _config_error(str(e), model_config, model, error_code="credentials_required")
     if isinstance(e, ModelSettingsError):
         return _config_error(str(e), model_config, model, error_code="invalid_settings")
+    if (refused := _refused_endpoint(e)) is not None:
+        # An EndpointRefused is a ConnectError, so it would otherwise read as "couldn't reach": the
+        # admin would check a network that was never tried, and the reason was only in the log.
+        # Its text names the endpoint as typed in these settings, never the addresses it resolved to.
+        return _config_error(
+            f"PipesHub didn't call this endpoint. {refused} "
+            "Use an address PipesHub can reach over the internet.",
+            model_config, model, error_code="endpoint_not_allowed",
+        )
     reason, shown = _failure_reason(e, model_config)
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
     code = "model_not_found" if isinstance(e, ModelNotListedError) else provider_error_code(e)
@@ -1787,8 +1818,9 @@ async def perform_llm_health_check(
         logger.error("LLM health check failed for %s model %s: %s", provider, model_string, he)
         return _http_exception_response(he)
     except Exception as e:
-        logger.error(
-            "LLM health check failed for %s model %s (%s): %s",
+        # The admin who ran the check is shown why; only a failure of PipesHub's own is an ERROR.
+        _log_health_failure(
+            logger, e, "LLM health check failed for %s model %s (%s): %s",
             provider, model_string, friendly_name, e,
         )
         return await _model_setup_failed_response("chat model", llm_config, model_name or model_string, e)
@@ -1891,7 +1923,7 @@ async def _probe_vision(llm_model: BaseChatModel, logger: Logger) -> str | None:
         # Rate limit, gateway 5xx, auth: says nothing about vision support, so
         # reporting "no vision" here would tell the admin to disable a
         # capability the model may well have.
-        logger.error("Image probe failed for a reason unrelated to vision: %s", image_error)
+        _log_health_failure(logger, image_error, "Image probe failed for a reason unrelated to vision: %s", image_error)
         raise
 
     if not _response_text(response):

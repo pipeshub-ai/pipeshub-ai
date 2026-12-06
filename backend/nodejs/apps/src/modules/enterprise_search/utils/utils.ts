@@ -134,12 +134,14 @@ import {
   answerLabelFrom,
   sealAnswerForStorage,
   withoutLabelFields,
+  withoutSourcesRead,
 } from '../services/conversation/privacy/label';
 import { StreamRelay } from './relay-events';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
+import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 
 /** A citation as the AI service returns it with an answer. */
 type ICitation = IAIResponse['citations'][number];
@@ -1209,6 +1211,12 @@ export const buildAIResponseMessage = (
     },
     modelInfo: answeredModelInfo(modelInfo, data.modelInfo),
   };
+
+  // What the turn's tools read, cited or not: the reader check judges another person's answer by it too.
+  const read = parseSourcesRead(data.sourcesRead);
+  if (read !== undefined) message.sourcesRead = read;
+  else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
+    message.sourcesRead = { recordIds: [], complete: false };
 
   // Include referenceData if present (IDs for follow-up queries)
   // This stores technical IDs that were in the response for later reference
@@ -3498,6 +3506,15 @@ export const searchDegradedMeta = (
  * which is what this re-emission on top of), legacy `complete` otherwise.
  */
 
+/** The conversation a stream's last frame carries, its answers without the records their runs read. */
+const withoutReadRecords = (conversation: unknown): unknown => {
+  if (conversation === null || typeof conversation !== 'object')
+    return conversation;
+  const messages = (conversation as { messages?: unknown }).messages;
+  if (!Array.isArray(messages)) return conversation;
+  return { ...conversation, messages: messages.map(withoutSourcesRead) };
+};
+
 export const sendSSECompleteEvent = (
   res: Response,
   conversation: any,
@@ -3508,7 +3525,7 @@ export const sendSSECompleteEvent = (
   extraMeta: Record<string, unknown> = {},
 ): void => {
   const responsePayload = {
-    conversation,
+    conversation: withoutReadRecords(conversation),
     recordsUsed,
     meta: {
       requestId,
@@ -3943,6 +3960,8 @@ export const handleRegenerationSuccess = async (
         );
         removedIds = staleAskToolCallIds.map(String);
       } catch (cleanupErr: unknown) {
+        // On PostgreSQL the failed statement has already ended the transaction: its unit needs the error to retry.
+        if (dbSession?.store === 'postgres') throw cleanupErr;
         logger.warn(
           'Failed to drop stale ask_user_question rows after regenerate',
           {

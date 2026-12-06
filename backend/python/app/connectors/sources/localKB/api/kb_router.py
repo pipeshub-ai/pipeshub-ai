@@ -1362,7 +1362,7 @@ async def update_record(
             if user:
                 user_key = user.get("_key") or user.get("id") or user_id
 
-            user_permission = await graph_provider.get_user_kb_permission(kb_id, user_key)
+            user_permission = await graph_provider.get_user_kb_permission(kb_id, user_key, org_id=_bound_org_id())
             if not user_permission:
                 user_permission = "NONE"
 

@@ -83,6 +83,9 @@ class RecordUpdate:
     # False when the record's permissions could not be read this run: its stored access is kept, and the
     # caller must read the item again later.
     permissions_known: bool = True
+    # The indexing status stored for the record before this run (None for a new one), so a caller that skips the
+    # save of an unchanged record can tell when the save would now index it.
+    stored_indexing_status: Optional[str] = None
 
 @dataclass
 class DeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
@@ -211,6 +214,8 @@ class MSGraphClient:
         self.logger = logger
         self.rate_limiter = AsyncLimiter(max_requests_per_second, 1)
         self.connector_id = connector_id
+        # The region Microsoft Search named in place of one it refused, so later searches do not fail first.
+        self._search_regions: dict[str, str] = {}
 
     async def get_all_user_groups(self) -> List[dict]:
         """
@@ -755,17 +760,28 @@ class MSGraphClient:
         limit: int = 20,
         region: str = "NAM",
         from_offset: Optional[int] = None,
+        *,
+        sort_properties: list[dict[str, Any]] | None = None,
+        fields: list[str] | None = None,
+        request_options: list[Any] | None = None,
     ) -> dict:
         """
         Raw Search via MS Graph. Returns the raw response object/dict.
-        Automatically detects region from error and retries if region is invalid.
+        Automatically detects region from error and retries if region is invalid; the region it detects is used
+        for later searches that name the refused one.
 
         Pagination uses Microsoft Search ``from`` / ``size``. Pass ``from_offset`` for an
         explicit starting index (0-based); when set, ``page`` is ignored for the request.
+        ``sort_properties`` and ``fields`` go into the request as Microsoft Search takes them; ``request_options``
+        are kiota request options (such as a ``RetryHandlerOption``) for the call. A failure is raised, not logged:
+        the caller handles and logs it.
         """
 
         if region is None:
             region = "NAM"
+        # A correction is kept under the region the caller asked for, so a later correction replaces it.
+        requested = region
+        region = self._search_regions.get(requested, requested)
 
         async def _execute_search(search_region: str) -> dict:
             if from_offset is not None:
@@ -787,11 +803,17 @@ class MSGraphClient:
 
             if search_region:
                 search_request["requests"][0]["region"] = search_region
+            if sort_properties:
+                search_request["requests"][0]["sortProperties"] = sort_properties
+            if fields:
+                search_request["requests"][0]["fields"] = fields
 
             async with self.rate_limiter:
                 request_info = RequestInformation(Method.POST, "https://graph.microsoft.com/v1.0/search/query")
                 request_info.headers.add("Content-Type", "application/json")
                 request_info.content = json.dumps(search_request).encode('utf-8')
+                if request_options:
+                    request_info.add_request_options(request_options)
 
                 error_mapping = {
                     "4XX": ODataError,
@@ -837,25 +859,13 @@ class MSGraphClient:
                 if 'valid regions are' in ex.error.message.lower():
                     extracted_region = _extract_region_from_error(ex)
 
-                    if extracted_region:
-                        # Only retry if extracted region is different from what was passed
-                        if extracted_region != region:
-                            self.logger.info(
-                                f"Invalid region '{region or ''}'. "
-                                f"Detected valid region: {extracted_region}. Retrying."
-                            )
-                            return await _execute_search(extracted_region)
-                        else:
-                            # Same region was extracted - something else is wrong
-                            self.logger.error(
-                                f"Region '{region}' was passed but still failed. "
-                                f"Error: {ex.error.message}"
-                            )
-
-            error_msg = type(ex).__name__
-            try:
-                error_msg = str(ex)
-            except Exception:
-                pass
-            self.logger.error(f"Error searching entities {entity_types}: {error_msg}")
+                    # Only retry if extracted region is different from what was passed
+                    if extracted_region and extracted_region != region:
+                        self.logger.info(
+                            f"Invalid region '{region or ''}'. "
+                            f"Detected valid region: {extracted_region}. Retrying."
+                        )
+                        answer = await _execute_search(extracted_region)
+                        self._search_regions[requested] = extracted_region
+                        return answer
             raise
