@@ -1710,7 +1710,7 @@ export function MessageList({
               </Box>
             )}
             */}
-            {isLast && !pair.isStreaming && <FollowupChips />}
+            {isLast && !pair.isStreaming && <FollowupChips citationMaps={pair.citationMaps} />}
             {isLast && !pair.isStreaming && pair.answerChoices && (
               <AnswerChoicesSlot block={pair.answerChoices} citationMaps={pair.citationMaps} />
             )}
