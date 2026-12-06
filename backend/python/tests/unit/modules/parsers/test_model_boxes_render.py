@@ -85,8 +85,33 @@ def test_a_failed_render_falls_back_to_rule_tables_and_says_so(caplog: pytest.Lo
 def test_a_gate_icon_inside_a_rule_figure_does_not_replace_it() -> None:
     figure = ola.LayoutRegion(type=ola.LayoutRegionType.IMAGE, bbox=(100.0, 100.0, 500.0, 400.0))
     inside = ((0.2, 0.15, 0.24, 0.18), 0.8)  # (122, 119)-(147, 143) on a 612x792 page
+    half_in = ((0.155, 0.2, 0.175, 0.22), 0.8)  # x 94.9-107.1: about 58% inside the figure's left edge
     margin = ((0.02, 0.6, 0.06, 0.63), 0.8)
 
-    kept = ola._gate_pictures_outside([inside, margin], [figure], 612.0, 792.0)
+    kept = ola._gate_pictures_outside([inside, half_in, margin], [figure], 612.0, 792.0)
 
     assert kept == [margin]
+
+
+def test_a_look_ahead_render_failure_keeps_the_requested_page() -> None:
+    class Cache:
+        _num_pages = 20
+
+        def get(self, n: int) -> tuple:
+            if n == 17:
+                raise RuntimeError("render failed")
+            return (np.full((792, 612, 3), n, np.uint8), None)
+
+    cache = Cache()
+    seen: list[int] = []
+
+    def batch(imgs: list) -> list:
+        seen.append(len(imgs))
+        return [{"table": [], "picture": [], "caption": [], "page": int(i[0, 0, 0])} for i in imgs]
+
+    with patch.object(table_detector, "detect_layout_boxes_batch", batch):
+        assert ola._batched_model_boxes(14, cache)["page"] == 14
+        assert ola._batched_model_boxes(16, cache)["page"] == 16
+        assert seen == [3]  # pages 14-16; 17 failed and ended the batch
+        with pytest.raises(RuntimeError):
+            ola._batched_model_boxes(17, cache)
