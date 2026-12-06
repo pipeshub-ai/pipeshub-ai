@@ -52,7 +52,7 @@ from app.models.entities import (
 )
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
-from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -391,6 +391,8 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
+        # Every seeded record is written at version 1; nothing writes its source's own fields yet.
+        "version": 1, "sourceAttributes": None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -614,7 +616,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     for row in rows:
         assert set(row) == {"_key", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "people", "organizations", "links",
-                            "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType",
+                            "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
                             "entities"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
@@ -792,6 +794,20 @@ async def test_a_person_condition_and_me_match_every_node_of_the_person(seeded: 
     assert [(grp.key, grp.label) for grp in ann_groups] == [(g.nid("ann"), f"Ann ({g.email('ann')})")]
     # t1, t4, t5 and d1 are Ann's and readable; t2 is not readable.
     assert ann_groups[0].count == 4
+
+
+async def test_a_person_who_is_no_one_matches_nothing_and_leaves_the_rest_to_decide(seeded: Graph) -> None:
+    g = seeded
+    assert await g.graph.get_person_nodes(g.org, [NO_PERSON_ID]) == []
+    tickets = {g.rid(n) for n in ("t1", "t3", "t4", "t5")}  # the readable tickets; t2 is not readable
+    either = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": [{"any_of": [
+        {"person": {"ids": [NO_PERSON_ID]}}, {"field": "record_type", "in": ["ticket"]},
+    ]}], "limit": 50}), people_and_companies=True)
+    assert {r["record_id"] for r in either.rows} == tickets
+    neither = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": [
+        {"field": "record_type", "in": ["ticket"]}, {"not": {"person": {"ids": [NO_PERSON_ID]}}},
+    ], "limit": 50}), people_and_companies=True)
+    assert {r["record_id"] for r in neither.rows} == tickets
 
 
 # ---------------------------------------------------------------- outsiders
