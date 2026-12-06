@@ -130,6 +130,15 @@ class TestGetMimeTypeFromRecord:
         record = _mock_record(mime_type="text/plain")
         assert get_mime_type_from_record(record) == "text/plain"
 
+    def test_a_folded_stored_type_keeps_its_charset_only(self) -> None:
+        record = _mock_record(mime_type="text/plain;\r\n name=a.txt; charset=iso-8859-1")
+        assert get_mime_type_from_record(record) == "text/plain; charset=iso-8859-1"
+
+    def test_a_stored_type_that_is_not_text_falls_back_to_the_name(self) -> None:
+        # A record whose mime_type is unset on a mock, or not a string, never raises.
+        record = _mock_record(mime_type=MagicMock(), record_name="book.epub")
+        assert get_mime_type_from_record(record) == "application/epub+zip"
+
     def test_fallback_to_guess_from_record_name(self):
         record = _mock_record(mime_type=None, record_name="slides.pptx")
         result = get_mime_type_from_record(record)

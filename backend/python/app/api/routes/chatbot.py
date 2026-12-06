@@ -112,7 +112,7 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
-from app.services.chat_attachments import presentations
+from app.services.chat_attachments import documents, presentations
 from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
@@ -410,21 +410,6 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     return await parser.parse_to_blocks(decode_text(file_content).strip())
 
 
-async def _build_docx_blocks(
-    file_content: bytes,
-    file_name: str,
-    config_service: ConfigurationService,
-) -> BlocksContainer:
-    """Parse a DOCX file into blocks via in-process Docling (same path as FileContentParser)."""
-    from app.modules.parsers.pdf.docling_processor import DoclingProcessor
-
-    processor = DoclingProcessor(logger=logger, config=config_service)
-    stem = Path(file_name).stem if file_name else "document"
-    doc_name = file_name if file_name.lower().endswith(".docx") else f"{stem}.docx"
-    doc = await processor.parse_document(doc_name, file_content)
-    return await processor.create_blocks(doc)
-
-
 async def _build_excel_blocks(
     file_content: bytes,
     file_name: str,
@@ -717,8 +702,9 @@ def _attachment_extension(file_name: str, mime_type: str) -> str:
         return "docx"
     if mime_lower in SPREADSHEET_MIME_TYPES:
         return "xlsx"
-    if mime_lower in PRESENTATION_MIME_TYPES:
-        return "pptx"
+    for chat_type in file_types.chat_attachment_types():
+        if mime_lower in (mime.lower() for mime in chat_type.mimes):
+            return chat_type.extensions[0]
     if mime_lower == "text/csv":
         return "csv"
     if mime_lower == "text/tab-separated-values":
@@ -1083,7 +1069,7 @@ async def _upload_chat_attachments(
                     status_code=400,
                     detail=(
                         f"{item.fileName} can't be attached because that file type isn't supported. "
-                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, TSV, text, "
+                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX, PPT), CSV, TSV, text, "
                         "Markdown, JPEG and PNG files."
                     ),
                 )
@@ -1116,11 +1102,16 @@ async def _upload_chat_attachments(
                     status_code=413,
                     detail="These attachments are too large to upload together. Attach fewer or smaller files.",
                 )
+            # Before the bytes are stored: a file that will never be read costs no write and no purge.
             if is_presentation:
-                # Before the bytes are stored: a deck that will never be read costs no write and no purge.
                 try:
                     presentations.preflight(file_binary, item.fileName, record_id=record_id)
                 except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+            elif is_docx:
+                try:
+                    documents.preflight(file_binary, item.fileName, record_id=record_id)
+                except documents.DocumentAttachmentError as e:
                     raise HTTPException(status_code=e.status, detail=e.message) from e
 
             if marker is None:
@@ -1192,12 +1183,13 @@ async def _upload_chat_attachments(
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
-                    block_containers = await _build_docx_blocks(file_binary, item.fileName, config_service)
-                    parsed_blocks_by_record[record_id] = block_containers
-                    parse_mode = "docling"
-                except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
-                    raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "docx"))
+                    block_containers = await documents.read_document(
+                        file_binary, item.fileName, deadline=upload_deadline, record_id=record_id,
+                    )
+                except documents.DocumentAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+                parsed_blocks_by_record[record_id] = block_containers
+                parse_mode = "docling"
             elif is_spreadsheet:
                 try:
                     block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)
@@ -1830,36 +1822,65 @@ async def readable_for_reader(
     return readable
 
 
-def _of_org(row: Mapping[str, Any], org_id: str) -> bool:
-    """Whether a looked-up node is the reader's org's. A node stored with no org is taken as theirs."""
-    owner = row.get("orgId")
-    return owner in (None, "") or str(owner) == org_id
+def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    """The organization a stored node names (its orgId field), not the caller's."""
+    return node.get("orgId")
 
 
 async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id: str) -> set[str]:
     """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
-    no record, record group or app of the reader's org at all: gone. Said apart from the ones the reader may
-    not open, so an answer whose only missing source was deleted stays with its asker. Another org's node
-    reads as gone, as an id that names nothing does, so the answer never tells whether it exists. A lookup
-    that fails says none."""
-    if not ids:
+    no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
+    answer whose only missing source was deleted stays with its asker. A lookup that fails says none.
+
+    Only ``org_id``'s nodes are considered: an id that names a node of another organization is answered
+    as one that names nothing, whatever the store returns for it. A record or group stored without an
+    orgId (a group a sync creates from a record carries none) is the organization's whose app its
+    ``connectorId`` names; an app is the organization's by its orgAppRelation edge, unless its orgId names
+    another organization. With no organization, nothing is said apart."""
+    if not ids or not org_id:
         return set()
+
+    def split(rows: list[dict] | None) -> tuple[dict[str, dict], dict[str, dict]]:
+        """The rows of ``org_id``, and those with no orgId, by id."""
+        mine: dict[str, dict] = {}
+        orgless: dict[str, dict] = {}
+        for r in rows or []:
+            node_id = r.get("id")
+            if not node_id:
+                continue
+            owner = _stored_org(r)
+            if owner == org_id:
+                mine[str(node_id)] = r
+            elif not owner:
+                orgless[str(node_id)] = r
+        return mine, orgless
+
     try:
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted", "orgId"],
+        records, orgless_records = split(await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "orgId", "connectorId", "isDeleted"],
             raise_on_error=True,
-        )
-        found = {str(r.get("id")): r for r in rows or [] if r.get("id") and _of_org(r, org_id)}
-        deleted = {i for i, r in found.items() if r.get("isDeleted") is True}
-        rest = [i for i in ids if i not in found]
-        for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value):
-            if not rest:
-                break
-            named = await graph_provider.get_nodes_by_field_in(
-                collection, "id", rest, return_fields=["id", "orgId"], raise_on_error=True,
+        ))
+        pending = [i for i in ids if i not in records]
+        groups: dict[str, dict] = {}
+        orgless_groups: dict[str, dict] = {}
+        if pending:
+            groups, orgless_groups = split(await graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORD_GROUPS.value, "id", pending, return_fields=["id", "orgId", "connectorId"],
+                raise_on_error=True,
+            ))
+        connectors = {str(r["connectorId"]) for r in (*orgless_records.values(), *orgless_groups.values()) if r.get("connectorId")}
+        candidates = [i for i in pending if i not in groups]
+        apps: set[str] = set()
+        if candidates or connectors:
+            # One org-scoped read answers both: the asked ids that are the caller's apps, and the orgless nodes' connectors.
+            rows = await graph_provider.get_org_apps(
+                org_id, active_only=False, app_ids=sorted(set(candidates) | connectors), raise_on_error=True,
             )
-            have = {str(r.get("id")) for r in named or [] if r.get("id") and _of_org(r, org_id)}
-            rest = [i for i in rest if i not in have]
+            apps = {str(a.get("_key") or a.get("id")) for a in rows or [] if _stored_org(a) in (None, "", org_id)}
+        records |= {i: r for i, r in orgless_records.items() if str(r.get("connectorId")) in apps}
+        groups |= {i: r for i, r in orgless_groups.items() if str(r.get("connectorId")) in apps}
+        deleted = {i for i, r in records.items() if r.get("isDeleted") is True}
+        rest = [i for i in ids if i not in records and i not in groups and i not in apps]
     except Exception:
         logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
         return set()

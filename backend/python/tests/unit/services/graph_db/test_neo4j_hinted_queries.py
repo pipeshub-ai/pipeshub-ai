@@ -315,6 +315,50 @@ class TestEverySeekIndexIsReadyByItsDefinition:
             assert m._HINTED_INDEX_DEFINITIONS.get(index) == (label, tuple(p.strip() for p in props.split(","))), f"{kind}: {index} is asked by name"
 
 
+class TestCodePathScopePending:
+    async def test_the_per_org_check_names_the_code_file_index_and_falls_back_without_it(self) -> None:
+        execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"pending": False}]])
+        assert await _provider(execute).code_path_scope_pending(org_id="org-1") is False
+        hinted, unhinted = (call.args[0] for call in execute.await_args_list)
+        assert "USING INDEX SEEK c:Codefiles(orgId, id)" in hinted
+        assert "USING INDEX" not in unhinted
+
+    async def test_the_store_wide_check_takes_no_hint(self) -> None:
+        execute = AsyncMock(return_value=[{"pending": True}])
+        assert await _provider(execute).code_path_scope_pending() is True
+        assert execute.await_count == 1 and "USING INDEX" not in execute.await_args.args[0]
+
+
+class TestCodePathScopeFill:
+    async def test_the_page_fill_names_the_id_indexes_and_has_an_unhinted_twin(self) -> None:
+        from app.services.graph_db.neo4j.neo4j_provider import cypher_scope_fill
+        hinted, unhinted = cypher_scope_fill("Codefiles", "Record"), cypher_scope_fill("Codefiles", "Record", hinted=False)
+        assert "USING INDEX SEEK c:Codefiles(id)" in hinted and "USING INDEX SEEK r:Record(id)" in hinted
+        assert "UNWIND $ids AS id" in hinted and "USING INDEX" not in unhinted
+
+
+class TestTheFourScopeHintsReachTheServer:
+    """The exact hint strings, in the Cypher the provider sends: a plan test only sees a hint when the planner would otherwise choose differently, so a
+    hint dropped from the text must fail here, where nothing depends on the statistics."""
+
+    async def test_the_per_org_pending_check_sends_both_hints(self) -> None:
+        execute = AsyncMock(return_value=[{"pending": False}])
+        await _provider(execute).code_path_scope_pending(org_id="org-1")
+        sent = execute.await_args.args[0]
+        assert "USING INDEX SEEK c:Codefiles(orgId, id)" in sent
+        assert "USING INDEX SEEK r:Record(id)" in sent
+        assert "c.orgId = $org AND c.id > ''" in sent
+
+    async def test_the_page_fill_sends_both_hints_and_starts_from_the_ids(self) -> None:
+        execute = AsyncMock(side_effect=[[{"id": "a"}, {"id": "b"}], [{"updated": 2}]])
+        from app.services.graph_db.interface.graph_db_provider import ScopeCursor
+        assert await _provider(execute).backfill_code_path_scope(10, org_id="org-1", cursor=ScopeCursor()) == 2
+        sent = execute.await_args_list[1].args[0]
+        assert "USING INDEX SEEK c:Codefiles(id)" in sent
+        assert "USING INDEX SEEK r:Record(id)" in sent
+        assert "UNWIND $ids AS id" in sent and "c.id IN $ids" not in sent
+
+
 class TestRecordQueryUndecidedSeed:
     """A topic seed also reads the org's records not classified yet, on the
     (orgId, extractionStatus) index: hinted, so the plan does not hang on the

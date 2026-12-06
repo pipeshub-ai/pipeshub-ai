@@ -358,6 +358,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     CodeFileInfo,
     FolderChangedDuringDelete,
     IGraphDBProvider,
+    ScopeCursor,
     WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
@@ -495,6 +496,13 @@ _WRITE_CONFLICT_RE = re.compile(r'"errorNum":\s*1200|\[1200\]')
 _LOCK_TIMEOUT_RE = re.compile(r'"errorNum":\s*18\b|\[18\]')
 _DEADLOCK_RE = re.compile(r'"errorNum":\s*29\b|\[29\]')
 _T = TypeVar("_T")
+def aql_scope_page(*, by_org: bool) -> str:
+    """The next page of code files lacking ``connectorId``, past ``@after`` in key order. One org: by (orgId, _key) through the persistent index, so a page
+    reads that org's code files and not every org's keys in front of it."""
+    where = "c.orgId == @org AND c._key > @after AND c.connectorId == null" if by_org else "c._key > @after AND c.connectorId == null"
+    return f"FOR c IN @@files FILTER {where} SORT c._key LIMIT @limit RETURN c._key"
+
+
 # A code file carries its record's connectorId and recordGroupId (the scoped path lookup reads them).
 _CODE_FILE_SCOPE_FIELDS = ("connectorId", "recordGroupId")
 
@@ -660,6 +668,20 @@ def _aql_limit_admits(app: str, user: str) -> str:
             f' OR ({app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member}))')
 
 
+
+
+def _aql_access_limit_user() -> str:
+    """The requesting user (``@user_id`` is the userId) as ``kh_lu``, for ``_aql_access_limit_filter``: their own node in the request's
+    org (``@org_id``, ``aql_user_in_org``), as the team list binds it; null when they have none."""
+    return (f"LET kh_lu = FIRST(FOR u IN {CollectionNames.USERS.value} FILTER u.userId == @user_id"
+            f" FILTER {aql_user_in_org('u', '@org_id')} LIMIT 1 RETURN u)\n")
+
+
+def _aql_access_limit_filter() -> str:
+    """Keep ``doc`` unless it is limited and the limit does not admit ``kh_lu`` under the request's org (``@org_id``), as the
+    team list's limited arm (``_get_user_accessible_team_app_keys``) weighs it."""
+    return (f" FILTER doc.accessLimit == null OR (kh_lu != null AND {aql_app_in_org('doc', '@org_id')}"
+            f" AND {_aql_limit_admits('doc', 'kh_lu')})\n")
 
 
 def _aql_below_seed_vertex(v: str) -> str:
@@ -2179,6 +2201,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ["orgId", "filePath"],
         )
 
+        # COMPOSITE: the per-org keyset walk of the scope backfill (orgId, then _key), so a page reads one org's code files.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.CODE_FILES.value,
+            ["orgId", "_key"],
+            in_background=True,
+        )
+
         # COMPOSITE: a code tool's path lookup within its connector, and its repo's record groups
         # (code_graph.ops._code_files_at); the connector-only lookup uses its leftmost prefix. Built in the
         # background: on a store that holds code files already, writes go on meanwhile. ArangoDB 3.12 docs,
@@ -3164,11 +3193,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         personal_scope: str,
         transaction: str | None = None,
         *,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> list[dict]:
         """Get all connector instances accessible to a user (personal + team)."""
         try:
-            query = """
+            query = (_aql_access_limit_user() if apply_access_limit else "") + """
             FOR doc IN @@collection
                 FILTER doc._id != null
                 FILTER LENGTH(
@@ -3181,6 +3211,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     doc.scope == @team_scope OR
                     (doc.scope == @personal_scope AND doc.createdBy == @user_id)
                 )
+            """ + (_aql_access_limit_filter() if apply_access_limit else "") + """
                 RETURN doc
             """
             bind_vars = {
@@ -3191,6 +3222,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "personal_scope": personal_scope,
                 "user_id": user_id,
             }
+            if apply_access_limit:
+                bind_vars["org_id"] = org_id
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
             return results or []
 
@@ -3308,6 +3341,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """Get filtered connector instances with pagination."""
@@ -3322,7 +3356,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # The org edge is the tenant boundary: connector apps created before
             # August 2026 carry no orgId property.
-            query = """
+            query = (_aql_access_limit_user() if apply_access_limit else "") + """
             FOR doc IN @@collection
                 FILTER doc._id != null
                 FILTER LENGTH(
@@ -3353,6 +3387,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
                 bind_vars["org_id"] = org_id
                 bind_vars["@org_app"] = CollectionNames.ORG_APP_RELATION.value
+
+            if apply_access_limit:
+                query += _aql_access_limit_filter()
 
             # Exclude KB if requested
             if exclude_kb and kb_connector_type:
@@ -4679,7 +4716,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # A write conflict or a refusal by a narrow schema rolls the whole transaction back; it is run again, as a write outside one is.
             attempt = 0
             while True:
-                txn = await self.http_client.begin_transaction([], [CollectionNames.RECORDS.value, CollectionNames.CODE_FILES.value])
+                txn = await self.http_client.begin_transaction([], [CollectionNames.RECORDS.value, CollectionNames.CODE_FILES.value, CollectionNames.RECORD_GROUPS.value])
                 committed = False
                 try:
                     written = await self._upsert_record_nodes(arango_nodes, txn)
@@ -4919,6 +4956,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         {_AQL_CODE_FILE_SCOPE}
                         RETURN 1
                 """, {"@collection": collection, "@code_files": CollectionNames.CODE_FILES.value, "key": key, "updates": updates}, txn_id=transaction)
+                if done:
+                    await self._stamp_repo_keys_of([key], transaction)
                 return bool(done)
             return await self.http_client.update_document(collection, key, updates, txn_id=transaction) is not None
         except Exception as e:
@@ -5067,6 +5106,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 """
                 bind_vars["@code_files"] = CollectionNames.CODE_FILES.value
             result = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=transaction)
+            if result and collection == CollectionNames.RECORDS.value and (changed := _scope_changed_keys(arango_nodes)):
+                await self._stamp_repo_keys_of(changed, transaction)
 
             # Check if all updates succeeded
             if result and isinstance(result, list):
@@ -11247,6 +11288,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     transaction=transaction
                 )
 
+            code_keys = [r.id for r in records if getattr(r.record_type, "value", r.record_type) == "CODE_FILE"]
+            if code_keys:
+                await self._stamp_repo_keys_of(code_keys, transaction)
             self.logger.debug("✅ Successfully upserted records")
             return True
 
@@ -11541,28 +11585,30 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         app_ids: list[str] | None = None,
     ) -> list[dict]:
         """
-        Get organization apps.
+        Get organization apps. No organization has none (a blank start vertex is an error in AQL).
         """
+        if not org_id:
+            return []
         try:
             active_filter = "FILTER app.isActive == true" if active_only else ""
             type_filter = "FILTER app.type == @app_type" if app_type is not None else ""
             ids_filter = "FILTER app._key IN @app_ids" if app_ids is not None else ""
             query = f"""
             FOR app IN OUTBOUND
-                '{CollectionNames.ORGS.value}/{org_id}'
+                CONCAT('{CollectionNames.ORGS.value}/', @org_id)
                 {CollectionNames.ORG_APP_RELATION.value}
             {active_filter}
             {type_filter}
             {ids_filter}
             RETURN app
             """
-            bind_vars: dict[str, Any] = {}
+            bind_vars: dict[str, Any] = {"org_id": org_id}
             if app_type is not None:
                 bind_vars["app_type"] = app_type
             if app_ids is not None:
                 bind_vars["app_ids"] = app_ids
 
-            results = await self.http_client.execute_aql(query, bind_vars=bind_vars or None)
+            results = await self.http_client.execute_aql(query, bind_vars=bind_vars)
             return results if results else []
         except Exception as e:
             if raise_on_error:
@@ -12629,7 +12675,56 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER r != null AND r.recordType == "CODE_FILE" AND r.orgId == c.orgId AND (c.connectorId != r.connectorId OR c.recordGroupId != r.recordGroupId)
                 UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
         """, {"keys": sorted(set(keys)), "@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value}, txn_id=transaction)
+        await self._stamp_repo_keys_of(keys, transaction)
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        if keys:
+            await self._stamp_repo_keys_of(keys, transaction)
+
+    async def _stamp_repo_keys_of(self, record_keys: list[str], transaction: str | None) -> None:
+        """Give the record groups these code records name, and those groups' parents, the ``repoKey`` their name derives where it is missing or differs
+        (a group written or renamed by an older build), as the backfill derives it."""
+        groups_c, records_c = CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value
+        # One statement for the groups and their parents (a repo is found by its parent's key, and a child can be keyed under an unkeyed parent, so the
+        # parents are read whatever the child holds); the parent read is by the connector and external group id.
+        found = await self.http_client.execute_aql("""
+        FOR k IN @keys
+            LET r = DOCUMENT(@@records, k)
+            FILTER r != null AND r.recordType == "CODE_FILE" AND r.recordGroupId != null
+            LET g = DOCUMENT(@@groups, r.recordGroupId)
+            FILTER g != null AND g.groupName != null
+            COLLECT gk = g._key, name = g.groupName, key = g.repoKey, org = g.orgId, conn = g.connectorId, parent = g.parentExternalGroupId
+            LET parents = (conn != null AND parent != null AND org != null ? (
+                FOR p IN @@groups FILTER p.orgId == org AND p.connectorId == conn AND p.externalGroupId == parent AND p.groupName != null
+                    RETURN { key: p._key, name: p.groupName, repoKey: p.repoKey }) : [])
+            RETURN { key: gk, name: name, repoKey: key, org: org, parents: parents }
+        """, {"keys": sorted(set(record_keys)), "@records": records_c, "@groups": groups_c}, txn_id=transaction) or []
+        named: dict[str, tuple[str, str | None]] = {}
+        orgs: dict[str, str | None] = {}
+        for g in found:
+            named[g["key"]] = (g["name"], g.get("repoKey"))
+            orgs[g["key"]] = g.get("org")
+            for p in g["parents"]:
+                named[p["key"]] = (p["name"], p.get("repoKey"))
+                orgs[p["key"]] = g.get("org")
+        rows = [{"key": k, "name": n, "repoKey": repo_key(n)} for k, (n, current) in named.items() if current != repo_key(n)]
+        if not rows:
+            return
+        await self.http_client.execute_aql("""
+        FOR row IN @rows
+            FOR g IN @@groups
+                FILTER g._key == row.key AND g.groupName == row.name AND g.repoKey != row.repoKey
+                UPDATE g WITH { repoKey: row.repoKey } IN @@groups
+        """, {"@groups": groups_c, "rows": rows}, txn_id=transaction)
+        from app.migrations.code_path_scope_migration import skipped_key
+        # A skipped org's wait is over (it stays skipped, on the per-org path): its rows are being repaired. Outside the caller's transaction, which does not name
+        # syncPoints; if that transaction aborts, the org is only tried early.
+        for org in sorted({orgs[r["key"]] for r in rows if orgs.get(r["key"])}):
+            await self.http_client.execute_aql(
+                "FOR sp IN @@sp FILTER sp.syncPointKey == @key UPDATE sp WITH { retryAt: 0 } IN @@sp",
+                {"@sp": CollectionNames.SYNC_POINTS.value, "key": skipped_key(org)})
+
+    @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
         """Whether a row the backfill fills remains; see the interface."""
         rows = await self.http_client.execute_aql("""
@@ -12640,11 +12735,30 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
               "org": org_id})
         return bool(rows and rows[0])
 
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    @org_optional
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Copy a code file's scope from its record, and set a record group's repoKey; see the interface."""
-        # shortcut: each batch scans codeFiles from the start for rows still lacking connectorId, so a store of N files costs
-        # about N*N/limit reads once; key the walk by _key if a store with millions of code files needs it.
-        files = await self.http_client.execute_aql("""
+        done = 0
+        if cursor is not None and not cursor.exhausted:
+            # Keyed by _key (the primary index's order): a batch reads only the keys past the last one.
+            keys = await self.http_client.execute_aql(
+                aql_scope_page(by_org=bool(org_id)),
+                {"@files": CollectionNames.CODE_FILES.value, "after": cursor.after or "", "limit": limit, **({"org": org_id} if org_id else {})})
+            if not keys:
+                cursor.exhausted = True
+            else:
+                cursor.after = keys[-1]
+                filled = await self.http_client.execute_aql("""
+                FOR k IN @keys
+                    LET c = DOCUMENT(@@files, k)
+                    FILTER c != null AND c.connectorId == null
+                    LET r = DOCUMENT(@@records, k)
+                    FILTER r != null AND r.orgId == c.orgId AND r.connectorId != null
+                    UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
+                    RETURN 1
+                """, {"@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value, "keys": keys})
+                return len(filled or [])
+        files = [] if cursor is not None else await self.http_client.execute_aql("""
         FOR c IN @@files
             FILTER c.connectorId == null AND (@org == null OR c.orgId == @org)
             LET r = DOCUMENT(@@records, c._key)
@@ -30771,7 +30885,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN {{
                             name: connector_instance.name,
                             type: connector_instance.type || "APP",
-                            displayName: connector_instance.name
+                            displayName: connector_instance.name,
+                            accessLimit: connector_instance.accessLimit
                         }}
                     ) : []
 
@@ -30788,7 +30903,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         filters: knowledge.filters,
                         name: display_info.name,
                         type: display_info.type,
-                        displayName: display_info.displayName || display_info.name
+                        displayName: display_info.displayName || display_info.name,
+                        accessLimit: display_info.accessLimit
                     }}
             )
 
@@ -31297,7 +31413,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                 RETURN {{
                                     name: connector_instance2.name,
                                     type: connector_instance2.type || "APP",
-                                    displayName: connector_instance2.name
+                                    displayName: connector_instance2.name,
+                                    accessLimit: connector_instance2.accessLimit
                                 }}
                             ) : []
 
@@ -31314,7 +31431,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                 filters: knowledge.filters,
                                 name: display_info.name,
                                 type: display_info.type,
-                                displayName: display_info.displayName || display_info.name
+                                displayName: display_info.displayName || display_info.name,
+                                accessLimit: display_info.accessLimit
                             }}
                     )
 
