@@ -79,7 +79,7 @@ async function lockAnswer(
 
 /**
  * Writes the fields given back to the locked row, still at version `labelVer`, with a fresh change stamp. Each field
- * left out keeps its value; `consent: null` ends the share.
+ * left out keeps its value; `consent: null` ends the share. A quiet write takes no stamp and keeps the row's own.
  */
 async function writeAnswer(
   k: PgKernelTx,
@@ -91,12 +91,15 @@ async function writeAnswer(
     shareRequests?: unknown[];
     labelHistory?: unknown[];
   },
+  quiet = false,
 ): Promise<boolean> {
-  const stamp = await k.query<{ rev: number }>(
-    '/* pipeshub:conversation.answer_share_stamp */ UPDATE conversation.chat_sessions SET rev = rev + 1 WHERE org_id = $1 AND id = $2::text RETURNING rev',
-    [k.orgId, row.sessionId],
-  );
-  if (!stamp.rows[0]) return false;
+  const stamp = quiet
+    ? null
+    : await k.query<{ rev: number }>(
+        '/* pipeshub:conversation.answer_share_stamp */ UPDATE conversation.chat_sessions SET rev = rev + 1 WHERE org_id = $1 AND id = $2::text RETURNING rev',
+        [k.orgId, row.sessionId],
+      );
+  if (stamp && !stamp.rows[0]) return false;
   const json = (v: unknown): string | null =>
     v === undefined ? null : JSON.stringify(v);
   const { rowCount } = await k.query(
@@ -105,7 +108,7 @@ async function writeAnswer(
         consent_to = COALESCE($7::jsonb, m.consent_to),
         share_requests = COALESCE($8::jsonb, m.share_requests),
         label_history = COALESCE($9::jsonb, m.label_history),
-        change_rev = $10, updated_at = $11
+        change_rev = COALESCE($10, m.change_rev), updated_at = $11
       WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = $3::text AND m.label_ver IS NOT DISTINCT FROM $4::text`,
     [
       k.orgId,
@@ -117,7 +120,7 @@ async function writeAnswer(
       json(set.consentTo),
       json(set.shareRequests),
       json(set.labelHistory),
-      stamp.rows[0].rev,
+      stamp ? stamp.rows[0]!.rev : null,
       new Date(),
     ],
   );
@@ -208,15 +211,14 @@ export async function addShareRequest(
 export async function closeShareRequests(
   k: PgKernelTx,
   row: AnswerRowRef,
-  asks: OpenAsks & { state: ClosedShareRequestState },
+  asks: OpenAsks & { state: ClosedShareRequestState; quiet?: boolean },
 ): Promise<string[]> {
   const locked = await lockAnswer(k, row);
   if (!locked) return [];
   const { requests, askers } = closing(locked.share_requests, asks, asks.state);
   if (askers.length === 0) return [];
-  return (await writeAnswer(k, row, locked.label_ver, {
-    shareRequests: requests,
-  }))
+  // A quiet close takes no change stamp, as on the document store: nobody's feed or socket hears of it.
+  return (await writeAnswer(k, row, locked.label_ver, { shareRequests: requests }, asks.quiet === true))
     ? askers
     : [];
 }
