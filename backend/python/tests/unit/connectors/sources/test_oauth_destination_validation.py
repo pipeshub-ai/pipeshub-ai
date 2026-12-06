@@ -95,7 +95,11 @@ def allowed_hosts(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], N
         "https://⓪x7f000001/token",
     ],
 )
-def test_generic_connector_rejects_internal_or_insecure_destination(url: str) -> None:
+def test_generic_connector_rejects_internal_or_insecure_destination(
+    url: str, allowed_hosts: Callable[[str], None]
+) -> None:
+    # The default policy: no host opened, whatever the runner's environment says.
+    allowed_hosts("")
     with pytest.raises(ValueError):
         validate_oauth_destinations("CustomApp", {"tokenUrl": url})
 
@@ -159,7 +163,10 @@ def test_blank_and_absent_destinations_are_allowed() -> None:
     validate_oauth_destinations("CustomApp", {})
 
 
-def test_check_oauth_url_settings_runs_the_destination_guard() -> None:
+def test_check_oauth_url_settings_runs_the_destination_guard(
+    allowed_hosts: Callable[[str], None],
+) -> None:
+    allowed_hosts("")  # the default policy, whatever the environment says
     # The guard rides on the shared save-time entry point, so every create/update path gets it.
     with pytest.raises(ValueError):
         check_oauth_url_settings("Salesforce", {"tokenUrl": "https://evil.example.com/token"})
