@@ -64,6 +64,33 @@ UNSUPPORTED_PAGE_FIELDS = (
     "reason",
 )
 
+# The statuses a record waits in for its indexing event: what `get_waiting_record_page` pages.
+WAITING_RECORD_STATUSES = ("QUEUED", "NOT_STARTED")
+
+
+class WaitingRecordPage(list):
+    """A page of ``get_waiting_record_page``: the org's records (a list of documents) and what the read saw besides them.
+
+    ``rows_read`` is how many rows of the connector the seek returned (the page is the last when it is below the limit), ``last_key`` the key of the last of
+    them (where the walk continues: a row of another org is read, counted, and not returned), and ``foreign_org_rows`` how many of the rows read belong to
+    another org than the connector's walk (a record whose ``orgId`` is not that of its connector's owner: a data inconsistency the sweep reports and does not
+    send). A store whose read cannot see another org's rows reports 0."""
+
+    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0, last_clock: float | None = None, unmarked: list[str] | None = None) -> None:  # noqa: ANN401
+        super().__init__(rows)
+        self.rows_read = len(self) if rows_read is None else rows_read
+        self.last_key = last_key if last_key is not None else (self[-1].get("_key") if self else None)
+        self.foreign_org_rows = foreign_org_rows
+        # The clock of the last row, for the seeks that order by one (the queue time, the end of a wait): with ``last_key`` it is where the walk continues.
+        self.last_clock = last_clock
+        # Keys of the rows of the page that wait but lack the marker the due seek reads (Neo4j: the label, ArangoDB: waitingMarker), which only the store can say;
+        # None where the store keeps no marker (PostgreSQL), so nothing is unmarked there.
+        self.unmarked = unmarked
+
+
+# The three kinds of waiting record the stranded-record sweep seeks apart (``get_waiting_split_page``).
+WAITING_SPLIT_KINDS = ("due", "deferral", "upload")
+
 # Hierarchy hops the access check walks. Whatever lists what the check may admit
 # has to follow inheritance at least this far, or deeper records drop out unseen.
 ACCESS_WALK_MAX_DEPTH = 50
@@ -3272,6 +3299,75 @@ class IGraphDBProvider(ABC):
         Each row carries ``_key`` plus the fields in ``UNSUPPORTED_PAGE_FIELDS``. A page is a range read
         of an index on (connector, status, key); a page shorter than ``limit`` is the last. A failure
         raises: an empty page reads as "nothing left".
+        """
+        pass
+
+    @abstractmethod
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
+        """Give records that are waiting (QUEUED or NOT_STARTED) the marker the due seek reads, and a numeric queue time where they have none: ``rows`` are
+        ``(key, queue time)``, the time to use for a record whose own is not a number. Only records of ``org_id`` still in a waiting status are written, in one
+        statement per call, so a record a consumer took meanwhile is left alone; ``deferring`` names keys that also get ``deferralPending`` (a rate-limit wait pending that the record was written without); a record that already has both is rewritten to the same values. Returns how many
+        records were written. PostgreSQL has no marker (its partial index is defined by the status): it normalises the queue time alone. A failure raises."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_waiting_split_page(
+        self,
+        org_id: str,
+        kind: str,
+        status: str,
+        connector_id: str | None,
+        bound: float,
+        after: tuple[float, str] | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """One page of one kind of waiting record of ``org_id`` in ``status`` (QUEUED or NOT_STARTED), read from the index that holds only that kind.
+
+        ``kind`` is ``"due"`` (a connector's records that carry the waiting marker, with a queue time at or before ``bound``, in (queue time, id) order),
+        ``"deferral"`` (the records of the org whose rate-limit wait is pending and ends at or before ``bound``, in (end of the wait, id) order) or
+        ``"upload"`` (a connector's uploads the sweep may re-send, in id order; ``bound`` is not used). ``connector_id`` is required for ``due`` and
+        ``upload`` and not used for ``deferral``. ``after`` is ``(clock, id)`` of the last row of the page before (``WaitingRecordPage.last_clock`` and
+        ``last_key``), None for the first page. A record that has no marker, or whose queue time is not a number, is in none of them: the sweep's walk of
+        the waiting set finds those until the marker is backfilled. A failure raises; an index that is not usable raises ``GraphIndexNotReady``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_waiting_record_page(
+        self,
+        org_id: str,
+        connector_id: str,
+        status: str,
+        after_key: str | None,
+        limit: int,
+        *,
+        count_foreign: bool = True,
+    ) -> list[dict[str, Any]]:
+        """One page of a connector's records of ``org_id`` that wait for indexing (``status`` is QUEUED or NOT_STARTED, anything else
+        raises ``ValueError``), in key order after ``after_key``, at most ``limit``.
+
+        Each row is the whole record document, as ``get_documents_paginated`` returns it, with ``_key``. The cost of a page is the cost
+        of ``limit`` rows wherever the page is and however many other records the store holds: the read is a seek of an index on
+        (connector, status, key) and its order is the index's, so no store sorts the waiting set. The result carries ``rows_read`` and ``last_key``: where
+        the store reads other orgs' rows (Neo4j) a page can hold fewer than ``limit`` of this org's records, or none, and more can follow, so the
+        walk ends when ``rows_read`` is below ``limit`` and otherwise continues from ``last_key``. ``count_foreign=False`` keeps other orgs' rows out of the read where the store would otherwise read them (Neo4j): a walk of a connector that belongs to
+        no org passes it, since every org's rows on such a connector are legitimately another org's. On Neo4j that read filters the org after the seek, so a page of a connector that holds many rows of other orgs ahead of this one's costs those rows: the cost bound of the page holds for a connector of one org, which is every connector but a legacy one that belongs to none. A record that leaves the status while a walk runs shifts nothing: the next page starts after the last key, not at an
+        offset. A failure raises ``GraphQueryError`` (an empty page reads as "nothing left", and the sweeps act on that).
+        """
+        pass
+
+    @abstractmethod
+    async def get_virtual_record_mappings_page(
+        self,
+        org_id: str | None,
+        after_key: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """One page of ``virtualRecordToDocIdMapping`` documents in key order after ``after_key`` (``None`` or "" for the first), at most ``limit``:
+        those of ``org_id``, or, with ``org_id`` None, of every org and of none (the unscoped walk; a store that keeps every row under an org
+        refuses it with ``SystemContextNotAllowed``, as ``get_documents_paginated`` does).
+
+        Each row is the whole document with ``_key``. The read is a seek of an index on (org, key) (or the key's own), in its order, so a page costs
+        a page however many mappings there are; a page shorter than ``limit`` is the last. A failure raises ``GraphQueryError``.
         """
         pass
 
