@@ -39,6 +39,7 @@ from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
     FOLDER_EXPAND_PARAMS,
+    MAX_INLINE_IMAGE_BYTES,
     PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     CommentsUnreadable,
@@ -1522,6 +1523,7 @@ def _make_mock_deps_cov():
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_placeholder_records = AsyncMock(return_value=[])
     dep.migrate_group_to_user_by_external_id = AsyncMock()
     dep.on_record_content_update = AsyncMock()
@@ -3477,6 +3479,7 @@ def _make_mock_deps_fullcov():
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_placeholder_records = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.migrate_group_to_user_by_external_id = AsyncMock()
@@ -6898,6 +6901,36 @@ class TestStreamRecord:
         result = await c.stream_record(record)
         assert result is not None  # StreamingResponse
 
+    @staticmethod
+    def _page_stream_with_unlisted_attachments(stored_children: list[Any]) -> tuple[ConfluenceConnector, Any]:
+        c = _mk_connector()
+        record = MagicMock(
+            record_type=RecordType.CONFLUENCE_PAGE, record_name="My Page", external_record_id="p1", id="rec-1",
+            external_record_group_id="sp1", weburl="https://example.atlassian.net/wiki/spaces/TEST/pages/p1",
+        )
+        record.is_placeholder = False
+        ds = MagicMock()
+        ds.get_page_attachments = AsyncMock(return_value=_mk_resp(503, {}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_data_with_adf = AsyncMock(return_value={"id": "p1", "body": {"atlas_doc_format": {"value": "{}"}}})
+        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=stored_children)
+        c._parse_confluence_page_to_blocks = AsyncMock(return_value=MagicMock(model_dump_json=MagicMock(return_value="{}")))
+        return c, record
+
+    @pytest.mark.asyncio
+    async def test_stream_page_fails_when_its_attachments_cannot_be_listed_and_records_exist(self) -> None:
+        """Images with file records could not be inlined; the page is retried rather than indexed without them."""
+        image = MagicMock(record_type=RecordType.FILE, mime_type="image/png")
+        c, record = self._page_stream_with_unlisted_attachments([image])
+        with pytest.raises(HTTPException) as caught:
+            await c.stream_record(record)
+        assert caught.value.status_code in (502, 503, 504)
+
+    @pytest.mark.asyncio
+    async def test_stream_page_without_attachment_records_streams_when_the_list_fails(self) -> None:
+        c, record = self._page_stream_with_unlisted_attachments([])
+        assert await c.stream_record(record) is not None
+
     @pytest.mark.asyncio
     async def test_stream_comment_raises_404_when_not_found(self):
         c = _mk_connector()
@@ -7874,6 +7907,35 @@ class TestFetchConfluenceMediaAsBase64:
                 "100", "file-id", "logo.png", "page", record_ids=frozenset({"att-1"}),
             )
 
+    @staticmethod
+    def _oversized_download_connector() -> ConfluenceConnector:
+        c = _mk_connector()
+        ds = MagicMock()
+        ds.get_page_attachments = AsyncMock(return_value=_mk_resp(200, {
+            "results": [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": 10}],
+        }))
+
+        async def _download(**_kwargs: object) -> AsyncIterator[bytes]:
+            yield b"x" * (MAX_INLINE_IMAGE_BYTES + 1)
+
+        ds.download_attachment = _download
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        return c
+
+    @pytest.mark.asyncio
+    async def test_download_over_the_limit_of_an_image_with_a_record_fails_the_page(self) -> None:
+        """Its listed size said it would be inlined, so a sync may remove its record; it must not be left out."""
+        c = self._oversized_download_connector()
+        with pytest.raises(InlineImageUnavailable):
+            await c._fetch_confluence_media_as_base64(
+                "100", "file-id", "logo.png", "page", record_ids=frozenset({"att-1"}),
+            )
+
+    @pytest.mark.asyncio
+    async def test_download_over_the_limit_without_a_record_leaves_the_image_out(self) -> None:
+        c = self._oversized_download_connector()
+        assert await c._fetch_confluence_media_as_base64("100", "file-id", "logo.png", "page") is None
+
     @pytest.mark.asyncio
     async def test_temporary_failure_without_a_record_leaves_the_image_out(self) -> None:
         """No record depends on it: the page is indexed with a text reference, as before."""
@@ -7881,12 +7943,40 @@ class TestFetchConfluenceMediaAsBase64:
         assert await c._fetch_confluence_media_as_base64("100", "file-id", "logo.png", "page") is None
 
     @pytest.mark.asyncio
-    async def test_permanent_failure_of_an_image_with_a_record_leaves_the_image_out(self) -> None:
-        """A 404 is not retried; the page is indexed without it and the record is removed as gone."""
+    async def test_any_failure_of_a_listed_image_with_a_record_fails_the_page(self) -> None:
+        """Still listed, so a sync would remove its record once the page is indexed: a 404 fails the page too."""
         c = self._failing_download_connector(404)
-        assert await c._fetch_confluence_media_as_base64(
-            "100", "file-id", "logo.png", "page", record_ids=frozenset({"att-1"}),
-        ) is None
+        with pytest.raises(InlineImageUnavailable):
+            await c._fetch_confluence_media_as_base64(
+                "100", "file-id", "logo.png", "page", record_ids=frozenset({"att-1"}),
+            )
+
+    @pytest.mark.asyncio
+    async def test_empty_download_of_an_image_with_a_record_fails_the_page(self) -> None:
+        c = _mk_connector()
+        ds = MagicMock()
+
+        async def _download(**_kwargs: object) -> AsyncIterator[bytes]:
+            return
+            yield b""  # pragma: no cover - makes this an async generator
+
+        ds.download_attachment = _download
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        attachments = [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": 10}]
+        with pytest.raises(InlineImageUnavailable):
+            await c._fetch_confluence_media_as_base64(
+                "100", "file-id", "logo.png", "page", attachments=attachments, record_ids=frozenset({"att-1"}),
+            )
+
+    @pytest.mark.asyncio
+    async def test_unreachable_source_for_an_image_with_a_record_fails_the_page(self) -> None:
+        c = _mk_connector()
+        c._get_fresh_datasource = AsyncMock(side_effect=RuntimeError("no client"))
+        attachments = [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": 10}]
+        with pytest.raises(InlineImageUnavailable):
+            await c._fetch_confluence_media_as_base64(
+                "100", "file-id", "logo.png", "page", attachments=attachments, record_ids=frozenset({"att-1"}),
+            )
 
     @pytest.mark.asyncio
     async def test_parser_passes_the_failure_through_as_a_retryable_status(self) -> None:
@@ -8851,6 +8941,13 @@ class TestParseConfluencePageToBlocks:
         }
         c._fetch_page_comments_recursive = AsyncMock(return_value=[])
         c._batch_fetch_user_display_names = AsyncMock(return_value={})
+        ds = MagicMock()
+
+        async def _download(**_kwargs: object) -> AsyncIterator[bytes]:
+            yield b"img"
+
+        ds.download_attachment = _download
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
 
         container = await c._parse_confluence_page_to_blocks(
             page_data=page_data,

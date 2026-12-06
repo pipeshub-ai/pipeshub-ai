@@ -53,7 +53,6 @@ from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     connector_not_ready,
-    extract_source_status,
     map_source_status,
     mark_connector_paused,
     not_downloadable,
@@ -3501,6 +3500,13 @@ class ConfluenceConnector(BaseConnector):
                     unread=False,
                 )
 
+    async def _has_attachment_records(self, page_id: str) -> bool:
+        """Whether the page has stored attachment file records (folders aside)."""
+        children = await self.data_entities_processor.get_records_by_parent(
+            connector_id=self.connector_id, parent_external_record_id=page_id
+        )
+        return any(c.record_type == RecordType.FILE and not _is_folder(c) for c in children)
+
     @staticmethod
     def _attachment_size_known(attachments: list[dict[str, Any]], attachment_id: str) -> bool:
         """Whether the listing gives the attachment's size, so ``images_not_inlined`` judged it and did not count it as 0."""
@@ -6112,12 +6118,15 @@ class ConfluenceConnector(BaseConnector):
                 # Fetch attachments directly from v2 API (since page content API doesn't include them)
                 attachments_data = []
                 attachments_api_base_url: str | None = None
+                attachments_cut_short = True
                 try:
                     datasource = await self._get_fresh_datasource()
-                    attachments_data, attachments_api_base_url, _ = await self._list_current_attachments_v2(
-                        datasource,
-                        record.external_record_id,
-                        "page" if record.record_type == RecordType.CONFLUENCE_PAGE else "blogpost",
+                    attachments_data, attachments_api_base_url, attachments_cut_short = (
+                        await self._list_current_attachments_v2(
+                            datasource,
+                            record.external_record_id,
+                            "page" if record.record_type == RecordType.CONFLUENCE_PAGE else "blogpost",
+                        )
                     )
                     self.logger.debug(f"Fetched {len(attachments_data)} attachment(s) for streaming")
                 except AtlassianQuotaExhausted:
@@ -6125,6 +6134,10 @@ class ConfluenceConnector(BaseConnector):
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch attachments for streaming: {e}", exc_info=True)
                     attachments_data = []
+                if attachments_cut_short and await self._has_attachment_records(record.external_record_id):
+                    # Without the full list its images that still have file records can't be inlined, and a
+                    # sync removes those records once the page is indexed.
+                    raise InlineImageUnavailable(f"The attachments of page {record.external_record_id} could not be listed")
 
                 attachment_children_map = await self._process_page_attachments_for_children(
                     attachments_data,
@@ -6645,8 +6658,9 @@ class ConfluenceConnector(BaseConnector):
         Fetch Confluence attachment content and return as base64 data URI.
 
         An image in ``record_ids`` still has its own file record, which a sync removes once the
-        page is indexed with the image. A temporary download failure for it raises
-        ``InlineImageUnavailable`` so the page is not indexed without it.
+        page is indexed with the image. If such an image, listed now and inlinable by its listed
+        size, cannot be inlined for any reason, ``InlineImageUnavailable`` is raised so the page
+        is not indexed without it.
 
         Args:
             page_id: The page ID containing the attachment
@@ -6658,8 +6672,9 @@ class ConfluenceConnector(BaseConnector):
         Returns:
             Base64 data URI string or None
         """
+        must_inline = False
         try:
-            datasource = await self._get_fresh_datasource()
+            datasource = None
             record_type = (
                 RecordType.CONFLUENCE_BLOGPOST
                 if content_type == "blogpost"
@@ -6667,6 +6682,7 @@ class ConfluenceConnector(BaseConnector):
             )
             page_attachments = attachments
             if page_attachments is None:
+                datasource = await self._get_fresh_datasource()
                 page_attachments = await self._fetch_page_attachments_list(
                     page_id, record_type, datasource=datasource
                 )
@@ -6703,28 +6719,28 @@ class ConfluenceConnector(BaseConnector):
             if str(attachment_id) in images_not_inlined(page_attachments):
                 self.logger.debug(f"Image {attachment_id} is left out of the page body; it stays an attachment")
                 return None
+            # From here the image is one a sync counts as inlined, so for an image that still has its file
+            # record any failure fails the page instead of leaving the image out.
+            must_inline = str(attachment_id) in record_ids
 
+            datasource = datasource or await self._get_fresh_datasource()
             content = bytearray()
-            try:
-                async for chunk in datasource.download_attachment(
-                    parent_page_id=page_id,
-                    attachment_id=str(attachment_id),
-                ):
-                    content.extend(chunk)
-                    if len(content) > MAX_INLINE_IMAGE_BYTES:
-                        # Inlined as base64 in the page: a huge image would sit in memory several times over.
-                        self.logger.debug(f"Image {attachment_id} is over {MAX_INLINE_IMAGE_BYTES} bytes; left out of the page body")
-                        return None
-            except AtlassianQuotaExhausted:
-                raise
-            except Exception as e:
-                status = extract_source_status(e)
-                if str(attachment_id) in record_ids and (status is None or is_retryable_status(status)):
-                    raise InlineImageUnavailable(f"Image {attachment_id} of page {page_id} could not be read") from e
-                raise
+            async for chunk in datasource.download_attachment(
+                parent_page_id=page_id,
+                attachment_id=str(attachment_id),
+            ):
+                content.extend(chunk)
+                if len(content) > MAX_INLINE_IMAGE_BYTES:
+                    if must_inline:
+                        raise InlineImageUnavailable(f"Image {attachment_id} of page {page_id} is over its listed size")
+                    # Inlined as base64 in the page: a huge image would sit in memory several times over.
+                    self.logger.debug(f"Image {attachment_id} is over {MAX_INLINE_IMAGE_BYTES} bytes; left out of the page body")
+                    return None
             content_bytes = bytes(content)
 
             if not content_bytes:
+                if must_inline:
+                    raise InlineImageUnavailable(f"Image {attachment_id} of page {page_id} came back empty")
                 return None
 
             base64_data = base64.b64encode(content_bytes).decode("utf-8")
@@ -6733,6 +6749,8 @@ class ConfluenceConnector(BaseConnector):
         except (AtlassianQuotaExhausted, InlineImageUnavailable):
             raise
         except Exception as e:
+            if must_inline:
+                raise InlineImageUnavailable(f"Image of page {page_id} could not be read") from e
             self.logger.warning(
                 f"Error fetching media (id='{media_id}', alt='{media_alt}') for page {page_id}: {e}"
             )
