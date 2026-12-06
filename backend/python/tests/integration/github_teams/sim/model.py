@@ -522,8 +522,9 @@ class World:
     def org_of(self, repo: Repo) -> Org | None:
         return repo.owner if isinstance(repo.owner, Org) else None
 
-    def role(self, user: User | None, repo: Repo) -> str | None:
-        """The user's highest role on the repository from every source of grants."""
+    def role(self, user: User | None, repo: Repo, team_members: dict[int, set[int]] | None = None) -> str | None:
+        """The user's highest role on the repository from every source of grants. ``team_members`` (team id ->
+        members, child teams included) saves a caller that asks for many users working them out per user."""
         if user is None or repo.deleted:
             return None
         org = self.org_of(repo)
@@ -537,7 +538,8 @@ class World:
             roles.append(org.base_permission)
             roles.extend(
                 team.repo_roles[repo.id] for team in org.teams.values()
-                if repo.id in team.repo_roles and user.id in team.all_members(self)
+                if repo.id in team.repo_roles
+                and user.id in (team_members[team.id] if team_members is not None else team.all_members(self))
             )
         return best(*roles)
 
@@ -554,8 +556,10 @@ class World:
     def collaborators(self, repo: Repo) -> list[tuple[User, str]]:
         """``affiliation=all``: everyone holding a role, by any source."""
         out = []
+        org = self.org_of(repo)
+        teams = {t.id: t.all_members(self) for t in org.teams.values()} if org is not None else None
         for user in self.users.values():
-            role = self.role(user, repo)
+            role = self.role(user, repo, teams)
             if role:
                 out.append((user, role))
         return out

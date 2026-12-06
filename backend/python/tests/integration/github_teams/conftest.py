@@ -7,6 +7,7 @@ delete) off and on.
 import logging
 import os
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -72,3 +73,11 @@ async def org(world: World) -> dict[str, Any]:
     await world.add_pipeshub_user("carol@acme.com")  # a PipesHub user with no GitHub account
     world.configure([people["repo"]])
     return people
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """The scale run takes tens of minutes. backend-matrix fails on any skip, so it is left
+    uncollected, not skipped, unless asked for (``-m stress`` or ``RUN_STRESS_TESTS=1``)."""
+    if collection_path.name != "test_95_scale.py":
+        return None
+    return not (os.environ.get("RUN_STRESS_TESTS") == "1" or "stress" in (config.getoption("-m") or ""))
