@@ -7,6 +7,7 @@ of scope, and an expired history leads to a full read that removes what Gmail no
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -363,3 +364,37 @@ async def test_a_page_refused_mid_read_fails_the_mailbox_instead_of_looping() ->
     gmail.users_threads_list = page_two_always_refused  # type: ignore[method-assign]
     with pytest.raises(HttpError):
         await make(gmail, store, point).run()
+
+
+class OverlapStore(FakeStore):
+    """Records how many record writes run at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.running = 0
+        self.most_at_once = 0
+
+    async def on_new_records(self, batch: list, replace_permissions: bool = True) -> None:
+        self.running += 1
+        self.most_at_once = max(self.most_at_once, self.running)
+        try:
+            await asyncio.sleep(0.01)
+            await super().on_new_records(batch, replace_permissions)
+        finally:
+            self.running -= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_lock,most_at_once", [(True, 1), (False, 2)])
+async def test_mailboxes_sharing_a_write_lock_write_one_at_a_time(shared_lock: bool, most_at_once: int) -> None:
+    # Side-by-side mailboxes link the same people, and their concurrent record transactions deadlocked on them.
+    store = OverlapStore()
+    lock = asyncio.Lock() if shared_lock else None
+    syncs = []
+    for _ in range(2):
+        sync = make(mailbox_of(4), store, FakeSyncPoint())
+        sync.write_lock = lock
+        syncs.append(sync)
+    await asyncio.gather(*(s.run() for s in syncs))
+    assert store.most_at_once == most_at_once
+    assert set(store.records) == {f"m{i}" for i in range(4)}
