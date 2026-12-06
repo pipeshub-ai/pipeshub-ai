@@ -33,6 +33,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import licence_lift
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.models.entities import AppUserGroup
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.graph_db.test_full_sync_unlink_real_backends import (
@@ -905,9 +906,14 @@ async def test_an_old_runs_finalizer_that_limits_over_a_licensed_new_owner_is_li
                 _licence(old, LICENSED)
                 assert await old.apply_licence_gate(sync.connector_id, full_sync=False) is False
                 _licence(old, UNLICENSED)
-                with patch.object(old, "limit_unlicensed", AsyncMock(side_effect=ConnectionError("refused"))), \
-                        pytest.raises(ConnectionError):
-                    await old.on_new_records([sync.message("m1", readers=(sync.alice,), inherit=False)])
+                # the old run's write, inside its run (as sync_runner sets it), so the skip is noted for its finalizer
+                run = set_run_sync_id("old-run")
+                try:
+                    with patch.object(old, "limit_unlicensed", AsyncMock(side_effect=ConnectionError("refused"))), \
+                            pytest.raises(ConnectionError):
+                        await old.on_new_records([sync.message("m1", readers=(sync.alice,), inherit=False)])
+                finally:
+                    reset_run_sync_id(run)
                 lease = SyncLease(sync.connector_id, "old", 1)
                 lease.lost.set()
 
