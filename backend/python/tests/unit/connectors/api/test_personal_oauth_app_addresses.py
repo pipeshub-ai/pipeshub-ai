@@ -101,9 +101,10 @@ class TestSavingAnAddress:
         check.assert_called_once_with("https://gitlab.example.com", allow_private=False)
         assert plan.owner_user_id == ALICE
 
-    async def test_an_org_app_keeps_the_deployment_s_rule(self) -> None:
+    async def test_an_org_app_keeps_the_deployment_s_rule(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A self-hosted GitLab on the deployment's own network is allowed while private
         # addresses are (the default).
+        monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
         with patch.object(router_module, "check_url_allowed") as check:
             plan = await _plan("https://10.0.0.5", scope="team", admin=True)
 

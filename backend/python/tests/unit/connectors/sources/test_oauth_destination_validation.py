@@ -88,6 +88,11 @@ def allowed_hosts(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], N
         "https://api.localhost/token",
         "https://0.0.0.0/token",  # unspecified
         "https://[fe80::1]/token",  # IPv6 link-local
+        # Unicode spellings the HTTP client folds to the address above before it connects
+        "https://169。254。169。254/oauth/token",
+        "https://metadata。google。internal/token",
+        "https://ⓛocalhost/token",
+        "https://⓪x7f000001/token",
     ],
 )
 def test_generic_connector_rejects_internal_or_insecure_destination(url: str) -> None:

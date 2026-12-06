@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional  # noqa: UP035 - keep aliases for legacy callers
 from urllib.parse import quote, urlparse
 
+from yarl import URL
+
 from app.config.configuration_service import ConfigurationService
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
@@ -408,7 +410,9 @@ def _oauth_destination_https_host(key: str, value: object, error: Callable[[str]
 
     A token or authorize endpoint carries a path (``/services/oauth2/token``), so a path or
     query is allowed; only the scheme and host are constrained. Embedded credentials and a
-    missing host are rejected. Raises ValueError(``error(key)``)."""
+    missing host are rejected. The host is the one aiohttp dials: yarl folds it (IDNA with
+    NFKC) first, so ``169。254。169。254`` is read as 169.254.169.254. Raises
+    ValueError(``error(key)``)."""
     if value is None:
         return ""
     if not isinstance(value, str):
@@ -421,9 +425,9 @@ def _oauth_destination_https_host(key: str, value: object, error: Callable[[str]
     try:
         parsed = urlparse(raw)
         port = parsed.port
+        host = (URL(raw).raw_host or "").lower()
     except ValueError:
         raise ValueError(error(key)) from None
-    host = (parsed.hostname or "").lower()
     if (
         parsed.scheme.lower() != "https"
         or parsed.username is not None
