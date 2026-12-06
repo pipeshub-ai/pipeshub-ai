@@ -147,16 +147,18 @@ async def test_licensed_jira_still_reads_issue_security(mixin: type) -> None:
 @pytest.mark.parametrize("mixin", [ConfluenceCloudPermissionsMixin, ConfluenceDataCenterPermissionsMixin])
 async def test_licensed_confluence_still_reads_page_restrictions(mixin: type) -> None:
     connector = _connector(mixin, gated=False)
+    # Data Center reads a page's own read restrictions (OperationRestriction), Cloud through _read_all_restrictions.
     response = MagicMock(status=200)
-    response.json.return_value = {"viewContentRestrictions": {"results": []}}
+    response.json.return_value = {"operation": "read", "restrictions": {
+        "user": {"results": [], "size": 0}, "group": {"results": [], "size": 0}}}
     datasource = MagicMock()
-    datasource.get_page_relevant_view_restrictions_v1 = AsyncMock(return_value=response)
+    datasource.get_content_restriction_by_operation_v1 = AsyncMock(return_value=response)
     connector._get_fresh_datasource.return_value = datasource
     connector._read_all_restrictions = AsyncMock(return_value=[])
 
     assert await connector._fetch_page_permissions("page-1") == []
 
-    assert connector._read_all_restrictions.await_count + datasource.get_page_relevant_view_restrictions_v1.await_count == 1
+    assert connector._read_all_restrictions.await_count + datasource.get_content_restriction_by_operation_v1.await_count == 1
 
 
 @pytest.mark.parametrize(
