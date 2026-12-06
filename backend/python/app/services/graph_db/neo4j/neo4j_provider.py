@@ -303,6 +303,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    GATE_GRANTEE_SCAN_MAX,
     KH_CHILDREN_ORDER_FLAG,
     KH_LISTING_STATE_FLAG,
     KH_SKIP_READS,
@@ -21961,6 +21962,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
+        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_not_deleting('gatedApp')}"
+                f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
+        scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(principal:Group|Role|Teams)
         WHERE {cypher_user_in_org('u', org)} AND {cypher_principal_of_org('principal', org)}
@@ -21971,11 +21975,30 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         WITH {keep}, (CASE WHEN {cypher_user_in_org('u', org)} THEN [u.id] ELSE [] END) + viaMembership + viaOrg AS granteeIds
         UNWIND CASE WHEN size(granteeIds) = 0 THEN [null] ELSE granteeIds END AS granteeId
         OPTIONAL MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
-        OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
-        WHERE {cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL
-          AND {cypher_app_not_deleting("gatedApp")}
-          AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
-               OR {_kb_edge_role_ok('gateRel')})
+        // The degree is read once: read in each arm, a grant committed between the two reads could make both arms skip.
+        WITH {keep}, granteeIds, grantee, COUNT {{ (grantee)-[:PERMISSION]->() }} AS kh_deg
+        CALL (grantee, {keep}, kh_deg) {{
+            OPTIONAL MATCH (grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)
+            WHERE {gate}
+            RETURN gatedApp
+            UNION
+            WITH grantee, {keep}, kh_deg WHERE kh_deg <= {scan_max}
+            MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp:App)
+            WHERE {gate}
+            RETURN gatedApp
+            UNION
+            // Same edges, found from the org's Apps (any App the gate admits has the org's orgId or the org's ORG_APP_RELATION).
+            WITH grantee, {keep}, kh_deg WHERE kh_deg > {scan_max}
+            CALL ({keep}) {{
+                MATCH (kh_ga:App {{orgId: {org}}}) RETURN kh_ga
+                UNION
+                MATCH (:Organization {{id: {org}}})-[:ORG_APP_RELATION]->(kh_ga:App) RETURN kh_ga
+            }}
+            WITH grantee, {keep}, kh_ga AS gatedApp
+            MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)
+            WHERE {gate}
+            RETURN gatedApp
+        }}
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
