@@ -42,7 +42,6 @@ def _make_mock_deps():
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
-    dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_placeholder_records = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.migrate_group_to_user_by_external_id = AsyncMock()

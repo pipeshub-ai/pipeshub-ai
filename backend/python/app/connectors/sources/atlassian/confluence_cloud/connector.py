@@ -105,7 +105,6 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
-    InlineImageUnavailable,
 )
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
@@ -128,7 +127,6 @@ from app.connectors.sources.atlassian.core.confluence_html import (
 )
 from app.connectors.sources.atlassian.core.confluence_sync import (
     save_synced_records,
-    source_content_changed,
     synced,
 )
 from app.connectors.sources.atlassian.core.oauth import AtlassianScope
@@ -2493,12 +2491,6 @@ class ConfluenceConnector(BaseConnector):
                         attachments_complete = not attachments and not attachment_data.get("size") and not (
                             attachment_data.get("_links") or {}
                         ).get("next")
-                        embedded_image_ids: set[str] = set()
-                        # Images in the page body, of known size, read from the revision the listing reports: the ones
-                        # the page's own blocks carry once that revision is indexed.
-                        body_image_ids: set[str] = set()
-                        # The names the body shows them under: what a page stream's fetcher is called with.
-                        body_image_names: set[str] = set()
 
                         # An empty v1 list that says more exist is read through v2 like a non-empty one.
                         if attachments or not attachments_complete:
@@ -2506,6 +2498,7 @@ class ConfluenceConnector(BaseConnector):
                             v2_attachments_base_url: str | None = None
 
                             try:
+                                embedded_image_ids: set[str] = set()
                                 # The v1 list is kept when v2 gives nothing, so its own truncation leaves the rest unread.
                                 # A full page may say neither, so it counts as cut short too.
                                 v1_limit = attachment_data.get("limit")
@@ -2573,17 +2566,6 @@ class ConfluenceConnector(BaseConnector):
                                             mime_type = attachment_mime_types.get(attachment_id, "")
                                             if mime_type.startswith("image/") and attachment_id not in oversized_image_ids:
                                                 embedded_image_ids.add(attachment_id)
-                                                if self._attachment_size_known(attachments, attachment_id):
-                                                    body_image_ids.add(attachment_id)
-                                                    body_image_names.add(
-                                                        str(media_info.get("filename") or media_info.get("alt") or "")
-                                                    )
-                                    # A body newer than the listed revision may show images that revision did not.
-                                    body_version = (page_adf_data.get("version") or {}).get("number")
-                                    # The revision is "<version>:c<comments>" (see _page_revision).
-                                    listed_version = str(webpage_record.external_revision_id or "").split(":")[0]
-                                    if body_version is None or str(body_version) != listed_version:
-                                        body_image_ids = set()
 
                                 # Comments are streamed into the page only when indexed; otherwise their images stay files.
                                 if comments_indexed:
@@ -2662,7 +2644,6 @@ class ConfluenceConnector(BaseConnector):
                             except Exception as adf_error:
                                 self.logger.warning(f"Failed to detect embedded images for {content_type} {item_id}, all attachments will be created as FileRecords: {adf_error}")
                                 embedded_image_ids = set()
-                                body_image_ids = set()
 
                             for attachment in attachments:
                                 try:
@@ -2706,22 +2687,9 @@ class ConfluenceConnector(BaseConnector):
                                     continue
 
                         if attachments_complete and existing_record is not None:
-                            shown: set[str] = set()
-                            if body_image_ids and source_content_changed(existing_record, webpage_record):
-                                # Noted before the save publishes the page, so its stream sees these as must-inline.
-                                await self._note_inline_images(
-                                    item_id, webpage_record.external_revision_id, body_image_ids, body_image_names
-                                )
-                            elif body_image_ids:
-                                shown = body_image_ids & await self._indexed_inline_images(item_id, existing_record)
-                            removed = await self._remove_attachments_gone(
-                                item_id, {str(a.get("id")) for a in attachments if a.get("id")} - shown, space_key
+                            await self._remove_attachments_gone(
+                                item_id, {str(a.get("id")) for a in attachments if a.get("id")}, space_key
                             )
-                            if shown and removed:
-                                await self._forget_inline_images(item_id)
-                            elif shown:
-                                # The page must be listed again until its duplicate records are gone.
-                                listing_complete = False
 
                     except AtlassianQuotaExhausted:
                         raise
@@ -3515,76 +3483,10 @@ class ConfluenceConnector(BaseConnector):
                     unread=False,
                 )
 
-    @staticmethod
-    def _inline_images_key(page_id: str) -> str:
-        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "confluence_inline_images", page_id)
+    async def _remove_attachments_gone(self, page_id: str, current_ids: set[str], space_key: str) -> None:
+        """Delete a page's stored attachments that its complete attachment list no longer has.
 
-    async def _note_inline_images(
-        self, page_id: str, revision: str | None, image_ids: set[str], shown_names: set[str],
-    ) -> None:
-        """Note, before the page is published, the revision and the body images its index must hold.
-
-        The page's stream fails rather than leave out a noted image (see ``_create_confluence_media_fetcher``),
-        so once that revision is indexed a sync may remove the noted images' file records. The names the body
-        shows them under (not their titles, which a rename changes) let a stream that cannot read the
-        attachment list still tell them.
-        """
-        if revision:
-            names = sorted({n.strip().lower() for n in shown_names} - {""})
-            await self.pages_sync_point.update_sync_point(
-                self._inline_images_key(page_id), {"revision": revision, "ids": sorted(image_ids), "names": names}
-            )
-
-    async def _forget_inline_images(self, page_id: str) -> None:
-        """Drop the page's note once its shown images' records are removed or the page is deleted.
-
-        A note left behind only allows removals for a revision that is stored, so a failed delete is not retried.
-        """
-        try:
-            await self.pages_sync_point.delete_sync_point(self._inline_images_key(page_id))
-        except Exception as e:
-            # shortcut: a stale note stays until the page is next republished; retried by nothing.
-            self.logger.debug(f"Could not drop the inline-images note of page {page_id}: {e}")
-
-    async def _noted_inline_images(self, page_id: str) -> dict[str, Any]:
-        """The page's note: its ``revision``, image ``ids`` and their lower-cased ``names``."""
-        noted = await self.pages_sync_point.read_sync_point(self._inline_images_key(page_id)) or {}
-        return {
-            "revision": noted.get("revision"),
-            "ids": frozenset(str(i) for i in noted.get("ids") or []),
-            "names": frozenset(str(n) for n in noted.get("names") or []),
-        }
-
-    async def _indexed_inline_images(self, page_id: str, stored: Record) -> frozenset[str]:
-        """The noted images the stored page's index holds: none unless its noted revision is the indexed one.
-
-        A page indexed before this code has no note and keeps those records until it changes.
-        """
-        if (
-            stored.indexing_status != ProgressStatus.COMPLETED.value
-            or stored.mime_type != MimeTypes.BLOCKS.value
-            or not stored.external_revision_id
-        ):
-            return frozenset()
-        noted = await self._noted_inline_images(page_id)
-        return noted["ids"] if noted["revision"] == stored.external_revision_id else frozenset()
-
-    @staticmethod
-    def _attachment_size_known(attachments: list[dict[str, Any]], attachment_id: str) -> bool:
-        """Whether the listing gives the attachment's size, so ``images_not_inlined`` judged it and did not count it as 0."""
-        for att in attachments:
-            if att.get("id") == attachment_id:
-                size = att.get("fileSize", (att.get("extensions") or {}).get("fileSize"))
-                return isinstance(size, int) and not isinstance(size, bool)
-        return False
-
-    async def _remove_attachments_gone(self, page_id: str, current_ids: set[str], space_key: str) -> bool:
-        """Delete a page's stored attachment records that are not in ``current_ids``.
-
-        ``current_ids`` are the attachments kept as records: the complete attachment list,
-        less the noted body images of a page this code indexed with them, which its blocks carry.
-        Removing an attachment, or showing it in the page, leaves the page in place, so
-        nothing else removes its record. True when nothing outside ``current_ids`` is left.
+        Removing an attachment leaves the page in place, so nothing else ever removed its record.
         """
         try:
             children = await self.data_entities_processor.get_records_by_parent(
@@ -3596,20 +3498,18 @@ class ConfluenceConnector(BaseConnector):
                 f"Space {space_key}: couldn't check a page for deleted attachments; the next sync tries again",
                 unread=False,
             )
-            return False
+            return
         gone = [
             c for c in children
             if c.record_type == RecordType.FILE and not _is_folder(c) and str(c.external_record_id) not in current_ids
         ]
         if not gone:
-            return True
+            return
         self.logger.info(f"Removing {len(gone)} attachments page {page_id} no longer has")
         if not await self._delete_content_records(gone):
             self._note_problem(
                 f"Space {space_key}: couldn't remove some deleted attachments; the next sync tries again", unread=False
             )
-            return False
-        return True
 
     def _saved_as_blocks(self, records: Iterable[Record], *, every_page: bool = False) -> dict[str, RecordType]:
         """The saved ``records`` just stored as blocks (or, with ``every_page``, all their pages and blog posts)."""
@@ -3689,8 +3589,6 @@ class ConfluenceConnector(BaseConnector):
                 for child in owned:
                     await self.data_entities_processor.on_record_deleted(child.id)
                 await self.data_entities_processor.on_record_deleted(record.id)
-                if record.record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-                    await self._forget_inline_images(record.external_record_id)
             except Exception as e:
                 failed += 1
                 self.logger.warning(f"Could not delete {record.record_type} {record.external_record_id}: {e}")
@@ -3775,8 +3673,6 @@ class ConfluenceConnector(BaseConnector):
         for record in records:
             try:
                 await self.data_entities_processor.on_record_deleted(record.id)
-                if record.record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-                    await self._forget_inline_images(record.external_record_id)
             except Exception as e:
                 failed += 1
                 self.logger.warning(f"Could not delete {record.external_record_id}: {e}")
@@ -6229,7 +6125,6 @@ class ConfluenceConnector(BaseConnector):
                     attachment_mime_types=attachment_mime_types,
                     attachments_data=attachments_data,
                     record_type=record.record_type,
-                    noted_images=lambda: self._noted_inline_images(record.external_record_id),
                 )
 
                 # Serialize and stream
@@ -6670,27 +6565,21 @@ class ConfluenceConnector(BaseConnector):
         page_id: str,
         content_type: str = "page",
         attachments_data: list[dict[str, Any]] | None = None,
-        noted_images: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """
         Create a media fetcher callback bound to a specific Confluence page.
 
         Attachment metadata is loaded at most once per page and discarded when
-        streaming for that page completes. ``noted_images`` reads the page's note
-        (``_note_inline_images``): the images whose file records a sync removes once the page
-        is indexed. A noted image (by id, or by its noted name when the attachment list cannot
-        resolve it) is inlined or ``InlineImageUnavailable`` is raised, so the page is not
-        indexed without it. The note is read only when an image is left out.
+        streaming for that page completes.
         """
         captured_page_id = page_id
         captured_content_type = content_type
-        note: dict[str, Any] | None = None
         page_attachments: list[dict[str, Any]] | None = (
             list(attachments_data) if attachments_data else None
         )
 
         async def fetcher(media_id: str, alt_text: str) -> str | None:
-            nonlocal page_attachments, note
+            nonlocal page_attachments
             record_type = (
                 RecordType.CONFLUENCE_BLOGPOST
                 if captured_content_type == "blogpost"
@@ -6701,30 +6590,13 @@ class ConfluenceConnector(BaseConnector):
                     captured_page_id,
                     record_type,
                 )
-            data_uri = await self._fetch_confluence_media_as_base64(
+            return await self._fetch_confluence_media_as_base64(
                 captured_page_id,
                 media_id,
                 alt_text,
                 captured_content_type,
                 attachments=page_attachments,
             )
-            if data_uri is None and noted_images is not None:
-                if note is None:
-                    try:
-                        note = await noted_images()
-                    except Exception as e:
-                        # Unread, the note could name this image; the parser would leave it out.
-                        raise InlineImageUnavailable(f"The note of page {captured_page_id} could not be read") from e
-                attachment_id = self._resolve_confluence_attachment_id(
-                    {"id": media_id, "filename": alt_text, "alt": alt_text}, page_attachments or []
-                )
-                noted = (
-                    str(attachment_id) in note["ids"] if attachment_id
-                    else str(alt_text or "").strip().lower() in note["names"]
-                )
-                if noted:
-                    raise InlineImageUnavailable(f"A noted image of page {captured_page_id} could not be inlined")
-            return data_uri
 
         return fetcher
 
@@ -7102,7 +6974,6 @@ class ConfluenceConnector(BaseConnector):
         attachment_mime_types: dict[str, str] | None = None,
         attachments_data: list[dict[str, Any]] | None = None,
         record_type: RecordType | None = None,
-        noted_images: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     ) -> BlocksContainer:
         """
         Parse Confluence page ADF content into BlocksContainer with comments.
@@ -7149,17 +7020,12 @@ class ConfluenceConnector(BaseConnector):
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
         media_fetcher = self._create_confluence_media_fetcher(page_id, content_type, attachments_data=attachments_data)
-        # A sync removes the noted images' file records once the page is indexed with them,
-        # so the body's fetcher fails the page rather than leave one of those out.
-        body_media_fetcher = self._create_confluence_media_fetcher(
-            page_id, content_type, attachments_data=attachments_data, noted_images=noted_images,
-        )
 
         # 1. Parse ADF content to blocks (title prepended inside parse_adf as block 0)
         page_title_str = str(page_title).strip() if page_title and str(page_title).strip() else None
         blocks, block_groups = await parser.parse_adf(
             adf_content=adf_dict if adf_dict else {},
-            media_fetcher=body_media_fetcher if adf_dict else None,
+            media_fetcher=media_fetcher if adf_dict else None,
             parent_page_url=weburl,
             page_id=page_id,
             page_title=page_title_str,
