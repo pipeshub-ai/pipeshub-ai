@@ -17,7 +17,8 @@ import json
 import os
 import re
 from collections.abc import Iterable, Mapping
-from typing import Any
+from itertools import accumulate
+from typing import Any, NamedTuple
 
 from app.utils.sensitive_names import is_credential_name, name_words
 from app.utils.url_redaction import (
@@ -379,17 +380,25 @@ def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
     return stretches
 
 
-def _url_decoded(
-    text: str, *, plus_is_space: bool, one_level: bool = False,
-) -> tuple[str, list[int], list[int]]:
-    """``text`` as a URL (or, with ``plus_is_space``, a form) decodes it, one character per byte,
-    reading `%2541` as one escape, or with ``one_level`` as a `%` then `41`,
-    and where in ``text`` each byte starts and ends. Every encoder keeps a different set of
+class _View(NamedTuple):
+    """A text as `_url_decoded` decodes it, one character per byte: where in the text each byte
+    starts and ends, and how many of the bytes before each came from an escape."""
+
+    text: str
+    starts: list[int]
+    ends: list[int]
+    escapes_before: list[int]
+
+
+def _url_decoded(text: str, *, plus_is_space: bool, one_level: bool = False) -> _View:
+    """``text`` as a URL (or, with ``plus_is_space``, a form) decodes it, reading `%2541` as one
+    escape, or with ``one_level`` as a `%` then `41`. Every encoder keeps a different set of
     characters raw and writes hex in either case, so a value is looked for here, not as each
     encoder would write it."""
     chars: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
+    escaped: list[int] = []
 
     def plain(stretch: str, at: int) -> None:
         if plus_is_space:
@@ -398,12 +407,14 @@ def _url_decoded(
             chars.append(stretch)
             starts.extend(range(at, at + len(stretch)))
             ends.extend(range(at + 1, at + len(stretch) + 1))
+            escaped.extend([0] * len(stretch))
             return
         for offset, char in enumerate(stretch):
             encoded = char.encode("utf-8", "surrogatepass")
             chars.append(encoded.decode("latin-1"))
             starts.extend([at + offset] * len(encoded))
             ends.extend([at + offset + 1] * len(encoded))
+            escaped.extend([0] * len(encoded))
 
     copied_to = 0
     for escape in (_PERCENT_ESCAPE if one_level else _TEXT_ESCAPE).finditer(text):
@@ -411,18 +422,20 @@ def _url_decoded(
         chars.append(chr(int(escape.group()[-2:], 16)))
         starts.append(escape.start())
         ends.append(escape.end())
+        escaped.append(1)
         copied_to = escape.end()
     plain(text[copied_to:], copied_to)
-    return "".join(chars), starts, ends
+    return _View("".join(chars), starts, ends, [0, *accumulate(escaped)])
 
 
 def _decodings(text: str) -> list[dict[str, bool]]:
-    """How ``text`` can be decoded, as arguments for `_url_decoded`: as a URL if it has an escape,
-    as a form if it has a `+`, and each also one level only if it has a `%25`, which is the encoded
-    `%` of a value's own escape or a `%` a server encoded after it decoded the value."""
+    """How ``text`` can be decoded, as arguments for `_url_decoded`: as a URL always (a text with no
+    escape decodes to itself, where a value a server decoded before it echoed it still shows), as
+    a form if it has a `+`, and each also one level only if it has a `%25`, which is the encoded `%`
+    of a value's own escape or a `%` a server encoded after it decoded the value."""
     return [
         {"plus_is_space": plus_is_space, "one_level": one_level}
-        for plus_is_space, sign in ((False, "%"), (True, "+")) if sign in text
+        for plus_is_space in ((False, True) if "+" in text else (False,))
         for one_level in ((False, True) if "%25" in text else (False,))
     ]
 
@@ -444,29 +457,29 @@ def _decoded_forms(value: str) -> set[str]:
     escape it holds itself (`%41`, `%2541`) is the byte the text's copy decodes to, whether the text
     left that `%` raw or encoded it, or a server decoded the value first. Decoded one level (each
     `%XX` once), it is what the view of a text that encoded the whole value (`quote`) holds."""
-    return {_url_decoded(value, plus_is_space=False, one_level=one_level)[0] for one_level in (False, True)}
+    return {_url_decoded(value, plus_is_space=False, one_level=one_level).text for one_level in (False, True)}
 
 
-def _spans_in_view(form: str, view: str, starts: list[int], ends: list[int], *, short: bool) -> list[tuple[int, int]]:
-    """Where a decoded ``view`` (with the ``starts`` and ``ends`` `_url_decoded` gave) holds ``form``,
-    as stretches of the text it came from. A form of 4 or more characters of a long value counts
-    anywhere. A shorter form, or a short value's, counts only where the text spelled it with an
-    escape (its stretch is wider than the form), since the text as written is searched already and
-    a plain `ab` in `table` is not `a%62`; a short value's also only where it stands alone."""
+def _spans_in_view(form: str, view: _View, *, short: bool) -> list[tuple[int, int]]:
+    """Where a decoded ``view`` holds ``form``, as stretches of the text it came from. A form of 4
+    or more characters of a long value counts anywhere. A shorter form, or a short value's, counts
+    only where the text spelled part of it with an escape, since the text as written is searched
+    already and a plain `ab` in `table` is not `a%62`; a short value's also only where it stands
+    alone."""
     if not short and len(form) >= _MIN_UNBOUNDED_VALUE_CHARS:
-        return [(starts[start], ends[end - 1]) for start, end in _covered_by(form, view)]
+        return [(view.starts[start], view.ends[end - 1]) for start, end in _covered_by(form, view.text)]
     if short:
-        found = [m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view)]
+        found = [m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view.text)]
     else:
         # Every occurrence, overlapping ones too, since one the check drops can hide the next. A form
         # this short has few characters to compare at each.
-        found, at = [], view.find(form)
+        found, at = [], view.text.find(form)
         while at != -1:
             found.append((at, at + len(form)))
-            at = view.find(form, at + 1)
+            at = view.text.find(form, at + 1)
     return [
-        (starts[start], ends[end - 1]) for start, end in found
-        if ends[end - 1] - starts[start] > end - start
+        (view.starts[start], view.ends[end - 1]) for start, end in found
+        if view.escapes_before[end] > view.escapes_before[start]
     ]
 
 
@@ -494,10 +507,10 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
         for span in _spans_in({(form, _is_short(v))}, text)
     ]
     for decoding in _decodings(text):
-        view, starts, ends = _url_decoded(text, **decoding)
+        view = _url_decoded(text, **decoding)
         for v in values:
             for form in _decoded_forms(v):
-                spans += _spans_in_view(form, view, starts, ends, short=_is_short(v))
+                spans += _spans_in_view(form, view, short=_is_short(v))
     return spans
 
 
@@ -507,10 +520,8 @@ def _withholds(masked: str, short_secrets: list[str]) -> bool:
     if any(form in unmasked for v in short_secrets for form in {v, _as_bytes(v)}):
         return True
     for decoding in _decodings(unmasked):
-        view, starts, ends = _url_decoded(unmasked, **decoding)
-        if any(
-            _spans_in_view(form, view, starts, ends, short=False) for v in short_secrets for form in _decoded_forms(v)
-        ):
+        view = _url_decoded(unmasked, **decoding)
+        if any(_spans_in_view(form, view, short=False) for v in short_secrets for form in _decoded_forms(v)):
             return True
     return False
 

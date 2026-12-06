@@ -955,6 +955,13 @@ class TestRedactValues:
         # A form under 4 characters only where the text spelled it with an escape.
         ("rejected x%6B%39zy", "%6B9z", "rejected x[REDACTED]y"),
         ("the table is invalid %20", "a%62", "the table is invalid %20"),
+        ("the table is invalid", "a%62", "the table is invalid"),
+        # A text with no escape at all still holds a value a server decoded.
+        ("rejected q7RzAmXv9L", "q7Rz%41mXv9L", "rejected [REDACTED]"),
+        ("q7Rz2mAXv9L?", "q7Rz2m%41Xv9L?", "[REDACTED]"),
+        ("secret key", "secret%20key", "[REDACTED]"),
+        # Counted by escapes, not by width: `界` is three bytes and one character.
+        ("rejected 界界%78", "界界x", "rejected [REDACTED]"),
         ("prefix t%61%62le", "a%62", "prefix t[REDACTED]le"),
     ])
     def test_a_value_with_its_own_escapes_is_found_at_every_occurrence(self, text: str, value: str, expected: str) -> None:
