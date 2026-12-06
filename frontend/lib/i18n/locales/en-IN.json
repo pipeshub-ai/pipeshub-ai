@@ -6459,8 +6459,8 @@
       "title": "License",
       "subtitle": "Install the license key for this installation and see what it covers.",
       "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
-      "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. Install a key before then to keep it on.",
-      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key, and each connector's access comes back when its next full sync finishes.",
+      "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. Install a key that includes permission sync and starts before then to keep it on.",
+      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "statusTitle": "Status",
       "status": {
         "active": "Active",
@@ -6490,7 +6490,7 @@
       "off": "Off",
       "notEnforced": "This version doesn't require a license key yet, so every feature stays on.",
       "installTitle": "Install a license key",
-      "installDescription": "Paste the contents of your license key file, or upload the file. A newer key replaces the one in use.",
+      "installDescription": "Paste the contents of your license key file, or upload the file. Of the keys installed, the newest one that has started is the one in use.",
       "keyLabel": "License key",
       "keyPlaceholder": "Paste the license key file here",
       "upload": "Upload file",
@@ -6506,10 +6506,11 @@
         "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
         "expired": "This key has already ended. Get a new key and install it.",
         "malformed": "This isn't a license key file. Paste the whole file, including the opening and closing braces.",
-        "generic": "The license key couldn't be installed. Try again."
+        "generic": "The license key couldn't be installed. Try again.",
+        "fileRead": "Couldn't read that file. Try again, or paste the key instead."
       },
       "startsOn": "This key starts on {{date}}.",
-      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back when its next full sync finishes."
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source."
     }
   },
   "filePreview": {

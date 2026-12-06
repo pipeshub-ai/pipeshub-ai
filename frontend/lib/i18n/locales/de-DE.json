@@ -6459,8 +6459,8 @@
       "title": "Lizenz",
       "subtitle": "Installieren Sie den Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
-      "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Installieren Sie vorher einen Schlüssel, damit sie aktiv bleibt.",
-      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Connectors, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel, und der Zugriff jedes Connectors kehrt zurück, sobald seine nächste vollständige Synchronisierung abgeschlossen ist.",
+      "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der vor diesem Datum in Kraft tritt, damit sie aktiv bleibt.",
+      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "statusTitle": "Status",
       "status": {
         "active": "Aktiv",
@@ -6490,7 +6490,7 @@
       "off": "Aus",
       "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
       "installTitle": "Lizenzschlüssel installieren",
-      "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Ein neuerer Schlüssel ersetzt den verwendeten.",
+      "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Von den installierten Schlüsseln wird der neueste verwendet, der bereits gilt.",
       "keyLabel": "Lizenzschlüssel",
       "keyPlaceholder": "Lizenzschlüsseldatei hier einfügen",
       "upload": "Datei hochladen",
@@ -6506,10 +6506,11 @@
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
         "malformed": "Das ist keine Lizenzschlüsseldatei. Fügen Sie die ganze Datei ein, einschließlich der öffnenden und schließenden geschweiften Klammern.",
-        "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut."
+        "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut.",
+        "fileRead": "Die Datei konnte nicht gelesen werden. Versuchen Sie es erneut oder fügen Sie den Schlüssel ein."
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
-      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Connectors, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Connectors kehrt zurück, sobald seine nächste vollständige Synchronisierung abgeschlossen ist."
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat."
     }
   },
   "filePreview": {

@@ -6541,8 +6541,8 @@
       "title": "Licencia",
       "subtitle": "Instala la clave de licencia de esta instalación y consulta lo que cubre.",
       "loadFailed": "No se pudo cargar el estado de la licencia. Actualiza la página para volver a intentarlo.",
-      "upgradeGrace": "Esta instalación copia los accesos de sus orígenes, lo que requiere una clave de licencia. La sincronización de permisos seguirá activa hasta el {{date}}. Instala una clave antes de esa fecha para mantenerla.",
-      "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave y el acceso de cada conector volverá cuando termine su próxima sincronización completa.",
+      "upgradeGrace": "Esta instalación copia los accesos de sus orígenes, lo que requiere una clave de licencia. La sincronización de permisos seguirá activa hasta el {{date}}. Para mantenerla activa, instala una clave que incluya la sincronización de permisos y que entre en vigor antes de esa fecha.",
+      "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
       "statusTitle": "Estado",
       "status": {
         "active": "Activa",
@@ -6572,7 +6572,7 @@
       "off": "Desactivada",
       "notEnforced": "Esta versión todavía no exige una clave de licencia, así que todas las funciones siguen activas.",
       "installTitle": "Instalar una clave de licencia",
-      "installDescription": "Pega el contenido del archivo de tu clave de licencia o sube el archivo. Una clave más reciente sustituye a la que está en uso.",
+      "installDescription": "Pega el contenido del archivo de tu clave de licencia o sube el archivo. De las claves instaladas, se usa la más reciente que ya haya entrado en vigor.",
       "keyLabel": "Clave de licencia",
       "keyPlaceholder": "Pega aquí el archivo de la clave de licencia",
       "upload": "Subir archivo",
@@ -6588,10 +6588,11 @@
         "wrongAddress": "Esta clave es para otra dirección web. Una clave solo funciona en la dirección que abren tus usuarios, definida como FRONTEND_PUBLIC_URL. Solicita una clave emitida para la dirección de esta instalación.",
         "expired": "Esta clave ya ha terminado. Consigue una clave nueva e instálala.",
         "malformed": "Esto no es un archivo de clave de licencia. Pega el archivo completo, incluidas las llaves de apertura y cierre.",
-        "generic": "No se pudo instalar la clave de licencia. Inténtalo de nuevo."
+        "generic": "No se pudo instalar la clave de licencia. Inténtalo de nuevo.",
+        "fileRead": "No se pudo leer el archivo. Inténtalo de nuevo o pega la clave."
       },
       "startsOn": "Esta clave empieza el {{date}}.",
-      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando termine su próxima sincronización completa."
+      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen."
     }
   },
   "filePreview": {
