@@ -32,3 +32,5 @@ class Status(Enum):
     SELECTION_TOO_LARGE = "selection_too_large"
     SELECTION_NOT_READY = "selection_not_ready"
     SELECTION_EMPTY = "selection_empty"
+    # ``codeVectorScope: summary`` before the code files already indexed are marked for it (symbol_unit_kind): nothing was searched.
+    CODE_VECTOR_SCOPE_NOT_READY = "code_vector_scope_not_ready"

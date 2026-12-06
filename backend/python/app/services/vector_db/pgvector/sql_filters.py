@@ -11,7 +11,7 @@ this module compiles everything else, and reports which joins the fragment needs
 | connectorIds / recordGroupIds / rootRecordGroupIds / pathIds / aclScope | an EXISTS on ``group_members`` (PK-prefix probe) |
 | scopeStamp / scopeFieldsVersion / scopeGeneration | an EXISTS on ``point_groups`` (PK probe)                    |
 | values_count_lte on a membership array           | ``cardinality(coalesce(g.<array>, '{}')) <= n`` (absent = holds) |
-| metadata.blockType (a search may require it) | an ``EXISTS`` probe of ``point_text`` by primary key |
+| metadata.blockType, metadata.unitKind (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
 | any other payload key                            | ``pt.payload #>> '{a,b}'`` on ``point_text``                 |
 """
 
@@ -36,7 +36,7 @@ PROMOTED = {
 }
 # Payload keys a search may require, as a primary-key probe of ``point_text`` (the search statements read ``points`` alone, so a
 # join would change every statement's shape; the probe exists only where the condition does).
-PROBED = frozenset({"metadata.blockType"})
+PROBED = frozenset({"metadata.blockType", "metadata.unitKind"})
 # group_members.kind and the point_groups column of each membership array
 MEMBERSHIP = {
     "connectorIds": (1, "connector_ids"),
