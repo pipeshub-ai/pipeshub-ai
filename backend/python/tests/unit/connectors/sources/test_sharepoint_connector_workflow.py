@@ -1033,6 +1033,7 @@ class TestSharePointFullSync:
 
             # Mock _sync_user_groups
             connector._sync_user_groups = AsyncMock()
+            connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
 
             # Mock _get_all_sites to return one valid site
             site = _make_mock_site("contoso.sharepoint.com,guid1guid1guid1guid1guid1guid1guid1g,guid2guid2guid2guid2guid2guid2guid2g",
@@ -1064,6 +1065,7 @@ class TestSharePointFullSync:
         connector.client = MagicMock()
         connector.msgraph_client = MagicMock()
         connector._sync_users = AsyncMock()  # the users are not what this run test is about
+        connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         connector.user_sync_point = MagicMock()
         connector.user_sync_point.read_sync_point = AsyncMock(return_value=None)
         _mock_container_sync_point(connector)

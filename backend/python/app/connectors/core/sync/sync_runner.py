@@ -46,11 +46,14 @@ from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
     bind_timeout_budget,
+    close_permission_skip_scope,
+    open_permission_skip_scope,
     reset_run_stats,
     reset_run_sync_id,
     reset_timeout_budget,
     set_run_sync_id,
 )
+from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.sync_coordinator import (
     SyncCoordinator,
     SyncLease,
@@ -407,6 +410,7 @@ async def _finalize(
     outcome: SyncRunOutcome | None = None,
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
+    access_gate: DataSourceEntitiesProcessor | None = None,
     superseded: bool = False,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
@@ -440,9 +444,18 @@ async def _finalize(
     ``outcome`` goes in the same write too, with the finish time, so "last synced"
     means the last run that ended rather than the last write to the app doc.
 
+    ``access_gate``: the run's processor. First of all, a limit the run owes and could not set at its first skipped
+    permission write (``limit_after_skipped_writes``) is set here: in this task, so no cancel of the run skips it, and
+    before IDLE and the release, so the next run starts on a limited connector.
+
     ``superseded``: the run's heartbeat found the connector no longer its own (another run started, or another
     process marked it failed). As with a lost lease, its status is not written.
     """
+    if access_gate is not None:
+        try:
+            await access_gate.limit_after_skipped_writes(connector_id)
+        except Exception as e:
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="limit_after_skips")
     owed = {ConnectorStateKeys.PENDING_FULL_SYNC: True} if full_sync_cut_short else {}
     still_requested = (
         {ConnectorStateKeys.PENDING_RESYNC: True}
@@ -872,6 +885,19 @@ async def _finish_full_sync_memberships(
     return True
 
 
+def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
+    coverage = getattr(connector, "full_sync_coverage", None)
+    coverage = coverage() if callable(coverage) else None
+    return coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+
+
+def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
+    """Whether a full sync with this coverage can account for the access of every record the connector keeps: the
+    source lists everything it holds. A date window is fine: a record outside it loses its grants in the unlink, and
+    its shares the source does not confirm before the limit lifts (``settle_shares_outside_window``)."""
+    return coverage.lists_everything
+
+
 async def _unlink_what_full_sync_missed(
     connector: "BaseConnector",
     connector_id: str,
@@ -886,10 +912,7 @@ async def _unlink_what_full_sync_missed(
     going to see. Returns False when another full sync is owed: the removal
     failed, or the sync skipped part of the source (one retry, not a chain of them).
     """
-    coverage = getattr(connector, "full_sync_coverage", None)
-    coverage = coverage() if callable(coverage) else None
-    if not isinstance(coverage, FullSyncCoverage):
-        coverage = FullSyncCoverage()
+    coverage = _full_sync_coverage(connector)
     if not coverage.lists_everything:
         logger.debug("Full sync: the source lists only part of itself; nothing is unlinked")
         if not coverage.complete:
@@ -942,19 +965,35 @@ async def _unlink_what_full_sync_missed(
     return bool(ok)
 
 
+def _access_gate(connector: "BaseConnector") -> DataSourceEntitiesProcessor | None:
+    """The connector's processor, which holds the licence gate; None for a connector without one."""
+    gate = getattr(connector, "data_entities_processor", None)
+    return gate if isinstance(gate, DataSourceEntitiesProcessor) else None
+
+
 async def _lift_access_limit(
-    connector: "BaseConnector", processor: DataSourceEntitiesProcessor, connector_id: str, logger: logging.Logger
+    connector: "BaseConnector",
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    graph_provider: IGraphDBProvider,
+    seen: FullSyncSeen,
+    logger: logging.Logger,
 ) -> None:
-    """After a full sync with a licence that read the whole source: it rewrote the access of everything it holds, so
+    """After a full sync with a licence that accounted for the access of everything it holds (``_reads_whole_source``), so
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
-    coverage = getattr(connector, "full_sync_coverage", None)
-    coverage = coverage() if callable(coverage) else None
-    if isinstance(coverage, FullSyncCoverage) and not coverage.complete:
+    coverage = _full_sync_coverage(connector)
+    if not coverage.complete:
+        return
+    if not _reads_whole_source(coverage):
+        # A record the source no longer lists kept grants this run did not rewrite.
         return
     # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
     if getattr(connector, "kept_unread_access", False) is True:
+        return
+    # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
+    if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):
         return
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
 
@@ -1072,6 +1111,8 @@ async def run_sync_task(
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
     run_sync_token = set_run_sync_id(run_sync_id)
+    # A permission write the run skips keeps it skipping to its end, whatever overlaps it (a reindex, say).
+    skip_scope_token = open_permission_skip_scope()
     run_stats = SyncRunStats()
     run_stats_token = bind_run_stats(run_stats)
     timeout_budget_token = bind_timeout_budget(GraphTimeoutBudget())
@@ -1149,10 +1190,15 @@ async def run_sync_task(
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="clear_pending_resync")
         # The licence gate, before the source is read: raises (the run does not start) when it cannot be applied.
-        gate = getattr(connector, "data_entities_processor", None)
-        if not isinstance(gate, DataSourceEntitiesProcessor):
-            gate = None
-        lifts_limit = gate is not None and await gate.apply_licence_gate(connector_id, full_sync=full_sync)
+        gate = _access_gate(connector)
+        if gate is not None:
+            try:
+                can_lift = _reads_whole_source(_full_sync_coverage(connector))
+            except Exception:  # read again after the run, where it decides; here it only spares futile full syncs
+                can_lift = True
+            lifts_limit = await gate.apply_licence_gate(connector_id, full_sync=full_sync, can_lift=can_lift)
+        else:
+            lifts_limit = False
         incomplete: IncompleteSyncError | None = None
         try:
             # Sync spends the vendor budget its org's agents share, behind their interactive calls (G-31).
@@ -1177,7 +1223,7 @@ async def run_sync_task(
                 )
                 # Not after one that wrote nothing: that most likely failed without saying so.
                 if lifts_limit and not unlink_failed and incomplete is None and seen.count():
-                    await _lift_access_limit(connector, gate, connector_id, logger)
+                    await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger)
             else:
                 # Also leaves the access limit on: the full sync it owes is the one that lifts it.
                 logger.warning(
@@ -1206,6 +1252,7 @@ async def run_sync_task(
                 # Logged, not raised: the finalizer below must still run.
                 error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="full_sync_tracking")
         reset_run_sync_id(run_sync_token)
+        close_permission_skip_scope(skip_scope_token)
         # Before the finalizer task copies the context: its writes are not the run's.
         reset_run_stats(run_stats_token)
         reset_timeout_budget(timeout_budget_token)
@@ -1280,6 +1327,7 @@ async def run_sync_task(
                     getattr(connector, "data_entities_processor", None), "org_id", None
                 ),
                 outcome=outcome,
+                access_gate=_access_gate(connector),
                 summary=(
                     _failed_run_summary(connector, error) if error is not None
                     else getattr(connector, "last_sync_summary", None)

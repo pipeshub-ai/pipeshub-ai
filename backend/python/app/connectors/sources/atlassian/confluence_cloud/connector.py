@@ -51,6 +51,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
+    connection_failure,
     connector_not_ready,
     map_source_status,
     mark_connector_paused,
@@ -345,6 +346,23 @@ def extract_media_from_adf(adf_content: dict[str, Any]) -> list[dict[str, Any]]:
     return media_nodes
 
 
+def _first_connection_failure(exc: BaseException) -> HTTPException | None:
+    """What Confluence's answer means for the user, from the first error in the chain that carries one.
+
+    The client wraps Atlassian's status (an ``ApiCallError``) in a plain exception, so the top of
+    the chain alone says nothing.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        failure = connection_failure(current, connector="Confluence")
+        if failure is not None:
+            return failure
+        current = current.__cause__ or current.__context__
+    return None
+
+
 @ConnectorBuilder("Confluence")\
     .in_group("Atlassian")\
     .with_description("Sync pages, folders, spaces, and users from Confluence Cloud")\
@@ -506,6 +524,7 @@ def extract_media_from_adf(adf_content: dict[str, Any]) -> list[dict[str, Any]]:
         ))
     )\
     .build_decorator()
+
 class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     """
     Confluence Cloud Connector
@@ -676,10 +695,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             raise ConnectorInitError(f"Confluence settings are incomplete: {e}") from e
         except Exception as e:
             # The message reaches any user who opens a record while the connector starts, so no raw
-            # error text (hosts, response bodies): that stays in the log.
+            # error text (hosts, response bodies). What Confluence answered still decides what it says:
+            # an expired grant, a missing permission and an outage each need a different fix.
+            failure = _first_connection_failure(e)
+            if failure is not None:
+                raise ConnectorInitError(str(failure.detail)) from e
             raise ConnectorInitError(
-                "Couldn't connect to Confluence. Check the site URL and the credentials; "
-                "the connector's log has the details."
+                "Couldn't connect to Confluence. Check the site URL and the credentials in "
+                "Connector Settings, then try again."
             ) from e
 
     # Process-wide: each failed start builds a new connector instance.
@@ -697,7 +720,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if now - last < self._FAILED_START_NOTICE_WINDOW_S:
             return
         ConfluenceConnector._failed_start_noticed_at[self.connector_id] = now
-        reason = str(error)[:300] if error else "the connector could not be set up"
+        # The reason is a sentence of its own (it ends with "try again."); the notice adds the period.
+        reason = (str(error)[:300] if error else "the connector could not be set up").rstrip(". ")
         try:
             await self.notify_and_wait(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
@@ -705,7 +729,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 title=f"{self.display_name}: could not start",
                 message=(
                     f"PipesHub could not start the Confluence connector: {reason}. Syncs and opening its "
-                    "records fail until this is fixed; check the connector's settings and credentials."
+                    "records fail until this is fixed."
                 ),
                 recipient_user_ids=[self.created_by] if self.created_by else None,
                 recipient_roles=[NotificationRecipientRole.ADMIN],
@@ -5861,8 +5885,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         except AtlassianQuotaExhausted as e:
             raise self._quota_http_error(e) from e
         except Exception as e:
-            self.logger.error(f"Failed to download attachment {record.external_record_id}: {e}", exc_info=True)
-            raise to_stream_error(e, connector=self.display_name) from e
+            mapped = to_stream_error(e, connector=self.display_name)
+            if mapped.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+                self.logger.error(f"Failed to download attachment {record.external_record_id}: {e}", exc_info=True)
+            else:
+                # Confluence answered (deleted, no access, busy): the caller is told so, and nothing here is broken.
+                self.logger.warning(
+                    "Could not download attachment %s: %s", record.external_record_id, mapped.detail
+                )
+            raise mapped from e
 
     async def run_incremental_sync(self) -> None:
         """Run incremental sync (delegates to full sync)."""

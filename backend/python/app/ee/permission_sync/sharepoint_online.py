@@ -14,7 +14,7 @@ import asyncio
 import re
 import uuid
 from http import HTTPStatus
-from typing import List, Optional, Tuple
+from typing import Optional
 
 from kiota_abstractions.base_request_configuration import RequestConfiguration
 from msgraph.generated.drives.item.drive_item_request_builder import (
@@ -171,7 +171,7 @@ class SharePointPermissionsMixin:
         if self._disabled_set_unknown:
             raise RuntimeError("the disabled accounts are not known yet; no group member list is read")
 
-    async def _fetch_graph_group_members(self, group_id: str, is_owner: bool = False) -> List[dict]:
+    async def _fetch_graph_group_members(self, group_id: str, *, is_owner: bool = False) -> list[dict]:
         """The enabled user accounts of an Entra group (through nested groups), or of its owners.
 
         Raises when any page can't be read: a partial list saved as the group's members would take
@@ -203,7 +203,7 @@ class SharePointPermissionsMixin:
                 response = await builder.with_url(next_link).get()
         return users
 
-    async def _get_drive_permissions(self, site_id: str, drive_id: str) -> List[Permission]:
+    async def _get_drive_permissions(self, site_id: str, drive_id: str) -> list[Permission]:
         """Get permissions for a document library."""
         try:
             permissions = []
@@ -240,7 +240,7 @@ class SharePointPermissionsMixin:
             self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
             return None
 
-    async def _get_list_permissions(self, site_id: str, list_id: str) -> List[Permission]:
+    async def _get_list_permissions(self, site_id: str, list_id: str) -> list[Permission]:
         """Get permissions for a SharePoint list."""
         if await self._copies_no_source_access():
             return []
@@ -255,7 +255,7 @@ class SharePointPermissionsMixin:
             self.logger.debug(f"Could not get list permissions: {e}")
             return []
 
-    async def _get_list_item_permissions(self, site_id: str, list_id: str, item_id: str) -> List[Permission]:
+    async def _get_list_item_permissions(self, site_id: str, list_id: str, item_id: str) -> list[Permission]:
         """Get permissions for a list item."""
         if await self._copies_no_source_access():
             return []
@@ -270,7 +270,7 @@ class SharePointPermissionsMixin:
             self.logger.debug(f"Could not get list item permissions: {e}")
             return []
 
-    async def _get_page_permissions(self, site_id: str, page_id: str) -> List[Permission]:
+    async def _get_page_permissions(self, site_id: str, page_id: str) -> list[Permission]:
         """Get permissions for a SharePoint page."""
         if await self._copies_no_source_access():
             return []
@@ -285,7 +285,7 @@ class SharePointPermissionsMixin:
             self.logger.debug(f"Could not get page permissions: {e}")
             return []
 
-    async def _convert_to_permissions(self, msgraph_permissions: List, site_id: str | None = None) -> list[Permission]:
+    async def _convert_to_permissions(self, msgraph_permissions: list, site_id: str | None = None) -> list[Permission]:
         """
         Convert Microsoft Graph permissions to our Permission model.
         Handles user, group and SharePoint site group permissions; site groups
@@ -442,8 +442,10 @@ class SharePointPermissionsMixin:
         )]
         # A site group can't hold another group as a member in PipesHub, so a claim inside
         # it is granted alongside it.
-        for claim_group in self._org_wide_site_groups.get(site_id, {}).get(str(group_id), ()):
-            permissions.append(self._everyone_permission(claim_group, role))
+        permissions.extend(
+            self._everyone_permission(claim_group, role)
+            for claim_group in self._org_wide_site_groups.get(site_id, {}).get(str(group_id), ())
+        )
         return permissions
 
     async def _m365_owner_permissions(self, group_id: str, role: PermissionType) -> list[Permission]:
@@ -796,10 +798,12 @@ class SharePointPermissionsMixin:
                 self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
                 continue
             out.append((user_group, members))
-        for gone in known - listed:
-            # The site no longer has this group: nobody is in it any more.
-            out.append((AppUserGroup(source_user_group_id=f"{site_id}-{gone}", app_name=self.connector_name,
-                                     connector_id=self.connector_id, name=f"Deleted group {gone}"), []))
+        # The site no longer has these groups: nobody is in them any more.
+        out.extend(
+            (AppUserGroup(source_user_group_id=f"{site_id}-{gone}", app_name=self.connector_name,
+                          connector_id=self.connector_id, name=f"Deleted group {gone}"), [])
+            for gone in known - listed
+        )
         await tracker.remember(listed)
         self._site_groups_read.add(site_id)
         return out
@@ -976,7 +980,7 @@ class SharePointPermissionsMixin:
         self.logger.info(f"Initial full sync completed: processed {len(groups)} Azure AD groups")
         return complete
 
-    async def _process_single_group(self, group) -> Optional[Tuple[AppUserGroup, List[AppUser]]]:
+    async def _process_single_group(self, group: Group) -> Optional[tuple[AppUserGroup, list[AppUser]]]:
         """An Entra group with its members, or None when they can't be read (its stored members stay)."""
         try:
             return await self._group_with_members(group)
@@ -1057,7 +1061,7 @@ class SharePointPermissionsMixin:
             self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
             return False
 
-    def _create_app_user_from_member(self, member) -> Optional[AppUser]:
+    def _create_app_user_from_member(self, member: object) -> Optional[AppUser]:
         """
         Helper method to create an AppUser from a Graph API user member.
 

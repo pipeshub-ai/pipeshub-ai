@@ -184,7 +184,14 @@ class CitationCollector:
 
     @property
     def final_results(self) -> list[Any]:
-        return self._context.tool_state.get("final_results") or []
+        """The request's results, as its answer's citations read them: after the blocks a turn put back cited before
+        its card (`parked_turn.CITED_BLOCKS`), which no read of this request returned, so this request's own block
+        at the same address is the one a citation is made of."""
+        from app.agents.agent_loop.parked_turn import CITED_BLOCKS
+
+        results = self._context.tool_state.get("final_results") or []
+        kept = self._context.tool_state.get(CITED_BLOCKS) or []
+        return [*kept, *results] if kept else results
 
     @property
     def virtual_records(self) -> dict[str, Any]:
