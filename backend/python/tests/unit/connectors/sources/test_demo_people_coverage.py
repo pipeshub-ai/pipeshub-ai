@@ -381,7 +381,9 @@ async def test_a_config_that_cannot_be_read_loads_the_small_company() -> None:
 async def test_turning_the_option_off_reloads_the_small_company_and_keeps_volume_records_readable() -> None:
     sync: dict[str, Any] = {demo_connector.FULL_TEST_COMPANY_FIELD: "true"}
     connector, processor = await _sync_with_options(sync)
-    volume_only = next(r for r in processor.records if r.external_record_id not in demo_connector.render_bodies(load_fixture()))
+    # Read once: inside the generator the fixture was read again for every record it passed.
+    default_ids = set(demo_connector.render_bodies(load_fixture()))
+    volume_only = next(r for r in processor.records if r.external_record_id not in default_ids)
     sync[demo_connector.FULL_TEST_COMPANY_FIELD] = "false"
     processor.records.clear()
     await connector.run_sync()
