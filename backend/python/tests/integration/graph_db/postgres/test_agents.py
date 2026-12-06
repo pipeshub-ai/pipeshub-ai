@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.org_context import MissingOrgContext
+
 from .test_access import World, _org
 from .test_access import w as w
 from .test_grants import failing, in_org
@@ -204,8 +206,36 @@ async def test_a_failed_agent_read_is_none_and_comes_back(w: World, monkeypatch:
     real = w.p._q
     monkeypatch.setattr(w.p, "_q", failing)
     assert await w.p.get_agent("ag", w.org) is None
+    with pytest.raises(RuntimeError):                       # a route asks for the failure: None would be a 404
+        await w.p.get_agent("ag", w.org, raise_on_error=True)
     monkeypatch.setattr(w.p, "_q", real)
     assert (await w.p.get_agent("ag", w.org))["name"] == "Full"
+
+
+async def test_a_save_writes_the_harness_agent_fields_and_a_read_decodes_them(w: World) -> None:
+    """WP-114: the harness settings an agent save carries (engine profile, model account, owner team, role models, gates, environment) are stored as
+    the other backends store them (the JSON ones as text) and read back as JSON; models are normalised; a user who may not edit changes nothing."""
+    await agent_world(w)
+    p = w.p
+    saved = await p.update_agent("a1", {
+        "name": "Alpha 2", "engineProfile": {"engine": "claude-code", "narrow": {"tools": ["git"]}}, "modelAccountId": "acct-1", "ownerTeam": "team-1",
+        "roleModels": {"reviewer": "m1"}, "gates": {"planApproval": True}, "environment": {"vars": {"A": "1"}},
+        "models": [{"modelKey": "gpt-4", "modelName": "turbo"}, "gpt-4_turbo", "claude"], "notAField": "dropped",
+    }, "boss", w.org)
+    assert saved is True
+    a = await p.get_agent("a1", w.org)
+    assert a["name"] == "Alpha 2" and a["updatedBy"] == "boss" and "notAField" not in a
+    assert a["engineProfile"] == {"engine": "claude-code", "narrow": {"tools": ["git"]}} and a["modelAccountId"] == "acct-1" and a["ownerTeam"] == "team-1"
+    assert a["roleModels"] == {"reviewer": "m1"} and a["gates"] == {"planApproval": True} and a["environment"] == {"vars": {"A": "1"}}
+    assert a["models"] == ["gpt-4_turbo", "claude"]
+    stored = await p.get_document("a1", "agentInstances")
+    assert isinstance(stored["engineProfile"], str) and isinstance(stored["gates"], str)                          # JSON text, as on Neo4j and Arango
+    assert await p.update_agent("a1", {"gates": {}}, "boss", w.org) is True
+    assert (await p.get_agent("a1", w.org))["gates"] == {}                                                         # a save that drops every gate drops them
+    assert await p.update_agent("gtype", {"name": "nope"}, "boss", w.org) is False                               # a group grant is not the user's own: no edit right
+    assert await p.update_agent("a1", {"name": "x"}, "outsider", w.org) is False                                 # no grant in this org: nothing written
+    assert (await p.get_agent("a1", w.org))["name"] == "Alpha 2"
+    assert await p.update_agent("a1", {"name": "x"}, "boss", _org()) is False                                    # another org: nothing written
 
 
 # ---- the agent list, edit and delete ----------------------------------------------------------------------------------------------------------
@@ -263,7 +293,7 @@ async def test_a_user_lists_their_own_agents_and_the_orgs_shared_ones_and_nothin
     assert next(a for a in got if a["_key"] == "mine")["name"] == "Sales Helper"                # this org's agent, not the other org's of the same id
     assert [a["_key"] for a in await p.get_all_agents("ann", w.org)] == ["private", "both", "shared"]       # ann: hers and the org's, not boss's private ones
     assert [a["_key"] for a in await p.get_all_agents("u", w.org)] == ["both", "shared"]              # a member with no grant of their own: the org's
-    assert [a["_key"] for a in await p.get_all_agents("nobody", w.org)] == ["both", "shared"]             # no user node: the org's share only, as on Neo4j
+    assert await p.get_all_agents("nobody", w.org) == []                                              # no user node of the org: not even the org's share
     assert await p.get_all_agents("boss", other) == []                                                # an org that is not the ambient one reads nothing
     with in_org(other):
         assert [(a["_key"], a["name"]) for a in await p.get_all_agents("boss", other)] == [("mine", "Not yours"), ("theirs", "Theirs")]
@@ -311,6 +341,8 @@ async def test_a_failed_list_is_empty_and_a_failed_enrichment_keeps_the_agents(w
     real = w.p._q
     monkeypatch.setattr(w.p, "_q", failing)
     assert await w.p.get_all_agents("boss", w.org) == []
+    with pytest.raises(RuntimeError):                       # a route asks for the failure: [] would read "no agents"
+        await w.p.get_all_agents("boss", w.org, raise_on_error=True)
     monkeypatch.setattr(w.p, "_q", real)
     assert len(await w.p.get_all_agents("boss", w.org)) == 5
 
@@ -377,3 +409,21 @@ async def test_an_agents_permission_check_reads_through_the_callers_transaction(
         await p.rollback_transaction(t)
     assert (await p.get_document("private", "agentInstances"))["name"] == "Ann private" and not (await p.get_document("mine", "agentInstances")).get("isDeleted")
 
+
+
+async def test_a_failed_permission_check_is_none_unless_asked_and_another_org_is_never_an_error(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await listing_world(w)
+    assert (await w.p.check_agent_permission("mine", "boss", w.org, raise_on_error=True))["user_role"] == "OWNER"
+    monkeypatch.setattr(w.p, "_q", failing)
+    assert await w.p.check_agent_permission("mine", "boss", w.org) is None
+    with pytest.raises(RuntimeError):                       # a route asks for the failure: None would be "no access", a 404
+        await w.p.check_agent_permission("mine", "boss", w.org, raise_on_error=True)
+    assert await w.p.check_agent_permission("mine", "boss", _org(), raise_on_error=True) is None      # another org: absent, read nothing
+    assert await w.p.get_agent("mine", _org(), raise_on_error=True) is None
+
+
+@pytest.mark.parametrize(("name", "args"), [("check_agent_permission", ("a", "u", "o")), ("get_agent", ("a", "o")), ("get_all_agents", ("u", "o"))])
+async def test_no_org_is_an_error_with_or_without_the_flag(pg_provider, name: str, args: tuple) -> None:
+    for flagged in ({}, {"raise_on_error": True}):
+        with pytest.raises(MissingOrgContext):
+            await getattr(pg_provider, name)(*args, **flagged)

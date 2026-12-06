@@ -4,11 +4,12 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
+  selectFeatureFlagsKnown,
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
 import { ConfirmationDialog, WorkspaceHeaderIconButton } from '../../components';
@@ -30,6 +31,8 @@ function PersonalMcpServersPageContent() {
   const searchParams = useSearchParams();
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  // A failed read's stand-in never redirects: only an answer that says it is off (UIADOPT1-FU-1).
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
   const store = useMcpPersonalStore();
   const [busyInstanceId, setBusyInstanceId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -55,19 +58,19 @@ function PersonalMcpServersPageContent() {
       if (requestId !== loadRequestIdRef.current) return;
       s.setInstances(myServersRes.instances);
       s.setTemplates(catalogRes.templates);
-    } catch {
+    } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
-      toast.error(t('workspace.mcpServers.toasts.loadError'));
+      toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
   }, [t]);
 
   useEffect(() => {
-    if (flagsLoaded && !mcpEnabled) {
+    if (flagsKnown && !mcpEnabled) {
       router.replace('/workspace/general');
     }
-  }, [flagsLoaded, mcpEnabled, router]);
+  }, [flagsKnown, mcpEnabled, router]);
 
   useEffect(() => {
     if (!flagsLoaded || !mcpEnabled) return;
@@ -126,8 +129,7 @@ function PersonalMcpServersPageContent() {
         toast.success(t('workspace.mcpServers.toasts.disconnected'));
         await loadData();
       } catch (error) {
-        const detail = isProcessedError(error) ? error.message : undefined;
-        toast.error(t('workspace.mcpServers.toasts.disconnectError'), detail ? { description: detail } : undefined);
+        toastApiFailure(error, t('workspace.mcpServers.toasts.disconnectError'));
       } finally {
         setBusyInstanceId(null);
       }
@@ -147,8 +149,7 @@ function PersonalMcpServersPageContent() {
       if (serverId === target._id) router.push(LIST_PATH);
       void loadData();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }

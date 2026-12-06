@@ -31,12 +31,15 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.interface.graph_db_provider import UNSUPPORTED_PAGE_FIELDS
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
+    CODE_FILE,
+    SCOPE_FIELDS,
     PgBase,
     _arango,
     _doc,
     _j,
     _node,
     _pgbool,
+    _sync_code_file_scope,
 )
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -47,6 +50,7 @@ if TYPE_CHECKING:
 _RECORDS = CollectionNames.RECORDS.value
 _TYPE_COLLS = sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values()))
 _VIS = {RecordVisibility.ALL: 0, RecordVisibility.LIVE: 1, RecordVisibility.DELETED: 2}
+_IN_USE_IDS = 1000        # the most ids graph.virtual_record_ids_in_use takes in one call
 
 
 def _vis(v: RecordVisibility) -> int:
@@ -77,6 +81,15 @@ async def _upsert_docs(tx: Tx, org: str, coll: str, docs: list[dict]) -> None:
                      org, coll, _j([{"id": i, "doc": by_id[i]} for i in sorted(by_id)]))
 
 
+_UPSERT_RECORD_DOCS = """/* pipeshub:graph.records_upsert_record_docs */ WITH x AS (SELECT * FROM jsonb_to_recordset($3::jsonb) AS x(id text, doc jsonb))
+        INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, $2, x.id, (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(x.doc) e WHERE e.value <> 'null'::jsonb) FROM x ORDER BY x.id
+        ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(
+            graph.nodes.doc || (SELECT (x2.doc - $4::text[]) || CASE
+                WHEN $5::boolean AND coalesce((graph.nodes.doc->>'isPlaceholder')::boolean, false) AND x2.doc->>'isPlaceholder' = 'false'
+                     AND jsonb_typeof(x2.doc->'createdAtTimestamp') = 'number' AND (x2.doc->>'createdAtTimestamp')::numeric > 0
+                THEN jsonb_build_object('createdAtTimestamp', CASE WHEN jsonb_typeof(graph.nodes.doc->'createdAtTimestamp') = 'number' AND (graph.nodes.doc->>'createdAtTimestamp')::numeric > 0
+                    THEN LEAST((graph.nodes.doc->>'createdAtTimestamp')::numeric, (x2.doc->>'createdAtTimestamp')::numeric) ELSE (x2.doc->>'createdAtTimestamp')::numeric END)
+                ELSE '{}'::jsonb END FROM x x2 WHERE x2.id = EXCLUDED.id)) e WHERE e.value <> 'null'::jsonb)"""
 async def _upsert_record_docs(tx: Tx, org: str, docs: list[dict]) -> None:
     """``_upsert_docs`` for the ``records`` collection, with the insert-only fields.
 
@@ -95,16 +108,9 @@ async def _upsert_record_docs(tx: Tx, org: str, docs: list[dict]) -> None:
     rows = [{"id": i, "doc": record_insert_doc(by_id[i])} for i in sorted(by_id)]
     insert_only = record_created_at_insert_only()
     dropped = list(RECORD_UPDATE_DROPPED_FIELDS) if insert_only else ["incarnationId"]
-    await tx.execute("""/* pipeshub:graph.records_upsert_record_docs */ WITH x AS (SELECT * FROM jsonb_to_recordset($3::jsonb) AS x(id text, doc jsonb))
-        INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, $2, x.id, (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(x.doc) e WHERE e.value <> 'null'::jsonb) FROM x ORDER BY x.id
-        ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(
-            graph.nodes.doc || (SELECT (x2.doc - $4::text[]) || CASE
-                WHEN $5::boolean AND coalesce((graph.nodes.doc->>'isPlaceholder')::boolean, false) AND x2.doc->>'isPlaceholder' = 'false'
-                     AND jsonb_typeof(x2.doc->'createdAtTimestamp') = 'number' AND (x2.doc->>'createdAtTimestamp')::numeric > 0
-                THEN jsonb_build_object('createdAtTimestamp', CASE WHEN jsonb_typeof(graph.nodes.doc->'createdAtTimestamp') = 'number' AND (graph.nodes.doc->>'createdAtTimestamp')::numeric > 0
-                    THEN LEAST((graph.nodes.doc->>'createdAtTimestamp')::numeric, (x2.doc->>'createdAtTimestamp')::numeric) ELSE (x2.doc->>'createdAtTimestamp')::numeric END)
-                ELSE '{}'::jsonb END FROM x x2 WHERE x2.id = EXCLUDED.id)) e WHERE e.value <> 'null'::jsonb)""",
-                     org, _RECORDS, _j(rows), dropped, insert_only)
+    await tx.execute(_UPSERT_RECORD_DOCS, org, _RECORDS, _j(rows), dropped, insert_only)
+    # The code records (or, a partial document naming no type, maybe one) whose write sets their scope take it to their code files.
+    await _sync_code_file_scope(tx, org, [i for i in by_id if by_id[i].get("recordType", CODE_FILE) == CODE_FILE and any(f in by_id[i] for f in SCOPE_FIELDS)])
 
 
 _RECORD_BY_EXTERNAL_PAGE = 100       # the function's LIMIT
@@ -134,7 +140,7 @@ class RecordsMixin(PgBase):
         except Exception as e:
             if raise_on_error:
                 raise
-            raise GraphQueryError(f"Could not look up record {external_id}: {e}") from e
+            raise GraphQueryError("Could not look up a record by its external id") from e
 
     async def get_record_by_id(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
         """The typed record (with its type document); None when absent or when it will not build, as the Neo4j provider answers.
@@ -293,10 +299,22 @@ class RecordsMixin(PgBase):
         wanted = _uniq(virtual_record_ids)
         if not wanted:
             return set()
+        vis = _vis(visibility)
+        if all(len(v) <= 200 for v in wanted):      # the vetted read of graph_0029, a page of ids per call
+            # The statement below cannot use either key's index under row security (`->>` is not leakproof) and reads every record of the org per
+            # call; the vetted read probes both indexes once per id, so a call costs its ids, not the org.
+            held: set[str] = set()
+            for k in range(0, len(wanted), _IN_USE_IDS):
+                rows = await self._q(lambda tx, part=wanted[k:k + _IN_USE_IDS]: tx.fetch(
+                    "/* pipeshub:graph.virtual_record_ids_in_use */ SELECT virtual_record_id AS v FROM graph.virtual_record_ids_in_use($1::text[], $2::int)",
+                    part, vis), transaction)
+                held |= {r["v"] for r in rows}
+            return held
+        # shortcut: reads every record of the org; only for an id over 200 characters (virtual record ids are UUIDs)
         # One row per matched id: a record that holds a vrid through its pending field is reported under that id, not under its committed one.
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_virtual_record_ids_in_use */ SELECT DISTINCT w.v FROM unnest($2::text[]) AS w(v)
             JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND (n.doc->>'virtualRecordId' = w.v OR (n.doc ? 'pendingVirtualRecordId' AND n.doc->>'pendingVirtualRecordId' = w.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')))
-            AND ($3::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($3::int = 2))""", org, wanted, _vis(visibility)), transaction)
+            AND ($3::int = 0 OR (n.doc @> '{"isDeleted": true}') = ($3::int = 2))""", org, wanted, vis), transaction)
         return {r["v"] for r in rows}
 
     async def get_virtual_record_holders(self, virtual_record_ids: list[str], org_id: str, transaction: str | None = None) -> dict[str, list[dict]]:
@@ -522,6 +540,16 @@ class RecordsMixin(PgBase):
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_sync_point")
             return None
+
+    async def list_sync_points(self, org_id: str, collection: str, *, after_key: str | None = None, limit: int = 500) -> list[dict]:
+        """One org's sync points in syncPointKey order; see the interface. Only the ambient org's: another reads nothing."""
+        org = current_org_id()
+        if org_id != org:
+            return []
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_sync_points */ SELECT doc FROM graph.nodes
+            WHERE org_id = $1 AND coll = $2 AND doc ? 'syncPointKey' AND ($3::text IS NULL OR doc->>'syncPointKey' > $3)
+            ORDER BY doc->>'syncPointKey' LIMIT $4""", org, collection, after_key, limit), None)
+        return [_arango(_doc(r["doc"]), collection) for r in rows]
 
     async def upsert_sync_point(self, sync_point_key: str, sync_point_data: dict, collection: str, transaction: str | None = None) -> bool:
         """Create or merge the point keyed by ``syncPointKey`` (a null clears a property). Like the Neo4j provider it stamps the caller's dict."""

@@ -15,6 +15,24 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     SkillStatus,
 )
 from app.agent_loop_lib.modules.providers.skills.validator import SkillFormatError
+from app.agents.agent_loop.skills.graph_store import collect_referential_usage
+from app.agents.agent_loop.skills.graph_store import edge_source_key as _edge_source_key
+
+
+async def _check_usage(name: str, org_id: str, graph_provider) -> dict:
+    """The org-wide collector `GraphSkillStore.get_referential_usage` narrows to its caller."""
+    usage = await collect_referential_usage(graph_provider, org_id, name, skill={})
+    return {"usedByAgents": usage.used_by_agents, "requiredBySkills": usage.required_by_skills}
+
+
+def _caller_ctx(**extra: object) -> dict:
+    """What `_build_manager` adds for SLASH1 S4: a store that sees no shared skill, and no shared-skill rights."""
+    from app.agents.agent_loop.skills.graph_store import SharedSkillRights
+
+    store = MagicMock()
+    store.sharing = AsyncMock(return_value=None)
+    store.sharings = AsyncMock(return_value={})
+    return {"store": store, "rights": SharedSkillRights(), "teams": {}, "userKey": "uk1", **extra}
 
 
 def _metadata(**overrides: object) -> SkillMetadata:
@@ -125,34 +143,25 @@ class TestErrorHandlers:
 class TestEdgeSourceKey:
     """`_edge_source_key` must read both graph-provider edge shapes — Arango's
     full `_from` id and Neo4j's already-bare `from_id` (see
-    `Neo4jProvider.get_edges_to_node`) — so `_check_usage` works unmodified
+    `Neo4jProvider.get_edges_to_node`) — so the usage collector works unmodified
     against either backend."""
 
     def test_reads_arango_from_field(self) -> None:
-        from app.api.routes.skills import _edge_source_key
-
         assert _edge_source_key({"_from": "agentInstances/agent-1"}) == "agent-1"
 
     def test_reads_neo4j_from_id_field(self) -> None:
-        from app.api.routes.skills import _edge_source_key
-
         assert _edge_source_key({"from_id": "agent-1", "from_collection": "agentInstances"}) == "agent-1"
 
     def test_prefers_from_id_when_both_present(self) -> None:
-        from app.api.routes.skills import _edge_source_key
-
         assert _edge_source_key({"from_id": "agent-1", "_from": "agentInstances/agent-2"}) == "agent-1"
 
     def test_missing_both_fields_returns_empty_string(self) -> None:
-        from app.api.routes.skills import _edge_source_key
-
         assert _edge_source_key({}) == ""
 
 
 class TestCheckUsage:
     @pytest.mark.asyncio
     async def test_no_usage_returns_empty_lists(self) -> None:
-        from app.api.routes.skills import _check_usage
 
         gp = AsyncMock()
         gp.get_edges_to_node = AsyncMock(return_value=[])
@@ -161,7 +170,6 @@ class TestCheckUsage:
 
     @pytest.mark.asyncio
     async def test_reports_agents_using_the_skill(self) -> None:
-        from app.api.routes.skills import _check_usage
 
         gp = AsyncMock()
 
@@ -180,7 +188,6 @@ class TestCheckUsage:
     async def test_reports_agents_using_the_skill_on_neo4j_edge_shape(self) -> None:
         """Same as above but with Neo4j's generic `from_id`/`from_collection`
         edge shape instead of Arango's `_from` — see `Neo4jProvider.get_edges_to_node`."""
-        from app.api.routes.skills import _check_usage
 
         gp = AsyncMock()
 
@@ -197,7 +204,6 @@ class TestCheckUsage:
 
     @pytest.mark.asyncio
     async def test_skips_agent_edge_whose_agent_doc_is_gone(self) -> None:
-        from app.api.routes.skills import _check_usage
 
         gp = AsyncMock()
 
@@ -213,7 +219,6 @@ class TestCheckUsage:
 
     @pytest.mark.asyncio
     async def test_reports_skills_that_require_this_one(self) -> None:
-        from app.api.routes.skills import _check_usage
 
         gp = AsyncMock()
 
@@ -231,7 +236,6 @@ class TestCheckUsage:
 
     @pytest.mark.asyncio
     async def test_reports_skills_that_require_this_one_on_neo4j_edge_shape(self) -> None:
-        from app.api.routes.skills import _check_usage
 
         gp = AsyncMock()
 
@@ -250,7 +254,7 @@ class TestCheckUsage:
 
 class TestDeleteSkillRoute:
     def _ctx(self, graph_provider: AsyncMock) -> dict:
-        return {"graph_provider": graph_provider, "orgId": "org1", "logger": MagicMock()}
+        return _caller_ctx(graph_provider=graph_provider, orgId="org1", logger=MagicMock())
 
     @pytest.mark.asyncio
     async def test_blocks_delete_when_required_by_other_skills(self) -> None:
@@ -339,7 +343,7 @@ class TestCreateSkillRoute:
         manager = AsyncMock()
         manager.create = AsyncMock(side_effect=RegistryError("Skill 'pdf-extractor' already exists"))
         payload = SkillWriteRequest(name="pdf-extractor", description="d", body="b")
-        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, {}))):
+        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))):
             with pytest.raises(HTTPException) as exc_info:
                 await create_skill(MagicMock(), payload)
         assert exc_info.value.status_code == 409
@@ -351,7 +355,7 @@ class TestCreateSkillRoute:
         manager = AsyncMock()
         manager.create = AsyncMock(return_value=_metadata())
         payload = SkillWriteRequest(name="pdf-extractor", description="d", body="b")
-        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, {}))):
+        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))):
             response = await create_skill(MagicMock(), payload)
         assert response.status_code == 201
 
@@ -363,7 +367,7 @@ class TestFinalizeImportRoute:
 
         payload = FinalizeImportRequest(content="not frontmatter at all")
         manager = AsyncMock()
-        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, {}))):
+        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))):
             with pytest.raises(HTTPException) as exc_info:
                 await finalize_import(MagicMock(), payload)
         assert exc_info.value.status_code == 400
@@ -377,10 +381,14 @@ class TestFinalizeImportRoute:
         manager.write_resource = AsyncMock(return_value=True)
         content = "---\nname: pdf-extractor\ndescription: d\n---\nbody"
         payload = FinalizeImportRequest(content=content, resources={"scripts/run.py": "print(1)"})
-        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, {}))):
+        with (
+            patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))),
+            patch("app.api.routes.skills._import_review", new=AsyncMock(return_value=None)),
+        ):
             response = await finalize_import(MagicMock(), payload)
         manager.create.assert_awaited_once()
-        manager.write_resource.assert_awaited_once_with("pdf-extractor", "scripts/run.py", "print(1)")
+        assert manager.create.await_args.args[4] == {"scripts/run.py": "print(1)"}  # stored with SKILL.md, in one write
+        manager.write_resource.assert_not_awaited()
         assert response.status_code == 201
 
 
@@ -420,7 +428,7 @@ class TestUpdateSkillConflict:
         ))
         payload = SkillWriteRequest(description="d", body="body")
         with (
-            patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, {}))),
+            patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))),
             patch("app.api.routes.skills._build_content", return_value="content"),
         ):
             with pytest.raises(HTTPException) as exc:
@@ -450,7 +458,7 @@ class TestPatchSkillBodyConflict:
             "pdf-extractor", current_updated_at=42, current_version="1.0.1",
         ))
         payload = PatchBodyRequest(old_string="old", new_string="new")
-        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, {}))):
+        with patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))):
             with pytest.raises(HTTPException) as exc:
                 await patch_skill_body(MagicMock(), "pdf-extractor", payload, if_match="1")
         assert exc.value.status_code == 409

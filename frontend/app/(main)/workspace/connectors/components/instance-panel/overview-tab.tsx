@@ -10,6 +10,7 @@ import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { runConnectorResync, stopConnectorSync } from '../../utils/connector-sync-actions';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { isSyncRunning } from '../instance-card/primitives';
@@ -128,11 +129,8 @@ export function OverviewTab({
           setLocalSyncStatus(connectorId, status);
         }
       }
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.overview.refreshStatsError'),
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.connectors.overview.refreshStatsError'));
     } finally {
       setIsRefreshStatsBusy(false);
     }
@@ -163,19 +161,11 @@ export function OverviewTab({
       bumpCatalogRefresh();
     } catch (error) {
       console.error('Failed to start sync', { connectorId, error });
-      const message =
-        error instanceof Error && error.message.trim()
-          ? error.message.trim()
-          : 'An unexpected error occurred.';
-      addToast({
-        variant: 'error',
-        title: 'Failed to start sync',
-        description: message,
-      });
+      toastApiFailure(error, t('workspace.connectors.toasts.syncError'));
     } finally {
       setIsHeaderSyncBusy(false);
     }
-  }, [instance._key, instance.type, instance.isActive, isHeaderSyncBusy, addToast, bumpCatalogRefresh]);
+  }, [instance._key, instance.type, instance.isActive, isHeaderSyncBusy, addToast, bumpCatalogRefresh, t]);
 
   const handleConfirmStopSync = useCallback(async () => {
     const connectorId = instance._key;
@@ -194,11 +184,11 @@ export function OverviewTab({
     } catch (error) {
       setIsStopBusy(false);
       console.error('Failed to stop sync', { connectorId, error });
-      addToast({ variant: 'error', title: 'Failed to stop sync' });
+      toastApiFailure(error, t('workspace.connectors.toasts.stopSyncError'));
     } finally {
       setStopConfirmOpen(false);
     }
-  }, [instance._key, addToast]);
+  }, [instance._key, addToast, t]);
 
   // The records are re-queued a moment after the request returns, and the progress
   // view is cached for 10s, so look again once both have passed.
@@ -218,11 +208,11 @@ export function OverviewTab({
       refreshProgressAfterQueueing();
     } catch (error) {
       console.error('Failed to reindex failed records', { connectorId, error });
-      addToast({ variant: 'error', title: 'Failed to reindex failed records' });
+      toastApiFailure(error, t('workspace.connectors.toasts.reindexFailedError'));
     } finally {
       setIsReindexFailedBusy(false);
     }
-  }, [instance._key, instance.isActive, isReindexFailedBusy, addToast, fetchInstanceStats]);
+  }, [instance._key, instance.isActive, isReindexFailedBusy, addToast, fetchInstanceStats, t]);
 
   const handleManualIndex = useCallback(async () => {
     const connectorId = instance._key;
@@ -235,11 +225,11 @@ export function OverviewTab({
       refreshProgressAfterQueueing();
     } catch (error) {
       console.error('Failed to start manual indexing', { connectorId, error });
-      addToast({ variant: 'error', title: 'Failed to start manual indexing' });
+      toastApiFailure(error, t('workspace.connectors.toasts.manualIndexError'));
     } finally {
       setIsManualIndexBusy(false);
     }
-  }, [instance._key, instance.isActive, isManualIndexBusy, addToast, fetchInstanceStats]);
+  }, [instance._key, instance.isActive, isManualIndexBusy, addToast, fetchInstanceStats, t]);
 
   // The retry is already queued here: a stats refresh that fails must not read
   // as a failed retry, or the user repeats a request that went through.
@@ -263,7 +253,7 @@ export function OverviewTab({
         await ConnectorsApi.reindexConnector(connectorId, ['FAILED'], ['classify']);
       } catch (error) {
         console.error('Failed to retry classification', { connectorId, error });
-        addToast({ variant: 'error', title: t('workspace.connectors.overview.retryClassificationError') });
+        toastApiFailure(error, t('workspace.connectors.overview.retryClassificationError'));
         return;
       }
       addToast({ variant: 'success', title: t('workspace.connectors.overview.retryClassificationSuccess') });
@@ -282,7 +272,7 @@ export function OverviewTab({
         await ConnectorsApi.reindexConnector(connectorId, ['FAILED'], ['entities']);
       } catch (error) {
         console.error('Failed to retry entity extraction', { connectorId, error });
-        addToast({ variant: 'error', title: t('workspace.connectors.overview.retryEntitiesError') });
+        toastApiFailure(error, t('workspace.connectors.overview.retryEntitiesError'));
         return;
       }
       addToast({ variant: 'success', title: t('workspace.connectors.overview.retryEntitiesSuccess') });
@@ -308,7 +298,7 @@ export function OverviewTab({
       {/* Local watcher status */}
       {localSyncStatus && (
         <Flex align="center" justify="between" style={{ marginBottom: 4 }}>
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.connectors.overview.localWatcherLabel')}
           </Text>
           <Text size="1" style={{ color: 'var(--gray-11)' }}>
@@ -336,7 +326,9 @@ export function OverviewTab({
       )}
       <LastRunSummary instance={instance} />
 
+      {/* keyed by connector: its save feedback and any save still in flight belong to that connector alone */}
       <PermissionFreshness
+        key={instance._key}
         instance={instance}
         onSyncNow={instance.isActive && !isSyncRunning(instance.status) ? handleOverviewResync : undefined}
         syncBusy={isHeaderSyncBusy}

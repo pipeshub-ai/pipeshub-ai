@@ -130,10 +130,16 @@ const uploadRecordsBodySchema = z.object({
   isVersioned: z
     .union([
       z.boolean(),
-      z.string().transform((val) => {
+      z.string().transform((val, ctx) => {
         if (val === '' || val === 'false' || val === '0') return false;
         if (val === 'true' || val === '1') return true;
-        throw new Error('Invalid boolean string value');
+        // Non-fatal, so the union reports this text rather than "isn't valid".
+        ctx.addIssue({
+          code: 'custom',
+          continue: true,
+          message: 'isVersioned must be true, false, 1 or 0',
+        });
+        return z.NEVER;
       }),
     ])
     .optional()
@@ -257,14 +263,21 @@ export const listKnowledgeBasesSchema = z.object({
         },
         { message: 'Search parameter contains potentially dangerous content (HTML tags, scripts, or format specifiers are not allowed)' },
       )
-      .transform((val) => {
-        if (!val) return undefined;
-        const trimmed = val.trim();
-        if (trimmed.length > 1000) {
-          throw new Error('Search term too long (max 1000 characters)');
-        }
-        return trimmed || undefined;
-      }),
+        .transform((val, ctx) => {
+          if (!val) return undefined;
+          const trimmed = val.trim();
+          if (trimmed.length > 1000) {
+            ctx.addIssue({
+              code: 'too_big',
+              origin: 'string',
+              maximum: 1000,
+              inclusive: true,
+              message: 'Search term too long (max 1000 characters)',
+            });
+            return z.NEVER;
+          }
+          return trimmed || undefined;
+        }),
 
     permissions: z
       .string()
@@ -312,6 +325,22 @@ export const deleteKBSchema = z.object({
 export const FOLDER_NAME_SEPARATOR_MESSAGE =
   'Folder names cannot contain "/" or "\\".';
 
+export const FOLDER_NAME_DOT_MESSAGE =
+  'Folder names cannot be ".", ".." or only whitespace.';
+
+// "." and ".." are path components, not names: a folder literally named "." or
+// ".." pollutes the tree (breadcrumbs read "..") and misleads export/sync tools.
+// The connector stores the trimmed name, so " .. " is the same case, and a name
+// that trims to nothing is not a name. Any other name with dots (".env",
+// "..keep", "...", "a.b") is a real name and is left alone. An empty string is
+// left to `.min(1)` so it gets one message, not two.
+const isDotOrBlankFolderName = (name: string): boolean => {
+  const trimmed = name.trim();
+  return (
+    name.length > 0 && (trimmed === '' || trimmed === '.' || trimmed === '..')
+  );
+};
+
 // Folder uploads read a file's path as folder names joined by "/" (Windows
 // clients send "\\"), so a name holding a separator reads as two folders.
 const folderNameSchema = z
@@ -320,6 +349,9 @@ const folderNameSchema = z
   .max(255)
   .refine((name) => !/[\\/]/.test(name), {
     message: FOLDER_NAME_SEPARATOR_MESSAGE,
+  })
+  .refine((name) => !isDotOrBlankFolderName(name), {
+    message: FOLDER_NAME_DOT_MESSAGE,
   });
 
 export const createFolderSchema = z.object({

@@ -192,6 +192,9 @@ _vrid_locks: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = (
 # Cap on simultaneous graph calls when resolving one VRID's membership.
 MEMBERSHIP_RESOLVE_CONCURRENCY = 32
 
+# Records whose org is read in one query.
+OWNER_READ_BATCH = 500
+
 MEMBERSHIP_LOCK_TIMEOUT_SECONDS = 120
 
 # Ceiling on VRIDs rewritten by a single batched membership write. Bounds how
@@ -253,7 +256,7 @@ def remaining_record_keys(raw: Any) -> list[str]:
     return keys
 
 
-def _of_other_org(doc: Any, org_id: str) -> bool:  # noqa: ANN401
+def of_other_org(doc: Any, org_id: str) -> bool:  # noqa: ANN401
     """A record document that names another org. One naming none is kept: that errs towards keeping points."""
     owner = doc.get("orgId") if isinstance(doc, dict) else None
     return bool(owner) and owner != org_id
@@ -268,8 +271,16 @@ async def own_record_keys(graph_provider, virtual_record_id: str, org_id: str) -
     keys = remaining_record_keys(
         await graph_provider.get_records_by_virtual_record_id(virtual_record_id, raise_on_error=True)
     )
-    docs = await asyncio.gather(*(graph_provider.get_document(k, CollectionNames.RECORDS.value) for k in keys))
-    return [k for k, d in zip(keys, docs) if not _of_other_org(d, org_id)]
+    # Content shared by a thousand records is deleted a record at a time, each delete asking about all of them:
+    # one read per record fills the graph's connection pool and fails every other query.
+    owners: dict[str, dict] = {}
+    for start in range(0, len(keys), OWNER_READ_BATCH):
+        rows = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", keys[start:start + OWNER_READ_BATCH],
+            return_fields=["id", "orgId"], raise_on_error=True,
+        )
+        owners.update({row["id"]: row for row in rows})
+    return [k for k in keys if not of_other_org(owners.get(k), org_id)]
 
 
 def _add_unique(values: list[str], seen: set[str], candidate: Any) -> None:
@@ -459,6 +470,37 @@ class VirtualRecordState:
     roots_resolved: bool = True
 
 
+@dataclass(frozen=True)
+class RecordMembership:
+    """One record's connector, record groups (its own first, then shared ones) and group root."""
+
+    connector_id: Optional[str]
+    record_group_ids: tuple[str, ...]
+    root_record_group_id: Optional[str]
+    #: False when the root had to be derived from the graph and that walk failed.
+    root_resolved: bool = True
+
+
+async def record_membership(
+    graph_provider: Any, record: Any, belongs_to_edges: Any, root_cache: dict[str, Optional[str]],  # noqa: ANN401
+) -> RecordMembership:
+    """The membership one record contributes, from its document and its ``belongsTo`` edges.
+    ``root_cache`` is shared across the records of one pass, so a group root is walked once."""
+    own_group = _record_group_id_from_record(record)
+    groups: list[str] = []
+    seen: set[str] = set()
+    _add_unique(groups, seen, own_group)
+    for edge in belongs_to_edges if isinstance(belongs_to_edges, (list, tuple)) else ():
+        if isinstance(edge, dict):
+            _add_unique(groups, seen, record_group_id_from_edge(edge))
+    root = _root_record_group_id_from_record(record)
+    resolved = True
+    if not root and own_group and _is_root_scoped(record):
+        root = await _derive_group_root(graph_provider, own_group, root_cache)
+        resolved = root is not None
+    return RecordMembership(_connector_id_from_record(record), tuple(groups), root, resolved)
+
+
 async def resolve_vector_membership(
     graph_provider,
     virtual_record_id: str,
@@ -540,28 +582,18 @@ async def resolve_virtual_record_state(
             asyncio.gather(*(_get_edges(key) for key in record_keys)),
         )
         if org_id:
-            kept = [i for i, doc in enumerate(docs) if not _of_other_org(doc, org_id)]
+            kept = [i for i, doc in enumerate(docs) if not of_other_org(doc, org_id)]
             record_keys = [record_keys[i] for i in kept]
             docs = [docs[i] for i in kept]
             edge_lists = [edge_lists[i] for i in kept]
 
         for rec, edges in zip(docs, edge_lists):
-            _add_unique(connector_ids, seen_connectors, _connector_id_from_record(rec))
-            own_group = _record_group_id_from_record(rec)
-            _add_unique(record_group_ids, seen_groups, own_group)
-            root = _root_record_group_id_from_record(rec)
-            if not root and own_group and _is_root_scoped(rec):
-                root = await _derive_group_root(graph_provider, own_group, root_cache)
-                if root is None:
-                    roots_resolved = False
-            _add_unique(root_record_group_ids, seen_roots, root)
-            if not isinstance(edges, (list, tuple)):
-                continue
-            for edge in edges:
-                if isinstance(edge, dict):
-                    _add_unique(
-                        record_group_ids, seen_groups, record_group_id_from_edge(edge)
-                    )
+            one = await record_membership(graph_provider, rec, edges, root_cache)
+            _add_unique(connector_ids, seen_connectors, one.connector_id)
+            for group in one.record_group_ids:
+                _add_unique(record_group_ids, seen_groups, group)
+            _add_unique(root_record_group_ids, seen_roots, one.root_record_group_id)
+            roots_resolved = roots_resolved and one.root_resolved
 
     if not connector_ids and current_record is not None:
         _add_unique(

@@ -6,14 +6,16 @@ caller (``knowledge_search._entity_state``): their access, and the limit of the
 connected app making the request. Listings come back as the agent reads them,
 in ``text``, without the Citation IDs only a chat answer can resolve.
 
-What a deployment serves differs, and is decided here as the agent decides it:
+What a deployment serves differs, and is decided here as the agent decides it,
+from the request's ``KnowledgeGraphPolicy`` (the Labs knowledge-graph flags):
 
-- entity search and an entity's records need the org's entity store;
+- entity search and an entity's records need the org's entity store and the
+  entity tools;
 - the named-entity type, co-mentions and typed values need named-entity
   extraction (``HIGH_ACCURACY_MODE`` or the org's Labs flag);
 - searching inside the records that mention names needs, besides both, the
   ``ENTITY_SEARCH_TOOL`` switch;
-- a person's records need neither.
+- a person's records need people and companies on (the default), and no store.
 
 ``GET /search/entities/capabilities`` reports which hold for the caller, so a
 client lists only what it can call; every route still checks its own gate,
@@ -60,10 +62,7 @@ from app.agents.actions.knowledge_graph.ops.values import (
     NAME_TOO_SLOW_MSG,
     execute_find_records_by_value,
 )
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
-)
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.api.connection_limit import (
     hide_record_parents_outside_connection,
     hide_record_source_paths,
@@ -104,6 +103,7 @@ from app.utils.user_messages import action_failed
 router = APIRouter(tags=["Search"])
 
 NOT_OFFERED_MSG = "Searching inside the records that mention names is not enabled in this deployment."
+PEOPLE_OFF_MSG = "Finding a person's records is not enabled for this organization."
 ENTITY_STORE_MISSING_MSG = "Entity lookup is not available: nothing has been indexed into the entity store yet."
 # What the operations answer when they could not run, as opposed to a request
 # they refuse: a retry may succeed, so these are 503s, never 400s.
@@ -121,16 +121,17 @@ MAX_PASSAGES = 50
 
 def capabilities_of(state: dict[str, Any]) -> dict[str, bool]:
     """What this caller can be served, from one state: see the module docstring."""
-    store = bool(state.get("entity_vector_store"))
-    named = bool(state.get(NAMED_ENTITIES_ENABLED_STATE_KEY))
+    policy = knowledge_graph_policy_in(state)
+    store = bool(state.get("entity_vector_store")) and policy.entity_tools
+    named = policy.named_entities
     return {
         "entitySearch": store,
         "entityRecords": store,
         "namedEntities": named,
         "coMentions": named,
         "recordsByValue": named,
-        "recordsByEntities": bool(state.get(ENTITY_SEARCH_OFFERED_STATE_KEY)),
-        "recordsByPerson": True,
+        "recordsByEntities": policy.search_by_entities,
+        "recordsByPerson": policy.people_and_companies,
     }
 
 
@@ -191,10 +192,9 @@ async def entity_records(
     caps = capabilities_of(state)
     _require(caps["entityRecords"], ENTITY_STORE_MISSING_MSG)
     entity_type = body.entityType.strip().lower()
-    if entity_type not in SEARCHABLE_ENTITY_TYPES:
-        raise HTTPException(
-            status_code=400, detail=f"Unsupported entityType; use one of {sorted(SEARCHABLE_ENTITY_TYPES)}.",
-        )
+    allowed = SEARCHABLE_ENTITY_TYPES & (knowledge_graph_policy_in(state).entity_types | {NAMED_ENTITY_TYPE})
+    if entity_type not in allowed:
+        raise HTTPException(status_code=400, detail=f"Unsupported entityType; use one of {sorted(allowed)}.")
     if entity_type == NAMED_ENTITY_TYPE and not caps["namedEntities"]:
         raise HTTPException(status_code=400, detail=NAMED_ENTITIES_DISABLED_MSG)
     return _text(await execute_find_records_by_entity(
@@ -246,6 +246,7 @@ async def records_by_person(
     """The readable records the connectors link to a person by role, newest first.
     ``person`` is a full name, an email, or "me"."""
     state = await _entity_state(request, graph_provider)
+    _require(capabilities_of(state)["recordsByPerson"], PEOPLE_OFF_MSG)
     return _text(await execute_find_records_by_person(
         state, person=body.person, roles=body.roles, record_types=body.recordTypes,
         limit=body.limit, cursor=body.cursor,
@@ -376,6 +377,8 @@ async def records_by_entities(
 
         searched = question or " ".join(result.mention.name for result in linking.results)
         try:
+            # No ``code_vector_scope``: this route is a tool call with its own body, not a chat turn, and it searches the records the
+            # named entities already select, so it reads every point of them whatever the chat's ``codeVectorScope`` is.
             results = await retrieval_service.search_with_filters(
                 queries=_queries_for_search(searched, None, None),
                 org_id=org_id,

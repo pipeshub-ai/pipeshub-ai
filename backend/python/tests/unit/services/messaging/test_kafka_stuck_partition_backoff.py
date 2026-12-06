@@ -96,6 +96,12 @@ def _produce(broker: FakeKafkaBroker, n: int, partition: int = 0, first: int = 0
         broker.produce(TOPIC, _good(offset), partition=partition)
 
 
+def _held(run: Running, offset: int, failures: int) -> bool:
+    """Whether ``offset``'s ``failures``-th failure has paused TP0. Fair scheduling stamps the hold's deadline after an
+    await that follows the failed read, so a clock advanced before the stamp moves the deadline instead of passing it."""
+    return run.consumer._held.get(TP0, (None, 0))[:2] == (offset, failures)
+
+
 async def _stays(broker: FakeKafkaBroker, check: Callable[[], bool], polls: int = 30) -> bool:
     """Whether ``check()`` holds over the next ``polls`` polls of the consume loop."""
     start, broken = broker.polls, False
@@ -156,14 +162,14 @@ async def test_a_failing_head_is_not_re_read_until_its_backoff_passes(
     keys = Keys(down={2})
     caplog.set_level(logging.ERROR, logger="test.f25")
     async with Running(fair, keys) as run:
-        assert await _until(lambda: keys.opens.get(2, 0) >= 1)
+        assert await _until(lambda: _held(run, 2, 1))
         per_read = keys.opens[2]
         assert await _stays(broker, lambda: keys.opens[2] == per_read), f"re-read while held: {keys.opens[2]} opens"
         assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1  # one line per attempt
         assert broker.committed_offset(GROUP, TOPIC) == 2
 
         clock.advance(BASE_S)
-        assert await _until(lambda: keys.opens[2] == 2 * per_read), "not re-read once the backoff passed"
+        assert await _until(lambda: keys.opens[2] == 2 * per_read and _held(run, 2, 2)), "not re-read once the backoff passed"
 
         keys.down.clear()
         clock.advance(2 * BASE_S)
@@ -175,14 +181,16 @@ async def test_a_failing_head_is_not_re_read_until_its_backoff_passes(
 async def test_the_wait_doubles_while_the_same_head_keeps_failing(broker: FakeKafkaBroker, clock: Clock, fair: bool) -> None:
     _produce(broker, 5)
     keys = Keys(down={2})
-    async with Running(fair, keys):
-        assert await _until(lambda: keys.opens.get(2, 0) >= 1)
+    async with Running(fair, keys) as run:
+        assert await _until(lambda: _held(run, 2, 1))
         per_read = keys.opens[2]
         for reads, wait in enumerate((1.0, 2.0, 4.0), start=1):
             clock.advance(wait - 0.01)
             assert await _stays(broker, lambda r=reads: keys.opens[2] == r * per_read), f"re-read before {wait} s"
             clock.advance(0.01)
-            assert await _until(lambda r=reads: keys.opens[2] == (r + 1) * per_read), f"not re-read after {wait} s"
+            assert await _until(lambda r=reads: keys.opens[2] == (r + 1) * per_read and _held(run, 2, r + 1)), (
+                f"not re-read after {wait} s"
+            )
 
 
 @MODES
@@ -192,17 +200,17 @@ async def test_a_head_that_recovered_does_not_pass_its_backoff_on_to_the_next_fa
     _produce(broker, 6)
     keys = Keys(down={2, 4})
     async with Running(fair, keys) as run:
-        assert await _until(lambda: keys.opens.get(2, 0) >= 1)
+        assert await _until(lambda: _held(run, 2, 1))
         per_read = keys.opens[2]
         for reads, wait in enumerate((1.0, 2.0), start=1):  # r2 fails three times
             clock.advance(wait)
-            assert await _until(lambda r=reads: keys.opens[2] == (r + 1) * per_read)
+            assert await _until(lambda r=reads: keys.opens[2] == (r + 1) * per_read and _held(run, 2, r + 1))
         keys.down.discard(2)
         clock.advance(4.0)
-        assert await _until(lambda: keys.opens.get(4, 0) >= per_read)  # r2, r3 ran; r4 fails for the first time
+        assert await _until(lambda: _held(run, 4, 1))  # r2, r3 ran; r4 fails for the first time
         first = keys.opens[4]
         clock.advance(BASE_S)  # 1 s, not the 8 s r2's next failure would have earned
-        assert await _until(lambda: keys.opens[4] > first)
+        assert await _until(lambda: keys.opens[4] > first and _held(run, 4, 2))
         keys.down.clear()
         clock.advance(2 * BASE_S)
         assert await _until(lambda: broker.committed_offset(GROUP, TOPIC) == 6)
@@ -413,11 +421,11 @@ async def test_a_hold_lost_to_a_reassignment_does_not_stall_the_recovered_head(
     _produce(broker, 25)  # more than one poll (fair buffers a whole batch, so it must read again after the head)
     keys = Keys(down={2})
     async with Running(fair, keys) as run:
-        assert await _until(lambda: keys.opens.get(2, 0) >= 1)
+        assert await _until(lambda: _held(run, 2, 1))
         per_read = keys.opens[2]
         for reads, wait in enumerate((1.0, 2.0, 4.0, 8.0), start=2):  # the wait is now 16 s
             clock.advance(wait)
-            assert await _until(lambda r=reads: keys.opens[2] == r * per_read)
+            assert await _until(lambda r=reads: keys.opens[2] == r * per_read and _held(run, 2, r))
         fake = run.consumer.consumer
         keys.down.clear()
         fake.paused_partitions.discard(TP0)  # the reassignment: a fresh, unpaused partition state ...

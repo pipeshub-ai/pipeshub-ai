@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { ScopeValidatorService } from './scope.validator.service';
+import { withoutRetiredScopes } from '../config/scopes.config';
 import { OAuthTokenService } from './oauth_token.service';
 import {
   getOAuthAppRepository,
@@ -26,6 +27,7 @@ import {
   NotFoundError,
   BadRequestError,
   ForbiddenError,
+  ConflictError,
 } from '../../../libs/errors/http.errors';
 import { ADMIN_ACCESS_REQUIRED_MESSAGE } from '../../user_management/services/user-admin.service';
 import { getUserRepository } from '../../../libs/repositories/user';
@@ -63,7 +65,44 @@ export function isAppUsableInOrg(app: OAuthAppDto, orgId: string): boolean {
   return isInstanceApp(app) || app.orgId === orgId;
 }
 
+function requireActive(app: OAuthAppDto): OAuthAppDto {
+  if (app.status !== OAuthAppStatus.ACTIVE) {
+    throw new InvalidClientError(`OAuth app is ${app.status}`, {
+      status: app.status,
+    });
+  }
+  return app;
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** Schemes that run script or read local files. Never honoured, even when already stored. */
+const SCRIPT_CAPABLE_REDIRECT_SCHEMES = new Set([
+  'javascript:',
+  'data:',
+  'file:',
+  'vbscript:',
+  'blob:',
+  'about:',
+  'filesystem:',
+]);
+
+/** Refused for new registrations: the script-capable schemes and network schemes that are never an app's callback. */
+const BLOCKED_REDIRECT_SCHEMES = new Set([
+  ...SCRIPT_CAPABLE_REDIRECT_SCHEMES,
+  'ftp:',
+  'ws:',
+  'wss:',
+]);
+
+/** True for a script-capable scheme, and for a URI that does not parse: its scheme cannot be checked. */
+function isScriptCapableRedirectUri(uri: string): boolean {
+  try {
+    return SCRIPT_CAPABLE_REDIRECT_SCHEMES.has(new URL(uri).protocol);
+  } catch {
+    return true;
+  }
+}
 
 /**
  * RFC 8252 §7.3: a native app listens on a port it picks at run time, so a loopback redirect URI
@@ -95,11 +134,30 @@ export function loopbackMatchesAnyPort(
   );
 }
 
-type WorkspaceMismatchDetails = (app: OAuthAppDto) => Record<string, string>;
+/** What an unknown client_id is told. A client the caller's workspace cannot use is told the same. */
+export const UNKNOWN_CLIENT_MESSAGE = 'Invalid client_id';
 
-let workspaceMismatchDetails: WorkspaceMismatchDetails = () => ({});
+/** The signed-in person asking to authorize a client. */
+export interface AuthorizeCaller {
+  userId: string;
+  orgId: string;
+  email: string;
+}
 
-/** Extra fields for the "app belongs to another workspace" answer; none by default. */
+/**
+ * Fields that let `caller` switch to the workspace that owns `app`, or null. Return
+ * fields only to someone who belongs to that workspace: anyone else gets the
+ * unknown-client answer, which says nothing about the client or who owns it.
+ */
+type WorkspaceMismatchDetails = (
+  app: OAuthAppDto,
+  caller: AuthorizeCaller,
+) => Promise<Record<string, string> | null>;
+
+let workspaceMismatchDetails: WorkspaceMismatchDetails = () =>
+  Promise.resolve(null);
+
+/** Lets a build name the owning workspace to a caller who may switch to it; none by default. */
 export function setWorkspaceMismatchDetails(
   fn: WorkspaceMismatchDetails,
 ): void {
@@ -108,8 +166,9 @@ export function setWorkspaceMismatchDetails(
 
 export function getWorkspaceMismatchDetails(
   app: OAuthAppDto,
-): Record<string, string> {
-  return workspaceMismatchDetails(app);
+  caller: AuthorizeCaller,
+): Promise<Record<string, string> | null> {
+  return workspaceMismatchDetails(app, caller);
 }
 
 @injectable()
@@ -213,9 +272,9 @@ export class OAuthAppService {
     });
 
     this.logger.info('OAuth app created', {
-      appId: app._id,
-      clientId,
-      orgId,
+      app_id: app._id,
+      client_id: clientId,
+      org_id: orgId,
       name: data.name,
     });
 
@@ -365,10 +424,10 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app token identity changed', {
-      appId,
-      orgId,
-      changedBy: userId,
-      serviceAccountId,
+      app_id: appId,
+      org_id: orgId,
+      user_id: userId,
+      service_account_id: serviceAccountId,
     });
     return this.toAppResponse(updated);
   }
@@ -428,9 +487,9 @@ export class OAuthAppService {
     });
 
     this.logger.info('Dynamically registered OAuth client', {
-      clientId,
-      orgId: params.orgId,
-      isConfidential: params.isConfidential,
+      client_id: clientId,
+      org_id: params.orgId,
+      is_confidential: params.isConfidential,
     });
 
     return {
@@ -464,16 +523,53 @@ export class OAuthAppService {
     const app = await getOAuthAppRepository().findLiveByClientId(clientId);
 
     if (!app) {
-      throw new InvalidClientError('Invalid client_id');
+      throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
     }
 
-    if (app.status !== OAuthAppStatus.ACTIVE) {
-      throw new InvalidClientError(`OAuth app is ${app.status}`, {
-        status: app.status,
+    return requireActive(app);
+  }
+
+  /**
+   * The client a person of `orgId` may authorize. A client their workspace cannot use
+   * is refused as an unknown client_id before its status or redirect URIs are read,
+   * so the answer does not tell them it exists.
+   */
+  async getAppForOrg(clientId: string, orgId: string): Promise<OAuthAppDto> {
+    const app = await getOAuthAppRepository().findLiveByClientId(clientId);
+
+    if (!app || !orgId || !isAppUsableInOrg(app, orgId)) {
+      throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+    }
+
+    return requireActive(app);
+  }
+
+  /**
+   * For a client the caller's workspace cannot use: the fields the build adds so the
+   * caller can switch to the owning workspace, or null. A failure answers null, so
+   * the caller still gets the unknown-client answer.
+   */
+  async workspaceSwitchDetails(
+    clientId: string,
+    caller: AuthorizeCaller,
+  ): Promise<Record<string, string> | null> {
+    try {
+      const app = await getOAuthAppRepository().findLiveByClientId(clientId);
+      if (
+        !app ||
+        app.status !== OAuthAppStatus.ACTIVE ||
+        !caller.orgId ||
+        isAppUsableInOrg(app, caller.orgId)
+      ) {
+        return null;
+      }
+      return await getWorkspaceMismatchDetails(app, caller);
+    } catch (error) {
+      this.logger.warn('oauth.workspace_switch_lookup_failed', {
+        error_class: error instanceof Error ? error.name : typeof error,
       });
+      return null;
     }
-
-    return app;
   }
 
   /**
@@ -541,6 +637,15 @@ export class OAuthAppService {
       throw new NotFoundError('OAuth app not found');
     }
 
+    // An app saved before config:write was retired may send it back; it is dropped
+    // rather than refused, so the app can still be edited.
+    if (data.allowedScopes) {
+      data = {
+        ...data,
+        allowedScopes: withoutRetiredScopes(data.allowedScopes),
+      };
+    }
+
     // Validate scopes if provided
     if (data.allowedScopes) {
       this.scopeValidatorService.validateRequestedScopes(
@@ -551,7 +656,7 @@ export class OAuthAppService {
 
     // Validate redirect URIs if provided
     if (data.redirectUris) {
-      this.validateRedirectUris(data.redirectUris);
+      this.validateRedirectUris(data.redirectUris, app.redirectUris);
     }
 
     // Validate grant types if provided
@@ -619,8 +724,15 @@ export class OAuthAppService {
     if (data.allowedGrantTypes !== undefined) {
       patch.allowedGrantTypes = data.allowedGrantTypes;
     }
-    if (data.allowedScopes !== undefined)
+    if (data.allowedScopes !== undefined) {
       patch.allowedScopes = data.allowedScopes;
+    } else if (
+      withoutRetiredScopes(app.allowedScopes).length !==
+      app.allowedScopes.length
+    ) {
+      const kept = withoutRetiredScopes(app.allowedScopes);
+      if (kept.length > 0) patch.allowedScopes = kept;
+    }
     if (data.homepageUrl !== undefined) {
       patch.homepageUrl = data.homepageUrl ?? undefined;
     }
@@ -680,7 +792,8 @@ export class OAuthAppService {
     // Tokens carry their scopes in the claim, and neither Node nor the Python
     // services compare that claim with the app on each request. Removing a
     // scope therefore only takes effect for tokens issued after the change.
-    const removedScopes = previousScopes.filter(
+    // Dropping a retired scope does not revoke tokens: they lose it when used.
+    const removedScopes = withoutRetiredScopes(previousScopes).filter(
       (scope) => !updated.allowedScopes.includes(scope),
     );
     if (removedScopes.length > 0 || limitNarrowed) {
@@ -704,16 +817,16 @@ export class OAuthAppService {
         throw error;
       }
       this.logger.info('OAuth app access changed; tokens revoked', {
-        appId: updated._id,
-        orgId,
-        removedScopes,
-        limitNarrowed,
+        app_id: updated._id,
+        org_id: orgId,
+        removed_scopes: removedScopes,
+        limit_narrowed: limitNarrowed,
       });
     }
 
     this.logger.info('OAuth app updated', {
-      appId: updated._id,
-      orgId,
+      app_id: updated._id,
+      org_id: orgId,
     });
 
     return this.toAppResponse(updated);
@@ -735,18 +848,21 @@ export class OAuthAppService {
     }
     // Deleted only once its tokens are gone: a deleted app cannot be found again to retry.
     await this.setStatusAndRevokeTokens(orgId, found, OAuthAppStatus.REVOKED);
+    // A deleted app authenticates nobody, so its secret is not kept until the purge.
     const app = await repo.updateOwned(orgId, found.createdBy, appId, {
       isDeleted: true,
       deletedBy: userId,
+      deletedAt: Date.now(),
+      clientSecretEncrypted: '',
     });
     if (!app) {
       throw new NotFoundError('OAuth app not found');
     }
 
     this.logger.info('OAuth app deleted', {
-      appId: app._id,
-      orgId,
-      userId,
+      app_id: app._id,
+      org_id: orgId,
+      user_id: userId,
     });
   }
 
@@ -773,8 +889,8 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app secret regenerated', {
-      appId: app._id,
-      orgId,
+      app_id: app._id,
+      org_id: orgId,
     });
 
     return {
@@ -799,7 +915,7 @@ export class OAuthAppService {
     }
 
     if (app.status === OAuthAppStatus.SUSPENDED) {
-      throw new BadRequestError('OAuth app is already suspended');
+      throw new ConflictError('OAuth app is already suspended');
     }
 
     const updated = await this.setStatusAndRevokeTokens(
@@ -809,8 +925,8 @@ export class OAuthAppService {
     );
 
     this.logger.info('OAuth app suspended', {
-      appId: updated._id,
-      orgId,
+      app_id: updated._id,
+      org_id: orgId,
     });
 
     return this.toAppResponse(updated);
@@ -866,7 +982,7 @@ export class OAuthAppService {
     }
 
     if (app.status === OAuthAppStatus.ACTIVE) {
-      throw new BadRequestError('OAuth app is already active');
+      throw new ConflictError('OAuth app is already active');
     }
 
     const updated = await repo.updateOwned(orgId, app.createdBy, appId, {
@@ -877,8 +993,8 @@ export class OAuthAppService {
     }
 
     this.logger.info('OAuth app activated', {
-      appId: updated._id,
-      orgId,
+      app_id: updated._id,
+      org_id: orgId,
     });
 
     return this.toAppResponse(updated);
@@ -892,7 +1008,15 @@ export class OAuthAppService {
     clientId: string,
     clientSecret: string,
   ): Promise<OAuthAppDto> {
+    // A missing secret is the client's mistake; hashing it would throw a TypeError, which reads as ours.
+    if (typeof clientSecret !== 'string' || clientSecret === '') {
+      throw new InvalidClientError('client_secret is required');
+    }
     const app = await this.getAppByClientId(clientId);
+    // A public client, or a deleted app whose secret was cleared, has none to match.
+    if (!app.clientSecretEncrypted) {
+      throw new InvalidClientError('Invalid client credentials');
+    }
 
     const storedSecret = this.encryptionService.decrypt(
       app.clientSecretEncrypted,
@@ -917,6 +1041,12 @@ export class OAuthAppService {
    * Validate redirect URI for an app
    */
   validateRedirectUriForApp(app: OAuthAppDto, redirectUri: string): void {
+    // An app may keep what it already has registered, so only refuse what must never run.
+    if (isScriptCapableRedirectUri(redirectUri)) {
+      throw new InvalidRedirectUriError('redirect_uri scheme is not allowed', {
+        providedUri: redirectUri,
+      });
+    }
     if (
       !app.redirectUris.includes(redirectUri) &&
       !app.redirectUris.some((r) => loopbackMatchesAnyPort(r, redirectUri))
@@ -944,20 +1074,29 @@ export class OAuthAppService {
     return crypto.randomBytes(CLIENT_SECRET_LENGTH).toString('hex');
   }
 
-  private validateRedirectUris(uris: string[]): void {
+  private validateRedirectUris(
+    uris: string[],
+    storedUris: string[] = [],
+  ): void {
     for (const uri of uris) {
       if (ALLOWED_CUSTOM_REDIRECT_URIS.includes(uri)) {
+        continue;
+      }
+      // Tightened rules apply to new values; an update must not lose a URI the app already has.
+      if (storedUris.includes(uri) && !isScriptCapableRedirectUri(uri)) {
         continue;
       }
       try {
         const parsed = new URL(uri);
         if (
           parsed.protocol !== 'https:' &&
-          parsed.hostname !== 'localhost' &&
-          parsed.hostname !== '127.0.0.1'
+          !(
+            LOOPBACK_HOSTS.has(parsed.hostname) &&
+            !BLOCKED_REDIRECT_SCHEMES.has(parsed.protocol)
+          )
         ) {
           throw new InvalidRedirectUriError(
-            `Redirect URI must use HTTPS (except localhost): ${uri}`,
+            `Redirect URI must use HTTPS (HTTP or an app scheme only on loopback): ${uri}`,
           );
         }
         // Disallow fragments
@@ -980,19 +1119,6 @@ export class OAuthAppService {
    * and the like, where the code would be handed to something that is not the client.
    */
   validateDcrRedirectUris(uris: string[]): void {
-    // Browser and network schemes that are never an app's callback, though they can look like one.
-    const blocked = new Set([
-      'javascript:',
-      'data:',
-      'file:',
-      'vbscript:',
-      'blob:',
-      'about:',
-      'filesystem:',
-      'ftp:',
-      'ws:',
-      'wss:',
-    ]);
     for (const uri of uris) {
       let parsed: URL;
       try {
@@ -1008,7 +1134,7 @@ export class OAuthAppService {
       const appScheme =
         parsed.protocol !== 'https:' && parsed.protocol !== 'http:';
       if (
-        blocked.has(parsed.protocol) ||
+        BLOCKED_REDIRECT_SCHEMES.has(parsed.protocol) ||
         (appScheme &&
           !parsed.protocol.includes('.') &&
           !uri.startsWith(`${parsed.protocol}//`))
@@ -1076,7 +1202,7 @@ export class OAuthAppService {
       description: app.description,
       redirectUris: app.redirectUris,
       allowedGrantTypes: app.allowedGrantTypes,
-      allowedScopes: app.allowedScopes,
+      allowedScopes: withoutRetiredScopes(app.allowedScopes),
       status: app.status,
       logoUrl: app.logoUrl,
       homepageUrl: app.homepageUrl,

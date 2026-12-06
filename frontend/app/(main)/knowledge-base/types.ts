@@ -267,6 +267,8 @@ export interface KnowledgeHubNode {
   recordGroupType?: string | null;
   indexingStatus?: IndexingStatus | null;
   reason?: string | null;
+  /** User id of the person who added a collection item; `null` when the item records none (connector items, apps). */
+  uploadedBy?: string | null;
   /** Chunks embedded so far and chunks needed; set only while an `IN_PROGRESS` record is embedding. */
   embedDone?: number | null;
   embedTotal?: number | null;
@@ -585,6 +587,8 @@ export interface RecordDetailsResponse {
     reason?: string;
     // How a COMPLETED record was indexed (e.g. only part of a large text file); not a failure.
     indexingNote?: string | null;
+    /** Who uploaded it: a failure reason written for them reads differently for anyone else. */
+    uploadedBy?: string;
     // Set while the record waits out its source's rate limit (epoch ms).
     retryNotBefore?: number | null;
     connectorName?: string;

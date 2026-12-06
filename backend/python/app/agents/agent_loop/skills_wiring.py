@@ -51,13 +51,18 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.agent.loops import ReActLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.hooks.events import HookEvent
-from app.agent_loop_lib.hooks.middleware.builtin.skill_learning import SkillLearning
-from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import skill_preloading
+from app.agent_loop_lib.hooks.middleware.builtin.skill_learning import (
+    SkillLearning,
+    SpawnSkillWriter,
+)
+from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
+    skill_preloading,
+)
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 from app.agent_loop_lib.tools.builtin.data.skills import (
     LoadSkillResourceTool,
@@ -66,11 +71,18 @@ from app.agent_loop_lib.tools.builtin.data.skills import (
     SkillSearchTool,
     SkillsListTool,
 )
-from app.agent_loop_lib.tools.errors import DuplicateToolNameError, DuplicateToolPathError
+from app.agent_loop_lib.tools.errors import (
+    DuplicateToolNameError,
+    DuplicateToolPathError,
+)
 from app.agents.agent_loop.skills.manager_factory import build_runtime_skill_manager
+from app.utils.env_flags import PIPESHUB_ENABLE_SKILLS, env_flag
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agent_loop_lib.hooks.registry import HookRegistry
+    from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
     from app.agent_loop_lib.runtime.runtime import AgentRuntime
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agent_loop_lib.transport.registry import TransportRegistry
@@ -79,14 +91,19 @@ if TYPE_CHECKING:
 __all__ = [
     "skills_enabled",
     "build_skill_manager",
+    "catalog_size",
     "register_skill_tools",
     "register_skill_preloading",
     "register_skill_learning",
+    "may_learn_from",
+    "skill_writer",
     "DOMAIN_SHARED_SKILL_TOOL_NAMES",
 ]
 
 logger = logging.getLogger(__name__)
 
+# The default assistant's agent key: not a saved agent, so it has no configuration to name.
+_ASSISTANT_PLACEHOLDER = "agentIdPlaceholder"
 _SKILL_READ_TOOL_NAMES = ("skills_list", "load_skill", "load_skill_resource", "skill_search")
 # Its own toolset, deliberately NOT in the essential/pinned set `factory.py`
 # builds: `skill_manage` is the write surface and its schema is the single
@@ -153,11 +170,12 @@ def skills_enabled() -> bool:
     deployment whose graph DB hasn't provisioned the `agentSkills*`
     collections/indexes yet) independently of what any org has set in Labs.
     """
-    return os.getenv("PIPESHUB_ENABLE_SKILLS", "true").strip().lower() == "true"
+    return env_flag(PIPESHUB_ENABLE_SKILLS)
 
 
 async def build_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
+    *, provenance: "Callable[[], SkillProvenance] | None" = None,
 ) -> SkillManager | None:
     """Composition (store/index/tracker/governor assembly, builtin-pack
     seeding) lives in `manager_factory.py`'s `build_runtime_skill_manager`,
@@ -170,17 +188,49 @@ async def build_skill_manager(
     `api/routes/agent.py`), the returned manager is additionally wrapped in
     `ScopedSkillManager` (Phase 4 of the plan) so the prompt overview and
     all 5 skill tools only ever see/load that allowlist. An agent with NO
-    explicit assignment (empty/None) keeps today's behavior — the full
-    creator+builtin catalog, unfiltered."""
-    manager = await build_runtime_skill_manager(context, transport_registry)
+    explicit assignment (empty/None) sees the running user's own skills and
+    the builtins (`manager_factory.runtime_visibility`), never a co-worker's.
+
+    The outermost layer is `LedgerSkillManager`: every skill the run is
+    shown through it reaches the request's label with where it came from.
+    A run whose answer others read (the edition's `reads_own_skills`)
+    leaves out the person's own skills, which would make the answer theirs
+    alone."""
+    from app.agents.agent_loop.skills.ledger_manager import (
+        LedgerSkillManager,
+        SkillOrigins,
+    )
+    from app.modules.agents.chat_extension import get_chat_extension
+
+    origins = SkillOrigins()
+    manager = await build_runtime_skill_manager(
+        context, transport_registry, provenance=provenance, origins=origins,
+        own_skills=get_chat_extension().reads_own_skills(context),
+    )
     if manager is None:
         return None
     agent_skill_names = getattr(context, "agent_skills", None)
     if agent_skill_names:
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 
-        return ScopedSkillManager(manager, set(agent_skill_names))
-    return manager
+        manager = ScopedSkillManager(manager, set(agent_skill_names))
+    return LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context))
+
+
+def _saved_agent_key(context: "AgentContext") -> str | None:
+    """The run's saved agent, which the skills assigned to it belong to; None for the assistant."""
+    key = getattr(context, "agent_key", None)
+    tool_state = getattr(context, "tool_state", None) or {}
+    if not key or key == _ASSISTANT_PLACEHOLDER or tool_state.get("is_placeholder_agent"):
+        return None
+    return key
+
+
+def catalog_size(manager: Any) -> int:  # noqa: ANN401
+    """How many skills the run's catalog advertises, for a log line: counted without telling the
+    label ledger, since no model is given the count."""
+    size = getattr(manager, "catalog_size", None)
+    return size() if callable(size) else len(manager.catalog_snapshot())
 
 
 def register_skill_tools(tool_registry: "ToolRegistry", manager: SkillManager) -> None:
@@ -218,9 +268,18 @@ def register_skill_preloading(hooks: "HookRegistry", manager: SkillManager) -> N
     ))
 
 
+def may_learn_from(context: "AgentContext") -> "Callable[[], bool]":
+    """Whether the run `context` serves may be distilled into a skill (`ChatExtension.may_learn_skills`), asked
+    when it ends. `SkillLearning` records outcomes either way. Both loops' learning asks it."""
+    from app.modules.agents.chat_extension import get_chat_extension
+
+    return lambda: get_chat_extension().may_learn_skills(context)
+
+
 def register_skill_learning(
     hooks: "HookRegistry", manager: SkillManager, runtime: "AgentRuntime",
-    *, provider: str, model_name: str, context_window: int | None = None,
+    *, provider: str, model_name: str, context_window: int | None = None, conversation_id: str | None = None,
+    agent_key: str | None = None, context: "AgentContext | None" = None,
 ) -> None:
     """POST_AGENT — outcome tracking always runs; candidate extraction
     only actually does anything when `SkillManagerConfig.learning_enabled`
@@ -231,6 +290,26 @@ def register_skill_learning(
     `run_child()`), but the same `HookRegistry` instance `runtime.hooks`
     already holds, so appending here is equivalent to having registered
     it earlier."""
+
+    learning: dict[str, Any] = {
+        "manager": manager,
+        "spawn_skill_writer": skill_writer(
+            runtime, provider=provider, model_name=model_name, context_window=context_window,
+        ),
+        "source_session_id": conversation_id,
+        "source_agent_key": agent_key,
+    }
+    if context is not None:
+        learning["may_learn"] = may_learn_from(context)
+    hooks.on(HookEvent.POST_AGENT).use(SkillLearning(**learning))
+
+
+def skill_writer(
+    runtime: "AgentRuntime", *, provider: str, model_name: str, context_window: int | None = None,
+) -> SpawnSkillWriter:
+    """The skill writer both loops' learning spawns once a run ends: a child agent on
+    `runtime` with only the skill tools (today's loop: the POST_AGENT hook above; the
+    durable harness: its post-run step, `app.harness.assembly.skill_learning`)."""
 
     async def _spawn_skill_writer(goal_description: str):
         from app.agent_loop_lib.core.types import Goal
@@ -247,4 +326,4 @@ def register_skill_learning(
         )
         return await runtime.run_child(spec, Goal(description=goal_description), parent_run_ctx=None)
 
-    hooks.on(HookEvent.POST_AGENT).use(SkillLearning(manager=manager, spawn_skill_writer=_spawn_skill_writer))
+    return _spawn_skill_writer

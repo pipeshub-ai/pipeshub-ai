@@ -66,7 +66,7 @@ export class IdentityWorld {
 
   /** Every organisation row and what hangs off it, gone (the single-organisation lookups are install-wide). */
   async clearOrgs(): Promise<void> {
-    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config'));
+    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config CASCADE'));
     this.admins.clear();
   }
 
@@ -115,6 +115,7 @@ export const IDENTITY_SPEC: Spec = {
   loginCandidates: { pre: true },
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
+  nextOrgId: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },

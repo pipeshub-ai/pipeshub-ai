@@ -33,7 +33,8 @@ __all__ = ["ResolvedAttachments", "resolve_attachments"]
 
 @dataclass
 class ResolvedAttachments:
-    """Everything the bridge needs from this turn's attachments."""
+    """Everything `setup.py` needs to fold attachments into a chat-mode
+    turn without re-deriving any of it."""
 
     virtual_record_ids: list[str] = field(default_factory=list)
     has_image_attachments: bool = False
@@ -55,6 +56,8 @@ async def resolve_attachments(
     user_id: str | None = None,
     graph_provider: Any = None,
     is_service_account: bool = False,
+    conversation_id: str | None = None,
+    acl_version: int | None = None,
 ) -> ResolvedAttachments:
     """The current turn's `query_info["attachments"]` the user may read, as
     retrieval-scope record IDs."""
@@ -77,6 +80,8 @@ async def resolve_attachments(
             virtual_record_id=vrid,
             logger=logger,
             is_service_account=is_service_account,
+            conversation_id=conversation_id,
+            acl_version=acl_version,
         ):
             continue
         if vrid:

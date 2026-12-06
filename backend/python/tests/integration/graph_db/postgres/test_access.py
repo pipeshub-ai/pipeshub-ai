@@ -72,6 +72,74 @@ def rec(key: str, **kw: object) -> dict:
     return {"_key": key, "connectorId": APP, "recordName": key, **kw}
 
 
+async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only(w: World) -> None:
+    """accessLimit ORG: a member of the connector's org passes the gate with no link; a member of another org only does not, nor does a user whose
+    link is all they have. Its records open to the member through APP_LEVEL."""
+    await w.nodes("users", {"_key": "m", "userId": "uid-m"}, {"_key": "x", "userId": "uid-x"})
+    await w.nodes("organizations", {"_key": w.org}, {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "m"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "x"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "lim", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-x"})
+    await w.edge("userAppRelation", ("users", "x"), ("apps", "lim"))
+    await w.nodes("records", rec("r", connectorId="lim", accessRule="RESTRICTED"))
+    await w.child(("apps", "lim"), ("records", "r"), inherits=False)
+    assert await w.allowed("m", "lim", "r") == {"lim", "r"}
+    assert await w.allowed("x", "lim", "r") == set()
+    assert await w.allowed("u", "lim", "r") == set()                     # u belongs to no org
+
+
+async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
+    """A limited connector the orgId backfill could not stamp is the org's only once the org links it (orgAppRelation); then its limit decides who
+    passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, ORG, which names no org, nobody. One whose
+    orgId names another org stays out, linked or not."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c", "m"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    limited = {"type": "DRIVE", "permissionModel": "APP_LEVEL", "createdBy": "uid-c", "scope": "team", "name": "lim", "createdAtTimestamp": 1}
+    await w.nodes("apps", {"_key": "mine", "accessLimit": "CREATOR", "orgId": None, **limited},
+                  {"_key": "empty", "accessLimit": "CREATOR", "orgId": "", **limited},
+                  {"_key": "orgWide", "accessLimit": "ORG", "orgId": None, **limited},
+                  {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited})
+    apps = ("mine", "empty", "orgWide", "foreign")
+    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
+    for app in apps:
+        await w.nodes("records", rec(f"r-{app}", connectorId=app, accessRule="RESTRICTED"))
+        await w.child(("apps", app), ("records", f"r-{app}"), inherits=False)
+
+    async def reached_by(user_id: str) -> tuple[set[str], set[str]]:
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return {a["id"] for a in context["apps"]} & set(apps), {r["_key"] for r in listed} & set(apps)
+    assert await w.allowed("c", *records) == set()                                # not linked by the org yet: nobody's
+    assert await reached_by("uid-c") == (set(), set())
+    for app in apps:
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    assert await w.allowed("c", *records) == {"r-mine", "r-empty"}
+    assert await w.allowed("m", *records) == set()
+    for user_id, reached in (("uid-c", {"mine", "empty"}), ("uid-m", set())):
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        assert {a["id"] for a in context["apps"]} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id)      # no scope: the same limited ones
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+
+
+async def test_entity_search_reaches_a_linked_app_only_when_it_is_the_orgs(w: World) -> None:
+    """A user-app link reaches an unlimited app in entity search only when the app is the org's: its orgId names the org, or it has none and the
+    org links it. One whose orgId names another org, or blank and linked by no one here, stays out whatever links it."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"})
+    apps = {"own": {"orgId": w.org}, "foreign": {"orgId": "elsewhere"}, "blankLinked": {"orgId": None}, "blankUnlinked": {"orgId": None}}
+    await w.nodes("apps", *({"_key": k, "type": "DRIVE", "permissionModel": "APP_LEVEL", "name": k, **v} for k, v in apps.items()))
+    for app in apps:
+        await w.edge("userAppRelation", ("users", "c"), ("apps", app))
+    for app in ("own", "blankLinked"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    context = await w.p.get_entity_access_context("uid-c", w.org)
+    assert {a["id"] for a in context["apps"]} & set(apps) == {"own", "blankLinked"}
+
+
 async def test_a_user_with_no_gate_or_no_grant_opens_nothing(w: World) -> None:
     await w.nodes("records", rec("r"))
     await w.child(("apps", APP), ("records", "r"))
@@ -160,6 +228,30 @@ async def test_the_virtual_record_lookup_admits_what_the_plain_statement_admitte
     for n, o, a in zip(new, old, asks, strict=True):
         assert (set(n.node_ids), n.placeholder_ids, n.records_by_vrid.keys()) == (set(o.node_ids), o.placeholder_ids, o.records_by_vrid.keys()), a
     assert set(new[0].records_by_vrid) == {"v3"} and new[0].records_by_vrid["v3"] in {"real", "twin"}      # only a live, readable record is cited by its virtual record id
+
+
+async def test_a_record_whose_virtual_record_id_moves_between_pages_is_returned_once(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a writable transaction each page of the vetted read is its own statement (read committed): a record moved from the first page's id to the second's,
+    committed between the two, matches both pages and must still come back once, as the one statement returned it."""
+    await w.nodes("records", rec("r", virtualRecordId="v1"))
+    await w.child(("apps", APP), ("records", "r"))
+    monkeypatch.setattr(access_module, "_VRID_IDS", 1)      # one id per page
+    fetch, moved = uow_module.Tx.fetch, []
+
+    async def moved_after_the_first_page(self, sql: str, *args: object) -> list:
+        rows = await fetch(self, sql, *args)
+        if not moved and "pipeshub:graph.records_by_virtual_id" in sql:
+            moved.append(list(args[0]))
+            await _elsewhere(lambda: w.nodes("records", rec("r", virtualRecordId="v2")))
+        return rows
+    monkeypatch.setattr(uow_module.Tx, "fetch", moved_after_the_first_page)
+    tid = await w.p.begin_transaction([], [])
+    try:
+        rows = await w.p._kh_v3_accessible_rows("u", w.org, [], ["v1", "v2"], access=None, transaction=tid)
+    finally:
+        await w.p.rollback_transaction(tid)
+    assert moved == [["v1"]]                                           # the move landed between the two pages
+    assert [r["id"] for r in rows] == ["r"]
 
 
 async def test_a_numeric_connector_id_names_its_app_as_postgresql_reads_it_on_both_arms(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -453,7 +545,7 @@ async def test_a_check_reads_one_state_a_membership_swapped_after_the_gate_opens
     await w.nodes("groups", {"_key": "grp"})
     await w.nodes("records", rec("r"))
     await w.member("u", "grp")
-    gate, swapped = type(w.p)._gate, []
+    gate, swapped = type(w.p)._gate_rows, []
 
     async def swapped_after_the_gate(self, tx, org, user_key) -> tuple | None:
         out = await gate(self, tx, org, user_key)
@@ -465,9 +557,10 @@ async def test_a_check_reads_one_state_a_membership_swapped_after_the_gate_opens
             swapped.append(True)
             await _elsewhere(swap)
         return out
-    monkeypatch.setattr(type(w.p), "_gate", swapped_after_the_gate)
+    monkeypatch.setattr(type(w.p), "_gate_rows", swapped_after_the_gate)
     assert await w.allowed("u", "r") == set()                          # before: a member, no grant; after: a grant, no member
-    monkeypatch.setattr(type(w.p), "_gate", gate)
+    assert swapped, "the gate was not read through _gate_rows"
+    monkeypatch.setattr(type(w.p), "_gate_rows", gate)
     assert await w.allowed("u", "r") == set()
     await w.member("u", "grp")
     assert await w.allowed("u", "r") == {"r"}

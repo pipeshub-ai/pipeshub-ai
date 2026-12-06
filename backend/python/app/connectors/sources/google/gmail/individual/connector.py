@@ -31,6 +31,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -128,6 +129,13 @@ _GMAIL_DOWNLOAD_CHUNK_SIZE = 4 * 1024 * 1024
     .with_description("Sync emails and messages from Gmail")\
     .with_categories(["Email"])\
     .with_scopes([ConnectorScope.PERSONAL.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0), as before.
+        rate_limit=100,
+        max_retries=0,
+    )\
     .with_permission_model(PermissionModel.APP_LEVEL)\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH).oauth(
@@ -338,6 +346,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.gmail_data_source = GoogleGmailDataSource(
                     self.gmail_client.get_client(),
                     executor=self._gmail_executor,
+                    resilience=self.resilience,
                 )
 
                 self.logger.info(
@@ -1065,6 +1074,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await policy.run(lambda: self.gmail_data_source.users_get_profile(userId="me"), "mailbox check")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Gmail connection test failed ({classify(e).value}): {e}")
             return False
 
@@ -1735,6 +1746,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
         if self._sync_health.problems:
             self.last_sync_summary = self._sync_health.summary()
         await GmailNotices(self.notify, self._notification_title, workspace=False).report(self._sync_health)
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         return self._sync_health.coverage()

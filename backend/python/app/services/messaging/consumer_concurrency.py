@@ -36,12 +36,14 @@ import threading
 import time
 import types
 from collections import defaultdict
+from concurrent.futures import CancelledError as FuturesCancelledError
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from app.capacity.budget_policy import Family
 from app.capacity.classes import BIG_CLASSES, CostClass
 from app.config import file_types
+from app.core.org_context import spawn_in_request
 from app.modules.parse_engine import pools as class_pools
 from app.modules.parse_engine import wiring
 from app.services.messaging.config import messaging_env
@@ -79,10 +81,12 @@ if TYPE_CHECKING:
         AsyncIterator,
         Awaitable,
         Callable,
+        Collection,
         Coroutine,
         Generator,
         Mapping,
     )
+    from concurrent.futures import Future
     from logging import Logger
 
     from app.modules.indexing.record_progress import RecordProgress
@@ -620,12 +624,12 @@ def start_lease_guard(
     return handle, asyncio.ensure_future(handle.lost.wait())
 
 
-def lease_guard_error(handle: "LeaseHandle | None") -> RuntimeError:
+def lease_guard_error(handle: "LeaseHandle | None") -> "LeaseLost":
     """The failure to raise when a lease guard fires."""
     reason = getattr(handle, "reason", None) or (
         "Distributed concurrency lease guard stopped"
     )
-    return RuntimeError(reason)
+    return LeaseLost(reason)
 
 
 async def clear_retry_tracking(host: ConcurrencyHost, message_id: str) -> None:
@@ -715,13 +719,87 @@ async def start_attempt(host: ConcurrencyHost, work_key: str) -> int:
 
 
 async def finish_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool) -> None:
-    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``."""
+    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``.
+
+    A cancel that lands here (a stop releasing a record already on its way out) does not stop the write, and the
+    task ends only once the write has landed, so the stop that waits for the task does not leave a finished attempt
+    counted. A second cancel while it waits (the release's, after ``RELEASE_TIMEOUT_S``) does cut the write short;
+    the attempt then stays counted, as after a crash.
+    """
     if not host.retry_manager:
         return
+    write = spawn_in_request(_finish_attempt(host, host.retry_manager, work_key, settled=settled))
     try:
-        await host.retry_manager.finish_attempt(work_key, settled=settled)
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write
+        raise
+
+
+async def _finish_attempt(host: ConcurrencyHost, tracker: IRetryTracker, work_key: str, *, settled: bool) -> None:
+    try:
+        await tracker.finish_attempt(work_key, settled=settled)
     except Exception as exc:
         log_distributed_error(host, "finish_attempt", exc)
+
+
+# A planned stop's cut-short records unwind within this (handler cleanup, lease release, finish_attempt). One still
+# unwinding after it stays counted, as after a crash, so a hung cleanup cannot hold the stop past the monitor's wait.
+RELEASE_TIMEOUT_S = 10.0
+
+
+class RecordTasks:
+    """The worker-loop tasks running a consumer's records, so its stop can cancel the ones the drain left running and
+    wait until each has unwound: its own ``finally`` finishes the attempt and leaves the message for redelivery, so
+    a planned stop is not counted as a crash."""
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    @contextlib.contextmanager
+    def track(self) -> Generator[None, None, None]:
+        """Hold the running task for the record's whole run."""
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
+        try:
+            yield
+        finally:
+            self._tasks.discard(task)  # type: ignore[arg-type]
+
+    async def _cancel_and_wait(self) -> int:
+        tasks = [task for task in self._tasks if not task.done()]
+        if not tasks:
+            return 0
+        for task in tasks:
+            task.cancel()
+        _, pending = await asyncio.wait(tasks, timeout=RELEASE_TIMEOUT_S)
+        return len(pending)
+
+    def release(
+        self, loop: asyncio.AbstractEventLoop | None, not_done: Collection[Future[Any]], logger: Logger
+    ) -> None:
+        """From the stop's thread, once its drain ran out: release the records still running on ``loop``, then
+        cancel the futures of any that had not started there."""
+        if not not_done:
+            return
+        if loop is not None and loop.is_running():
+            try:
+                pending = asyncio.run_coroutine_threadsafe(self._cancel_and_wait(), loop).result(RELEASE_TIMEOUT_S + 1)
+            except (TimeoutError, RuntimeError, FuturesCancelledError) as exc:
+                logger.warning(
+                    "Could not release the records the stop cut short (%s); their attempts stay counted",
+                    type(exc).__name__,
+                )
+            else:
+                if pending:
+                    logger.warning(
+                        "%d record(s) still unwinding %.0fs after the stop cut them short; their attempts stay counted",
+                        pending,
+                        RELEASE_TIMEOUT_S,
+                    )
+        for future in not_done:
+            future.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -1229,11 +1307,9 @@ def held_downstream(host: ConcurrencyHost, message: "StreamMessage", pools: froz
         return True
     # shortcut: the PDF route is Docling's, the one SERVICE_POOL entry; a second tier-scoped service needs its own test
     payload = message.payload
-    mime = str(payload.get("mimeType") or "unknown")
-    extension = payload.get("extension") or "unknown"
-    code_ext = file_types.code_extension(extension, payload.get("filePath"), payload.get("recordName"))
-    dispatch = file_types.legacy_route(
-        mime, extension, code_ext=code_ext, reads_as_code_file=file_types.reads_as_source(mime, code_ext)
+    dispatch = file_types.labels_route(
+        payload.get("extension"), payload.get("mimeType"),
+        file_path=payload.get("filePath"), record_name=payload.get("recordName"),
     )
     return dispatch is not None and dispatch.route is file_types.Route.PDF
 
@@ -1706,6 +1782,19 @@ class MemoryAdmissionTimeout(ParseAdmissionTimeout):
     """
 
     counts_toward_backstop = False
+
+
+class LeaseLost(RequeueWithoutAttempt, RuntimeError):
+    """This worker could not renew the record's concurrency lease, so it stopped the record.
+
+    The record did nothing wrong: the renewal missed its window because this process was
+    stalled or Redis was slow. Counting it as an attempt dead-lettered healthy files when one
+    stall cut several of them at once. It still counts toward the delivery backstop, so a record
+    that loses its lease on every delivery is given up on.
+    """
+
+    give_up_label = "lost its concurrency lease"
+    pauses_consumer = False
 
 
 class RecordLeaseHeld(RequeueWithoutAttempt):

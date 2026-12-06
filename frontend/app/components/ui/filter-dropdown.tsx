@@ -516,7 +516,7 @@ export function FilterDropdown({
               onChange={(e) => handleSearchChange(e.target.value)}
             >
               <TextField.Slot>
-                <MaterialIcon name="search" size={14} color="var(--slate-9)" />
+                <MaterialIcon name="search" size={14} color="var(--slate-11)" />
               </TextField.Slot>
             </TextField.Root>
           </Box>
@@ -642,15 +642,23 @@ export function FilterDropdown({
           {isLoadingMore && (
             <Flex align="center" justify="center" gap="2" style={{ padding: '8px' }}>
               <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {t('filterDropdown.loadingMore')}
               </Text>
             </Flex>
           )}
           {filteredOptions.length === 0 && !isLoadingMore && !isLoadingOptions && (
-            <Text size="2" style={{ color: 'var(--slate-9)', padding: '8px' }}>
-              {emptyMessage || t('message.noResults')}
+            <Text size="2" style={{ color: 'var(--slate-11)', padding: '8px' }}>
+              {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
             </Text>
+          )}
+          {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}
+          {hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
+            <Flex justify="center" style={{ padding: '0 8px 8px' }}>
+              <Button size="1" variant="soft" className="touch-hit" onClick={onLoadMore}>
+                {t('filterDropdown.loadMore')}
+              </Button>
+            </Flex>
           )}
         </Flex>
       </Popover.Content>

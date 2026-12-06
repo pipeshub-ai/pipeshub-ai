@@ -17,6 +17,7 @@ import {
   searchHistory,
 } from '../../src/modules/enterprise_search/controller/es_controller';
 import { AIServiceCommand } from '../../src/libs/commands/ai_service/ai.service.command';
+import { behind, behindGuard, realGuards } from '../modules/enterprise_search/helpers/guarded-chat';
 import { ProjectService } from '../../src/modules/projects/services/project.service';
 import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
@@ -54,17 +55,22 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     after(async () => {
       await stack?.stop();
     });
+    // The controller also reads the harness's view of the session; the install's switch sends it to PostgreSQL too.
+    const savedDocStore = process.env.DOC_STORE;
     const stubProjects = () => {
       sinon.stub(ProjectService, 'getAccessibleProjectIds').resolves([]);
       sinon.stub(ProjectService, 'orgHasTeamMembers').resolves(false);
     };
     beforeEach(() => {
+      process.env.DOC_STORE = 'postgres';
       setConversationRepository(conversations);
       setSemanticSearchRepository(searches);
       setUserRepository({ listNamesByIds: () => Promise.resolve([]) } as never);
       stubProjects();
     });
     afterEach(() => {
+      if (savedDocStore === undefined) delete process.env.DOC_STORE;
+      else process.env.DOC_STORE = savedDocStore;
       sinon.restore();
       setConversationRepository();
       setSemanticSearchRepository();
@@ -192,9 +198,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     const ALL = ['rec-ok', 'rec-no', 'att-ok', 'att-no'];
     const lost = { redacted: true, reason: 'no_longer_accessible' };
+    // Anyone but the asker is told one class of reason: what they can't open.
+    const notTheirs = { redacted: true, reason: 'no_access' };
     const unconfirmed = { redacted: true, reason: 'access_check_unavailable' };
     const readConversation = (w: Awaited<ReturnType<typeof world>>, as: string) =>
-      run(w.org, as, getConversationById(appConfig) as never, {
+      // Behind the route's own guard, as the router mounts it: the guard reads the chat through the repository.
+      run(w.org, as, behindGuard(realGuards(), 'read', getConversationById(appConfig) as never) as never, {
         params: { conversationId: w.session._id },
       });
     /** The answer keeps its marker and nothing it said or used. */
@@ -215,7 +224,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       const [question, answer] = asViewer.body.conversation.messages;
       expect(question.content).to.equal('question');
       expect(question.attachments).to.deep.equal([{ recordId: 'att-ok', recordName: 'ok.pdf' }]);
-      expectHidden(answer, lost);
+      expectHidden(answer, notTheirs);
       expect(asked.flat()).to.include.members(['rec-no', 'att-no']);
       expect(JSON.stringify(asViewer.body)).to.not.contain(SECRET);
       expect(JSON.stringify(asViewer.body)).to.not.contain('hidden-name');
@@ -254,11 +263,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       const w = await world();
       await inOrg(
         w.org,
-        () => conversations.setArchived({ kind: 'chat' }, w.session._id, { by: w.owner }),
+        () => conversations.setArchived({ kind: 'chat' }, w.session._id, w.org, { by: w.owner }),
         w.owner,
       );
       const listArchived = async () => {
-        const r = await run(w.org, w.viewer, listAllArchivesConversation(appConfig) as never);
+        const r = await run(w.org, w.viewer, behind(realGuards().listScope('chat'), listAllArchivesConversation(appConfig) as never) as never);
         expect(r.failure).to.equal(undefined);
         const mine = r.body.conversations.find((c: any) => c._id === w.session._id);
         expect(mine, 'the shared archived chat is listed').to.not.equal(undefined);
@@ -266,7 +275,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       };
       const asked = stubAccess(['rec-ok']);
       const denied = await listArchived();
-      expectHidden(denied.answer, lost);
+      expectHidden(denied.answer, notTheirs);
       // The check was asked about both bare citation ids, which proves each was resolved to its record in PostgreSQL.
       expect(asked.flat()).to.include.members(['rec-ok', 'rec-no']);
       expect(JSON.stringify(denied.body)).to.not.contain(SECRET);

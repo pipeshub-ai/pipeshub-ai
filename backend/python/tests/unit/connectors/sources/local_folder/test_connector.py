@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import types
@@ -17,6 +18,7 @@ from app.models.entities import CodeFileRecord, FileRecord, RecordType
 from app.models.permission import PermissionType
 from tests.unit.connectors.sources.local_folder.harness import (
     FilterCollection,
+    full_sync_unlinks,
     make_connector,
     mod,
 )
@@ -282,6 +284,46 @@ async def test_code_in_a_git_repository_is_filed_under_the_repositorys_own_group
     assert [(p.email, p.type) for p in env.graph.perms] == [("dev@example.com", PermissionType.OWNER)] * 2 or {p.email for p in env.graph.perms} == {"dev@example.com"}
 
 
+async def test_a_repository_is_not_a_second_folder_of_the_same_name_in_the_browse_tree(env):
+    # The repository's group groups code for the code graph; it must not list as a second "shop" beside the root group
+    put(env.root, "shop/.git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "shop/pkg/a.py")
+    await env.c.run_sync()
+    by_id = {g.external_group_id: g for g in env.graph.groups}
+    assert by_id["folder:c1:shop-code-repository"].access_only is True
+    assert by_id["folder:c1"].access_only is False
+    # the file is reached through its folder in the root group, so it needs no second listing
+    assert env.graph.records["shop/pkg/a.py"].shared_with_me_record_group_ids == []
+
+
+async def test_a_sync_leaves_an_existing_repository_group_as_the_migration_left_it(env):
+    """A group an earlier release wrote is not made access only by a sync: its unchanged top-level files would not be listed in the root group
+    that sync, so they would be listed nowhere. The browse migration flags it once they are listed, and no later sync clears the flag."""
+    put(env.root, "shop/.git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "shop/pkg/a.py")
+    group_id = "folder:c1:shop-code-repository"
+    env.graph.stored_groups[group_id] = types.SimpleNamespace(access_only=False)
+    await env.c.run_sync()
+    assert {g.external_group_id: g.access_only for g in env.graph.groups}[group_id] is False
+    env.graph.groups.clear()
+    env.graph.stored_groups[group_id] = types.SimpleNamespace(access_only=True)      # the migration has flagged it
+    await env.c.run_sync()
+    assert {g.external_group_id: g.access_only for g in env.graph.groups}[group_id] is True
+
+
+async def test_a_code_file_at_the_top_of_a_repository_that_is_the_root_is_also_listed_in_the_root_group(env):
+    put(env.root, ".git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "setup.py")
+    put(env.root, "pkg/a.py")
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert recs["setup.py"].external_record_group_id == "folder:c1:.-code-repository"
+    # no folder above it and its own group is no browse row: without this it would be listed nowhere
+    assert recs["setup.py"].shared_with_me_record_group_ids == ["folder:c1"]
+    assert recs["setup.py"].shared_groups_complete is True
+    assert recs["pkg/a.py"].shared_with_me_record_group_ids == []
+
+
 async def test_a_sync_point_written_as_a_list_of_rows_by_an_earlier_version_is_still_read(env):
     put(env.root, "a.py")
     put(env.root, "b.py")
@@ -308,6 +350,114 @@ async def test_a_sync_whose_walk_could_not_read_a_folder_fails_and_keeps_every_r
     with patch.object(os, "scandir", scandir), pytest.raises(scan.WalkFailed):
         await env.c.run_sync()
     assert "locked/b.py" in env.graph.records and env.graph.deleted == []  # unreadable is not "deleted"
+
+
+async def test_a_full_sync_keeps_the_links_of_files_it_could_not_read_and_unlinks_only_what_is_gone(env):
+    put(env.root, "a.py")
+    put(env.root, "locked/b.py")
+    put(env.root, "c.py")
+    put(env.root, "gone.py")
+    await env.c.run_sync()
+    assert set(env.graph.records) == {"a.py", "locked", "locked/b.py", "c.py", "gone.py"}
+    (env.root / "gone.py").unlink()
+    real_open, real_hash = scan.safe_open, scan.sha256_fd
+    opened: dict[int, str] = {}
+
+    def flaky_open(root, rel, max_links=1):
+        if rel == "locked/b.py":
+            raise scan.PathRefused("cannot open: Permission denied")
+        fd = real_open(root, rel, max_links)
+        opened[fd] = rel
+        return fd
+
+    def flaky_hash(fd):
+        if opened.get(fd) == "c.py":
+            os.close(fd)
+            raise OSError(errno.EIO, "Input/output error")
+        return real_hash(fd)
+
+    with patch.object(scan, "safe_open", flaky_open), patch.object(scan, "sha256_fd", flaky_hash):
+        unlinked = await full_sync_unlinks(env.c, env.graph)
+    on_disk = {"locked", "locked/b.py", "c.py"}
+    assert "gone.py" in env.graph.deleted and "gone.py" not in env.graph.records
+    assert unlinked & on_disk == set()  # still on disk: unreadable this run is not gone
+
+
+def refusing(*rels):
+    """``scan.safe_open`` that refuses ``rels`` as a file the process may not read."""
+    real = scan.safe_open
+
+    def open_(root, rel, max_links=1):
+        if rel in rels:
+            raise scan.PathRefused("cannot open: Permission denied")
+        return real(root, rel, max_links)
+
+    return patch.object(scan, "safe_open", open_)
+
+
+def ids_of(graph, *rels):
+    return {graph.records[r].id for r in rels}
+
+
+async def test_a_full_sync_keeps_every_stored_folder_above_an_unreadable_file(env):
+    for rel in ("a/x.py", "a/b/c/deep.py", "a/b/c/other.py"):
+        put(env.root, rel)
+    await env.c.run_sync()
+    assert {"a", "a/b", "a/b/c"} <= set(env.graph.records)
+    with refusing("a/b/c/deep.py", "a/b/c/other.py"):
+        unlinked = await full_sync_unlinks(env.c, env.graph)
+    assert unlinked == set() and env.graph.deleted == []
+    assert "a" in env.graph.new_calls[-2]  # the ancestor of a live file is written
+    assert set(env.graph.kept) >= ids_of(env.graph, "a/b", "a/b/c", "a/b/c/deep.py", "a/b/c/other.py")
+    assert len(env.graph.kept) == len(set(env.graph.kept))
+
+
+async def test_an_unreadable_file_that_was_never_stored_notes_nothing(env):
+    put(env.root, "a.py")
+    await env.c.run_sync()
+    put(env.root, "new.py")
+    with refusing("new.py"):
+        unlinked = await full_sync_unlinks(env.c, env.graph)
+    assert env.graph.kept == [] and env.c.full_sync_coverage().complete
+    assert unlinked == set() and "new.py" not in env.graph.records
+
+
+async def test_a_full_sync_that_cannot_list_stored_records_and_could_not_read_a_file_unlinks_nothing(env):
+    put(env.root, "a.py")
+    put(env.root, "locked/b.py")
+    await env.c.run_sync()
+    env.graph.get_records_by_status = AsyncMock(side_effect=RuntimeError("store down"))
+    with refusing("locked/b.py"):
+        unlinked = await full_sync_unlinks(env.c, env.graph)
+    assert not env.c.full_sync_coverage().complete and unlinked == set()
+    await full_sync_unlinks(env.c, env.graph)
+    assert env.c.full_sync_coverage().complete  # every file read: nothing was held back
+
+
+async def test_a_full_sync_with_every_file_readable_notes_nothing_kept_and_is_complete(env):
+    put(env.root, "a.py")
+    put(env.root, "d/e.py")
+    await env.c.run_sync()
+    (env.root / "a.py").unlink()
+    unlinked = await full_sync_unlinks(env.c, env.graph)
+    assert env.graph.kept == [] and env.c.full_sync_coverage().complete
+    assert "a.py" in env.graph.deleted and {"d", "d/e.py"} <= set(env.graph.new_calls[-1] + env.graph.new_calls[-2])
+    assert unlinked == set()
+
+
+async def test_a_full_sync_still_unlinks_a_folder_emptied_on_disk_next_to_an_unreadable_file(env):
+    for rel in ("keep/locked.py", "old/x.py", "old2.py"):
+        put(env.root, rel)
+    await env.c.run_sync()
+    gone = ids_of(env.graph, "old", "old/x.py", "old2.py")
+    held = ids_of(env.graph, "keep", "keep/locked.py")
+    (env.root / "old" / "x.py").unlink()
+    (env.root / "old").rmdir()
+    (env.root / "old2.py").unlink()
+    with refusing("keep/locked.py"):
+        unlinked = await full_sync_unlinks(env.c, env.graph)
+    assert unlinked == set() and set(env.graph.deleted) == {"old", "old/x.py", "old2.py"}
+    assert sorted(env.graph.kept) == sorted(held) and not gone & set(env.graph.kept)
 
 
 def test_loading_the_harness_leaves_the_real_application_container_in_place():

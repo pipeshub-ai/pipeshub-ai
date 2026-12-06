@@ -9,9 +9,14 @@ import pytest
 
 import app.agents.mcp.mcp_server_decorator as decorator_module
 from app.agents.mcp import servers as servers_pkg
-from app.agents.mcp.catalog import paginate, search_templates
+from app.agents.mcp.catalog import paginate, rank_templates, search_templates
 from app.agents.mcp.mcp_server_decorator import get_registered_templates, mcp_server
-from app.agents.mcp.models import MCPAuthMode, MCPServerTemplate, MCPTransport
+from app.agents.mcp.models import (
+    MCPAuthMode,
+    MCPCategory,
+    MCPServerTemplate,
+    MCPTransport,
+)
 from app.agents.mcp.registry import MCPRegistry, get_mcp_registry
 
 
@@ -79,6 +84,7 @@ class TestMCPRegistry:
         assert "atlassian_rovo" in type_ids
         assert "linear" in type_ids
         assert "notion" in type_ids
+        assert "todoist" in type_ids
         assert "monday" in type_ids
         assert "airtable" in type_ids
         assert "slack" in type_ids
@@ -106,8 +112,12 @@ class TestMCPRegistry:
         assert "fireflies" in type_ids
         assert "fathom" in type_ids
         assert "miro" in type_ids
+        assert "canva" in type_ids
         assert "instantly" in type_ids
+        assert "smartlead" in type_ids
         assert "apollo" in type_ids
+        assert "zapmail" in type_ids
+        assert "clay" in type_ids
 
     def test_apollo_catalog_entry(self) -> None:
         registry = MCPRegistry()
@@ -129,6 +139,20 @@ class TestMCPRegistry:
         ]
         assert apollo.icon == "/icons/connectors/apollo.svg"
 
+    def test_zapmail_catalog_entry(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        zapmail = registry.get_template("zapmail")
+
+        assert zapmail is not None
+        assert zapmail.default_url == "https://mcp.zapmail.ai/mcp"
+        assert zapmail.transport == MCPTransport.STREAMABLE_HTTP
+        assert zapmail.supported_auth_modes == [MCPAuthMode.OAUTH]
+        assert zapmail.supports_dcr
+        assert not zapmail.require_oauth_client
+        assert zapmail.default_scopes == ["mailboxes", "inbox"]
+        assert zapmail.icon == "/icons/connectors/zapmail.svg"
+
     def test_miro_catalog_entry(self) -> None:
         registry = MCPRegistry()
         registry.auto_discover_templates()
@@ -149,6 +173,25 @@ class TestMCPRegistry:
         assert miro.icon == "/icons/connectors/miro.svg"
         assert miro.documentation_url == "https://developers.miro.com/docs/mcp-intro"
 
+    def test_canva_catalog_entry(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        canva = registry.get_template("canva")
+
+        assert canva is not None
+        assert canva.display_name == "Canva"
+        assert canva.transport == MCPTransport.STREAMABLE_HTTP
+        assert canva.default_url == "https://mcp.canva.com/mcp"
+        assert canva.default_auth_mode == MCPAuthMode.OAUTH
+        assert canva.supported_auth_modes == [MCPAuthMode.OAUTH]
+        assert canva.supports_dcr is True
+        assert canva.require_oauth_client is False
+        assert canva.url_editable is False
+        assert canva.authorization_url == "https://mcp.canva.com/authorize"
+        assert canva.token_url == "https://mcp.canva.com/token"
+        assert canva.default_scopes == []
+        assert canva.icon == "/icons/connectors/canva.svg"
+        assert canva.documentation_url == "https://www.canva.dev/docs/apps/mcp/"
     def test_instantly_catalog_entry(self) -> None:
         registry = MCPRegistry()
         registry.auto_discover_templates()
@@ -168,6 +211,26 @@ class TestMCPRegistry:
         assert instantly.default_scopes == []
         assert instantly.icon == "/icons/connectors/instantly.svg"
         assert instantly.documentation_url == "https://developer.instantly.ai/mcp/introduction"
+
+    def test_smartlead_catalog_entry(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        smartlead = registry.get_template("smartlead")
+
+        assert smartlead is not None
+        assert smartlead.display_name == "Smartlead"
+        assert smartlead.transport == MCPTransport.STREAMABLE_HTTP
+        assert smartlead.default_url == "https://mcp.smartlead.ai/mcp"
+        assert smartlead.default_auth_mode == MCPAuthMode.OAUTH
+        assert smartlead.supported_auth_modes == [MCPAuthMode.OAUTH, MCPAuthMode.API_TOKEN]
+        assert smartlead.supports_dcr is True
+        assert smartlead.require_oauth_client is False
+        assert smartlead.url_editable is False
+        assert smartlead.authorization_url == "https://app.smartlead.ai/oauth/authorize"
+        assert smartlead.token_url == "https://server.smartlead.ai/api/mcp-oauth/token"
+        assert smartlead.default_scopes == []
+        assert smartlead.icon == "/icons/connectors/smartlead.png"
+        assert smartlead.documentation_url == "https://api.smartlead.ai/mcp/overview"
 
     def test_lucid_catalog_entry(self) -> None:
         registry = MCPRegistry()
@@ -386,9 +449,14 @@ class TestMCPRegistry:
                 "https://fathom.video/mcp/oauth/authorize", "https://api.fathom.ai/mcp/oauth/token",
                 "/icons/connectors/fathom.svg", "https://developers.fathom.ai/mcp-docs",
             ),
+            (
+                "clay", "Clay", "https://api.clay.com/v3/mcp",
+                "https://app.clay.com/oauth/authorize", "https://api.clay.com/oauth/token",
+                "/icons/connectors/clay.png", "https://university.clay.com/docs/connect-to-clay-mcp",
+            ),
         ],
     )
-    def test_meeting_and_support_catalog_entries(
+    def test_hosted_oauth_catalog_entries(
         self, type_id: str, display_name: str, url: str, authorization_url: str,
         token_url: str, icon: str, docs: str,
     ) -> None:
@@ -412,7 +480,9 @@ class TestMCPRegistry:
         assert template.icon == icon
         assert template.documentation_url == docs
 
-    @pytest.mark.parametrize("type_id", ["intercom", "granola", "fireflies", "fathom", "instantly"])
+    @pytest.mark.parametrize(
+        "type_id", ["intercom", "granola", "fireflies", "fathom", "instantly", "smartlead", "clay"]
+    )
     def test_new_catalog_entry_logo_file_exists(self, type_id: str) -> None:
         """The template's `icon` path must point at a file the frontend actually serves."""
         registry = MCPRegistry()
@@ -435,6 +505,40 @@ class TestMCPRegistry:
         assert "/sse" not in (intercom.default_url or "")
         assert ".eu." not in (intercom.default_url or "")
         assert "docs.fireflies.ai" not in (fireflies.default_url or "")
+
+    def test_todoist_uses_official_hosted_oauth_server(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        template = registry.get_template("todoist")
+
+        assert template is not None
+        assert template.type_id == "todoist"
+        assert template.display_name == "Todoist"
+        assert template.transport == MCPTransport.STREAMABLE_HTTP
+        assert template.default_auth_mode == MCPAuthMode.OAUTH
+        assert template.supported_auth_modes == [MCPAuthMode.OAUTH]
+        assert template.default_url == "https://ai.todoist.net/mcp"
+        assert template.authorization_url == "https://todoist.com/oauth/authorize"
+        assert template.token_url == "https://todoist.com/oauth/access_token"
+        assert template.supports_dcr is True
+        assert template.default_scopes == []
+        assert template.icon == "/icons/connectors/todoist.svg"
+        assert template.documentation_url == "https://github.com/Doist/todoist-mcp"
+        assert template.authorization_params == {}
+        assert template.category == MCPCategory.PROJECTS
+        assert "Find tasks" in template.capabilities
+
+    def test_todoist_is_found_by_its_task_capability(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        matches = rank_templates(
+            registry.list_templates(), "find tasks", MCPCategory.PROJECTS.value,
+        )
+
+        assert any(
+            match.template.type_id == "todoist" and match.capability == "Find tasks"
+            for match in matches
+        )
 
     def test_auto_discover_templates_are_well_formed(self) -> None:
         """Every registered template must carry the fields its own transport/auth mode

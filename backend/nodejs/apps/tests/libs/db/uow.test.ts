@@ -1,6 +1,8 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import { expect } from 'chai'
+import sinon from 'sinon'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../helpers/log-capture'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { FakePool, pgError } from './fake-pool'
@@ -82,6 +84,15 @@ describe('libs/db unit of work', () => {
   })
 
   describe('prologue', () => {
+    it('turns jit off for the unit, read or write, fenced or not', async () => {
+      for (const opts of [{}, { write: true }]) {
+        for (const fence of [undefined, { fn: 'kernel.assert_store_epoch', epoch: () => 7 }]) {
+          const pool = new FakePool()
+          await inOrg('o', () => rtFor(pool, { fence }).withUow(opts, async () => 1))
+          expect(pool.prologue.text).to.contain("set_config('jit', 'off', true)")
+        }
+      }
+    })
     it('is one statement; read units are READ ONLY, write units are not', async () => {
       const pool = new FakePool()
       const rt = rtFor(pool)
@@ -245,6 +256,82 @@ describe('libs/db unit of work', () => {
       const pool = new FakePool((t) => (t === 'COMMIT' ? { command: 'ROLLBACK' } : {}))
       const e = await inOrg('o', () => rtFor(pool).withUow({ write: true }, async () => 'ok')).catch((x) => x)
       expect(e).to.be.instanceOf(FailedTransaction)
+    })
+
+    it('a throwing after-commit hook is logged without its text, later hooks still run, and the committed unit resolves once', async () => {
+      const pool = new FakePool()
+      const records = captureLogRecords()
+      const id = newRequestId('uow-hook')
+      const ran: string[] = []
+      try {
+        const out = await inRequestContext(id, () => inOrg('o', () => rtFor(pool).withUow({ write: true }, async (tx) => {
+          await tx.query('INSERT INTO t VALUES (1)')
+          tx.afterCommit(() => { ran.push('first'); throw new TypeError('secret-value') })
+          tx.afterCommit(() => { ran.push('second') })
+          expect(ran).to.deep.equal([])
+          return 'ok'
+        })))
+        expect(out).to.equal('ok')
+        expect(ran).to.deep.equal(['first', 'second'])
+        expect(pool.connects).to.equal(1)
+        expect(pool.calls.filter((c) => c.text === 'COMMIT')).to.have.length(1)
+        expect(pool.userCalls.map((c) => c.text)).to.deep.equal(['INSERT INTO t VALUES (1)'])
+        const mine = recordsOf(records, id)
+        const logged = mine.filter((r) => r.message === 'uow.after_commit_failed')
+        expect(logged).to.have.length(1)
+        expect(logged[0]?.level).to.equal('warning')
+        expect(logged[0]?.error_type).to.equal('TypeError')
+        expect(JSON.stringify(mine)).to.not.contain('secret-value')
+      } finally {
+        sinon.restore()
+      }
+    })
+
+    it('awaits an async after-commit hook before the unit returns, and logs a rejected one without raising it', async () => {
+      const pool = new FakePool()
+      const records = captureLogRecords()
+      const id = newRequestId('uow-async-hook')
+      const ran: string[] = []
+      try {
+        const out = await inRequestContext(id, () => inOrg('o', () => rtFor(pool).withUow({ write: true }, async (tx) => {
+          await tx.query('INSERT INTO t VALUES (1)')
+          tx.afterCommit(async () => { await new Promise((r) => setTimeout(r, 5)); ran.push('slow') })
+          tx.afterCommit(async () => { throw new RangeError('secret-value') })
+          tx.afterCommit(async () => { ran.push('last') })
+          return 'ok'
+        })))
+        expect(out).to.equal('ok')
+        expect(ran).to.deep.equal(['slow', 'last'])
+        const logged = recordsOf(records, id).filter((r) => r.message === 'uow.after_commit_failed')
+        expect(logged).to.have.length(1)
+        expect(logged[0]?.error_type).to.equal('RangeError')
+        expect(JSON.stringify(recordsOf(records, id))).to.not.contain('secret-value')
+      } finally {
+        sinon.restore()
+      }
+    })
+
+    it('drops the after-commit hooks of a savepoint that rolls back, and keeps those of one that is released', async () => {
+      const ran: string[] = []
+      await inOrg('o', () => rtFor(new FakePool()).withUow({ write: true }, async (tx) => {
+        await tx.savepoint('kept', async () => { tx.afterCommit(() => { ran.push('released') }) })
+        await tx.savepoint('undone', async () => {
+          tx.afterCommit(() => { ran.push('rolled back') })
+          throw new Error('undo')
+        }).catch(() => undefined)
+        tx.afterCommit(() => { ran.push('after') })
+      }))
+      expect(ran).to.deep.equal(['released', 'after'])
+    })
+
+    it('runs no after-commit hook when the unit rolls back', async () => {
+      const ran: string[] = []
+      const e = await inOrg('o', () => rtFor(new FakePool()).withUow({ write: true }, async (tx) => {
+        tx.afterCommit(() => { ran.push('hook') })
+        throw new Error('boom')
+      })).catch((x) => x)
+      expect((e as Error).message).to.equal('boom')
+      expect(ran).to.deep.equal([])
     })
 
     describe('a transaction that ended early (COMMIT smuggled past the text guard)', () => {

@@ -41,7 +41,7 @@ function makeRes(): any {
 
 describe('StorageController purge', () => {
   let controller: StorageController
-  let adapter: { deleteObject: sinon.SinonStub }
+  let adapter: { deleteObject: sinon.SinonStub; deleteTree: sinon.SinonStub }
   let rows: Row[]
   const orgId = new mongoose.Types.ObjectId()
   const otherOrg = new mongoose.Types.ObjectId()
@@ -72,7 +72,7 @@ describe('StorageController purge', () => {
     rows = []
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
     controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any)
-    adapter = { deleteObject: sinon.stub().resolves() }
+    adapter = { deleteObject: sinon.stub().resolves(), deleteTree: sinon.stub().resolves({ statusCode: 200 }) }
     sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as any)
     sinon.stub(controller as any, 'getConfiguredStorageType').resolves('s3')
     sinon.stub(DocumentModel, 'findOne').callsFake(((filter: Filter) =>
@@ -117,7 +117,21 @@ describe('StorageController purge', () => {
       expect(res.body).to.deep.equal({ purged: 1 })
       const removed = adapter.deleteObject.getCalls().map((c) => c.args[0].s3.url)
       expect(removed).to.deep.equal(['https://bucket/current', 'https://bucket/v0'])
+      // Its own folder too, which holds any file a write cut short never recorded.
+      expect(adapter.deleteTree.getCalls().map((c) => c.args[0])).to.deep.equal([`${doc.documentPath}/${doc._id}`])
+      expect(adapter.deleteTree.calledAfter(adapter.deleteObject)).to.be.true
       expect(rows).to.have.length(0)
+    })
+
+    it('keeps a document whose folder cannot be removed, even with no stored copy recorded', async () => {
+      const doc = row({ s3: undefined, versionHistory: [] })
+      adapter.deleteTree.rejects(new Error('storage down'))
+      const next = sinon.stub()
+
+      await controller.purgeDocumentById(request({ documentId: String(doc._id) }), makeRes(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError)
+      expect(rows).to.deep.equal([doc])
     })
 
     it('treats a document that is already gone as purged', async () => {
@@ -126,7 +140,7 @@ describe('StorageController purge', () => {
       await controller.purgeDocumentById(
         request({ documentId: String(new mongoose.Types.ObjectId()) }),
         res,
-        sinon.stub(),
+        sinon.stub<unknown[]>(),
       )
 
       expect(res.body).to.deep.equal({ purged: 0 })
@@ -148,7 +162,7 @@ describe('StorageController purge', () => {
       const doc = row({ orgId: otherOrg })
       const res = makeRes()
 
-      await controller.purgeDocumentById(request({ documentId: String(doc._id) }), res, sinon.stub())
+      await controller.purgeDocumentById(request({ documentId: String(doc._id) }), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ purged: 0 })
       expect(rows).to.deep.equal([doc])
@@ -163,7 +177,7 @@ describe('StorageController purge', () => {
       const elsewhere = row({ orgId: otherOrg, documentPath: `${otherOrg}/PipesHub/records/vr-1` })
       const res = makeRes()
 
-      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-1' }), res, sinon.stub())
+      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-1' }), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ purged: 2 })
       expect(rows).to.deep.equal([neighbour, elsewhere])
@@ -181,14 +195,14 @@ describe('StorageController purge', () => {
       })
       const res = makeRes()
 
-      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-1' }), res, sinon.stub())
+      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-1' }), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ purged: 2 })
       expect(rows).to.deep.equal([sibling, otherOrgsTwin])
     })
 
     it('looks documents up only in ways an index answers', async () => {
-      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-1' }), makeRes(), sinon.stub())
+      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-1' }), makeRes(), sinon.stub<unknown[]>())
 
       const filter = (DocumentModel.find as unknown as sinon.SinonStub).firstCall.args[0]
       const indexed = DocumentModel.schema.indexes().map(([keys]) => Object.keys(keys))
@@ -209,7 +223,7 @@ describe('StorageController purge', () => {
     it('answers purged 0 when nothing is filed there', async () => {
       const res = makeRes()
 
-      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-9' }), res, sinon.stub())
+      await controller.purgeVirtualRecordDocuments(request({ virtualRecordId: 'vr-9' }), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ purged: 0 })
       expect(adapter.deleteObject.called).to.be.false
@@ -252,13 +266,13 @@ describe('StorageController purge', () => {
     it('answers purged 0 for a chat with no files', async () => {
       const res = makeRes()
 
-      await controller.purgeConversationDocuments(request({ conversationId }), res, sinon.stub())
+      await controller.purgeConversationDocuments(request({ conversationId }), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ purged: 0 })
     })
 
     it('looks documents up through the documentPath index', async () => {
-      await controller.purgeConversationDocuments(request({ conversationId }), makeRes(), sinon.stub())
+      await controller.purgeConversationDocuments(request({ conversationId }), makeRes(), sinon.stub<unknown[]>())
 
       const filter = (DocumentModel.find as unknown as sinon.SinonStub).firstCall.args[0]
       expect(filter).to.have.property('documentPath')

@@ -56,6 +56,8 @@ export interface Connector {
   actionItems?: ConnectorActionItem[];
   createdBy?: string;
   updatedBy?: string;
+  /** Set when only some people may open this connector (CREATOR or ORG); a member never gets one they cannot open. */
+  accessLimit?: string | null;
   authType?: string;
   connectorInfo?: string | Record<string, unknown> | null;
   /**
@@ -456,6 +458,8 @@ export interface FilterOptionsResponse {
   hasMore: boolean;
   cursor?: string;
   message?: string;
+  /** Only for a lookup of saved values (`ids`): the values that name nothing any more. */
+  missing?: string[];
 }
 
 // ========================================
@@ -670,7 +674,7 @@ export interface LastSyncSummary {
   deferred?: number;
   pruned?: number;
   sitemapUrls?: number;
-  stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | null;
+  stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | 'graph_busy' | null;
   resumed?: boolean;
 }
 
@@ -727,6 +731,16 @@ export interface PermissionStatus {
     container?: string | null;
     fix?: { vendor?: string; permission?: string } | null;
   }>;
+  filter: PermissionFilter;
+}
+
+export type PermissionFilterMode = 'inherit' | 'legacy' | 'scopes';
+
+/** The connector's own permission filter mode, what its next search uses, and why `scopes` cannot be used on this deployment. */
+export interface PermissionFilter {
+  mode: PermissionFilterMode;
+  effective: 'legacy' | 'scopes';
+  blockers: Array<'serving_off' | 'store_unsupported'>;
 }
 
 /** A person's own source account on a team connector in per-user mode. The token is never returned. */
@@ -744,6 +758,8 @@ export interface UserAccessConnection {
   lastError: string | null;
   /** `oauth`: signed in with the source; `token`: pasted a token. */
   method?: 'token' | 'oauth';
+  /** Connected through the connector's own sign-in, which this person completed. */
+  viaConnector?: boolean;
 }
 
 /** GET /connectors/user-access/mine: a per-user team connector with the caller's own connection. */
@@ -814,4 +830,14 @@ export interface UserAccessLinkInfo {
   connected: boolean;
   signInAvailable: boolean;
   expiresAt: number;
+}
+
+/** GET /connectors/:id/deletion: how far a removal has got. 404 once the connector is gone. */
+export interface ConnectorDeletionStatus {
+  connectorId: string;
+  /** DELETING while it is being removed; anything else means the removal failed and it was put back. */
+  status: string | null;
+  startedAt: number | null;
+  recordsLeft: number | null;
+  retry: { attempts: number; nextAttemptAt: number | null } | null;
 }

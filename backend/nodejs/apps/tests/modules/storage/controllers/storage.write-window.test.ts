@@ -3,6 +3,8 @@ import sinon from 'sinon'
 import type { DocumentRepository } from '../../../../src/libs/repositories/document'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { END_BUDGET_MS, withWriteWindow, writeWindowHooks, writeWindowMs } from '../../../../src/modules/storage/controllers/storage.write-window'
+import { Logger } from '../../../../src/libs/services/logger.service'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 const doc = { _id: 'd1', orgId: 'o1' }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -75,11 +77,95 @@ describe('withWriteWindow', () => {
   it('U5: an end that stalls does not hold a successful response past the budget, and does not change the outcome', async () => {
     const { repo } = fakeRepo({ endWrite: () => new Promise(() => undefined) })
     writeWindowHooks.repo = () => repo
-    const t0 = Date.now()
-    const out = await withWriteWindow(doc, async () => 'ok')
-    expect(out).to.equal('ok')
-    expect(Date.now() - t0).to.be.within(END_BUDGET_MS - 100, END_BUDGET_MS + 1500)
-  }).timeout(8000)
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let answered = false
+      const out = withWriteWindow(doc, async () => 'ok').then((v) => { answered = true; return v })
+      await clock.tickAsync(END_BUDGET_MS - 1)
+      expect(answered, 'answered before the end budget ran out').to.equal(false)
+      await clock.tickAsync(1)
+      expect(answered, 'answered once the end budget ran out').to.equal(true)
+      expect(await out).to.equal('ok')
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('U5b: an end that finishes after the budget is logged as late, not as a failure; one that fails then is a failure', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    const warn = sinon.stub(Logger.prototype, 'warn')
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      for (const outcome of ['ends', 'fails'] as const) {
+        error.resetHistory()
+        warn.resetHistory()
+        const { repo } = fakeRepo({
+          endWrite: () => new Promise((resolve, reject) => {
+            setTimeout(() => (outcome === 'ends' ? resolve(undefined) : reject(new Error('end down'))), END_BUDGET_MS + 500)
+          }),
+        })
+        writeWindowHooks.repo = () => repo
+        const out = withWriteWindow(doc, async () => 'ok')
+        await clock.tickAsync(END_BUDGET_MS)
+        expect(await out).to.equal('ok')
+        expect(error.called, 'nothing has failed yet').to.equal(false)
+        await clock.tickAsync(END_BUDGET_MS * 2 + 1000)            // both attempts settle
+        const ended = warn.getCalls().filter((c) => c.args[0] === 'A write window ended after the response')
+        const failed = error.getCalls().filter((c) => c.args[0] === 'Could not end a write window')
+        expect([ended.length, failed.length], outcome).to.deep.equal(outcome === 'ends' ? [1, 0] : [0, 1])
+      }
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('U5c: an end still unsettled when the token expires is logged once, as not finished, then; one that settles before leaves no timer', async () => {
+    process.env.STORAGE_WRITE_WINDOW_MS = '10000'
+    writeWindowHooks.heartbeat = 'manual'
+    const records = captureLogRecords()
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const scenario = (endWrite: () => Promise<void>, ticks: number[], writeMs = 0) => {
+      const requestId = newRequestId('ww')
+      return inRequestContext(requestId, async () => {
+        const { repo } = fakeRepo({ endWrite })
+        writeWindowHooks.repo = () => repo
+        const out = withWriteWindow(doc, () => new Promise<string>((r) => setTimeout(() => r('ok'), writeMs)))
+        await clock.tickAsync(writeMs + END_BUDGET_MS)
+        expect(await out).to.equal('ok')
+        for (const t of ticks) await clock.tickAsync(t)
+        const mine = recordsOf(records, requestId)
+        return {
+          hung: mine.filter((r) => r.message === 'A write window did not finish ending'),
+          late: mine.filter((r) => r.message === 'A write window ended after the response'),
+        }
+      })
+    }
+    try {
+      // Never settles: logged once, when the token expires (10 s after begin, 8 s after the budget).
+      let got = await scenario(() => new Promise(() => undefined), [10000 * 3])
+      expect(got.hung).to.have.length(1)
+      expect(got.hung[0]!.metadata).to.deep.include({ documentId: 'd1', elapsedMs: 10000 - END_BUDGET_MS })
+      expect(got.late).to.have.length(0)
+      expect(clock.countTimers()).to.equal(0)
+
+      // Settles after the token expired (11 s): the expiry still logged it, then the late end.
+      got = await scenario(() => new Promise((r) => setTimeout(r, 11000)), [10000 * 2])
+      expect([got.hung.length, got.late.length]).to.deep.equal([1, 1])
+
+      // Settles before the token expires: no timer left, no ERROR.
+      got = await scenario(() => new Promise((r) => setTimeout(r, END_BUDGET_MS + 500)), [600, 10000 * 2])
+      expect([got.hung.length, got.late.length]).to.deep.equal([0, 1])
+      expect(clock.countTimers()).to.equal(0)
+
+      // A renew moves the expiry: a 7 s write renews at 3333 and 6666 ms, so the hung end is logged at 16666 ms.
+      writeWindowHooks.heartbeat = 'auto'
+      got = await scenario(() => new Promise(() => undefined), [10000 * 3], 7000)
+      expect(got.hung).to.have.length(1)
+      expect(got.hung[0]!.metadata).to.deep.include({ elapsedMs: 6666 + 10000 - 7000 - END_BUDGET_MS })
+    } finally {
+      clock.restore()
+    }
+  })
 
   it('U6: an end whose first attempt fails is retried once and the write still succeeds', async () => {
     let n = 0
@@ -94,11 +180,18 @@ describe('withWriteWindow', () => {
     let renews = 0
     const { repo } = fakeRepo({ renewWrite: async () => { renews++; throw new Error('db blip') } })
     writeWindowHooks.repo = () => repo
-    expect(await withWriteWindow(doc, async () => { await wait(200); return 'ok' })).to.equal('ok')
-    const during = renews
-    expect(during).to.be.greaterThan(2)
-    await wait(120)
-    expect(renews).to.equal(during)
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const out = withWriteWindow(doc, async () => { await wait(200); return 'ok' })
+      await clock.tickAsync(200)
+      expect(await out).to.equal('ok')
+      const during = renews
+      expect(during).to.be.greaterThan(2)
+      await clock.tickAsync(120)
+      expect(renews).to.equal(during)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('manual heartbeat mode never renews by itself and announces the token', async () => {

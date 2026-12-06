@@ -38,7 +38,12 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     SortField,
     SortOrder,
 )
-from app.connectors.sources.localKB.handlers.kh_search import SearchPage, search_page
+from app.connectors.sources.localKB.handlers.kh_search import (
+    SearchPage,
+    at_least_shown,
+    search_page,
+)
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingBusy,
     KnowledgeHubListingNotReady,
@@ -53,6 +58,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     KH_SKIP_READS,
     IGraphDBProvider,
 )
+from app.utils import error_class
 from app.utils.kh_cursor import (
     Boundary,
     CursorError,
@@ -62,7 +68,7 @@ from app.utils.kh_cursor import (
     encode,
 )
 from app.utils.user_lookup import get_caller_user
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 _T = TypeVar("_T")
 
@@ -318,16 +324,18 @@ class KnowledgeHubService:
 
     async def _walk_pages(
         self,
-        fetch_page: Callable[[str | None, int], Awaitable[SearchPage]],
+        fetch_page: Callable[..., Awaitable[SearchPage]],
         cursor_token: str | None,
         page: int,
         limit: int,
         *,
         browse: bool = False,
+        placing: bool = False,
     ) -> SearchPage:
         """One page, by cursor if given, otherwise by reading the rows before `page` and then the page from where they end.
 
-        ``fetch_page(token, rows)`` reads ``rows`` rows past the cursor ``token`` (None: from the start); ``browse``: one level below a start."""
+        ``fetch_page(token, rows)`` reads ``rows`` rows past the cursor ``token`` (None: from the start); ``browse``: one level below a start. ``placing``:
+        ``fetch_page`` also takes ``skip``, the rows to pass over before its page in the same read (``kh_search.search_page``)."""
         async def fetch(token: str | None, rows: int = limit) -> SearchPage:
             # A provider that stopped looking at a bound before it had a page leaves a page with no rows and a cursor to go on with: go on, within a time budget,
             # so that in practice a caller sees rows or the end. Only if the budget runs out is the empty page returned (with its cursor).
@@ -350,10 +358,13 @@ class KnowledgeHubService:
         # (no rows, its cursor), never a page from too early.
         step = getattr(self.graph_provider, "kh_browse_skip_rows" if browse else "kh_skip_rows", 0)
         step = step if type(step) is int and step > limit else limit      # exactly an int: a spec'd test double passes isinstance
+        # A backend that takes large reads and a fetch that can pass over rows: the last up to ``step`` rows before the page are read with the page, in one read
+        # (the page then pays the listing's fixed cost once, not once for the rows before it and again for itself).
+        place = placing and step > limit
         token, left = None, (page - 1) * limit
         skipping = KH_SKIP_READS.set({"page_rows": limit})
         try:
-            while left > 0:
+            while left > (step if place else 0):
                 got = await fetch(token, min(left, step))
                 if not got.next_cursor:
                     return replace(got, rows=[], start_index=0, end_index=0, next_cursor=None, prev_cursor=None)
@@ -363,6 +374,21 @@ class KnowledgeHubService:
                 token = got.next_cursor
         finally:
             KH_SKIP_READS.reset(skipping)
+        started = time.monotonic()
+        while left:
+            got = await fetch_page(token, limit, skip=left)
+            if got.skipped == left and (got.scan_cursor or 0 < len(got.rows) < limit and got.next_cursor):
+                # placed, and the scan stopped at a bound inside the page: the page is read alone from where it starts, with a scan of its own, as after a read of the rows before it
+                return await fetch(got.placed_cursor)
+            if got.rows:
+                return got
+            if not got.next_cursor:
+                return replace(got, rows=[], start_index=0, end_index=0, next_cursor=None, prev_cursor=None)
+            if got.skipped == left or (not got.skipped and time.monotonic() - started >= SCAN_BUDGET_S):
+                return got
+            # the scan stopped at a bound before every row before the page was passed: the rest are passed from where it got to
+            left -= got.skipped
+            token = got.next_cursor
         return await fetch(token)
 
     def _page_from_partition(
@@ -414,6 +440,7 @@ class KnowledgeHubService:
         # ahead is the one the caller just came from and always exists.
         has_next = part["hasMore"] if direction == "next" else True
         has_prev = (cursor is not None) if direction == "next" else part["hasMore"]
+        total, total_capped = at_least_shown(total, seen_before + len(rows), capped=total_capped)
 
         def issue(row: dict[str, Any], next_direction: str, items_seen: int) -> str:
             return encode(
@@ -515,16 +542,20 @@ class KnowledgeHubService:
 
         if parent_id is None and flatten:
             # The search partitions by connector, so it needs the grants too; a
-            # provider that reads them per connector does so inside each page.
-            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True:
-                access = _without_apps(
-                    await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id),
-                    excluded,
-                )
+            # provider that reads them per connector does so inside each page,
+            # when it can read them there for this listing now.
+            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True \
+                    or not await self.graph_provider.kh_pages_read_grants(user_key, org_id, sorted(access["gated_app_ids"])):
+                fresh = await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
+                # An App the viewer was gated into after the first read was never asked whether it is hidden (a project's own
+                # file collection): ask it now, as the first read's were, rather than list it
+                gained = sorted(set(fresh.get("gated_app_ids") or ()) - set(access.get("gated_app_ids") or ()) - excluded)
+                hidden_now = frozenset(await self.graph_provider.get_hidden_app_ids(gained)) if gained else frozenset()
+                access = _without_apps(fresh, excluded | hidden_now)
                 if within is not None:
                     access = _only_apps(access, within)
 
-            async def fetch_global(token: str | None, rows: int) -> SearchPage:
+            async def fetch_global(token: str | None, rows: int, skip: int = 0) -> SearchPage:
                 self._decode_cursor(token, secret, user_id, org_id, mode=mode)
                 return await search_page(
                     self.graph_provider,
@@ -534,9 +565,10 @@ class KnowledgeHubService:
                     access=access, limit_apps=limit_apps,
                     # Depth counts from the root, and each App is one hop below it.
                     max_depth=max_depth - 1 if max_depth < 50 else 50,
+                    skip=skip,
                 )
             try:
-                global_page = await self._walk_pages(fetch_global, cursor, page, limit)
+                global_page = await self._walk_pages(fetch_global, cursor, page, limit, placing=True)
             except CursorError as exc:
                 raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
             return global_page, None
@@ -659,7 +691,9 @@ class KnowledgeHubService:
         for candidate in await self.graph_provider.get_knowledge_hub_warm_samples():
             user_id, org_id = candidate["userId"], candidate["orgId"]
             # An App the user has switched off (demo data) leaves their gate: every browse under it would be refused.
-            if candidate["appId"] not in await self._excluded_apps(user_id, org_id):
+            with for_org(org_id, job="kh_plan_keeper"):
+                excluded = await self._excluded_apps(user_id, org_id)
+            if candidate["appId"] not in excluded:
                 sample = candidate
                 break
         if sample is None:
@@ -680,7 +714,9 @@ class KnowledgeHubService:
                 })
         for request in requests:
             try:
-                await self.get_nodes(user_id=user_id, org_id=org_id, **request)
+                # No request bound an org here: the keeper runs on its own, so each browse is bound to its sample's org.
+                with for_org(org_id, job="kh_plan_keeper"):
+                    await self.get_nodes(user_id=user_id, org_id=org_id, **request)
             except Exception as exc:
                 self.logger.warning("knowledge hub plan warm-up request failed: %s", exc)
         return len(requests)
@@ -706,16 +742,12 @@ class KnowledgeHubService:
         return bool(doc) and doc.get("connectorId") in app_ids
 
     async def _resolve_user(self, user_id: str, org_id: str) -> Any | None:
-        """Resolve graph user node from external userId. EE overrides for org-scoped lookup."""
-        return await get_caller_user(self.graph_provider, user_id)
+        """Resolve the graph user node from the external userId, in the request's org: a person in two orgs has one
+        in each, and the browse's access context is built from it. An edition may override."""
+        from app.edition_config import user_lookup_scope
 
-    async def _get_user_app_ids(
-        self, user_key: str, org_id: str
-    ) -> list[str]:
-        """Return app IDs accessible to this user. EE overrides for org-scoped lookup."""
-        owned_app_ids = await self.graph_provider.get_user_app_ids(user_key)
-        shared_app_ids = await self.graph_provider.get_user_permission_app_ids(user_key, org_id)
-        return list(dict.fromkeys([*owned_app_ids, *shared_app_ids]))
+        # A lookup that failed is not a missing user: the error reaches get_nodes, which answers busy or failed.
+        return await get_caller_user(self.graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
 
     def _has_flattening_filters(self, q: str | None, node_types: list[str] | None,
                                  record_types: list[str] | None, origins: list[str] | None,
@@ -929,7 +961,7 @@ class KnowledgeHubService:
             has_prev = page_result.prev_cursor is not None
             page_result = self._only_signed_cursors(page_result, await self._get_cursor_secret())
 
-            await self._stamp_collection_roles(page_result.rows, user_key)
+            await self._stamp_collection_roles(page_result.rows, user_key, org_id)
             items = [self._doc_to_node_item(row) for row in page_result.rows]
             user_email = user.get('email')
             for item in items:
@@ -1062,6 +1094,10 @@ class KnowledgeHubService:
                 # Some other statement of this request found the transaction pool spent, or the deadline passed inside the batch check:
                 # a retry, not a failure.
                 return self._refusal(parent_id, page, limit, str(busy or KnowledgeHubListingBusy()), 503)
+            if error_class.retry_later(e):
+                # The graph store dropped the connection, timed out or is restarting: the web app asks again on a 503.
+                self.logger.warning("Knowledge hub listing: the graph store could not answer (%s)", error_class.innermost_type(e))
+                return self._refusal(parent_id, page, limit, DATABASE_UNREACHABLE, 503)
             self.logger.error("❌ Failed to get nodes: %s", e, exc_info=True)
             return KnowledgeHubNodesResponse(
                 success=False,
@@ -1267,7 +1303,7 @@ class KnowledgeHubService:
                 kb_id = doc.get("connectorId")
             if not kb_id:
                 return None
-            role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+            role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id)
             return role if isinstance(role, str) else None
         except Exception as e:
             self.logger.warning("Could not read the collection role for %s: %s", parent_id, e)
@@ -1293,6 +1329,8 @@ class KnowledgeHubService:
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
                 "indexingStatus": doc.get("indexingStatus"),
+                "reason": doc.get("reason"),
+                "uploadedBy": doc.get("uploadedBy"),
                 "embedDone": doc.get("embedDone"),
                 "embedTotal": doc.get("embedTotal"),
                 "createdAt": node.created_at or 0,
@@ -1306,7 +1344,7 @@ class KnowledgeHubService:
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
             })
         if user and user.get("_key"):
-            await self._stamp_collection_roles(rows, user["_key"])
+            await self._stamp_collection_roles(rows, user["_key"], org_id)
         items = [self._doc_to_node_item(row) for row in rows]
         for item in items:
             if item.webUrl:
@@ -1374,6 +1412,7 @@ class KnowledgeHubService:
             recordGroupType=doc.get('recordGroupType'),
             indexingStatus=doc.get('indexingStatus'),
             reason=doc.get('reason'),
+            uploadedBy=doc.get('uploadedBy'),
             **_embed_progress(doc),
             createdAt=doc.get('createdAt', 0),
             updatedAt=doc.get('updatedAt', 0),
@@ -1390,7 +1429,7 @@ class KnowledgeHubService:
         )
 
 
-    async def _stamp_collection_roles(self, rows: list[dict], user_key: str) -> None:
+    async def _stamp_collection_roles(self, rows: list[dict], user_key: str, org_id: str | None = None) -> None:
         """The listing leaves userRole off everything below an App. Collection
         content inherits flat from its collection, so its role is the caller's
         role on that collection, and the collections page gates edit and delete
@@ -1401,7 +1440,7 @@ class KnowledgeHubService:
             and not row.get('userRole') and row.get('connectorId')
         })
         roles = dict(zip(kb_ids, await asyncio.gather(*(
-            self.graph_provider.get_user_kb_permission(kb_id, user_key) for kb_id in kb_ids
+            self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id) for kb_id in kb_ids
         ))))
         for row in rows:
             if row.get('connectorId') in roles and row.get('nodeType') != 'app' and not row.get('userRole'):

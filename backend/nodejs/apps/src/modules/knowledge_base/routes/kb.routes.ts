@@ -30,6 +30,10 @@ import {
   setDemoDataPreference,
   setDemoDataWorkspace,
 } from '../controllers/kb_controllers';
+import {
+  PRINCIPAL_DEACTIVATION,
+  type PrincipalDeactivationPort,
+} from '../../agent-harness/application/principal-deactivation';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   getRecordByIdSchema,
@@ -62,19 +66,17 @@ import { extensionToMimeType, getMimeType } from '../../storage/mimetypes/mimety
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { FileProcessorService } from '../../../libs/middlewares/file_processor/fp.service';
-import { KB_UPLOAD_LIMITS } from '../constants/kb.constants';
+import { KB_UPLOAD_LIMITS, kbUploadAllowlist } from '../constants/kb.constants';
 import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { RequestHandler, Response, NextFunction } from 'express';
-import { Logger } from '../../../libs/services/logger.service';
 import { validateNoXSS, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
-import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
-
-const logger = Logger.getInstance({
-  service: 'KnowledgeBaseRoutes',
-});
+import {
+  bindPathLogFields,
+  guardPathParams,
+} from '../../../libs/middlewares/safe-path-params.middleware';
 
 export function createKnowledgeBaseRouter(
   container: Container,
@@ -94,6 +96,8 @@ export function createKnowledgeBaseRouter(
     'parentType',
     'parentId',
   );
+  // folderId, recordGroupId, parentType and parentId are not log context keys: they stay in the error line's params.
+  bindPathLogFields(router, { kbId: 'kb_id', recordId: 'record_id' });
 
   // Helper: resolve current max upload size (bytes) from platform settings
   const resolveMaxUploadSize = async (): Promise<number> => {
@@ -147,6 +151,7 @@ export function createKnowledgeBaseRouter(
     strictFileUpload: boolean;
     allowedExtensions?: string[];
     partialUpload?: boolean;
+    rejectEmptyFiles?: boolean;
   }): RequestHandler[] => {
     const handler: RequestHandler = async (
       req: AuthenticatedUserRequest,
@@ -165,7 +170,9 @@ export function createKnowledgeBaseRouter(
           strictFileUpload: opts.strictFileUpload,
           allowedExtensions: opts.allowedExtensions,
           partialUpload: opts.partialUpload,
+          rejectEmptyFiles: opts.rejectEmptyFiles,
           resolveMimeType: (ext: string) => getMimeType(ext),
+          checkContent: true,
         });
         const upload = service.upload();
         upload(req, res, (err: any) => {
@@ -174,7 +181,6 @@ export function createKnowledgeBaseRouter(
           process(req, res, next);
         });
       } catch (_e) {
-        logger.error('Error creating dynamic buffer upload', { error: _e });
         next(_e);
       }
     };
@@ -220,7 +226,11 @@ export function createKnowledgeBaseRouter(
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_WRITE),
     ValidationMiddleware.validate(demoDataWorkspaceSchema),
-    setDemoDataWorkspace(appConfig),
+    setDemoDataWorkspace(appConfig, () =>
+      container.isBound(PRINCIPAL_DEACTIVATION)
+        ? container.get<PrincipalDeactivationPort>(PRINCIPAL_DEACTIVATION)
+        : null,
+    ),
   );
 
   // Knowledge Hub unified browse API - Root
@@ -339,7 +349,6 @@ export function createKnowledgeBaseRouter(
           })
           .end();
       } catch (_e) {
-        logger.error('Error getting limits', { error: _e });
         next(_e);
       }
     },
@@ -380,16 +389,14 @@ export function createKnowledgeBaseRouter(
     // File processing middleware (dynamic max size)
     ...createDynamicBufferUpload({
       fieldName: 'files',
-      allowedMimeTypes: Object.values(extensionToMimeType),
-      allowedExtensions: Object.keys(extensionToMimeType).map((e) =>
-        e.toLowerCase(),
-      ),
+      ...kbUploadAllowlist(extensionToMimeType),
       maxFilesAllowed: KB_UPLOAD_LIMITS.maxFilesPerRequest,
       isMultipleFilesAllowed: true,
       strictFileUpload: true,
       // Reject oversize / unsupported files individually instead of failing the
       // whole batch; rejected files are reported back as per-file failures.
       partialUpload: true,
+      rejectEmptyFiles: true,
     }),
     // Validate multipart form data after file processing
     validateMultipartFormData,

@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import AccessLimit
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
 from app.services.graph_db.postgres.base import _pgbool
+from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -24,6 +26,25 @@ PAG = "PARENT_AND_GRANT"
 PRINCIPALS = ["users", "groups", "roles", "teams", "organizations"]
 
 
+def app_of_org(a: str, org: str) -> str:
+    """Whether app ``a`` (alias of a graph.nodes row) is org ``org``'s: its orgId names that org, or it has none (one the orgId backfill could
+    not stamp) and that org links it (an orgAppRelation edge), as the connector list reads it. An orgId naming another org never is. The
+    edge is read in the app's own org partition, so it plays the part of ``aql_app_in_org`` / ``cypher_app_in_org`` (org_scope.py)."""
+    return (f"({a}.doc->>'orgId' = {org} OR (coalesce({a}.doc->>'orgId', '') = '' AND EXISTS (SELECT 1 FROM graph.edges kh_oa"
+            f" WHERE kh_oa.org_id = {a}.org_id AND kh_oa.coll = 'orgAppRelation' AND kh_oa.from_coll = 'organizations' AND kh_oa.from_id = {org}"
+            f" AND kh_oa.to_coll = 'apps' AND kh_oa.to_id = {a}.id)))")
+
+
+def limit_admits(a: str, org: str, user_id: str, user_key: str) -> str:
+    """Whether a limited app (alias ``a``, ``accessLimit`` not null) lets the user through, whatever edges exist: CREATOR only the user whose ``userId``
+    (SQL ``user_id``) is the app's ``createdBy``, ORG every member of the app's own org (the user, node id ``user_key``, has a belongsTo edge of entityType
+    ORGANIZATION to the organization whose id is the app's ``orgId``). Any other value lets nobody through; so does a NULL comparison. A cleared limit is
+    stored null or removed, and ``->>`` reads both as NULL. The one definition, as ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
+    return (f"(({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
+            f" OR ({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
+            f" JOIN graph.nodes lo ON lo.org_id = lb.org_id AND lo.coll = 'organizations' AND lo.id = lb.to_id"
+            f" WHERE lb.org_id = {org} AND lb.coll = 'belongsTo' AND lb.from_coll = 'users' AND lb.from_id = {user_key} AND lb.to_coll = 'organizations'"
+            f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION')))")
 
 
 _DECLARED_BOUND = 100000        # the rows of graph.declared_record_groups: a read that reaches it may be partial
@@ -43,6 +64,7 @@ async def _declared_groups(tx: Tx, org: str, app_id: str) -> list[str]:
 
 _VRID_SQL = "/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, doc, doc->>'connectorId' AS app_id FROM graph.records_by_virtual_id($1::text[])"       # the vetted read of graph_0004
 _VRID_PAGE = 5000
+_VRID_IDS = 1000        # the most ids the vetted read takes in one call
 _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
@@ -50,22 +72,105 @@ _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc
       AND t.coll IN ('records', 'recordGroups', 'apps') AND t.id = ANY($2::text[])"""
 _HIER_TYPES = ["PARENT_CHILD", "ATTACHMENT"]
 _CHUNK = 10_000
-# On a large org the planner prices these key lookups (an id list, a principal's edges filtered past the key) far above jit_above_cost, and compiling
-# each one (~100 ms) costs more than the read. Local to the transaction; it changes no answer, so it may outlive the walk in a caller's transaction.
-NO_JIT = "/* pipeshub:graph.access_no_jit */ SELECT set_config('jit', 'off', true)"
 
 
-async def _info(tx: Tx, org: str, nodes: list[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
-    """connectorId, deletion and access rule of nodes, one primary-key lookup per collection (no join, so no plan depends on statistics)."""
+PREFETCH_MAX = 5_000        # nodes one check's prefetch reads up the hierarchy at most; past it the walks read level by level, as without it. Measured at 10M records over
+# the listing, browse and navigate paths: p99 1,191 nodes a check, max 2,431, so this holds every one measured with room, and a check past it wastes at most this read
+# What the walks up of one check (``_up``: ``_parents``, ``_info``, ``_inherit_pairs``, ``Grants.see``) read, read once for every node above the check's starts: each start and
+# everything above it over hierarchy edges (the starts' own record groups too), and per node what each of those reads asks of it, read the same way (each a seek on a key,
+# fenced by OFFSET 0, as ``CHILDREN`` reads going down). The recursion keeps a node once (a cycle ends there); the outer LIMIT stops it at PREFETCH_MAX + 1 nodes.
+PREFETCH = """/* pipeshub:graph.access_prefetch */ WITH RECURSIVE s(c, i) AS (SELECT * FROM unnest($2::text[], $3::text[])
+        UNION SELECT 'recordGroups', b.to_id FROM unnest($2::text[], $3::text[]) AS q(c, i) CROSS JOIN LATERAL (SELECT b.to_id FROM graph.edges b WHERE b.org_id = $1
+          AND b.coll = 'belongsTo' AND b.from_coll = q.c AND b.from_id = q.i AND b.to_coll = 'recordGroups' OFFSET 0) b),
+    up(c, i) AS (SELECT c, i FROM s
+        UNION SELECT e.from_coll, e.from_id FROM up u CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+          AND e.to_id = u.i AND e.doc->>'relationshipType' = ANY($4::text[]) OFFSET 0) e),
+    n AS MATERIALIZED (SELECT c, i FROM up LIMIT $7)
+SELECT n.c, n.i, x.cid, x.deleted, x.rule, x.model,
+    (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll)), '[]')::text FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+       AND e.to_id = n.i AND e.doc->>'relationshipType' = ANY($4::text[])) AS parents,
+    (SELECT coalesce(json_agg(json_build_array(h.from_coll, h.to_coll, h.to_id)), '[]')::text FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'inheritPermissions'
+       AND h.from_id = n.i) AS inherits,
+    CASE WHEN $5::text[] IS NOT NULL THEN (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type')), '[]')::text FROM graph.edges e
+       WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = n.i AND e.from_id = ANY($5::text[]) AND e.from_coll = ANY($6::text[])
+         AND e.to_coll IN ('records', 'recordGroups')) END AS grants
+FROM n LEFT JOIN LATERAL (SELECT t.doc->>'connectorId' AS cid, coalesce((t.doc->>'isDeleted')::boolean, false) AS deleted, coalesce(t.doc->>'accessRule', 'OPEN') AS rule,
+    t.doc->>'permissionModel' AS model FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = n.c AND t.id = n.i OFFSET 0) x ON true"""
+
+
+class Prefetch:
+    """What :data:`PREFETCH` read for one check, in its snapshot, answering the walks' reads for the nodes it covers. A read covers a node only as that read asks of it:
+    parents, inherit edges and grants are read by id (every collection, as ``_parents``, ``_inherit_pairs`` and ``Grants.see`` read them), node info by the node, and grants
+    only for the holders they were read for. Anything it does not cover is read from the database as before, so the cache can save statements but never change an answer."""
+
+    def __init__(self, tx: Tx, holders: list[str] | None) -> None:
+        self.tx, self.holders = tx, holders
+        self.info: dict[Node, dict[str, Any] | None] = {}          # None: the node is not in the graph
+        self.parents: dict[str, list[tuple[str, str, str]]] = {}   # to_id -> (from_coll, from_id, to_coll) of its hierarchy edges
+        self.inherits: dict[str, list[tuple[str, str, str]]] = {}  # from_id -> (from_coll, to_coll, to_id)
+        self.grants: dict[str, list[tuple[str, str, str, str, str | None]]] = {}   # to_id -> permission edges from ``holders``
+
+    @staticmethod
+    def of(tx: Tx) -> Prefetch | None:
+        pf = getattr(tx, "access_prefetch", None)
+        return pf if pf is not None and pf.tx is tx else None
+
+
+async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | None) -> Prefetch | None:
+    """Read :data:`PREFETCH` for the starts, in a snapshot unit only (a unit reading at each statement reads each level at its own commit, as the walks always did)."""
+    if not starts or PREFETCH_MAX <= 0 or not getattr(tx, "snapshot", False):
+        return None
+    rows = await tx.fetch(PREFETCH, org, [c for c, _ in starts], [i for _, i in starts], _HIER_TYPES, holders, PRINCIPALS, PREFETCH_MAX + 1)
+    if len(rows) > PREFETCH_MAX:
+        return None
+    pf = Prefetch(tx, holders)
+    for r in rows:
+        pf.info[(r["c"], r["i"])] = None if r["rule"] is None else {"coll": r["c"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
+        pf.parents[r["i"]] = [tuple(x) for x in json.loads(r["parents"])]
+        pf.inherits[r["i"]] = [tuple(x) for x in json.loads(r["inherits"])]
+        if r["grants"] is not None:
+            pf.grants[r["i"]] = [tuple(x) for x in json.loads(r["grants"])]
+    return pf
+
+
+# connectorId, deletion and access rule of nodes, every collection in one statement: each node by its primary key (LATERAL ... OFFSET 0, so no plan depends on statistics).
+NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid, coalesce((n.doc->>'isDeleted')::boolean, false) AS deleted,
+    coalesce(n.doc->>'accessRule', 'OPEN') AS rule, n.doc->>'permissionModel' AS model
+    FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.c AND n.id = k.i OFFSET 0) n"""
+
+
+def _known(tx: Tx) -> dict[Node, dict[str, Any] | None] | None:
+    """The node info one access check has read, in a snapshot unit (``accessible_rows`` holds it for the check, as its prefetch): each node is read once by all the check's
+    walks, not once per level and walk and again for its grants. None otherwise: a unit that reads at each statement reads each level at its own commit, as before."""
+    return getattr(tx, "access_known", None)
+
+
+async def _info(tx: Tx, org: str, nodes: list[tuple[str, str]], known: dict[Node, dict[str, Any] | None] | None = None) -> dict[tuple[str, str], dict[str, Any]]:
+    """connectorId, deletion and access rule of nodes (a node not in the graph is left out). ``known`` (by default the check's, :func:`_known`) holds what was read already
+    (None: not in the graph) and takes what this call reads."""
     out: dict[tuple[str, str], dict[str, Any]] = {}
-    by_coll: dict[str, list[str]] = {}
-    for c, i in nodes:
-        by_coll.setdefault(c, []).append(i)
-    for coll, ids in by_coll.items():
-        for k in range(0, len(ids), _CHUNK):
-            for r in await tx.fetch("""/* pipeshub:graph.access_node_info */ SELECT id, doc->>'connectorId' AS cid, coalesce((doc->>'isDeleted')::boolean, false) AS deleted,
-                coalesce(doc->>'accessRule', 'OPEN') AS rule, doc->>'permissionModel' AS model FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])""", org, coll, ids[k:k + _CHUNK]):
-                out[(coll, r["id"])] = {"coll": coll, "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
+    known = _known(tx) if known is None else known
+    if known is None:
+        known = {}
+    pf = Prefetch.of(tx)
+    left = []
+    for n in dict.fromkeys(nodes):
+        if n in known:
+            v = known[n]
+        elif pf is not None and n in pf.info:
+            v = pf.info[n]
+        else:
+            left.append(n)
+            continue
+        if v is not None:
+            out[n] = dict(v)
+    for k in range(0, len(left), _CHUNK):
+        part = left[k:k + _CHUNK]
+        for n in part:
+            known[n] = None
+        for r in await tx.fetch(NODE_INFO, org, [c for c, _ in part], [i for _, i in part]):
+            known[(r["coll"], r["id"])] = v = {"coll": r["coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
+            out[(r["coll"], r["id"])] = dict(v)
     return out
 
 
@@ -80,6 +185,10 @@ class Grants(set):
         self._grantees, self._gated, self._linked = set(grantees or ()), set(gated), linked or {}
         self._seen: set[str] = set()
 
+    def holders(self) -> list[str]:
+        """The principals whose permission edges :meth:`see` reads."""
+        return sorted({*self._grantees, *(h for hs in self._linked.values() for h in hs)})
+
     async def see(self, tx: Tx, org: str, ids: Iterable[str]) -> None:
         """Read whether these nodes are granted (``granted_targets``'s rules per node: a live record or group of a gated connector, an organisation's edge only when its
         type shares with the organisation, a source account's grants only inside its own connector)."""
@@ -87,20 +196,26 @@ class Grants(set):
             return
         new = [i for i in dict.fromkeys(ids) if i not in self._seen]
         self._seen.update(new)
-        holders = sorted({*self._grantees, *(h for hs in self._linked.values() for h in hs)})
+        holders = self.holders()
         if not new or not holders:
             return
         hits: dict[Node, set[str]] = {}         # node -> the connectors it may be granted in
+        edges: list[Any] = []
+        pf = Prefetch.of(tx)
+        if pf is not None and pf.holders == holders:
+            edges += [{"from_coll": fc, "from_id": fi, "to_coll": tc, "to_id": ti, "t": t} for i in new if i in pf.grants for fc, fi, tc, ti, t in pf.grants[i]]
+            new = [i for i in new if i not in pf.grants]
         for k in range(0, len(new), _CHUNK):
-            for r in await tx.fetch("""/* pipeshub:graph.access_grants_of */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e
+            edges += await tx.fetch("""/* pipeshub:graph.access_grants_of */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e
                 WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = ANY($2::text[]) AND e.from_id = ANY($3::text[]) AND e.from_coll = ANY($4::text[])
-                  AND e.to_coll IN ('records', 'recordGroups')""", org, new[k:k + _CHUNK], holders, PRINCIPALS):
-                org_edge = r["from_coll"] == "organizations"
-                cids = hits.setdefault((r["to_coll"], r["to_id"]), set())
-                if r["from_id"] in self._grantees and (not org_edge or r["t"] in ORG_SHARE_PERMISSION_TYPES):
-                    cids |= self._gated
-                if not org_edge:
-                    cids |= {c for c, hs in self._linked.items() if r["from_id"] in hs}
+                  AND e.to_coll IN ('records', 'recordGroups')""", org, new[k:k + _CHUNK], holders, PRINCIPALS)
+        for r in edges:
+            org_edge = r["from_coll"] == "organizations"
+            cids = hits.setdefault((r["to_coll"], r["to_id"]), set())
+            if r["from_id"] in self._grantees and (not org_edge or r["t"] in ORG_SHARE_PERMISSION_TYPES):
+                cids |= self._gated
+            if not org_edge:
+                cids |= {c for c, hs in self._linked.items() if r["from_id"] in hs}
         for (_, i), v in (await _info(tx, org, [n for n, cids in hits.items() if cids])).items():
             if v["cid"] and not v["deleted"] and v["cid"] in hits[(v["coll"], i)]:
                 self.add(i)
@@ -154,23 +269,45 @@ def _walk_seed(granted: set[str]) -> Callable[[str, bool, dict[str, Any]], bool]
 Node = tuple[str, str]
 
 
-async def _parents(tx: Tx, org: str, curs: list[Node], only: tuple[str, str] | None = None) -> dict[Node, list[Node]]:
-    """Hierarchy parents of each node; ``only`` = (parent collection, child collection) restricts the edges."""
+# The hierarchy parents of nodes ``$2``, each with its node info as ``NODE_INFO`` reads it (the parent by its primary key; ``found`` false: not in the graph), so a walk
+# learns the nodes of its next level with the edges that lead there instead of in a statement of their own.
+PARENTS = """/* pipeshub:graph.access_parents */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, p.id IS NOT NULL AS found, p.doc->>'connectorId' AS cid,
+    coalesce((p.doc->>'isDeleted')::boolean, false) AS deleted, coalesce(p.doc->>'accessRule', 'OPEN') AS rule, p.doc->>'permissionModel' AS model
+    FROM graph.edges e LEFT JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.from_coll AND n.id = e.from_id OFFSET 0) p ON true
+    WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_id = ANY($2::text[]) AND e.doc->>'relationshipType' = ANY($3::text[])"""
+
+
+async def _parents(tx: Tx, org: str, curs: list[Node], only: tuple[str, str] | None = None, known: dict[Node, dict[str, Any] | None] | None = None) -> dict[Node, list[Node]]:
+    """Hierarchy parents of each node; ``only`` = (parent collection, child collection) restricts the edges. The parents' node info goes into ``known`` (as ``_info``'s)."""
     want = set(curs)
     out: dict[Node, list[Node]] = {}
-    ids = [i for _, i in curs]
+    ids = list(dict.fromkeys(i for _, i in curs))
+    edges: list[Any] = []
+    pf = Prefetch.of(tx)
+    if pf is not None:
+        edges += [{"from_coll": fc, "from_id": fi, "to_coll": tc, "to_id": i} for i in ids if i in pf.parents for fc, fi, tc in pf.parents[i]]
+        ids = [i for i in ids if i not in pf.parents]
     for k in range(0, len(ids), _CHUNK):
-        for r in await tx.fetch("""/* pipeshub:graph.access_parents */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1
-            AND e.coll = 'nodeRelations' AND e.to_id = ANY($2::text[]) AND e.doc->>'relationshipType' = ANY($3::text[])""", org, ids[k:k + _CHUNK], _HIER_TYPES):
-            child = (r["to_coll"], r["to_id"])
-            if child in want and (only is None or (r["from_coll"], r["to_coll"]) == only):
-                out.setdefault(child, []).append((r["from_coll"], r["from_id"]))
+        rows = await tx.fetch(PARENTS, org, ids[k:k + _CHUNK], _HIER_TYPES)
+        edges += rows
+        if known is not None:
+            for r in rows:
+                known.setdefault((r["from_coll"], r["from_id"]), {"coll": r["from_coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
+                                 if r["found"] else None)
+    for r in edges:
+        child = (r["to_coll"], r["to_id"])
+        if child in want and (only is None or (r["from_coll"], r["to_coll"]) == only):
+            out.setdefault(child, []).append((r["from_coll"], r["from_id"]))
     return out
 
 
 async def _inherit_pairs(tx: Tx, org: str, curs: list[Node]) -> set[tuple[Node, Node]]:
     out: set[tuple[Node, Node]] = set()
-    ids = [i for _, i in curs]
+    ids = list(dict.fromkeys(i for _, i in curs))
+    pf = Prefetch.of(tx)
+    if pf is not None:
+        out |= {((fc, i), (tc, ti)) for i in ids if i in pf.inherits for fc, tc, ti in pf.inherits[i]}
+        ids = [i for i in ids if i not in pf.inherits]
     for k in range(0, len(ids), _CHUNK):
         for r in await tx.fetch("""/* pipeshub:graph.access_inherit_pairs */ SELECT i.from_coll, i.from_id, i.to_coll, i.to_id FROM graph.edges i WHERE i.org_id = $1
             AND i.coll = 'inheritPermissions' AND i.from_id = ANY($2::text[])""", org, ids[k:k + _CHUNK]):
@@ -183,6 +320,7 @@ async def _up(tx: Tx, org: str, starts: list[tuple[str, Node]], step: Callable[.
     """From each start (sid, node) up the hierarchy. ``step(sid, cur, cur_info, inherits, parent, parent_info)`` says whether to go from ``cur`` to
     ``parent``; ``visit(sid, node, depth)`` sees every node reached, the start included. ``grants`` sees each level's nodes before they are stepped or visited."""
     seen: set[tuple[str, Node]] = set(starts)
+    known = _known(tx)
     for sid, n in starts:
         visit(sid, n, 0)
     frontier = list(seen)
@@ -190,9 +328,9 @@ async def _up(tx: Tx, org: str, starts: list[tuple[str, Node]], step: Callable[.
         if not frontier:
             break
         curs = list({n for _, n in frontier})
-        parents = await _parents(tx, org, curs, only)
+        parents = await _parents(tx, org, curs, only, known)
         every = list({*curs, *(p for ps in parents.values() for p in ps)})
-        info = await _info(tx, org, every)
+        info = await _info(tx, org, every, known)
         inh = await _inherit_pairs(tx, org, curs)
         if grants is not None:
             await grants.see(tx, org, [i for _, i in every])
@@ -273,6 +411,38 @@ async def below_seed(tx: Tx, org: str, ids: list[str], colls: list[str], appids:
 
 
 
+# The children of the frontier over hierarchy edges, with what the hop needs of each. Every read is a seek on a key, under kg.reader.seeks, so no plan depends
+# on statistics: as joins, on a leaf whose statistics put the org at a row (its rows written after the last analyse), the planner read the org's nodes and
+# scanned the parent's edges once per node, then the org's inherit edges once per child (seconds for a few thousand children, past the statement timeout
+# for more). The children by parent in byte order (edges_by_neighbour_out, as kg.dependents reads them), each child by its primary key, its inherit edge
+# to that parent by the primary key with the child as a range of one value (as hierarchy.py spells a key).
+# ``open``: nothing to test on the child but that it is live.
+CHILDREN_OPEN = """/* pipeshub:graph.access_children_open */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model, n.doc->>'connectorId' AS cid
+    FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (
+      SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = k.c
+        AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>'relationshipType' = ANY($4::text[])
+      ORDER BY e.from_coll, e.from_id COLLATE "C", e.to_coll COLLATE "C", e.to_id COLLATE "C" OFFSET 0) e
+    CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)"""
+# The hop rule of ``$5`` on the child's rule, whether it inherits from this parent and whether it is granted (``$6``), so a child the walk cannot take is
+# never read back.
+CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model, n.doc->>'connectorId' AS cid
+    FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (
+      SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = k.c
+        AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>'relationshipType' = ANY($4::text[])
+      ORDER BY e.from_coll, e.from_id COLLATE "C", e.to_coll COLLATE "C", e.to_id COLLATE "C" OFFSET 0) e
+    CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
+    LEFT JOIN LATERAL (SELECT 1 AS hit FROM graph.edges i WHERE i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.from_id >= e.to_id AND i.from_id <= e.to_id
+      AND i.from_coll = e.to_coll AND i.to_coll = e.from_coll AND i.to_id = e.from_id ORDER BY i.from_id LIMIT 1) i ON true
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+      AND CASE $5 WHEN 'app' THEN (i.hit IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN'))
+                    OR (n.id = ANY($6::text[]) AND ((i.hit IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('RESTRICTED', 'PARENT_AND_GRANT'))
+                                                     OR coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN')))
+                  WHEN 'seed' THEN (coalesce(n.doc->>'accessRule', 'OPEN') = 'OPEN' AND (i.hit IS NOT NULL OR n.id = ANY($6::text[])))
+                    OR (n.doc->>'accessRule' = 'PARENT_AND_GRANT' AND i.hit IS NOT NULL AND n.id = ANY($6::text[]))
+                  ELSE e.to_coll = 'recordGroups' END"""
+
+
 async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "") -> set[Node]:
     """The nodes below ``starts`` over hierarchy edges, a level at a time (``MAX_HOPS``, as the walks up). The statement holds the whole hop rule of
     ``mode`` (the child's rule, whether it inherits from its parent, whether it is granted), so a child the walk cannot take is never read back:
@@ -284,29 +454,14 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
     for _ in range(MAX_HOPS):
         if not frontier:
             break
-        ids = [i for _, i in frontier]
         found: list[tuple[Node, Node, str | None, str | None]] = []
-        for k in range(0, len(ids), _CHUNK):
-            if mode == "open":      # nothing to test on the child, so no join to its inherit edge (without statistics that join is planned by the parent, a scan per child)
-                rows = await tx.fetch("""/* pipeshub:graph.access_children_open */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model,
-                      n.doc->>'connectorId' AS cid
-                    FROM graph.edges e JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id
-                    WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = ANY($4::text[]) AND e.from_id = ANY($2::text[]) AND e.doc->>'relationshipType' = ANY($3::text[])
-                      AND NOT coalesce((n.doc->>'isDeleted')::boolean, false)""", org, ids[k:k + _CHUNK], _HIER_TYPES, sorted({c for c, _ in frontier}))
-            else:
-                rows = await tx.fetch("""/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model,
-                      n.doc->>'connectorId' AS cid
-                    FROM graph.edges e JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id
-                    LEFT JOIN graph.edges i ON i.org_id = e.org_id AND i.coll = 'inheritPermissions' AND i.from_coll = e.to_coll AND i.from_id = e.to_id
-                      AND i.to_coll = e.from_coll AND i.to_id = e.from_id
-                    WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = ANY($6::text[]) AND e.from_id = ANY($2::text[]) AND e.doc->>'relationshipType' = ANY($3::text[])
-                      AND NOT coalesce((n.doc->>'isDeleted')::boolean, false)
-                      AND CASE $4 WHEN 'app' THEN (i.from_id IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN'))
-                                    OR (n.id = ANY($5::text[]) AND ((i.from_id IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('RESTRICTED', 'PARENT_AND_GRANT'))
-                                                                     OR coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN')))
-                                  WHEN 'seed' THEN (coalesce(n.doc->>'accessRule', 'OPEN') = 'OPEN' AND (i.from_id IS NOT NULL OR n.id = ANY($5::text[])))
-                                    OR (n.doc->>'accessRule' = 'PARENT_AND_GRANT' AND i.from_id IS NOT NULL AND n.id = ANY($5::text[]))
-                                  ELSE e.to_coll = 'recordGroups' END""", org, ids[k:k + _CHUNK], _HIER_TYPES, mode, granted_l, sorted({c for c, _ in frontier}))
+        for k in range(0, len(frontier), _CHUNK):
+            pairs = frontier[k:k + _CHUNK]
+            async with seeks(tx):
+                if mode == "open":
+                    rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES)
+                else:
+                    rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l)
             found += [((r["from_coll"], r["from_id"]), (r["to_coll"], r["to_id"]), r["model"], r["cid"]) for r in rows]
         frontier = []
         for p, c, model, cid in found:
@@ -377,7 +532,6 @@ async def probe_grants(tx: Tx, org: str, probe: dict[str, Any], cross: list[str]
 
 
 async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str], access: dict[str, Any]) -> list[dict[str, Any]]:
-    await tx.fetchval(NO_JIT)
     if access.get("probe"):      # a browse that tests grants from the node: its grants are read here, by the test Neo4j makes on the node
         access = {**access, "by_connector": await probe_grants(tx, org, access["probe"], access.get("cross"))}
     gated = set(access["gated_app_ids"])
@@ -387,16 +541,26 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
     if vrids:
         seen_ids = {r["id"] for r in rows}
         found = None
-        if len(vrids) <= 1000 and all(0 < len(v) <= 200 for v in vrids):      # the vetted read of graph_0004: the deleted and placeholder records are dropped here
-            raw = await tx.fetch(_VRID_SQL, vrids)
-            if len(raw) < _VRID_PAGE:
-                asked = set(node_ids)
-                found = []
+        uniq = list(dict.fromkeys(vrids))
+        if all(0 < len(v) <= 200 for v in uniq):      # the vetted read of graph_0004, a page of ids per call: the deleted and placeholder records are dropped here
+            # The statement below cannot use the key's index under row security (`->>` is not leakproof) and reads the whole org at any size;
+            # the vetted read probes the index once per id, so a batch of any size costs its ids.
+            asked = set(node_ids)
+            found = []
+            taken: set[str] = set()
+            for k in range(0, len(uniq), _VRID_IDS):
+                raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS])
+                if len(raw) >= _VRID_PAGE:
+                    found = None
+                    break
                 for r in raw:
+                    if r["node_id"] in taken:      # a record whose virtual record id moved between two pages (read committed) matches both
+                        continue
                     d = json.loads(r["doc"]) if isinstance(r["doc"], str) else r["doc"]
                     if not _pgbool(d.get("isDeleted")) and (not _pgbool(d.get("isPlaceholder")) or r["node_id"] in asked):
                         found.append({"coll": "records", "id": r["node_id"], "doc": r["doc"], "app_id": r["app_id"]})      # PostgreSQL's text of the id, as the other arms compare it
-        if found is None:
+                        taken.add(r["node_id"])
+        if found is None:      # shortcut: reads the whole org; only for an id over 200 characters or a page reaching 5000 records, split the page if those occur
             found = await tx.fetch("""/* pipeshub:graph.access_targets_vrid */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
             FROM graph.nodes t
             WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
@@ -432,6 +596,19 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
             if app_of_kb[r["from_id"]] == r["to_id"]:      # a member of its own app, not of another that also opens everything
                 ok.add(r["from_id"])
     pending = [p for p in pending if p[1] not in ok]
+    if pending:
+        # the walks below read up from these nodes level by level: what they would read is read for all of them at once (``Prefetch``), and any read it does not cover goes on as before
+        tx.access_prefetch = await _prefetch(tx, org, [(p[0], p[1]) for p in pending], granted.holders() if granted.probing else None)
+        tx.access_known = {} if getattr(tx, "snapshot", False) else None
+        try:
+            return await _decide_pending(tx, org, pending, apps, granted, ok, targets, access)
+        finally:
+            tx.access_prefetch = tx.access_known = None
+    return await _finish(tx, org, targets, ok, access)
+
+
+async def _decide_pending(tx: Tx, org: str, pending: list[tuple[str, str, dict[str, Any], str]], apps: dict[str, bool], granted: Grants, ok: set[str],
+                          targets: list[tuple[str, str, dict[str, Any], str | None]], access: dict[str, Any]) -> list[dict[str, Any]]:
     if pending:
         ids, colls, appids = [p[1] for p in pending], [p[0] for p in pending], [p[3] for p in pending]
         opens = [apps[p[3]] for p in pending]
@@ -477,6 +654,10 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
                 bad |= {r["sid"] for r in dd if r["gid"] in dg2_ok}
                 good = {(r["sid"]) for r in pairs if r["seed"] not in bad}
                 ok |= good
+    return await _finish(tx, org, targets, ok, access)
+
+
+async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str], access: dict[str, Any]) -> list[dict[str, Any]]:
     # a record outside every app (a chat attachment): only a grant on the record itself opens it
     orphan = [(c, i, d) for c, i, d, a in targets if i not in ok and c == "records" and d.get("origin") not in (None, "CONNECTOR")]
     if orphan and access["grantee_ids"]:

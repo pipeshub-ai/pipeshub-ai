@@ -8,6 +8,8 @@ import { deriveUserActionSecret } from '../utils/jwtKeys';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { Request } from 'express';
 import { isMcpRelay, relayKey } from '../middlewares/mcp-relay';
+import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from './token-class';
+import { sessionNow } from '../utils/session-clock';
 
 interface TokenPayload extends Record<string, any> {}
 
@@ -30,7 +32,13 @@ interface TokenPayload extends Record<string, any> {}
  * always truthy, so without this guard an empty secret sails past that check
  * and every token forged with an empty HMAC key verifies successfully.
  */
-function toVerificationKey(secret: string): KeyObject {
+/** Callers `.catch` a refused token, so a verification error must reject rather than throw. */
+const settled = <T>(verify: () => T): Promise<T> =>
+  new Promise((resolve) => {
+    resolve(verify());
+  });
+
+export function toVerificationKey(secret: string): KeyObject {
   if (!secret) {
     throw new Error('JWT secret is not configured');
   }
@@ -42,7 +50,7 @@ function toVerificationKey(secret: string): KeyObject {
 
 /** Algorithms a key type can legitimately verify, so a token's own `alg`
  * header cannot steer verification onto a weaker scheme. */
-function algorithmsFor(key: KeyObject): jwt.Algorithm[] {
+export function algorithmsFor(key: KeyObject): jwt.Algorithm[] {
   return key.type === 'secret'
     ? ['HS256', 'HS384', 'HS512']
     : [
@@ -96,20 +104,27 @@ export class AuthTokenService {
     return isMcpRelay(req, this.relayVerificationKey);
   }
 
+  /** The claims of a regular token signed with this service's key; throws when it does not verify. */
+  private verifiedRegular(token: string): TokenPayload {
+    return jwt.verify(token, this.jwtVerificationKey, {
+      algorithms: this.jwtAlgorithms,
+    }) as TokenPayload;
+  }
+
   async verifyToken(token: string): Promise<TokenPayload> {
     try {
-      const decoded = jwt.verify(token, this.jwtVerificationKey, {
-        algorithms: this.jwtAlgorithms,
-      }) as TokenPayload;
-
-      return decoded;
+      return this.verifiedRegular(token);
     } catch (error) {
       // Not logged here: the layer that answers the 401 logs it once, with this cause.
       throw withCause(new UnauthorizedError('Invalid token'), error);
     }
   }
 
-  async verifyScopedToken(token: string, scope: string): Promise<TokenPayload> {
+  verifyScopedToken(
+    token: string,
+    scope: string,
+    audience?: string,
+  ): Promise<TokenPayload> {
     const keys = isUserActionScope(scope)
       ? [
           this.userActionVerificationKey,
@@ -120,12 +135,37 @@ export class AuthTokenService {
           this.scopedJwtVerificationKey,
         ]
       : [this.scopedJwtVerificationKey];
-    const decoded = this.verifyWithKeys(token, keys, this.scopedJwtAlgorithms);
+    return settled(() =>
+      this.withScope(
+        this.verifyWithKeys(token, keys, this.scopedJwtAlgorithms, audience),
+        scope,
+      ),
+    );
+  }
+
+  /**
+   * A token a person holds for one narrow purpose, signed with the
+   * user-action key whatever its scope, so a service holding only the scoped
+   * secret can never mint one.
+   */
+  verifyUserActionToken(token: string, scope: string): Promise<TokenPayload> {
+    return settled(() =>
+      this.withScope(
+        this.verifyWithKeys(
+          token,
+          [this.userActionVerificationKey],
+          this.scopedJwtAlgorithms,
+        ),
+        scope,
+      ),
+    );
+  }
+
+  private withScope(decoded: TokenPayload, scope: string): TokenPayload {
     const { scopes } = decoded;
     if (!scopes || !scopes.includes(scope)) {
       throw new UnauthorizedError('Invalid scope');
     }
-
     return decoded;
   }
 
@@ -133,7 +173,35 @@ export class AuthTokenService {
     payload: TokenPayload,
     expiresIn: SignOptions['expiresIn'] = '7d',
   ): string {
-    return jwt.sign(payload, this.jwtSecret, { expiresIn } as SignOptions);
+    // A session-style token starts its session now, on the shared session clock that session endings are recorded on,
+    // unless the caller says it continues an earlier one (`sst`).
+    return jwt.sign({ sst: sessionNow(), ...payload }, this.jwtSecret, {
+      expiresIn,
+    } as SignOptions);
+  }
+
+  /**
+   * The run's copy of an app session token: the same claims, issue time and expiry, marked as a run's. Undefined
+   * for any other bearer, and for one that does not verify, so nothing is ever minted from a forged token.
+   */
+  runTokenFor(bearer: string): string | undefined {
+    let claims: unknown;
+    try {
+      claims = this.verifiedRegular(bearer);
+    } catch {
+      return undefined;
+    }
+    if (
+      claims === null ||
+      typeof claims !== 'object' ||
+      (claims as TokenPayload)[TOKEN_CLASS_CLAIM] !== TOKEN_CLASS.session
+    ) {
+      return undefined;
+    }
+    return jwt.sign(
+      { ...(claims as TokenPayload), [TOKEN_CLASS_CLAIM]: TOKEN_CLASS.run },
+      this.jwtSecret,
+    );
   }
 
   generateScopedToken(
@@ -149,11 +217,15 @@ export class AuthTokenService {
     token: string,
     keys: KeyObject[],
     algorithms: jwt.Algorithm[],
+    audience?: string,
   ): TokenPayload {
     let failure: unknown;
     for (const key of keys) {
       try {
-        return jwt.verify(token, key, { algorithms }) as TokenPayload;
+        return jwt.verify(token, key, {
+          algorithms,
+          ...(audience ? { audience } : {}),
+        }) as TokenPayload;
       } catch (error) {
         // A signature mismatch only means "not this key"; any other error came
         // from the key that matched and says why the token was refused.

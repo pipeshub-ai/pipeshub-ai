@@ -241,14 +241,23 @@ class FakeCheckpointStore:
 
 
 class FakeConfigService:
+    """The connector's config under its config path; any other key is kept as written (the KV store)."""
+
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
         self.connector_id = connector_id
         self.config = config
+        self.values: dict[str, Any] = {}
+        self.writes: list[tuple[str, Any]] = []
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
-        return default
+        return json.loads(json.dumps(self.values[path])) if path in self.values else default
+
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
+        self.writes.append((path, value))
+        self.values[path] = json.loads(json.dumps(value))
+        return True
 
 
 class RecordingNotifications:
@@ -282,6 +291,8 @@ class FakeRecordsDb:
         self.active_users: list[Any] = []
         self.user_groups: dict[str, list[Any]] = {}
         self.kept_user_groups: list[str] = []
+        self.kept_records: list[str] = []
+        self.kept_record_groups: list[str] = []
         self.user_group_writes: list[tuple[Any, list[Any]]] = []
         self.fail_group_write: set[str] = set()
         self.deleted_groups: list[str] = []
@@ -311,7 +322,12 @@ class FakeRecordsDb:
         assert len(matches) == 1, f"expected one record named {name!r}, found {len(matches)}"
         return matches[0]
 
-    async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
+    async def get_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Record | None:
         """A base ``Record`` rebuilt from the stored node, as both graph providers return it.
 
         No file-only fields (``quick_xor_hash``, ``path``, ``is_file``); those come
@@ -419,6 +435,17 @@ class FakeRecordsDb:
             self.deleted.append(record.id)
         return {"success": True}
 
+    async def get_records_by_status(self, connector_id: str, status_filters: list[str] | None,
+                                    limit: int | None = None, after_key: str | None = None,
+                                    **_: object) -> list[Record]:
+        """The connector's live records ordered by id, a page at a time, as base ``Record`` objects."""
+        from app.models.entities import Record
+
+        rows = sorted((r for r in self.records.values() if is_live_record(r)), key=lambda r: r.id)
+        if after_key is not None:
+            rows = [r for r in rows if r.id > after_key]
+        return [Record.from_arango_base_record(r.to_arango_base_record()) for r in rows[:limit]]
+
     async def get_records_in_record_group(self, connector_id: str, external_group_id: str, limit: int,
                                           after_key: str | None = None, **_: object) -> list[Record]:
         """The group's live records ordered by id, a page at a time, as base ``Record`` objects."""
@@ -429,6 +456,17 @@ class FakeRecordsDb:
         if after_key is not None:
             rows = [r for r in rows if r.id > after_key]
         return [Record.from_arango_base_record(r.to_arango_base_record()) for r in rows[:limit]]
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], **_: object) -> list[dict[str, Any]]:
+        """Stored record groups matching ``connectorId`` and ``groupType``; no other collection is stored as nodes."""
+        if collection != "recordGroups":
+            return []
+        return [
+            {"externalGroupId": group.external_group_id, "webUrl": group.web_url}
+            for group in self.record_groups.values()
+            if group.connector_id == filters.get("connectorId", group.connector_id)
+            and getattr(group.group_type, "value", group.group_type) == filters.get("groupType", group.group_type)
+        ]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
         self.record_groups.pop(external_group_id, None)
@@ -465,8 +503,17 @@ class FakeRecordsDb:
         gone = {u.source_user_id for u in users}
         self.app_users = [u for u in self.app_users if u.source_user_id not in gone]
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
         return list(self.active_users)
+
+    def full_sync_running(self, connector_id: str) -> bool:
+        return False
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        self.kept_records.extend(record_ids)
+
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        self.kept_record_groups.append(external_group_id)
 
     async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
         self.kept_user_groups.append(external_group_id)
@@ -508,5 +555,5 @@ class FakeRecordsDb:
         self.removed_members.append((external_group_id, user_email))
         return True
 
-    async def reindex_existing_records(self, records: list[Any]) -> None:
+    async def reindex_existing_records(self, records: list[Any], **_: object) -> None:
         self.reindexed.extend(records)

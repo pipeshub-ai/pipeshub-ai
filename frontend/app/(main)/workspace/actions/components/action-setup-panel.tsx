@@ -12,7 +12,6 @@ import {
   Select,
   Separator,
   Text,
-  TextField,
   Tooltip,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -24,7 +23,7 @@ import { DocumentationSection } from '@/app/(main)/workspace/connectors/componen
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
 import type { AuthSchemaField, DocumentationLink, SchemaField } from '@/app/(main)/workspace/connectors/types';
 import { normalizeDocumentationLinks } from '@/app/(main)/workspace/connectors/normalize-documentation-links';
-import { FormField } from '@/app/(main)/workspace/components/form-field';
+import { FormField, FormFieldSelectTrigger, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import {
   useWorkspaceDrawerNestedModalHost,
   WorkspaceRightPanel,
@@ -122,6 +121,10 @@ export function ActionSetupPanel({
 
   const [schemaRaw, setSchemaRaw] = useState<unknown>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaFailed, setSchemaFailed] = useState(false);
+  /** Editing: saving without the saved settings would replace them with blanks. */
+  const [savedSettingsFailed, setSavedSettingsFailed] = useState(false);
+  const [savedSettingsLoading, setSavedSettingsLoading] = useState(false);
   const [instanceName, setInstanceName] = useState('');
   const [authType, setAuthType] = useState('NONE');
   const [fieldValues, setFieldValues] = useState<Record<string, unknown>>({});
@@ -167,8 +170,11 @@ export function ActionSetupPanel({
   // Editing starts from the action's saved settings; a secret comes back masked and stays as it is.
   useEffect(() => {
     const instanceId = editing ? editInstance?.instanceId : undefined;
+    setSavedSettingsFailed(false);
+    setSavedSettingsLoading(false);
     if (!open || !instanceId) return;
     let cancelled = false;
+    setSavedSettingsLoading(true);
     ToolsetsApi.getToolsetInstance(instanceId)
       .then((inst) => {
         if (cancelled) return;
@@ -179,7 +185,12 @@ export function ActionSetupPanel({
         if (typeof saved.clientId === 'string') setClientId(saved.clientId);
       })
       .catch((e) => {
-        if (!cancelled) setError(apiErrorDetail(e));
+        if (cancelled) return;
+        setSavedSettingsFailed(true);
+        setError(apiErrorDetail(e));
+      })
+      .finally(() => {
+        if (!cancelled) setSavedSettingsLoading(false);
       });
     return () => {
       cancelled = true;
@@ -203,11 +214,15 @@ export function ActionSetupPanel({
     let cancelled = false;
     (async () => {
       setSchemaLoading(true);
+      setSchemaFailed(false);
       try {
         const raw = await ToolsetsApi.getToolsetRegistrySchema(toolsetType);
         if (!cancelled) setSchemaRaw(raw);
       } catch {
-        if (!cancelled) setSchemaRaw(null);
+        if (!cancelled) {
+          setSchemaRaw(null);
+          setSchemaFailed(true);
+        }
       } finally {
         if (!cancelled) setSchemaLoading(false);
       }
@@ -299,6 +314,8 @@ export function ActionSetupPanel({
   );
 
   const toolNames = useMemo(() => toolNamesFromSchema(schemaRaw), [schemaRaw]);
+
+  const setupFieldsMissing = schemaFailed && !isNoneAuthType(authType);
 
   /** A server named by host (a database) can't be held to a checked address: only admins add those. */
   const adminOnly = personal && manageFields.some((f) => ['host', 'hostname'].includes(f.name.toLowerCase()));
@@ -662,7 +679,7 @@ export function ActionSetupPanel({
     authOptions.length > 1 && !editing ? (
       <FormField label={t('workspace.actions.authType')}>
         <Select.Root value={authType} onValueChange={setAuthType} size="2">
-          <Select.Trigger style={{ width: '100%' }} />
+          <FormFieldSelectTrigger style={{ width: '100%' }} />
           <Select.Content
             position="popper"
             container={panelBodyPortal ?? undefined}
@@ -688,7 +705,7 @@ export function ActionSetupPanel({
       primaryLabel={editing ? t('action.save') : t('action.create')}
       secondaryLabel={t('action.cancel')}
       primaryLoading={saving}
-      primaryDisabled={saving || adminOnly}
+      primaryDisabled={saving || adminOnly || setupFieldsMissing || savedSettingsFailed || savedSettingsLoading}
       primaryTooltip={saving ? t('action.saving') : undefined}
       onPrimaryClick={() => void handleSubmit()}
       onSecondaryClick={() => onOpenChange(false)}
@@ -729,6 +746,17 @@ export function ActionSetupPanel({
             {t('workspace.actions.configurationHeading')}
           </Text>
 
+          {setupFieldsMissing ? (
+            <Text size="2" color="red" role="alert">
+              {t('workspace.actions.errors.schemaLoadFailed', { name: displayName })}
+            </Text>
+          ) : null}
+          {savedSettingsFailed ? (
+            <Text size="2" color="red" role="alert">
+              {t('workspace.actions.errors.savedSettingsLoadFailed')}
+            </Text>
+          ) : null}
+
           {showOAuthRedirectUri ? (
             <Flex direction="column" gap="4" style={oauthRedirectCardShell}>
               <Flex direction="column" gap="2" style={{ width: '100%', minWidth: 0 }}>
@@ -736,7 +764,7 @@ export function ActionSetupPanel({
                   <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
                     {t('workspace.actions.redirectUri')}
                   </Text>
-                  <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+                  <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
                     {t('workspace.actions.redirectUriHint')}
                   </Text>
                 </Flex>
@@ -790,7 +818,7 @@ export function ActionSetupPanel({
 
           <div data-ph-action-instance-name>
             <FormField label={t('workspace.actions.instanceName')} required error={fieldErrors.instanceName}>
-              <TextField.Root
+              <FormFieldTextField
                 value={instanceName}
                 onChange={(e) => {
                   setInstanceName(e.target.value);
@@ -812,7 +840,7 @@ export function ActionSetupPanel({
           {showOAuthAppPicker ? (
             <FormField label={t('workspace.actions.oauthAppLabel')}>
               <Select.Root value={oauthAppValue} onValueChange={handleOauthAppChange} size="2">
-                <Select.Trigger style={{ width: '100%' }} />
+                <FormFieldSelectTrigger style={{ width: '100%' }} />
                 <Select.Content
                   position="popper"
                   container={panelBodyPortal ?? undefined}
@@ -836,7 +864,7 @@ export function ActionSetupPanel({
                 required
                 error={fieldErrors.oauthAppName}
               >
-                <TextField.Root
+                <FormFieldTextField
                   size="2"
                   value={oauthAppName}
                   onChange={(e) => {
@@ -854,7 +882,7 @@ export function ActionSetupPanel({
                   style={{ width: '100%' }}
                 />
               </FormField>
-              <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+              <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
                 {t('workspace.actions.oauthAppNameHelper')}
               </Text>
             </Flex>
@@ -873,7 +901,7 @@ export function ActionSetupPanel({
                 />
               ))}
             </Flex>
-          ) : !isNoneAuthType(authType) && !personal ? (
+          ) : !isNoneAuthType(authType) && !personal && !schemaFailed ? (
             <FootNote icon="warning">{t('agentBuilder.noCredentialFields')}</FootNote>
           ) : null}
 
@@ -885,7 +913,7 @@ export function ActionSetupPanel({
                   required
                   error={fieldErrors.clientId}
                 >
-                  <TextField.Root
+                  <FormFieldTextField
                     value={clientId}
                     onChange={(e) => {
                       setClientId(e.target.value);
