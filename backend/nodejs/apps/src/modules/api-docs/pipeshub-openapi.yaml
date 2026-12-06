@@ -48924,7 +48924,10 @@ paths:
         A file whose leading bytes do not match its own type, or the type the record is
         served as, is answered `400` before anything is stored. Only PNG, JPEG, GIF, WebP, PDF,
         DOC, XLS, PPT, DOCX, XLSX and PPTX are checked; other types, including macro-enabled
-        and template Office files, are not. A checked file is stored under the record's type.
+        and template Office files, are not. Office files are checked by their container header
+        only (ZIP for DOCX, XLSX and PPTX; OLE for DOC, XLS and PPT), not by their format or
+        contents. When the record's own type is one of the checked types, the new file is
+        stored under that type instead of the MIME type the client sent.
 
         **Side effects:**
 

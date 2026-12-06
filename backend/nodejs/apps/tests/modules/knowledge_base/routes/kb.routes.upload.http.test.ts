@@ -473,7 +473,7 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       h.backend.on('POST', '/api/v1/document/internal/doc-9/uploadNextVersion', { status: 200, body: { _id: 'doc-9' } })
       h.backend.on('PUT', `/api/v1/kb/record/${RECORD_ID}`, { status: 200, body: { updatedRecord: { id: RECORD_ID } } })
       const f = new FormData()
-      f.append('file', new Blob([Buffer.alloc(16, '%PDF-')], { type: 'image/png' }), 'replacement.txt')
+      f.append('file', new Blob([Buffer.alloc(16, '%PDF-')], { type: 'image/png' }), 'replacement.pdf')
 
       const r = await call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
 
