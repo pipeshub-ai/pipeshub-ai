@@ -13,7 +13,7 @@ import logging
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
-from app.core.db.errors import DbTimeout, LockTimeout
+from app.core.db.errors import DbTimeout, LockTimeout, PoolTimeout
 from app.core.org_context import current_org_id, peek
 from app.services.graph_db.postgres.kg import net
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -434,7 +434,12 @@ async def answer(provider: Any, what: str, transaction: str | None, fn: Callable
     if walk is not None:
         async def differs(tx: Tx) -> bool:
             await tx.fetchval(SAMPLE_WALK)
-            walked = await walk(tx)                     # first, with the walk's own plan settings
+            try:
+                walked = await walk(tx)                 # first, with the walk's own plan settings
+            except DbTimeout as e:
+                if isinstance(e, (LockTimeout, PoolTimeout)):
+                    raise
+                raise net.WalkPastLimit from e          # pauses this comparison (net.maybe_compare); a timeout of kg's read below does not
             try:
                 mine = await profiled(tx, [])
             except Fallback:

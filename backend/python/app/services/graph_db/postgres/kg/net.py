@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.core.db import notify
-from app.core.db.errors import DbTimeout, LockTimeout, PoolTimeout
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import (
@@ -327,15 +326,14 @@ def maybe_compare(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]
     async def check() -> None:
         try:
             diff = await run(differs)
-        except Exception as e:
-            if isinstance(e, DbTimeout) and not isinstance(e, (LockTimeout, PoolTimeout)):
-                # a statement past its limit (no connection in time is no reason to pause): the walk cannot be read in time at this size (a trash walk
-                # at 10M records), and each try held a connection and read millions of buffers for nothing
-                _SLOW[(org, source)] = time.monotonic() + SLOW_PAUSE_S
-                NET.inc(source, "slow")
-                error_class.log_failure(logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op=source, step="sample_walk",
-                                        pause_s=SLOW_PAUSE_S)
-                return
+        except WalkPastLimit as e:
+            # the walk cannot be read in time at this size (a trash walk at 10M records), and each try held a connection and read millions of buffers for nothing
+            _SLOW[(org, source)] = time.monotonic() + SLOW_PAUSE_S
+            NET.inc(source, "slow")
+            error_class.log_failure(logger, "graph.provider.step_failed", e.__cause__ or e, include_error_text=False, level=logging.WARNING, op=source,
+                                    step="sample_walk", pause_s=SLOW_PAUSE_S)
+            return
+        except Exception:
             NET.inc(source, "error")
             logger.warning("kg %s against the walk failed; nothing changes", source, exc_info=True)
             return
@@ -343,6 +341,10 @@ def maybe_compare(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]
         if diff:
             await demote(db, org, apps, source=source, why="kg's structure gives another answer than the walk")
     _start(source, org, check)
+
+
+class WalkPastLimit(Exception):
+    """The walk of a sampled comparison ran past its statement limit (raised from the DbTimeout): only this pauses the comparison, not a timeout of kg's own read."""
 
 
 _SLOW: dict[tuple[str, str], float] = {}            # (org, source) -> monotonic time before which maybe_compare does not compare that read
