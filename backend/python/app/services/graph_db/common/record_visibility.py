@@ -98,6 +98,35 @@ def cypher_record_visibility(var: str, visibility: RecordVisibility) -> str:
     return "true"
 
 
+def cypher_record_visibility_flat(var: str, visibility: RecordVisibility) -> str:
+    """``cypher_record_visibility`` without an OR: the same records, in a form that keeps a seek in index order.
+
+    ``isDeleted IS NULL OR isDeleted = false`` is planned as two seeks and a ``Union``/``Distinct`` when the store holds
+    no deleted record, and the result is then sorted whole before the limit; one comparison of a ``coalesce`` is one seek. It is ``<> true``,
+    not ``= false``: a stored value that is not a boolean is live (as in ``cypher_live_record``), and ``= false`` would drop it.
+    """
+    visibility = RecordVisibility(visibility)
+    if visibility is RecordVisibility.LIVE:
+        return f"coalesce({var}.isDeleted, false) <> true"
+    return cypher_record_visibility(var, visibility)
+
+
+def aql_placeholder_filter(var: str, *, is_placeholder: bool | None) -> str:
+    """``AND`` term selecting ``var`` by its placeholder flag: True keeps only stubs, False everything that is not one, None no term.
+
+    Only the boolean true is a placeholder: a missing property, a null and any stored value that is not a boolean are not, on every backend."""
+    if is_placeholder is None:
+        return ""
+    return f"AND {var}.isPlaceholder {'==' if is_placeholder else '!='} true"
+
+
+def cypher_placeholder_filter(var: str, *, is_placeholder: bool | None) -> str:
+    """Cypher form of :func:`aql_placeholder_filter`. ``<> true``, not ``= false``: a stored value that is not a boolean is no placeholder."""
+    if is_placeholder is None:
+        return ""
+    return f"AND coalesce({var}.isPlaceholder, false) {'=' if is_placeholder else '<>'} true"
+
+
 def is_live_record(record: object) -> bool:
     """The Python form of the predicate, for a stored document or a ``Record``."""
     if isinstance(record, Mapping):

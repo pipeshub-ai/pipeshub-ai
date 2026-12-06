@@ -307,10 +307,10 @@ async def expected_paths_for_connector(
     from app.utils.storage_path import build_hierarchical_storage_path
 
     out: dict[str, tuple[str, str | None]] = {}
-    offset, page = 0, 500
+    after_key, page = None, 500
     while True:
         records = await graph_provider.get_records_by_status(
-            org_id, connector_id, ["COMPLETED"], limit=page, offset=offset
+            org_id, connector_id, ["COMPLETED"], limit=page, after_key=after_key
         )
         for record in records:
             if record.virtual_record_id:
@@ -320,7 +320,7 @@ async def expected_paths_for_connector(
                 )
         if len(records) < page:
             return out
-        offset += page
+        after_key = records[-1].id
 
 
 async def _live_holders(graph_provider: Any, virtual_record_id: str) -> set[str]:

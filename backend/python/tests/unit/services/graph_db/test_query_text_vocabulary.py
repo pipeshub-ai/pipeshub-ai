@@ -147,7 +147,6 @@ def test_every_entry_of_the_review_record_is_still_needed() -> None:
     assert not stale, f"drop these from tests/support/query_vocabulary.json (python -m tests.support.query_vocabulary --regenerate): {stale[:10]}"
 
 
-@pytest.mark.xfail(strict=True, reason="open: get_records_by_status is being rewritten elsewhere")
 def test_get_records_by_status_pages_with_parameters() -> None:
     open_sites = [
         (line, fn)

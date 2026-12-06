@@ -168,7 +168,7 @@ class TestAHintTheServerIgnoresIsNotSilent:
         assert notices == ["Neo.ClientNotification.Schema.HintedIndexNotFound", "01N50"]      # the no-data status is not a notification
         result.consume.reset_mock()
         assert await Neo4jClient._rows(result, plain=False) == [{"a": 1}]
-        result.consume.assert_not_awaited()      # a statement nobody asked about is not consumed twice
+        assert result.consume.await_count == 1      # a statement nobody asked about is read once (for its server time), never twice
 
 
 class TestABackgroundScanSkipsAnIndexThatIsNotOnline:

@@ -81,7 +81,7 @@ class ConcreteTransactionStore(TransactionStore):
         return []
 
     async def get_records_by_status(
-        self, org_id, connector_id, status_filters, limit=None, offset=0, record_group_id=None, is_placeholder=None,
+        self, org_id, connector_id, status_filters, limit=None, record_group_id=None, is_placeholder=None,
         after_key=None, exclude_statuses=None, visibility=None,
     ):
         return []

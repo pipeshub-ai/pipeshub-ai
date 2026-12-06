@@ -97,8 +97,9 @@ class Graph:
                 self.deleted.append(k)
         return False
 
-    async def get_records_by_status(self, connector_id, statuses, limit=None, offset=0, **kw):
-        return list(self.records.values())[offset : offset + limit]
+    async def get_records_by_status(self, connector_id, statuses, limit=None, after_key=None, **kw):
+        ordered = sorted(self.records.values(), key=lambda r: r.id)
+        return [r for r in ordered if after_key is None or r.id > after_key][:limit]
 
     async def on_new_record_groups(self, groups):
         self.groups += [g for g, _ in groups]
