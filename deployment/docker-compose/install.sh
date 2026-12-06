@@ -2739,6 +2739,26 @@ apply_requested_tag() {
   fi
 }
 
+# --build and PIPESHUB_IMAGE_SOURCE are likewise read only inside the wizard. Without this, `--upgrade --build` sources
+# the old IMAGE_SOURCE (or none, which means prebuilt) back out of .env, then pulls and starts the release image
+# instead of building the checkout it was asked to build.
+apply_requested_image_source() {
+  local requested=""
+  if $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; then
+    requested=local
+  elif [[ "${PIPESHUB_IMAGE_SOURCE:-}" == prebuilt ]]; then
+    requested=prebuilt
+  fi
+  [[ -n "$requested" && "$requested" != "${IMAGE_SOURCE:-prebuilt}" ]] || return 0
+  if [[ "$requested" == local && ! -f "${SCRIPT_DIR}/../../Dockerfile" ]]; then
+    die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
+  fi
+  info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
+  IMAGE_SOURCE="$requested"
+  # Saved, so a later plain --upgrade keeps doing what this run did.
+  persist_env_var IMAGE_SOURCE "$IMAGE_SOURCE"
+}
+
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too
 # unless --reconfigure was also passed (wizard still runs, then we rotate).
 if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
@@ -2751,6 +2771,7 @@ if $FLAG_UPGRADE; then
   SKIP_WIZARD=true
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
+  apply_requested_image_source
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   # .env exists and --reconfigure was not requested: always reuse without prompting.
   # Use --reconfigure to overwrite. A newly chosen separate instance must not
@@ -2758,6 +2779,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   info "Existing .env found — reusing. Pass --reconfigure to overwrite."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  apply_requested_image_source
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then

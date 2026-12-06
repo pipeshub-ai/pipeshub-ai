@@ -1739,6 +1739,36 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
   sk="$(val SECRET_KEY)"; [[ ${#sk} -ge 32 ]] && pass "a random SECRET_KEY" || fail "a random SECRET_KEY"
 )
 
+echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-only) =="
+(
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
+  repo="$TMP_ROOT/image-source"; work="$repo/deployment/docker-compose"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$work/"; : >"$repo/Dockerfile"
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  printf '%s\n' "DEPLOY_TYPE=slim" "IMAGE_TAG=0.9.0" "IMAGE_SOURCE=prebuilt" "COMPOSE_PROJECT_NAME=pxh-image-source" \
+    "COMPOSE_PROFILES=graph-neo4j,sandbox" "SECRET_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    "APP_PORT=3000" "DATA_STORE=neo4j" "KV_STORE_TYPE=redis" "MESSAGE_BROKER=redis" >"$work/.env"
+
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --build --print-env-only </dev/null 2>&1)"
+  check "--upgrade --build builds" "$out" "up -d --build"
+  check "and says the source changed" "$out" "Image source: prebuilt -> local"
+  check "and saves it" "$(val IMAGE_SOURCE)" "local"
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
+  check "a later plain --upgrade keeps building" "$out" "up -d --build"
+  out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
+  if [[ "$out" == *"up -d --build"* ]]; then fail "PIPESHUB_IMAGE_SOURCE=prebuilt goes back to pulling"; else pass "PIPESHUB_IMAGE_SOURCE=prebuilt goes back to pulling"; fi
+  check "and saves that" "$(val IMAGE_SOURCE)" "prebuilt"
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --build --print-env-only </dev/null 2>&1)"
+  check "a plain reuse with --build builds too" "$out" "up -d --build"
+  sed -i 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' "$work/.env"; rm -f "$repo/Dockerfile"
+  rc=0; out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --build --print-env-only </dev/null 2>&1)" || rc=$?
+  check "--build outside the repository is refused" "$out" "Dockerfile not found"
+  if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
+  check "and leaves the source as it was" "$(val IMAGE_SOURCE)" "prebuilt"
+)
+
 echo "== App image capabilities: an image without the label is set up as upstream did (published before the broker) =="
 (
   for fn in app_image_capabilities image_can sandbox_plan; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
