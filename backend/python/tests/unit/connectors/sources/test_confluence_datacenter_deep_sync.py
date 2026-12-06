@@ -10,6 +10,7 @@ _fetch_group_members, _extract_cursor_from_next_link.
 
 import logging
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -48,7 +49,7 @@ def _make_mock_deps():
     dep = MagicMock()
     dep.org_id = "org-conf-1"
     dep.on_new_app_users = AsyncMock()
-    dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
@@ -269,8 +270,9 @@ class _Links:
     def __init__(self, *links: AppUser) -> None:
         self.links = list(links)
 
-    def get(self) -> list[AppUser]:
-        return [u.model_copy() for u in self.links]
+    def get(self) -> list[SimpleNamespace]:
+        """As ``get_app_user_links`` answers: guests included."""
+        return [SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in self.links]
 
     def save(self, users: list[AppUser]) -> None:
         for user in users:
@@ -299,7 +301,8 @@ class TestAnAddressGivenToANewAccount:
             calls.append(("link", [u.source_user_id for u in users]))
             links.save(users)
 
-        dep.get_all_app_users = AsyncMock(side_effect=lambda *a, **kw: links.get())
+        dep.get_app_user_links = AsyncMock(side_effect=lambda *a, **kw: links.get())
+        dep.get_all_app_users = AsyncMock(return_value=[])  # org members only: none of these links count there
         dep.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda c, node: calls.append(("strip", node)) or 2)
         dep.remove_user_access_to_connector = AsyncMock(side_effect=AssertionError("by node only"))
         dep.on_new_app_users = AsyncMock(side_effect=link)
@@ -325,6 +328,18 @@ class TestAnAddressGivenToANewAccount:
         assert calls.index(("strip", "node-d")) < calls.index(("link", ["k-new"])) < calls.index(("migrate", "k-new"))
         assert ("link", ["k-dd", "k-co", "k-y"]) in calls
         assert links.keys("d@x.com") == ["k-new"], "the link stays, now naming the new key"
+
+    @pytest.mark.asyncio
+    async def test_a_guest_link_whose_address_goes_to_a_new_key_is_stripped_by_node_before_linking(self) -> None:
+        """A user linked without org membership (written as a guest by another connector) is not among the org's
+        members, but its link changes hands the same way."""
+        links = _Links(_linked("k-old", "g@x.com", "node-guest"))
+        connector, calls = self._connector(links, _listing([("k-new", "g@x.com")]))
+
+        await connector._sync_users()
+
+        assert self._strips(calls) == [("strip", "node-guest")]
+        assert calls.index(("strip", "node-guest")) < calls.index(("link", ["k-new"])) < calls.index(("migrate", "k-new"))
 
     @pytest.mark.asyncio
     async def test_an_old_key_listed_with_another_address_does_not_hold_this_one(self) -> None:
@@ -415,7 +430,7 @@ class TestAnAddressGivenToANewAccount:
     @pytest.mark.asyncio
     async def test_a_failed_read_of_the_links_fails_the_user_sync(self) -> None:
         connector, calls = self._connector(_Links(), _listing([("k-new", "d@x.com")]))
-        connector.data_entities_processor.get_all_app_users = AsyncMock(side_effect=RuntimeError("store down"))
+        connector.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("store down"))
 
         with pytest.raises(RuntimeError):
             await connector._sync_users()
