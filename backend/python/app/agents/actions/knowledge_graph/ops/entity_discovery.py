@@ -506,7 +506,7 @@ async def execute_search_entities(
     payload: dict[str, Any] = {"status": "success"}
     if hits:
         payload["results"] = _show(state, context, hits, with_kind=entity_search_offered,
-                                   details=await _kind_details(graph_provider, context, hits),
+                                   details=await _kind_details(graph_provider, context, hits, nameable),
                                    count_unnamed=nameable is not None)
     else:
         payload["results"] = []
@@ -633,12 +633,15 @@ _LEAD_EDGE = EntityRelations.LEAD_BY.value
 
 async def _kind_details(
     graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
+    nameable: frozenset[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """What tells kind hits of one name apart, by entity id: state category, status,
     health, lead, last activity and container, read for the kept record hits
     only (already admitted, at most ``_MAX_TOP_K``) in one rows call. The
-    container is named only when the access check admits it; a hidden one is
-    left out, never named. A failed read leaves the hits as found."""
+    container is named only when the access check admits it and the run may name
+    it, by the rule ``_listable_hits`` lists a group by (``nameable``: the group or
+    the record's source is one the run names); otherwise it is left out, never
+    named. A failed read leaves the hits as found."""
     ids = [h.entity_id for h in hits if h.custom_kind and h.entity_type == RECORD_ENTITY_TYPE][:_MAX_TOP_K]
     # A store that cannot serve the rows read keeps the hits as found, without a warning on every search.
     if not ids or not graph_provider.serves("get_record_query_rows"):
@@ -672,10 +675,17 @@ async def _kind_details(
             "health": project.get("health"),
             "lead": lead,
             "updated": _compact_date(row.get("updatedAt")),
-            "container": container_names.get(str(row.get("recordGroupId") or "")),
+            "container": container_names.get(str(row.get("recordGroupId") or ""))
+            if _may_name_container(row, nameable) else None,
         }
         details[str(row.get("_key"))] = {k: v for k, v in detail.items() if v}
     return details
+
+
+def _may_name_container(row: dict[str, Any], nameable: frozenset[str] | None) -> bool:
+    if nameable is None:
+        return True
+    return str(row.get("recordGroupId") or "") in nameable or str(row.get("connectorId") or "") in nameable
 
 
 def _render_hits(

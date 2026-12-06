@@ -177,6 +177,39 @@ async def test_a_container_the_user_cannot_open_is_neither_named_nor_read(permis
     assert all("grp-closed" not in c.args[2] for c in provider.get_nodes_by_field_in.call_args_list)
 
 
+async def _call_naming(provider: MagicMock, named: tuple[str, ...]) -> tuple[bool, str]:
+    """A run others read, which may name only ``named`` (the agent's knowledge entries)."""
+    from app.modules.agents.context.named_sources import NAMED_SOURCES_KEY, NamedSources
+
+    state = _tool_state(provider)
+    state[NAMED_SOURCES_KEY] = NamedSources(knowledge=tuple({"connectorId": c} for c in named), limited=True)
+    return await execute_search_entities(state, "disk full", entity_types=["incident"])
+
+
+async def test_a_container_the_run_may_not_name_is_left_out(permission_layer: AsyncMock) -> None:
+    """The user may open the collection, but the run did not pick it: its name must not reach the answer."""
+    permission_layer.return_value = [_kind_hit("inc-1", app=WIKI)]
+    row = {**_ticket_row("inc-1", "grp-open", status="New", category="NOT_STARTED"), "connectorId": WIKI}
+
+    ok, text = await _call_naming(_provider([row]), named=(DESK,))
+
+    (item,) = _results(text)
+    assert ok and "container" not in item and "Platform ops" not in text
+    assert item["status"] == "New"
+
+
+@pytest.mark.parametrize("named", [(DESK,), ("grp-open",)])
+async def test_a_container_the_run_names_is_named(permission_layer: AsyncMock, named: tuple[str, ...]) -> None:
+    """Named by the record's source, or by the collection itself."""
+    permission_layer.return_value = [_kind_hit("inc-1")]
+
+    _, text = await _call_naming(_provider([_ticket_row("inc-1", "grp-open", status="New", category="NOT_STARTED")]),
+                                 named=named)
+
+    (item,) = _results(text)
+    assert item["container"] == "Platform ops"
+
+
 async def test_a_group_hit_names_the_app_whose_rule_found_it(permission_layer: AsyncMock) -> None:
     permission_layer.return_value = [EntityHit(
         entity_id="kb-desk", entity_type="record_group", name="Ops KB", score=0.9, records=[], more_records=False,
