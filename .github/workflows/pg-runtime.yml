@@ -112,6 +112,7 @@ on:
       # tests/integration/graph_db/postgres/test_jira_issue_security_pg.py runs these worlds through the Jira connector and the processor
       - 'backend/python/tests/integration/graph_db/test_jira_issue_security_real_backends.py'
       - 'backend/python/app/ee/permission_sync/jira_issue_security.py'
+      - 'backend/python/app/ee/permission_sync/jira_cloud.py'
       - 'backend/python/app/connectors/sources/atlassian/jira_cloud/connector.py'
       - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
       - 'backend/python/app/connectors/core/base/connector/listed_authenticators.py'

@@ -1990,6 +1990,11 @@ class TestWithoutALicenceKey:
         assert db.record_group_permissions == {"10": []}, "the space carries no grant of its own"
         assert db.user_groups == []
         assert _access_reads(atlassian_api, "/permissions", "/restriction", "/group", AUDIT) == []
+        # The space listing must not ask for the spaces' permissions either: the path alone does not show that.
+        space_lists = atlassian_api.calls("GET", f"{API}/space")
+        assert space_lists, "the spaces were listed"
+        expanded = [AtlassianApiStub.query(r).get("expand", "").split(",") for r in space_lists]
+        assert all("permissions" not in fields for fields in expanded), expanded
 
 
 ANA = user("ana", "ana@example.com")

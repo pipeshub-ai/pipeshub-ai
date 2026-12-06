@@ -9608,6 +9608,21 @@ class TestSweepPlaceholderRecords:
         assert submitted["F"].is_placeholder is False  # folder synced as a real record
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("gated", "saved"), [(False, "7"), (True, "3")])
+    async def test_a_record_whose_access_was_not_read_keeps_its_stored_revision(self, gated: bool, saved: str) -> None:
+        """Without a licence key its access is not read: saved with the source's version, the next licensed read
+        (a placeholder sweep's included) would take it as unchanged and never read that access."""
+        c = _make_connector()
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
+        stored = _wp_stub("B", is_placeholder=True)
+        stored.external_revision_id = "3"
+        fetched = _wp_stub("B", is_placeholder=True)
+        fetched.external_revision_id = "7"
+        c._check_and_fetch_updated_page = AsyncMock(return_value=(fetched, []))
+        record, _ = await c._check_and_fetch_updated_record("org-conf-1", stored)
+        assert record.external_revision_id == saved
+
+    @pytest.mark.asyncio
     async def test_fetch_failure_keeps_the_stub_and_walks_up(self) -> None:
         """When the source fetch fails (or the stub did not change), the stored stub is kept as
         it is, noted as seen so a full sync keeps its edges, and its parent is still walked."""

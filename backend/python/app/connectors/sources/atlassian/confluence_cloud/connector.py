@@ -6052,16 +6052,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         try:
             if record.record_type == RecordType.CONFLUENCE_PAGE:
-                return await self._check_and_fetch_updated_page(org_id, record)
+                result = await self._check_and_fetch_updated_page(org_id, record)
             elif record.record_type == RecordType.CONFLUENCE_BLOGPOST:
-                return await self._check_and_fetch_updated_blogpost(org_id, record)
+                result = await self._check_and_fetch_updated_blogpost(org_id, record)
             elif record.record_type == RecordType.FILE:
-                return await self._check_and_fetch_updated_attachment(org_id, record)
+                result = await self._check_and_fetch_updated_attachment(org_id, record)
             elif record.record_type in [RecordType.COMMENT, RecordType.INLINE_COMMENT]:
-                return await self._check_and_fetch_updated_comment(org_id, record)
+                result = await self._check_and_fetch_updated_comment(org_id, record)
             else:
                 self.logger.warning(f"Unsupported record type for reindex: {record.record_type}")
                 return None
+            if result is not None and await self._copies_no_source_access():
+                # Its access was not read (no licence key): the stored revision stays, so the next licensed read of
+                # this record, a placeholder sweep's included, does not take it as unchanged and reads its access.
+                result[0].external_revision_id = record.external_revision_id
+            return result
 
         except GoneAtSource:
             raise
