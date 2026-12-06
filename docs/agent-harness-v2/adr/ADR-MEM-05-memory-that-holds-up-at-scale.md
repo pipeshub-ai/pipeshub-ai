@@ -168,8 +168,9 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     memories and, when the agent's memory policy is `agent`, the `agent`-scope memories of that `agentKey` whoever
     wrote them, as `eligible` lists them today. A text index on MongoDB, `tsvector` with a GIN index on PostgreSQL,
     a scan in memory.
-  - **One serving rule, `servableTo(run)`, named once and used by every path** (admission, `recall_memories`, D2's
-    search, D3's key match, D8's filter and check). It is today's admission rule, by reference rather than restated:
+  - **One serving rule, `servableTo(run)`, named once and used by every serving path** (admission,
+    `recall_memories`, D2's search, D8's filter and check). D3's duplicate test is a different rule (D3). It is
+    today's admission rule, by reference rather than restated:
     - `currentRecallable` (`domain/memory.ts`), unchanged: `status` is `accepted`, the label is complete, the memory
       is current (not superseded), and `recallableFor` holds (owner for `user`; owner and conversation for
       `session`; for `agent`, the run's policy is `agent` and the `agentKey` matches, whoever wrote it);
@@ -201,19 +202,20 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - At `propose`, a match against current memories on the key a tombstone uses (owner, scope, the conversation for
     `session` scope, and `memoryKey`, the normalised content) returns the existing id. An `agent` memory matches on
     `agentKey` and `memoryKey`, whoever wrote it.
-  - **The duplicate test is not the serving rule.** A hit is any current row on the key, whatever its state:
-    `pending`, `proposed` (waiting for review) or `accepted`, including one suppressed with `recall: false`. Matching
-    only what is served would store a second copy of a suppressed fact, which could settle and be recalled
-    ("Don't use this again" would not survive the next time the fact is said), and would queue every restatement
-    again under always-review.
-  - On a hit nothing new is stored and `memory.proposed` logs `duplicateOf`. The proposer's turn label is added to
-    the existing row as a *corroborating source* (`corroborations`, at most 5, oldest dropped). It only adds ways to
-    pass the source check: a reader passes if the row's own label or any corroboration passes (`passingTurns`). It
-    never changes the row's status, review or integrity. So the fact stays recallable from the proposer's source
-    even if the first source later becomes unreadable to them.
-  - The one exception: an existing `agent` row whose label and corroborations all fail `passingTurns` for the
-    proposer is not a hit, and the proposal is stored with its own source. Adding a corroboration to a row the
-    proposer cannot read would not let them recall it, and storing nothing would lose the fact for them.
+  - **The duplicate test is not the serving rule.** A hit is any current settled row on the key: `proposed`
+    (waiting for review) or `accepted`, including one suppressed with `recall: false`. Matching only what is served
+    would store a second copy of a suppressed fact, which could settle and be recalled ("Don't use this again" would
+    not survive the next time the fact is said), and would queue every restatement again under always-review.
+  - A `pending` row is not a hit: it belongs to a turn still in flight and has no label yet. Two concurrent turns
+    can therefore both store the fact, and the next restatement then dedupes. D1's duplicate gate covers that race.
+  - On a hit nothing new is stored and `memory.proposed` logs `duplicateOf`.
+  - The one exception: an existing `agent` row whose label fails `passingTurns` for the proposer is not a hit, and the
+    proposal is stored with its own source, so the fact is not lost for someone who cannot read the first source.
+  - The check runs at every proposal, so it heals itself: if the matched row's source later becomes unreadable to
+    a person, their next restatement is no longer a hit and their own copy is stored. Rejected: recording the
+    proposer's source on the matched row. A first-party label with no source documents passes for every reader
+    (`labelPasses`), so one restatement would open an `agent` memory to people who cannot read its source; the
+    label also does not exist until settlement.
   - The same fact said in a second conversation does not hit the key, because the key holds the conversation for
     `session` scope. It is stored as that conversation's own `session` memory, the only way the second conversation
     can recall it (`recallableFor` requires the conversation to match).
@@ -231,11 +233,11 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - the old wording is buried, so the after-turn pass cannot learn it again.
 - A correction always retires its target, even when its text is a duplicate. It matches on D3's key, not on "any
   current memory":
-  - If the key hits a row that is `servableTo` this person now, the target is superseded by that row
-    (`supersededBy` names it), the person's typed text is added to it as a corroboration, and nothing new is stored.
-  - Otherwise (no hit, or a hit on a row the person cannot be served: `pending`, `proposed`, suppressed, or one whose
-    source fails `passingTurns` for them) the correction is stored and `replaces` the target, so the edited fact
-    never depends on a row recall would not give them.
+  - The edit has no run, so the test is written for the viewer directly. The target is superseded by the other row
+    (`supersededBy` names it), and nothing new is stored, only if that row is on D3's key in the target's scope and
+    conversation, `accepted`, current, not suppressed, and its label passes `passingTurns` for this viewer.
+  - Otherwise (no such row, or one that is `proposed`, suppressed or unreadable to them) the correction is stored
+    and `replaces` the target, so the edited fact never depends on a row they would not be given.
   - Either way the old wording is never left current.
 - When a new row is stored, it keeps the target's place in the list, and the person sees one memory, not two.
 - Deleting the edited memory deletes its chain, as a correction's delete does today.
@@ -345,8 +347,7 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 - One more store method (`search`), with indexes on MongoDB and PostgreSQL and a migration (`backend/db/`), on the
   shared contract.
-- A new kind and two new fields (`profile`; `recall`, `corroborations`) on the memory record, both stores, both
-  contract suites. The source check (`passingTurns`) learns to pass on a corroboration.
+- A new kind and a new field (`profile`, `recall`) on the memory record, both stores, both contract suites.
 - For people who opt in to labelling (reference deployment only), a per-lookup record of servable ids, erased with
   each memory and on opt-out.
 - Settlement gains a rule that sends some first-party memories to review: more review prompts for people who ask to
