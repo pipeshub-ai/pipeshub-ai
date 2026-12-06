@@ -148,9 +148,13 @@ user asking, an email or a full name goes through the provider's
 people found are probed with a one-record person listing in the condition's
 role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
-pick by email, never a guess; the query does not run. None: the reply says
-so and points at search. A person is named back only through a record the
-user can read.
+pick by email, never a guess; the query does not run. None, for a person
+every match needs (top level, or in `all_of` from there): the reply says so
+and points at search. None, inside `any_of` or `not`: the condition matches
+nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
+name is no one linked to a readable record. A name no one has and one whose
+people share no readable record with the user read the same either way. A
+person is named back only through a record the user can read.
 
 **Mentions** are values named-entity extraction found in a record's text
 (`app/modules/named_entities`): `kind` (one or a list, any of them), `name`

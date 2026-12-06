@@ -90,6 +90,11 @@ class InMemoryGraph:
     def add_edge(self, collection: str, edge: dict[str, Any]) -> None:
         self.edges.setdefault(collection, []).append(copy.deepcopy(edge))
 
+    def add_apps(self, *keys: str, org_id: str = "org-1") -> None:
+        """The org's connectors or collections, by key: a knowledge source an agent is given must be one."""
+        for key in keys:
+            self.add_node("apps", {"_key": key, "orgId": org_id})
+
     def add_agent(self, key: str, owner: str, *, share_with_org: bool = False, **fields: Any) -> None:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
         self.add_node(AGENTS, {
             "_key": key, "name": f"Agent {key}", "createdBy": user_key(owner),

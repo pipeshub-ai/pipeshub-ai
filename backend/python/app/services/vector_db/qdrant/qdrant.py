@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Dict, List, NamedTuple, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Union
 from urllib.parse import quote
 
 from qdrant_client import AsyncQdrantClient  # type: ignore
@@ -120,6 +120,9 @@ from app.services.vector_db.qdrant.utils import (
 )
 from app.utils.env_config import env_choice
 from app.utils.logger import create_logger
+
+if TYPE_CHECKING:
+    from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
 
 logger = create_logger("qdrant_service")
 
@@ -701,6 +704,7 @@ class QdrantService(IVectorDBService):
         # Explicitly assigned client (tests / legacy callers); served to every
         # loop as-is when set.
         self._client_override: Optional[AsyncQdrantClient] = None
+        self._record_index: "QdrantRecordIndex | None" = None
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
@@ -853,6 +857,13 @@ class QdrantService(IVectorDBService):
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _QDRANT_CAPABILITIES
+
+    def record_index(self) -> "QdrantRecordIndex":
+        from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
+
+        if self._record_index is None:
+            self._record_index = QdrantRecordIndex(self)
+        return self._record_index
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_qdrant_search_error(error)
