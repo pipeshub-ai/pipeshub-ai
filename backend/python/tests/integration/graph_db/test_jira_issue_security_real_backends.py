@@ -773,17 +773,19 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
         assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
 
 
-async def test_two_users_sharing_an_address_one_account_replaced_keep_their_links_and_only_its_grants_go(
-    world: dict[str, Any],
-) -> None:
-    """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account. dave's
-    account is deleted and the address given to a new one, listed with the other account. The replaced user loses the
-    issue it read as reporter; every user linked before stays linked (linking is left to ``on_new_app_users``); later
-    passes remove nothing."""
-    await _sync_project(world)
-    graph, processor, connector = world["graph"], world["processor"], world["connector"]
-    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
-    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+async def _link(world: dict[str, Any], user_key: str, source_user_id: str) -> None:
+    """Write the user's link to the connector naming ``source_user_id``, as a stored link reads."""
+    now = get_epoch_timestamp_in_ms()
+    assert await world["graph"].batch_create_edges(
+        [{"from_id": user_key, "from_collection": CollectionNames.USERS.value, "to_id": world["connector_id"],
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": source_user_id, "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+
+
+async def _add_dave_twin(world: dict[str, Any]) -> str:
+    """A second PipesHub user whose address is dave's in other case, linked to its own Jira account."""
+    graph, org_id, run = world["graph"], world["org_id"], world["run"]
     now = get_epoch_timestamp_in_ms()
     twin_key = f"{run}-dave-twin"
     world["user_keys"].append(twin_key)
@@ -795,50 +797,44 @@ async def test_two_users_sharing_an_address_one_account_replaced_keep_their_link
         [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
           "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
           "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
-    assert await graph.batch_create_edges(
-        [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": connector_id,
-          "to_collection": CollectionNames.APPS.value, "sourceUserId": "acc-dave-twin", "syncState": "NOT_STARTED",
-          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
-        collection=CollectionNames.USER_APP_RELATION.value)
+    await _link(world, twin_key, "acc-dave-twin")
+    world["user_ids"]["dave-twin"] = f"user-{run}-dave-twin"
+    return twin_key
+
+
+@pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
+async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any], cut_short: bool) -> None:
+    """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account, and
+    dave's account is replaced. The email upsert cannot place two accounts on one address, so this is left as on
+    main: nothing is removed, every user linked before stays linked and keeps what it read, over several passes."""
+    await _sync_project(world)
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+    await _add_dave_twin(world)
     by_key = await _ticket_ids(world)
+    readers = {issue["key"]: set(who) for issue, who in ISSUES.values()}
     await _write(world, [_edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})])
-    dave = world["user_ids"]["dave"]
+    as_main = {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}
+    assert not await _mismatches(world, as_main, by_key)
 
-    async def dave_reads_proj_1() -> bool:
-        return by_key["PROJ-1"] in await graph.filter_accessible_record_ids([by_key["PROJ-1"]], dave, org_id)
-
-    assert await dave_reads_proj_1()
-
-    def linked(users: list[AppUser]) -> set[str]:
-        return {u.id for u in users}
-
-    before = await processor.get_all_app_users(connector_id)
-    assert {f"{run}-dave", twin_key} <= linked(before)
+    before = {u.id for u in await processor.get_all_app_users(connector_id)}
     twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin", org_id=org_id,
                    email=_email("dave", run), full_name="dave twin", is_active=True)
     new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
                        org_id=org_id, email=_email("dave", run), full_name="dave", is_active=True)
     listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave, twin]
-    removed: list[int] = []
-    strip = processor.remove_user_node_access_to_connector
-
-    async def counted(*args: str) -> int:
-        removed.append(await strip(*args))
-        return removed[-1]
-
-    processor.remove_user_node_access_to_connector = counted
-    connector._stored_app_users = before
-    await connector._link_app_users(listed)
-    assert removed and removed[0] > 0
-    assert not await dave_reads_proj_1()
-    assert linked(before) <= linked(await processor.get_all_app_users(connector_id)), "a linked user lost the link"
-
-    for _ in range(2):
-        del removed[:]
-        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    removed: list[str] = []
+    processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: removed.append(node) or 0)
+    connector._user_read_unfinished = cut_short
+    for _ in range(3):
+        stored = await processor.get_all_app_users(connector_id)
+        connector._stored_app_users = list(stored)
         await connector._link_app_users(listed)
-        assert sum(removed) == 0
-        assert linked(before) <= linked(await processor.get_all_app_users(connector_id))
+        assert connector._stored_app_users == stored
+        assert before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
+    assert removed == []
+    assert not await _mismatches(world, as_main, by_key)
 
 
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])

@@ -1522,38 +1522,7 @@ class TestFetchUsersPhases:
         await connector._link_app_users(listed)
 
         assert calls.mock_calls == [call.remove("conn-jira-cov", "node-old"), call.link(listed)]
-
-    @pytest.mark.asyncio
-    async def test_two_accounts_listed_with_one_address_change_nothing_over_several_passes(self) -> None:
-        """Two accounts can be listed with one address (one with its email visible, one from an earlier sync), and
-        the graph may keep a link for each, or only the last one written. Neither changed hands: nothing is removed,
-        however many passes run."""
-        def user(sid: str, node: str | None = None, email: str = "d@x.com") -> AppUser:
-            return AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email=email, full_name=sid,
-                           **({"id": node} if node else {}))
-        listed = [user("a"), user("b", email="D@x.com")]
-        for stored in ([user("a", "node-a"), user("b", "node-b")], [user("b", "node-b")], [user("a", "node-a")]):
-            connector, calls = self._linking_connector(stored)
-            for _ in range(3):
-                await connector._link_app_users(listed)
-            calls.remove.assert_not_awaited()
-            assert calls.link.await_count == 3
-
-    @pytest.mark.asyncio
-    async def test_only_the_link_that_changes_hands_is_removed(self) -> None:
-        """Two users share an address, each linked to an account; one account is replaced by a new one: only that
-        link's user loses grants and link, once."""
-        def user(sid: str, node: str | None = None) -> AppUser:
-            return AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email="d@x.com", full_name=sid,
-                           **({"id": node} if node else {}))
-        connector, calls = self._linking_connector([user("old", "node-old"), user("kept", "node-kept")])
-
-        await connector._link_app_users([user("new"), user("kept")])
-        calls.remove.assert_awaited_once_with("conn-jira-cov", "node-old")
-
-        connector._stored_app_users = [user("new", "node-old"), user("kept", "node-kept")]  # what the next pass reads
-        await connector._link_app_users([user("new"), user("kept")])
-        calls.remove.assert_awaited_once()
+        assert connector._stored_app_users == near  # the old account no longer counts as linked this run
 
     @pytest.mark.asyncio
     async def test_a_replaced_account_is_not_resolved_on_a_user_list_cut_short(self) -> None:
@@ -1573,6 +1542,36 @@ class TestFetchUsersPhases:
         assert connector._linked_not_read() == [other]  # an account the list merely did not show keeps its state
         grant = Permission(entity_type=EntityType.USER, external_id="old", type=PermissionType.READ)
         assert connector._directory_grants([grant], {"new": new}) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
+    @pytest.mark.parametrize(("stored_ids", "listed_ids"), [
+        (["a", "b"], ["a", "b"]),          # two accounts, both linked and listed
+        (["b"], ["a", "b"]),               # the store kept only one link
+        (["old", "b"], ["new", "b"]),      # one of two replaced: left as on main
+        (["old", "b"], ["b"]),             # a list showing only one of them
+        (["old"], ["new", "b"]),           # one link, two accounts listed
+    ])
+    async def test_an_address_held_by_two_accounts_is_left_as_it_was(
+        self, stored_ids: list[str], listed_ids: list[str], cut_short: bool,
+    ) -> None:
+        """The email upsert cannot place two accounts on one address, so such an address changes nothing here: no
+        grant is removed and every stored account keeps counting as linked, over several passes."""
+        def user(sid: str, node: str | None = None) -> AppUser:
+            return AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email="d@x.com", full_name=sid,
+                           **({"id": node} if node else {}))
+        stored = [user(i, f"node-{i}") for i in stored_ids]
+        connector, calls = self._linking_connector(list(stored))
+        connector._user_read_unfinished = cut_short
+        listed = [user(i) for i in listed_ids]
+
+        for _ in range(3):
+            connector._stored_app_users = list(stored)
+            await connector._link_app_users(listed)
+            assert connector._stored_app_users == stored
+
+        calls.remove.assert_not_awaited()
+        assert calls.link.await_count == 3
 
     @pytest.mark.asyncio
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:

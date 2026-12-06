@@ -3043,35 +3043,32 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         return licensed
 
     async def _link_app_users(self, jira_users: list[AppUser]) -> None:
-        """Link the listed accounts. An address listed with an account no stored link names, while a stored link for
-        it names an account no longer listed with it, was given to a new account (an account can be deleted and its
-        email reassigned, https://support.atlassian.com/user-management/docs/delete-a-managed-account/). The user of
-        that link had grants written for the old account, and an issue naming it is not read again when nothing on it
-        changes, so that user's grants go first, by the user's node; the link is left for ``on_new_app_users`` to write
-        as it always does. A failed removal raises before anything is linked, and the next pass finds the old link and
-        tries again. Users of accounts still listed are never touched, so two accounts listed with one address change
-        nothing. A stored account whose address is now listed with another account no longer counts as linked this
-        run either: on a user list not read in full, ``_linked_not_read`` would otherwise resolve an issue naming it to
-        the address the new account holds. Groups, roles and projects are written again after this, and issues
-        naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
-        listed: dict[str, set[str]] = defaultdict(set)
+        """Link the listed accounts. An address whose one stored link names another account than the one account
+        listed with it was given to a new account (an account can be deleted and its email reassigned,
+        https://support.atlassian.com/user-management/docs/delete-a-managed-account/). That user's grants were written
+        for the old account, and an issue naming it is not read again when nothing on it changes, so they go first, by
+        the user's node, and the old account stops counting as linked this run (on a user list not read in full,
+        ``_linked_not_read`` would resolve an issue naming it to the address). A failed removal raises before anything
+        is linked, and the next pass finds the old link and tries again. The link itself is written by
+        ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and issues naming
+        the new account are read again because it is newly listed (``_note_newly_listed``)."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
         for user in jira_users:
             if user.email and user.source_user_id:
-                listed[user.email.lower()].add(user.source_user_id)
+                listed[user.email.lower()].append(user)
         stored: dict[str, list[AppUser]] = defaultdict(list)
         for user in self._stored_app_users:
             if user.email and user.source_user_id and user.id:
                 stored[user.email.lower()].append(user)
-        for email, ids in listed.items():
-            links = stored.get(email, [])
-            if ids - {u.source_user_id for u in links}:
-                for old in links:
-                    if old.source_user_id not in ids:
-                        await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
-        self._stored_app_users = [
-            u for u in self._stored_app_users
-            if not (u.email and u.email.lower() in listed and u.source_user_id not in listed[u.email.lower()])
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        replaced = [
+            stored[email][0] for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
         ]
+        for old in replaced:
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        self._stored_app_users = [u for u in self._stored_app_users if u not in replaced]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
