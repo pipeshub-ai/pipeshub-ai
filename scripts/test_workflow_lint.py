@@ -352,6 +352,39 @@ class TestTestPaths(LintCase):
         self.assertOnly("WF-TESTPATH")
 
 
+    def test_sec_d_12_an_assignment_under_if_keeps_the_env_value_checked(self) -> None:
+        self.matrix_job('if [ -n "$SHARD" ]; then\n  TESTS=$(echo x)\nfi\npytest $TESTS\n', "tests/unit/test_gone.py")
+        self.assertOnly("WF-TESTPATH")
+
+    def test_sec_d_12_a_parameter_operation_is_not_a_plain_reference(self) -> None:
+        self.write("tests/unit/test_a.py", "")
+        self.matrix_job('pytest "${TESTS/gone/a}"\n', "tests/unit/test_gone.py")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_two_matrix_keys_in_one_line_come_from_one_include_row(self) -> None:
+        self.write("tools/tests/test_b.py", "")
+        self.write("backend/python/tests/test_a.py", "")
+        self.workflow(textwrap.dedent("""\
+            name: CI
+            on: [pull_request]
+            permissions:
+              contents: read
+            jobs:
+              t:
+                runs-on: ubuntu-latest
+                strategy:
+                  matrix:
+                    include:
+                      - {dir: backend/python, test: tests/test_a.py}
+                      - {dir: tools, test: tests/test_b.py}
+                steps:
+                  - run: pytest ${{ matrix.dir }}/${{ matrix.test }}
+            """))
+        self.assertEqual(self.findings(), [])
+        (self.root / "tools/tests/test_b.py").unlink()
+        self.assertOnly("WF-TESTPATH")
+
+
 class TestTriggersAndOwners(LintCase):
     def test_sec_d_12_a_trigger_that_runs_secrets_on_outsider_input_fails(self) -> None:
         for trigger in wl.UNSAFE_TRIGGERS:

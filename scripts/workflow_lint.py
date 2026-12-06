@@ -198,7 +198,9 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
 _TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
 _CD = re.compile(r"(^|&&|;|\|\|)\s*cd\s+([^\s&;|()]+)")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
-_ENV_USE = re.compile(r"\$\{(\w+)[^}]*\}|\$(\w+)")
+_ENV_USE = re.compile(r"\$\{(\w+)(?:\[[@*]\])?\}|\$(\w+)")
+_BLOCK_OPEN = re.compile(r"^\s*(?:if|while|until|for|case)\b")
+_BLOCK_CLOSE = re.compile(r"^\s*(?:fi|done|esac)\b")
 _ASSIGN = re.compile(r"(?:^|&&|;|\|\||\bexport\s+)\s*([A-Za-z_]\w*)=")
 _ANY_CD = re.compile(r"(?<![\w.-])(?:cd|pushd|popd)(?![\w.-])")
 _LITERAL_DIR = re.compile(r"""^['"]?([\w.][\w./-]*)['"]?$""")
@@ -302,6 +304,18 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
 
             def variants(text: str) -> list[str]:
                 text = _ENV_USE.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), text)
+                keys = set(_MATRIX_REF.findall(text))
+                matrix = (job.get("strategy") or {}).get("matrix")
+                rows = [r for r in (matrix.get("include") or []) if isinstance(r, dict)] \
+                    if len(keys) > 1 and isinstance(matrix, dict) else []
+                if rows:  # keys that come from include rows are paired per row, as GitHub runs them
+                    out: list[str] = []
+                    for row in rows:
+                        values = {k: " ".join(_flatten(row[k]) if k in row else _flatten((matrix or {}).get(k)))
+                                  for k in keys}
+                        if all(values.values()):
+                            out.append(_MATRIX_REF.sub(lambda m: values[m.group(1)], text))
+                    return out
                 match = _MATRIX_REF.search(text)
                 if not match:
                     return [text]
@@ -309,6 +323,7 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
                 return [v for value in values
                         for v in variants(text[: match.start()] + value + text[match.end():])]
 
+            depth = 0
             for line in script.splitlines():
                 before = cwd
                 cwd, checkable = _after_cds(line, cwd)
@@ -318,8 +333,13 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
                             rel = _join(cwd if cwd is not None else before, named)
                             if not (repo / rel).is_file():
                                 missing[named] = rel
-                for assigned in _ASSIGN.findall(_mask_quotes(line)):
-                    env.pop(assigned, None)
+                if _BLOCK_CLOSE.match(line):
+                    depth = max(depth - 1, 0)
+                if depth == 0:  # an assignment inside if/while/case may not run: keep the env value too
+                    for assigned in _ASSIGN.findall(_mask_quotes(line)):
+                        env.pop(assigned, None)
+                if _BLOCK_OPEN.match(line):
+                    depth += 1
             for named, rel in missing.items():
                 findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}", f"{named} does not "
                                         f"exist at {rel}; drop it from the workflow or restore the test"))
