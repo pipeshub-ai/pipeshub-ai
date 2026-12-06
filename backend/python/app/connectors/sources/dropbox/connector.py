@@ -2519,7 +2519,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             if team_member_id is None:
                 self.logger.warning(
                     f"No member could read record {record.id}: "
-                    f"{metadata_result.error if metadata_result else 'no member with access'}"
+                    f"{error_kind(metadata_result.error) if metadata_result else 'no member with access'}"
                 )
                 return None
             user_email = ""

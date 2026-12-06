@@ -386,7 +386,7 @@ class DropboxIndividualConnector(BaseConnector):
             raise ValueError("Failed to retrieve account information (empty response).")
 
         if not response.success:
-            error_detail = response.error or "Unknown Dropbox API error"
+            error_detail = error_kind(response.error)
             self.logger.error("Dropbox API rejected users_get_current_account: %s", error_detail)
             raise ValueError(f"Failed to retrieve account information: {error_detail}")
 
@@ -1195,7 +1195,7 @@ class DropboxIndividualConnector(BaseConnector):
             metadata_result = await self.data_source.files_get_metadata(path=external_id)
 
             if not metadata_result or not metadata_result.success:
-                self.logger.warning(f"Could not fetch metadata for record {record.id}: {metadata_result.error if metadata_result else 'No response'}")
+                self.logger.warning(f"Could not fetch metadata for record {record.id}: {error_kind(metadata_result.error) if metadata_result else 'No response'}")
                 return None
 
             entry = metadata_result.data

@@ -4,6 +4,7 @@ error's text or an email. Unexpected errors keep their frames through ``log_unex
 
 import ast
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -27,6 +28,9 @@ DROPBOX_MODULES = [
 LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
 # Exceptions whose message this code builds itself, without the provider's text.
 OWN_MESSAGES = {"GroupAccessRemovalError"}
+# Calls whose result names an error's kind, type or presence, never its text. ``to_stream_error`` writes its own
+# message, and passes on only the text of errors this code authored for users.
+REDUCERS = {"error_kind", "type", "isinstance", "len", "bool", "to_stream_error"}
 EMAIL = "ann@example.com"
 
 
@@ -59,10 +63,44 @@ def _printed(args: list[ast.expr]) -> list[ast.expr]:
     return out
 
 
-def _unwrap(value: ast.expr) -> ast.expr:
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("str", "repr") and value.args:
-        return value.args[0]
-    return value
+def _parts(value: ast.expr) -> Iterator[ast.AST]:
+    """Every node inside ``value``, except under calls that reduce an error to its kind or its type."""
+    stack: list[ast.AST] = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in REDUCERS:
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _leak(value: ast.expr, texts: frozenset[str]) -> str | None:
+    """Why printing ``value`` would let an error's text or an email out, if it would."""
+    for part in _parts(value):
+        text = ast.unparse(part)
+        if isinstance(part, ast.Name) and part.id in texts:
+            return f"prints the text of {part.id}"
+        if isinstance(part, ast.Attribute) and part.attr == "error":
+            return f"prints {text}, a response's error text"
+        if isinstance(part, (ast.Name, ast.Attribute)) and "email" in text.lower():
+            return f"prints {text}, an email"
+    return None
+
+
+def _assigned_text(func: ast.AST) -> set[str]:
+    """Names a function assigns from a response's error, or from another such name."""
+    names: set[str] = set()
+    assigns = [n for n in ast.walk(func) if isinstance(n, ast.Assign)]
+    while True:
+        carried = [
+            a for a in assigns
+            if any((isinstance(p, ast.Attribute) and p.attr == "error") or (isinstance(p, ast.Name) and p.id in names)
+                   for p in _parts(a.value))
+        ]
+        found = {t.id for a in carried for t in a.targets if isinstance(t, ast.Name)}
+        if found <= names:
+            return names
+        names |= found
 
 
 def _leaks(path: Path) -> list[str]:
@@ -70,14 +108,10 @@ def _leaks(path: Path) -> list[str]:
 
     def check(where: str, kind: str, args: list[ast.expr], caught: frozenset[str]) -> None:
         # A skipped part's error argument has its own rule below.
-        for value in map(_unwrap, _printed(args[:1] if kind == "skipped" else args)):
-            text = ast.unparse(value)
-            if isinstance(value, ast.Name) and value.id in caught:
-                found.append(f"{where} {kind} prints the text of {value.id}")
-            elif isinstance(value, ast.Attribute) and value.attr == "error":
-                found.append(f"{where} {kind} prints {text}, a response's error text")
-            elif isinstance(value, (ast.Name, ast.Attribute)) and "email" in text.lower():
-                found.append(f"{where} {kind} prints {text}, an email")
+        for value in _printed(args[:1] if kind == "skipped" else args):
+            why = _leak(value, caught)
+            if why:
+                found.append(f"{where} {kind} {why}")
         if kind == "skipped" and len(args) > 1:
             error = args[1]
             plain = isinstance(error, (ast.Constant, ast.JoinedStr)) or (
@@ -87,6 +121,8 @@ def _leaks(path: Path) -> list[str]:
                 found.append(f"{where} skipped is handed {ast.unparse(error)}, not error_kind(...)")
 
     def visit(node: ast.AST, caught: frozenset[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            caught = caught | _assigned_text(node)
         if isinstance(node, ast.ExceptHandler) and node.name:
             kinds = {ast.unparse(t) for t in (node.type.elts if isinstance(node.type, ast.Tuple) else [node.type])} \
                 if node.type is not None else set()
@@ -101,7 +137,8 @@ def _leaks(path: Path) -> list[str]:
                     found.append(f"{where} logs a traceback, whose messages carry the error's text")
                 check(where, kind, args, caught)
         if isinstance(node, ast.Raise) and node.exc is not None:
-            raised = [x for x in ast.walk(node.exc) if isinstance(x, ast.JoinedStr)]
+            # The whole raised expression, so a reducer such as ``to_stream_error(e)`` is honoured; a bare name is a re-raise.
+            raised = [node.exc] if isinstance(node.exc, ast.Call) else []
             check(f"{path.name}:{node.lineno}", "raise", raised, caught)
         for child in ast.iter_child_nodes(node):
             visit(child, caught)
@@ -131,6 +168,10 @@ def test_nothing_dropbox_prints_carries_an_errors_text_or_an_email(path: Path) -
         ("self._health.skipped(f'files of {user.email}', e)", ["user.email", "handed e"]),
         ("self._health.skipped('group list', response.error)", ["handed response.error"]),
         ("raise RuntimeError(f'could not read: {response.error}')", ["response.error"]),
+        ("self.logger.warning(f'failed: {response.error if response else \"none\"}')", ["response.error"]),
+        ("detail = response.error or 'unknown'\n        self.logger.error('failed: %s', detail)", ["text of detail"]),
+        ("detail = response.error or 'unknown'\n        raise ValueError(f'failed: {detail}')", ["text of detail"]),
+        ("self.logger.error(f'failed: {error_kind(response.error) if response else \"none\"}')", []),
         ("self.logger.error(f'failed: {type(e).__name__}')", []),
         ("self._health.skipped(f'files of {user.source_user_id}', error_kind(e))", []),
     ],
