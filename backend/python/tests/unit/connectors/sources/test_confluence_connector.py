@@ -8837,7 +8837,8 @@ class TestParseConfluencePageToBlocks:
         assert any(b.type == BlockType.TEXT and "photo.png" in str(b.data) for b in container.blocks)
         assert all(b.type != BlockType.IMAGE for b in container.blocks)
 
-    LINKED_STATUSES = {"COMPLETED", "NOT_STARTED", "QUEUED", "IN_PROGRESS"}
+    # ENABLE_MULTIMODAL_MODELS: without a vision or multimodal model an inline image gets no point either.
+    LINKED_STATUSES = {"COMPLETED", "NOT_STARTED", "QUEUED", "IN_PROGRESS", "ENABLE_MULTIMODAL_MODELS"}
 
     def test_every_indexing_status_has_a_link_decision(self) -> None:
         """A new status must be decided explicitly: linked only when the record's content is indexed or on its way."""

@@ -281,8 +281,10 @@ class ContentListing(NamedTuple):
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
 
 # Whether a shown image's file record, by its indexing status, is linked instead of inlining the image.
-# Linked only when the record's content is indexed or on its way; any other status would leave the
-# image's content searchable nowhere, so the page inlines it. Every status is decided here.
+# Linked when the record's content is indexed or on its way, or when it waits for multimodal models
+# (the page could not index the pixels either, and the record is indexed once they are enabled). Any
+# other status would leave the image's content searchable nowhere, so the page inlines it.
+# Every status is decided here.
 LINKS_RECORD_BY_STATUS: dict[str, bool] = {
     ProgressStatus.COMPLETED.value: True,
     ProgressStatus.NOT_STARTED.value: True,
@@ -293,7 +295,7 @@ LINKS_RECORD_BY_STATUS: dict[str, bool] = {
     ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value: False,
     ProgressStatus.AUTO_INDEX_OFF.value: False,
     ProgressStatus.EMPTY.value: False,
-    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: False,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: True,
     ProgressStatus.SKIPPED.value: False,
     ProgressStatus.PASSWORD_PROTECTED.value: False,
 }
