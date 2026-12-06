@@ -1353,6 +1353,8 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   run_installer "a fresh install with no mirror" PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_IMAGE_SOURCE=prebuilt \
     PIPESHUB_VERSION=0.7.0-slim PIPESHUB_PROJECT=installer-test-mirror PIPESHUB_GVISOR=skip -- --yes
   check "with no mirror the sandbox image follows the tag" "$(cat "$work/.env")" $'\nSANDBOX_DOCKER_IMAGE=\n'
+  # unset, the postgres entrypoint derives effective_cache_size from the memory limit, so the installer writes only the hint
+  check "a fresh install leaves PG_EFFECTIVE_CACHE_SIZE to the server" "$(cat "$work/.env")" $'\n# PG_EFFECTIVE_CACHE_SIZE=3GB\n'
 
   seed_env "0.6.0-slim"
   run_installer "plain --upgrade" -- --upgrade
@@ -1368,7 +1370,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   sizing=(NEO4J_HEAP_INITIAL=256M NEO4J_HEAP_MAX=1536M NEO4J_PAGECACHE=256M
           NEO4J_MEMORY_LIMIT=2688M NEO4J_MEMORY_RESERVATION=1G
           MONGO_MEMORY_RESERVATION=256M QDRANT_MEMORY_RESERVATION=512M
-          PG_MEMORY_LIMIT=16G PG_SHARED_BUFFERS=4GB PG_SHM=2g)
+          PG_MEMORY_LIMIT=16G PG_SHARED_BUFFERS=4GB PG_EFFECTIVE_CACHE_SIZE=12GB PG_SHM=2g)
   seed_env "0.6.0-slim"
   printf '%s\n' "${sizing[@]}" >>"$work/.env"
   run_installer "--reconfigure with datastore sizing" -- --reconfigure --yes
@@ -1383,7 +1385,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   env_tuning=(NEO4J_HEAP_INITIAL=128M NEO4J_HEAP_MAX=512M NEO4J_PAGECACHE=128M
               NEO4J_MEMORY_LIMIT=1G NEO4J_MEMORY_RESERVATION=512M
               MONGO_MEMORY_RESERVATION=128M QDRANT_MEMORY_RESERVATION=256M
-              PG_MEMORY_LIMIT=2G PG_SHARED_BUFFERS=512MB PG_SHM=256m
+              PG_MEMORY_LIMIT=2G PG_SHARED_BUFFERS=512MB PG_EFFECTIVE_CACHE_SIZE=1536MB PG_SHM=256m
               MONGO_MEMORY_LIMIT=1G MONGO_CACHE_GB=1 MONGO_IMAGE_TAG=8.0.1
               MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1)
   rm -f "$work/.env"
