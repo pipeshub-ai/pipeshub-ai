@@ -200,6 +200,9 @@ REINDEX_CHUNK = 50
 # Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``), and chosen folders a look for
 # their owner did not find (``_save_unfound``).
 _MAX_OWNER_HINTS = 500
+# How long the users no walk reads are not asked again about a chosen folder none of them found: one of them may be
+# given it later (``_read_unfound``).
+UNFOUND_RECHECK_MS = 24 * 3600 * 1000
 REQUEUE_PAGE = 500
 # The words indexing writes into the reason of a record it stopped asking for after a day of 429s (``rate_limited_gave_up``
 # in app/utils/user_errors.py; a test holds the two together).
@@ -3215,8 +3218,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
         sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
         listing in the folder browser leaves no owner hint. A folder that look found as none of them, each answering
-        Box's plain 404, is not looked for that way again until the folder or owner filter or those users change
-        (``_read_unfound``)."""
+        Box's plain 404, is not looked for that way again for a day, or until the folder or owner filter or those users
+        change (``_read_unfound``)."""
         scope = self._scope
         if not scope.folders.missing:
             return scope
@@ -3420,7 +3423,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     async def _read_unfound(self, key: str, readers: Iterable[str]) -> frozenset[str] | None:
         """The chosen folders a finished look among the users no walk reads (``readers``) found as none of them, under
         the filters ``key`` (``BoxScope.key``); None when they were kept for other filters or other users (a user added
-        since was never asked), empty when none are kept or they cannot be read."""
+        since was never asked) or more than a day ago (one asked may have been given the folder since), empty when none
+        are kept or they cannot be read."""
         try:
             state = await self.config_service.get_config(
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
@@ -3432,11 +3436,17 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return frozenset()
         if state.get("filter") != key or state.get("readers") != self._readers_mark(readers):
             return None
+        at = state.get("at")
+        if not isinstance(at, int) or get_epoch_timestamp_in_ms() - at > UNFOUND_RECHECK_MS:
+            return None
         return frozenset(str(f) for f in state.get("ids") or [])
 
     async def _save_unfound(self, key: str, readers: Iterable[str], folder_ids: set[str]) -> None:
         try:
-            kept = {"filter": key, "readers": self._readers_mark(readers), "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS]}
+            kept = {
+                "filter": key, "readers": self._readers_mark(readers), "at": get_epoch_timestamp_in_ms(),
+                "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS],
+            }
             await self.config_service.set_config(self._unfound_path(), kept, keep_in_cache=False)
         except Exception as e:  # looked for again next full sync
             error_class.log_failure(self.logger, "box.scope.unfound_unsaved", e, include_error_text=False)

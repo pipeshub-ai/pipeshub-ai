@@ -29,7 +29,7 @@ from app.connectors.core.registry.filters import (
     FilterSettingsUnavailableError,
 )
 from app.connectors.core.sync import sync_runner
-from app.connectors.sources.box.connector import BoxConnector
+from app.connectors.sources.box.connector import UNFOUND_RECHECK_MS, BoxConnector
 from app.services.notification.types import NotificationSeverity, NotificationType
 
 ALICE, BOB, CAROL, DAN = "11", "12", "13", "14"
@@ -776,6 +776,22 @@ class TestIncludeByFolderPendingOwner:
         assert SCOPE_HELD_ITEM in item_codes(connector)
         kept = checkpoints.kv[UNFOUND]
         assert (json.loads(kept["filter"])["folders"], kept["ids"]) == ({"exclude": False, "folders": ["400", "999"]}, ["999"])
+
+    async def test_a_folder_given_later_to_a_user_asked_before_is_found_a_day_on(self, box_api, db, checkpoints) -> None:
+        """999 did not exist when every user no walk reads answered 404. Made later in eve's Box, it stays not found
+        while that answer is less than a day old, and the first full sync after that finds it: the filter applies."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        box_api.add_folder("999", "Later", EVE)
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+
+        kept = checkpoints.kv[UNFOUND]
+        checkpoints.kv[UNFOUND] = {**kept, "at": kept["at"] - UNFOUND_RECHECK_MS - 1}
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
 
     async def test_a_user_added_since_is_asked(self, box_api, db, checkpoints) -> None:
         """A Box user who joins after 999 was found as no one, and whom no walk reads either, is asked about it at the
