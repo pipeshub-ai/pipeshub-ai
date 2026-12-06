@@ -53,6 +53,7 @@ from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     connector_not_ready,
+    extract_source_status,
     map_source_status,
     mark_connector_paused,
     not_downloadable,
@@ -105,6 +106,7 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
+    InlineImageUnavailable,
 )
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
@@ -2693,9 +2695,16 @@ class ConfluenceConnector(BaseConnector):
                                     continue
 
                         if attachments_complete and existing_record is not None:
-                            # An image now shown in the page body goes into the page's blocks only when the page is
-                            # indexed again, so its old file record goes only with a page this sync republishes.
-                            shown = body_image_ids if source_content_changed(existing_record, webpage_record) else set()
+                            # An image shown in the page body is in the page's blocks once the page's current revision
+                            # is indexed; until then its old file record stays. A changed page is indexed after this
+                            # sync, so its records go on the next one.
+                            # Only pages stored as blocks: their stream fails rather than leave out such an image.
+                            indexed = (
+                                not source_content_changed(existing_record, webpage_record)
+                                and getattr(existing_record, "indexing_status", None) == ProgressStatus.COMPLETED.value
+                                and getattr(existing_record, "mime_type", None) == MimeTypes.BLOCKS.value
+                            )
+                            shown = body_image_ids if indexed else set()
                             await self._remove_attachments_gone(
                                 item_id, {str(a.get("id")) for a in attachments if a.get("id")} - shown, space_key
                             )
@@ -3505,7 +3514,7 @@ class ConfluenceConnector(BaseConnector):
         """Delete a page's stored attachment records that are not in ``current_ids``.
 
         ``current_ids`` are the attachments kept as records: the complete attachment list,
-        less the images in the body of a page this sync republishes, which its blocks carry.
+        less the images in the body of a page whose current revision is indexed, which its blocks carry.
         Removing an attachment, or showing it in the page, leaves the page in place, so
         nothing else removes its record.
         """
@@ -6586,6 +6595,7 @@ class ConfluenceConnector(BaseConnector):
         page_id: str,
         content_type: str = "page",
         attachments_data: list[dict[str, Any]] | None = None,
+        record_ids: frozenset[str] = frozenset(),
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """
         Create a media fetcher callback bound to a specific Confluence page.
@@ -6617,6 +6627,7 @@ class ConfluenceConnector(BaseConnector):
                 alt_text,
                 captured_content_type,
                 attachments=page_attachments,
+                record_ids=record_ids,
             )
 
         return fetcher
@@ -6628,9 +6639,14 @@ class ConfluenceConnector(BaseConnector):
         media_alt: str,
         content_type: str = "page",
         attachments: list[dict[str, Any]] | None = None,
+        record_ids: frozenset[str] = frozenset(),
     ) -> str | None:
         """
         Fetch Confluence attachment content and return as base64 data URI.
+
+        An image in ``record_ids`` still has its own file record, which a sync removes once the
+        page is indexed with the image. A temporary download failure for it raises
+        ``InlineImageUnavailable`` so the page is not indexed without it.
 
         Args:
             page_id: The page ID containing the attachment
@@ -6689,15 +6705,23 @@ class ConfluenceConnector(BaseConnector):
                 return None
 
             content = bytearray()
-            async for chunk in datasource.download_attachment(
-                parent_page_id=page_id,
-                attachment_id=str(attachment_id),
-            ):
-                content.extend(chunk)
-                if len(content) > MAX_INLINE_IMAGE_BYTES:
-                    # Inlined as base64 in the page: a huge image would sit in memory several times over.
-                    self.logger.debug(f"Image {attachment_id} is over {MAX_INLINE_IMAGE_BYTES} bytes; left out of the page body")
-                    return None
+            try:
+                async for chunk in datasource.download_attachment(
+                    parent_page_id=page_id,
+                    attachment_id=str(attachment_id),
+                ):
+                    content.extend(chunk)
+                    if len(content) > MAX_INLINE_IMAGE_BYTES:
+                        # Inlined as base64 in the page: a huge image would sit in memory several times over.
+                        self.logger.debug(f"Image {attachment_id} is over {MAX_INLINE_IMAGE_BYTES} bytes; left out of the page body")
+                        return None
+            except AtlassianQuotaExhausted:
+                raise
+            except Exception as e:
+                status = extract_source_status(e)
+                if str(attachment_id) in record_ids and (status is None or is_retryable_status(status)):
+                    raise InlineImageUnavailable(f"Image {attachment_id} of page {page_id} could not be read") from e
+                raise
             content_bytes = bytes(content)
 
             if not content_bytes:
@@ -6706,7 +6730,7 @@ class ConfluenceConnector(BaseConnector):
             base64_data = base64.b64encode(content_bytes).decode("utf-8")
             return f"data:{mime_type};base64,{base64_data}"
 
-        except AtlassianQuotaExhausted:
+        except (AtlassianQuotaExhausted, InlineImageUnavailable):
             raise
         except Exception as e:
             self.logger.warning(
@@ -7041,12 +7065,18 @@ class ConfluenceConnector(BaseConnector):
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
         media_fetcher = self._create_confluence_media_fetcher(page_id, content_type, attachments_data=attachments_data)
+        # The body's images may replace their file records (a sync removes those once the page is indexed),
+        # so a temporary failure on one of them fails the page instead of leaving it out.
+        body_media_fetcher = self._create_confluence_media_fetcher(
+            page_id, content_type, attachments_data=attachments_data,
+            record_ids=frozenset(attachment_children_map or {}),
+        )
 
         # 1. Parse ADF content to blocks (title prepended inside parse_adf as block 0)
         page_title_str = str(page_title).strip() if page_title and str(page_title).strip() else None
         blocks, block_groups = await parser.parse_adf(
             adf_content=adf_dict if adf_dict else {},
-            media_fetcher=media_fetcher if adf_dict else None,
+            media_fetcher=body_media_fetcher if adf_dict else None,
             parent_page_url=weburl,
             page_id=page_id,
             page_title=page_title_str,

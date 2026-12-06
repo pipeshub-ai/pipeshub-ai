@@ -40,6 +40,16 @@ from app.models.blocks import (
 )
 
 
+class InlineImageUnavailable(Exception):
+    """A page image that must be inlined could not be downloaded for a temporary reason.
+
+    Raised instead of leaving a text reference, so the page fails to stream with a 503 and its
+    indexing is retried. The parser lets it through.
+    """
+
+    status_code = 503
+
+
 class ConfluenceBlockParser:
     """
     Parser for converting ADF (Atlassian Document Format) nodes to Pipeshub Block/BlockGroup objects.
@@ -276,6 +286,8 @@ class ConfluenceBlockParser:
 
             return result if result else []
 
+        except InlineImageUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(
                 f"Error parsing ADF node type '{node_type}': {e}",
@@ -1004,6 +1016,8 @@ class ConfluenceBlockParser:
         if media_fetcher and (media_id or filename):
             try:
                 base64_data_url = await media_fetcher(media_id, filename or alt_text)
+            except InlineImageUnavailable:
+                raise
             except Exception as e:
                 self.logger.warning(f"Failed to fetch media {media_id}/{filename}: {e}")
 
@@ -1704,6 +1718,8 @@ class ConfluenceBlockParser:
                         child_indices.extend(nested_result)
                     if child_indices:
                         return child_indices
+            except InlineImageUnavailable:
+                raise
             except Exception as e:
                 self.logger.debug(f"Failed to parse nested ADF in extension: {e}")
 
