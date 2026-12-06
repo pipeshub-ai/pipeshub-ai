@@ -8988,6 +8988,52 @@ class TestSyncContentEmbeddedImages:
         c.data_entities_processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_shown_image_with_a_record_is_kept_current(self) -> None:
+        """The record is the page's only copy of the image, so a new version of it is synced like any attachment."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [{"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10,
+                        "version": {"number": 2}}]
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments,
+            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1", version=1)))
+        stored_image = MagicMock(id="rec-img-1", external_record_id="img-1", external_revision_id="1", version=1)
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: stored_image if external_record_id == "img-1" else None
+        )
+        written = []
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=lambda rs: written.extend(r for r, _ in rs))
+        c.data_entities_processor.on_record_content_update = AsyncMock(side_effect=lambda r, *_a, **_k: written.append(r))
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        assert "img-1" in [r.external_record_id for r in written]
+
+    @pytest.mark.asyncio
+    async def test_shown_image_without_a_record_still_gets_none(self) -> None:
+        """An image the page inlines is not made a record (as before)."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [{"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10}]
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments,
+            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1", version=1)))
+        written = []
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=lambda rs: written.extend(r for r, _ in rs))
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        assert "img-1" not in [getattr(r, "external_record_id", None) for r in written]
+
+    @pytest.mark.asyncio
     async def test_page_skips_embedded_image_saves_pdf(self):
         c = _mk_connector()
         _setup_sync_content(c)

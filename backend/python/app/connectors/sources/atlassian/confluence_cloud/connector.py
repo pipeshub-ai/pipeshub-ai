@@ -2651,12 +2651,14 @@ class ConfluenceConnector(BaseConnector):
                                     if not attachment_id:
                                         continue
 
-                                    if attachment_id in embedded_image_ids:
-                                        continue
                                     existing_attachment = await self.data_entities_processor.get_record_by_external_id(
                                         connector_id=self.connector_id,
                                         external_record_id=attachment_id
                                     )
+                                    # A shown image is inlined unless it already has a record; that record is the
+                                    # page's copy (linked, not inlined), so it stays current like any attachment.
+                                    if attachment_id in embedded_image_ids and existing_attachment is None:
+                                        continue
 
                                     attachment_record = self._transform_to_attachment_file_record(
                                         attachment,
