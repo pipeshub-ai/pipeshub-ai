@@ -336,6 +336,18 @@ class TestAnAddressGivenToANewAccount:
         assert self._strips(calls) == [("strip", "node-a")]
 
     @pytest.mark.asyncio
+    async def test_a_key_linked_at_another_address_that_takes_this_one_strips_only_this_ones_user(self) -> None:
+        """The key that now holds the address was linked at another address, which is not listed any more: the
+        address it took loses the old key's grants; the other address's link and grants are not touched here."""
+        links = _Links(_linked("k-d", "d@x.com", "node-d"), _linked("k-c", "c@x.com", "node-c"))
+        connector, calls = self._connector(links, _listing([("k-c", "d@x.com")]))
+
+        await connector._sync_users()
+
+        assert self._strips(calls) == [("strip", "node-d")]
+        assert links.keys("d@x.com") == ["k-c"] and links.keys("c@x.com") == ["k-c"]
+
+    @pytest.mark.asyncio
     async def test_a_failed_removal_links_nothing_and_the_next_pass_strips_and_links(self) -> None:
         links = _Links(_linked("k-old", "d@x.com", "node-d"))
         connector, calls = self._connector(links, _listing([("k-new", "d@x.com")]))
