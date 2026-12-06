@@ -136,7 +136,7 @@ from app.connectors.sources.box.governor import (
     governor_for,
     process_share,
 )
-from app.connectors.sources.box.pickers import BoxFilterPickers
+from app.connectors.sources.box.pickers import _READS_AT_ONCE, BoxFilterPickers
 from app.connectors.sources.box.scope import (
     FOLDER_FILTER,
     OWNER_FILTER,
@@ -3208,8 +3208,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         """The run's scope with the chosen folders not found when it began looked for again, once its walk has read Box:
         a folder the walk wrote is stored now, and one it met at a user's root has a known owner. While the owner filter
         leaves owners out, a folder still not found is read as each of them: its owner's content is never walked. It is
-        also read as each Box user with no active PipesHub account (``_unwalked_box_users``): no walk reads them either,
-        and a folder picked from their listing in the folder browser leaves no owner hint."""
+        also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
+        sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
+        listing in the folder browser leaves no owner hint."""
         scope = self._scope
         if not scope.folders.missing:
             return scope
@@ -3218,9 +3219,14 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         }
         left_out = [str(u.get('id')) for u in self._listed_users
                     if u.get('id') and scope.owner_check(u) is ScopeOutcome.SKIP] if not scope.owners.missing else []
-        also = [*left_out, *(u for u in await self._unwalked_box_users() if u not in left_out)]
+        unwalked = [u for u in await self._unwalked_box_users() if u not in left_out]
         for folder_id in sorted(scope.folders.missing):
-            found[folder_id] = await self._chosen_folder_place(folder_id, scope, also=also)
+            place = await self._chosen_folder_place(folder_id, scope, also=left_out)
+            if place is None and self.data_source is not None and (
+                owner := await self._owner_named_to(folder_id, unwalked)
+            ):
+                place = await self._chosen_folder_place(folder_id, scope, also=[owner])
+            found[folder_id] = place
         located = scope.locate_folders(found)
         await self._save_chosen_owner_hints(scope.folders.folder_ids)
         return located
@@ -3331,18 +3337,35 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     async def _unwalked_box_users(self) -> list[str]:
         """The Box users this run lists that a full sync does not walk (it walks only active PipesHub users) and the app
         may act as. A chosen folder of theirs is met by no walk and, picked from the folder browser, has no owner hint,
-        so it is found only by reading it as them. Empty when the active PipesHub users cannot be read: the folder is
-        then not found, as before."""
+        so it is found only by reading it as them. Empty when the active PipesHub users cannot be read, or are read as
+        none (as ``_pending_owner_folders`` takes it: as no user, every Box user would be one no walk reads): the folder
+        is then not found, as before."""
         try:
             active = await self._pipeshub_emails()
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
+            return []
+        if not active:
             return []
         return [
             box_id for entry in self._listed_users
             if (box_id := str(entry.get('id') or '')) and self._may_act_as(box_id)
             and str(entry.get('login') or '').strip().lower() not in active
         ]
+
+    async def _owner_named_to(self, folder_id: str, readers: Sequence[str]) -> str | None:
+        """The owner Box names to the first of ``readers`` who sees this folder, read ``_READS_AT_ONCE`` at a time as
+        the folder picker reads Box, so no batch is read after the one that sees it. None when none of them sees it."""
+        for start in range(0, len(readers), _READS_AT_ONCE):
+            batch = readers[start:start + _READS_AT_ONCE]
+            answers = await asyncio.gather(*(
+                self.data_source.for_user(r).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS) for r in batch
+            ))
+            for response in answers:
+                owned_by = self._to_dict(response.data).get('owned_by') if response.success else None
+                if owner := str((owned_by or {}).get('id') or ''):
+                    return owner
+        return None
 
     async def _pending_owner_folders(self, scope: BoxScope) -> dict[str, str] | None:
         """The chosen folders found whose owner has no active PipesHub account yet, folder ID to the owner's login. Such

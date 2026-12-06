@@ -8,6 +8,8 @@ the shared removal helper (``folder_id_scope``), whose deletes ``FakeBoxRecordsD
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -727,6 +729,53 @@ class TestIncludeByFolderPendingOwner:
         [notice] = folder_notices(connector)
         assert "add nothing" in connector.notify.await_args_list[-1].kwargs["title"] and "were not found" not in notice
         assert pending_notices(connector) == [] and SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_users_no_walk_reads_are_read_a_few_at_once(self, box_api, db, checkpoints) -> None:
+        """In [Proj, 999 (no such folder)] with nine Box users not signed in to PipesHub: 999 is read as them a few at a
+        time, as the folder picker reads Box, not one after another."""
+        others = [str(n) for n in range(30, 38)]
+        lock, reading, most = threading.Lock(), [0], [0]
+
+        def slow_read() -> None:
+            with lock:
+                reading[0] += 1
+                most[0] = max(most[0], reading[0])
+            time.sleep(0.2)
+            with lock:
+                reading[0] -= 1
+
+        for user_id in others:
+            box_api.add_user(user_id, f"u{user_id}@acme.test", f"U{user_id}")
+        for user_id in [EVE, *others]:
+            box_api.flip("/2.0/folders/999", user_id, slow_read)
+
+        await eve_picked(box_api, db, checkpoints, "999")
+
+        assert {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")} >= {EVE, *others}
+        assert most[0] > 1
+
+    async def test_pipeshub_users_read_as_none_find_nothing_by_users_no_walk_reads(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """A read of the active PipesHub users that answers none is taken as one that failed: as no user, every Box user
+        would be one no walk reads. Proj is not read as them, so it stays not found, the filter holds and nothing is
+        removed."""
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+        db.active_emails.clear()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector) and pending_notices(connector) == []
+        assert db.deleted_records == []
 
 
 class TestIncludeByFolderWithOwners:
