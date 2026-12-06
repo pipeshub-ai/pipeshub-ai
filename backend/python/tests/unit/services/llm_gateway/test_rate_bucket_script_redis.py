@@ -141,7 +141,12 @@ async def test_real_lua_matches_reference(fleet) -> None:  # noqa: F811
     replies and stored strings (the unit differential runs the same on fakeredis' Lua 5.4)."""
     import random
 
-    from tests.support.rate_bucket_clock import _random_args, clocked_script, normalise, stored_matches
+    from tests.support.rate_bucket_clock import (
+        _random_args,
+        clocked_script,
+        normalise,
+        stored_matches,
+    )
 
     client = fleet.client()
     script = clocked_script()

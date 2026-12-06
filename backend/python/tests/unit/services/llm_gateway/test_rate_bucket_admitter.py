@@ -388,7 +388,7 @@ def test_rate_limits_validation() -> None:
     assert rb.RateLimits().is_empty and not rb.RateLimits(tpm=1).is_empty
 
 
-def test_a_long_mismatch_names_the_stale_caller():
+def test_a_long_mismatch_names_the_stale_caller() -> None:
     """a reply that says callers have disagreed for over 30 s asks for a refresh of the key's limits
     and counts the stale caller by its member id."""
 
