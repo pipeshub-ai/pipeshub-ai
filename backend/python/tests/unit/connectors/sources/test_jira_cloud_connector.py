@@ -1507,13 +1507,19 @@ class TestFetchUsersPhases:
         connector.data_entities_processor.remove_user_access_to_connector = AsyncMock(return_value=3)
         old = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="D@x.com", full_name="d")
         ok = AppUser(id="node-c", app_name=Connectors.JIRA, connector_id="c", source_user_id="ok", email="c@x.com", full_name="c")
-        connector._stored_app_users = [old, ok]
+        # Same domain, a longer address, the same local part elsewhere: unrelated people, each with their own account.
+        near = [AppUser(id=f"node-{e}", app_name=Connectors.JIRA, connector_id="c", source_user_id=e, email=e, full_name=e)
+                for e in ("dd@x.com", "d@x.co", "d@y.com")]
+        gone = AppUser(id="node-g", app_name=Connectors.JIRA, connector_id="c", source_user_id="gone", email="g@x.com", full_name="g")
+        connector._stored_app_users = [old, ok, *near, gone]
         new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
 
-        await connector._withdraw_ineligible_app_users([ok, new], {"old"})
+        await connector._withdraw_ineligible_app_users([ok, *near, new], {"old", "gone"})
 
         connector.data_entities_processor.remove_user_access_to_connector.assert_awaited_once_with("conn-jira-cov", "D@x.com")
-        connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+        # An ineligible account whose address nobody took is withdrawn as before, link and grants.
+        connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with(
+            "conn-jira-cov", [gone], drop_grants=True)
 
     @pytest.mark.asyncio
     async def test_an_eligible_account_keeps_its_grants(self) -> None:
