@@ -313,6 +313,12 @@ class TestTestPaths(LintCase):
             GOOD + "      - run: |\n          cd ../backend/python\n          pytest tests/unit/test_a.py\n", encoding="utf-8")
         found = wl.run_checks(repo)
         self.assertEqual({f.rule for f in found}, {"WF-TESTPATH"}, "\n".join(map(str, found)))
+        # The same holds for a named path that climbs out of the checkout itself.
+        (repo / ".github/workflows/x.yml").write_text(
+            GOOD + "      - run: pytest ../backend/python/tests/unit/test_a.py tests/../../backend/python/tests/unit/test_a.py\n",
+            encoding="utf-8")
+        found = wl.run_checks(repo)
+        self.assertEqual({f.rule for f in found}, {"WF-TESTPATH"}, "\n".join(map(str, found)))
 
     def test_sec_d_12_a_path_named_twice_in_a_step_is_reported_once(self) -> None:
         self.run_step("pytest tests/unit/test_gone.py\npytest tests/unit/test_gone.py\n")

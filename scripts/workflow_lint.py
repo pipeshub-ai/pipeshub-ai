@@ -223,6 +223,10 @@ def _matrix_values(job: dict[str, Any], key: str) -> list[str]:
     return values
 
 
+def _inside(rel: str) -> bool:
+    return rel != ".." and not rel.startswith("../")
+
+
 def check_test_paths(repo: Path, path: Path) -> list[Finding]:
     """Every test file a `run:` step names (in the script, in an env value it uses, or in a matrix value it uses)
     exists under the repository root or a directory the step could be in: a literal `working-directory` (step, job
@@ -249,13 +253,14 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
                     bases.add(_join("", wd))
             for _ in range(3):
                 bases |= {_join(b, d) for b in list(bases) for d in _CD.findall(script)}
-            bases = {b for b in bases if b != ".." and not b.startswith("../")}  # never look outside the checkout
+            bases = {b for b in bases if _inside(b)}  # never look outside the checkout
             seen: set[str] = set()
             for named in (n for t in texts for n in _TEST_PATH.findall(t)):
                 if named in seen:
                     continue
                 seen.add(named)
-                if not any((repo / _join(b, named)).is_file() for b in bases):
+                candidates = sorted({c for c in (_join(b, named) for b in bases) if _inside(c)})
+                if not any((repo / c).is_file() for c in candidates):
                     where = sorted(_join(b, named) for b in bases)
                     findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}",
                                             f"{named} does not exist at any of {where}; drop it from the workflow "
