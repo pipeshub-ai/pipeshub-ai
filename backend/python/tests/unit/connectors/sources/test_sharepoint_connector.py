@@ -613,7 +613,7 @@ class TestSharePointMisc:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("gated", [False, True])
-    async def test_only_a_licensed_pass_marks_every_item_read_under_the_permission_model(self, gated):
+    async def test_only_a_licensed_pass_marks_every_item_read_under_the_permission_model(self, gated: bool) -> None:
         c = _make_connector_cov()
         _stub_run_sync_parts(c)
         c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})

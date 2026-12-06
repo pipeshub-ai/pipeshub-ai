@@ -30,11 +30,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     permission_sync_licensed,
 )
 from app.connectors.core.base.data_store.graph_data_store import _OPEN_TRANSACTION
-from app.connectors.core.sync.run_context import (
-    permission_skip_scope,
-    reset_run_sync_id,
-    set_run_sync_id,
-)
+from app.connectors.core.sync.run_context import permission_skip_scope
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.models.entities import AppUser
@@ -126,45 +122,50 @@ async def test_two_connectors_on_one_processor_keep_their_own_skips_and_lifts() 
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_skipped_keeps_skipping_after_the_licence_returns_until_it_ends() -> None:
+async def test_a_scope_that_skipped_keeps_skipping_after_the_licence_returns_until_it_ends() -> None:
     """A source read skipped while unlicensed answers "no access"; written after the licence returns, that answer
-    would remove the stored grants. So the run keeps skipping to its end, and the next run reads the licence again."""
+    would remove the stored grants. So a sync run or a reindex batch keeps skipping to its end, and the next one reads
+    the licence again."""
     proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
-    token = set_run_sync_id("run-1")
-    try:
+    with permission_skip_scope():
         assert await proc.skips_permission_writes("A") is True
         proc.config_service = _config(LICENSED)
-        assert await proc.skips_permission_writes("A") is True, "same run: still skipped"
-    finally:
-        reset_run_sync_id(token)
-    token = set_run_sync_id("run-2")
-    try:
-        assert await proc.skips_permission_writes("A") is False, "the next run reads the licence again"
-    finally:
-        reset_run_sync_id(token)
+        assert await proc.skips_permission_writes("A") is True, "same scope: still skipped"
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is False, "the next scope reads the licence again"
 
 
 @pytest.mark.asyncio
-async def test_a_reindex_batch_that_skipped_keeps_skipping_after_the_licence_returns() -> None:
-    """A reindex runs outside a sync run: its batch holds a skip the same way, and the next batch starts afresh."""
+async def test_overlapping_scopes_of_one_connector_each_keep_their_own_skip() -> None:
+    """A sync and a reindex of one connector share its processor and may overlap: one scope's skip, or its end,
+    never releases the other's."""
     proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
-    with permission_skip_scope():
+    sync_skipped, licence_back = asyncio.Event(), asyncio.Event()
+
+    async def sync_run() -> bool:
+        with permission_skip_scope():
+            assert await proc.skips_permission_writes("A") is True
+            sync_skipped.set()
+            await licence_back.wait()
+            return await proc.skips_permission_writes("A")
+
+    sync = asyncio.create_task(sync_run())
+    await sync_skipped.wait()
+    with permission_skip_scope():  # the reindex batch, in this task
         assert await proc.skips_permission_writes("A") is True
-        proc.config_service = _config(LICENSED)
-        assert await proc.skips_permission_writes("A") is True, "same batch: still skipped"
+    proc.config_service = _config(LICENSED)
+    licence_back.set()
+    assert await sync is True, "the sync still skips after the reindex skipped and ended"
     with permission_skip_scope():
-        assert await proc.skips_permission_writes("A") is False, "the next batch reads the licence again"
+        assert await proc.skips_permission_writes("A") is False
 
 
 @pytest.mark.asyncio
 async def test_a_write_outside_a_run_reads_the_licence_every_time() -> None:
     """A webhook's write, after a run that skipped: once the licence is back it is written, not dropped."""
     proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
-    token = set_run_sync_id("run-1")
-    try:
+    with permission_skip_scope():
         assert await proc.skips_permission_writes("A") is True
-    finally:
-        reset_run_sync_id(token)
     assert await proc.skips_permission_writes("A") is True, "still unlicensed"
     proc.config_service = _config(LICENSED)
     assert await proc.skips_permission_writes("A") is False
