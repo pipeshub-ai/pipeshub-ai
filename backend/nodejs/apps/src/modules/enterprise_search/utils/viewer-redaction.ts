@@ -870,12 +870,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
 
-  // Card options whose record a memo settled before this render: that answer may predate a revocation, so this
+  // Card and answer-choice options whose record a memo settled before this render: that answer may predate a revocation, so this
   // render asks them again and shows and names them only from that answer. Model history (`noNames`) does not.
   const staleCardIds =
     opts.noNames === true || known === undefined
       ? []
-      : [...new Set(messages.flatMap(cardOptionRecordIds))].filter(
+      : [...new Set(cardRecordIds)].filter(
           (id) =>
             known.asked.has(`i:${id}`) &&
             known.pending?.has(`i:${id}`) !== true,
@@ -1069,7 +1069,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const cards = withReadableCardOptions(stored, cardOk, nameOf);
     const m: M = isOthers(stored)
       ? withoutAnswerChoices(cards)
-      : withReadableAnswerChoices(cards, ok);
+      : withReadableAnswerChoices(cards, cardOk);
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
       if (v !== null) return hiddenFor(m, v);
