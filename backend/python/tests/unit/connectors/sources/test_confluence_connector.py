@@ -9114,7 +9114,7 @@ class TestSyncContentEmbeddedImages:
         *, image_size: object = 1024, in_body: bool = True, in_comment: bool = False,
         stored_revision: str = "1", listed_revision: str = "1", adf_status: int = 200,
         stored_status: str = "COMPLETED", stored_mime: str = MimeTypes.BLOCKS.value, alt: str = "photo.png",
-        noted_revision: str | None = "1",
+        noted_revision: str | None = "1", notes_dropped: list[str] | None = None,
     ) -> list[str]:
         """Sync a page whose image attachment was stored as a file record before; return the deleted record ids.
 
@@ -9125,6 +9125,9 @@ class TestSyncContentEmbeddedImages:
         c.pages_sync_point.read_sync_point = AsyncMock(
             side_effect=lambda key: {"revision": noted_revision}
             if noted_revision and key.endswith("/confluence_inline_images/100001") else None
+        )
+        c.pages_sync_point.delete_sync_point = AsyncMock(
+            side_effect=lambda key: notes_dropped.append(key) if notes_dropped is not None else None
         )
         image = {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"}
         if image_size is not None:
@@ -9163,12 +9166,25 @@ class TestSyncContentEmbeddedImages:
     @pytest.mark.asyncio
     async def test_image_shown_in_an_indexed_page_drops_its_old_file_record(self) -> None:
         """This code republished the page's current revision and indexing completed it: the file record goes."""
-        assert await self._sync_with_stored_image() == ["rec-img-1"]
+        dropped: list[str] = []
+        assert await self._sync_with_stored_image(notes_dropped=dropped) == ["rec-img-1"]
+        assert dropped == ["WEBPAGE/confluence_inline_images/100001"]  # the note goes with the records
 
     @pytest.mark.asyncio
     async def test_page_indexed_before_this_code_keeps_the_file_record(self) -> None:
         """No note: the page may have been indexed with only a text reference, so the record stays until it changes."""
-        assert await self._sync_with_stored_image(noted_revision=None) == []
+        dropped: list[str] = []
+        assert await self._sync_with_stored_image(noted_revision=None, notes_dropped=dropped) == []
+        assert dropped == []
+
+    @pytest.mark.asyncio
+    async def test_deleted_page_drops_its_note(self) -> None:
+        c = _mk_connector()
+        c.pages_sync_point = MagicMock(delete_sync_point=AsyncMock())
+        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
+        page = MagicMock(id="rec-p1", external_record_id="100001", record_type=RecordType.CONFLUENCE_PAGE)
+        assert await c._delete_content_records([page]) is True
+        c.pages_sync_point.delete_sync_point.assert_awaited_once_with("WEBPAGE/confluence_inline_images/100001")
 
     @pytest.mark.asyncio
     async def test_note_for_an_older_revision_keeps_the_file_record(self) -> None:

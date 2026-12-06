@@ -2713,9 +2713,11 @@ class ConfluenceConnector(BaseConnector):
                                 republished_with_shown_images.append((item_id, webpage_record.external_revision_id))
                             elif body_image_ids and await self._indexed_with_shown_images(item_id, existing_record):
                                 shown = body_image_ids
-                            await self._remove_attachments_gone(
+                            removed = await self._remove_attachments_gone(
                                 item_id, {str(a.get("id")) for a in attachments if a.get("id")} - shown, space_key
                             )
+                            if shown and removed:
+                                await self._forget_inline_images(item_id)
 
                     except AtlassianQuotaExhausted:
                         raise
@@ -3532,6 +3534,17 @@ class ConfluenceConnector(BaseConnector):
             ):
                 await self.pages_sync_point.update_sync_point(self._inline_images_key(page_id), {"revision": revision})
 
+    async def _forget_inline_images(self, page_id: str) -> None:
+        """Drop the page's note once its shown images' records are removed or the page is deleted.
+
+        A note left behind only allows removals for a revision that is stored, so a failed delete is not retried.
+        """
+        try:
+            await self.pages_sync_point.delete_sync_point(self._inline_images_key(page_id))
+        except Exception as e:
+            # shortcut: a stale note stays until the page is next republished; retried by nothing.
+            self.logger.debug(f"Could not drop the inline-images note of page {page_id}: {e}")
+
     async def _indexed_with_shown_images(self, page_id: str, stored: Record) -> bool:
         """Whether the stored page was indexed by a stream that inlined its shown images that have records.
 
@@ -3574,13 +3587,13 @@ class ConfluenceConnector(BaseConnector):
                 return isinstance(size, int) and not isinstance(size, bool)
         return False
 
-    async def _remove_attachments_gone(self, page_id: str, current_ids: set[str], space_key: str) -> None:
+    async def _remove_attachments_gone(self, page_id: str, current_ids: set[str], space_key: str) -> bool:
         """Delete a page's stored attachment records that are not in ``current_ids``.
 
         ``current_ids`` are the attachments kept as records: the complete attachment list,
         less the images in the body of a page this code indexed with them, which its blocks carry.
         Removing an attachment, or showing it in the page, leaves the page in place, so
-        nothing else removes its record.
+        nothing else removes its record. True when nothing outside ``current_ids`` is left.
         """
         try:
             children = await self.data_entities_processor.get_records_by_parent(
@@ -3592,18 +3605,20 @@ class ConfluenceConnector(BaseConnector):
                 f"Space {space_key}: couldn't check a page for deleted attachments; the next sync tries again",
                 unread=False,
             )
-            return
+            return False
         gone = [
             c for c in children
             if c.record_type == RecordType.FILE and not _is_folder(c) and str(c.external_record_id) not in current_ids
         ]
         if not gone:
-            return
+            return True
         self.logger.info(f"Removing {len(gone)} attachments page {page_id} no longer has")
         if not await self._delete_content_records(gone):
             self._note_problem(
                 f"Space {space_key}: couldn't remove some deleted attachments; the next sync tries again", unread=False
             )
+            return False
+        return True
 
     def _saved_as_blocks(self, records: Iterable[Record], *, every_page: bool = False) -> dict[str, RecordType]:
         """The saved ``records`` just stored as blocks (or, with ``every_page``, all their pages and blog posts)."""
@@ -3683,6 +3698,8 @@ class ConfluenceConnector(BaseConnector):
                 for child in owned:
                     await self.data_entities_processor.on_record_deleted(child.id)
                 await self.data_entities_processor.on_record_deleted(record.id)
+                if record.record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+                    await self._forget_inline_images(record.external_record_id)
             except Exception as e:
                 failed += 1
                 self.logger.warning(f"Could not delete {record.record_type} {record.external_record_id}: {e}")
@@ -3767,6 +3784,8 @@ class ConfluenceConnector(BaseConnector):
         for record in records:
             try:
                 await self.data_entities_processor.on_record_deleted(record.id)
+                if record.record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+                    await self._forget_inline_images(record.external_record_id)
             except Exception as e:
                 failed += 1
                 self.logger.warning(f"Could not delete {record.external_record_id}: {e}")
