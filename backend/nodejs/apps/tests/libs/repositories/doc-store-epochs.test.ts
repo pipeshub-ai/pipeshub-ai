@@ -49,4 +49,27 @@ describe('doc-store schema epochs follow the migrations', () => {
       branchOf('conversation').head,
     );
   });
+
+  it('the conversation epoch covers every column a conversation revision adds that the PostgreSQL store names', () => {
+    const dir = join(VERSIONS, 'conversation');
+    const addedBy = new Map<string, number>();
+    for (const f of readdirSync(dir).filter((x) => /^\d{4}_.*\.sql$/.test(x))) {
+      const text = readFileSync(join(dir, f), 'utf8');
+      for (const m of text.matchAll(/ADD COLUMN(?: IF NOT EXISTS)?\s+([a-z_]+)/gi)) {
+        addedBy.set(m[1], Math.max(addedBy.get(m[1]) ?? 0, Number(f.slice(0, 4))));
+      }
+    }
+    const pg = readFileSync(
+      join(__dirname, '../../../src/libs/repositories/conversation/pg.ts'),
+      'utf8',
+    );
+    const required = schemaRequirements().conversation?.requires ?? 0;
+    expect(addedBy.size, 'the revisions add columns').to.be.greaterThan(0);
+    expect(addedBy.has('is_temporary'), 'the parse sees the temporary chat columns').to.equal(true);
+    for (const [col, revision] of addedBy) {
+      if (new RegExp(`\\b${col}\\b`).test(pg)) {
+        expect(required, `a store that names ${col} needs epoch ${revision}`).to.be.at.least(revision);
+      }
+    }
+  });
 });

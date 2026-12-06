@@ -241,6 +241,8 @@ export const historyForSender = async <M extends IMessage>(
     filtered,
     {
       known,
+      // A service agent's answer the filter emptied for the agent's own sources goes by its label (`unfiltered`).
+      unfiltered: rows,
       timeoutMs: SENDER_CHECK_TIMEOUT_MS,
       ...(deps.appConfig !== undefined && {
         appConfig: deps.appConfig,

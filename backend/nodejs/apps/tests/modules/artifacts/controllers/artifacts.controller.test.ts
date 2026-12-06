@@ -415,7 +415,8 @@ describe('ConversationTitleService', () => {
 
     expect(titles.get(CONVERSATION_ID)).to.deep.equal({ title: 'Mine' });
     const [filter] = find.firstCall.args as [{ $and: unknown[] }];
-    expect(filter.$and[0]).to.equal(LIST_FILTER);
+    // The policy's own filter, as given, with the rule that a temporary chat is never listed.
+    expect(filter.$and[0]).to.deep.equal({ $and: [LIST_FILTER, { isTemporary: { $ne: true } }] });
     expect(filter.$and[1]).to.deep.equal({
       _id: { $in: [new Types.ObjectId(CONVERSATION_ID)] },
     });

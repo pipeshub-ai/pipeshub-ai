@@ -879,6 +879,7 @@
     "clearSearch": "Borrar búsqueda",
     "rowActions": {
       "open": "Abrir",
+      "details": "Details",
       "preview": "Vista previa",
       "goToParent": "Ir a la carpeta superior",
       "goToNamed": "Ir a {{name}}",
@@ -1148,6 +1149,14 @@
     "failedToLoad": "Error al cargar",
     "generatingTitle": "Generando chat…",
     "newChat": "Nuevo chat",
+    "temporaryChat": "Chat temporal",
+    "temporaryChatToggleAria": "Iniciar un chat temporal o de incógnito",
+    "temporaryChatTooltip": "Inicia un chat temporal. No se guarda en tu historial ni en la búsqueda.",
+    "temporaryChatClose": "Cerrar chat temporal",
+    "temporaryChatDeleted": "Chat temporal eliminado",
+    "temporaryChatNoticeSaved": "No aparecerá en tu historial ni en la búsqueda, y no se puede compartir, fijar ni bifurcar.",
+    "temporaryChatNoticeDeleted": "Se elimina al cerrarlo y, en cualquier caso, a las 24 horas. Si actualizas la página, se mantiene.",
+    "temporaryChatPlaceholder": "Pregunta lo que quieras. Este chat no se guardará",
     "startChat": "Iniciar un chat",
     "backToAgents": "Todos los agentes",
     "agentSidebarLabel": "Agente",
@@ -1392,6 +1401,7 @@
     "sidebarRunning": "Procesando en segundo plano",
     "sidebarRunningOpen": "Procesando",
     "pinFailed": "No se pudo fijar el chat",
+    "answerInProgressSidebar": "Espera a que termine la respuesta o pulsa Detener primero.",
     "unpinFailed": "No se pudo desfijar el chat",
     "export": {
       "menuItem": "Exportar",
@@ -1674,6 +1684,9 @@
       "uploadFailedNamedRetry": "No se ha podido adjuntar {{name}}. Inténtelo de nuevo.",
       "unsupportedType": "Tipo de archivo no admitido: {{names}}. Tipos admitidos: {{types}}.",
       "fileTooLarge": "Archivo demasiado grande: {{names}}. El tamaño máximo es de {{maxMb}} MB por archivo.",
+      "filesTooLarge": "Archivos demasiado grandes: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (máximo {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Máximo {{max}} adjuntos por mensaje.",
       "pasteTruncated": "\n\n[Contenido truncado: el texto pegado superaba el tamaño máximo de adjunto.]",
       "uploading": "Subiendo…",
@@ -1964,6 +1977,8 @@
       "kindAction": "Acción",
       "showMore": "Mostrar {{count}} más",
       "askAdmin": "Pide a un administrador que la conecte",
+      "askOwner": "Acción personal. Pide al propietario del agente que la cambie.",
+      "ownerUnchecked": "No se pudo comprobar quién puede conectarlo. Inténtalo de nuevo en un momento.",
       "serviceAccount": "Este agente usa sus propias conexiones. Pide a un administrador que conecte {{tools}} en Agent Builder.",
       "toolsetUnavailable": "No se pudo iniciar el inicio de sesión aquí. Conéctala en Workspace → Acciones.",
       "connectedAskAgain": "Conectada. Vuelve a preguntar para usarla.",
@@ -2121,6 +2136,12 @@
         "done": "Listo",
         "error": "Error"
       }
+    },
+    "webSearchOff": {
+      "title": "La búsqueda web está desactivada",
+      "adminBody": "Un administrador desactivó la búsqueda web para su organización. Actívela en Workspace → Búsqueda web para volver a usarla.",
+      "memberBody": "La búsqueda web está desactivada para su organización, por lo que las respuestas no pueden usar la web.",
+      "openSettings": "Abrir ajustes de búsqueda web"
     },
     "webSearchSetup": {
       "title": "La búsqueda web aún no está configurada",
@@ -3775,11 +3796,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Idioma de respuesta",
+        "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
+        "default": "Igual que la pregunta (predeterminado)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Idioma de respuesta guardado",
+        "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -3912,8 +3940,11 @@
       "refreshAllInstances": "Actualizar todo",
       "refreshInstance": "Actualizar detalles de la instancia",
       "saveConfig": "Guardar configuración",
-      "continueToConfiguration": "Continuar a la configuración →",
+      "continueToConfiguration": "Continuar a la configuración",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Termine de iniciar sesión con su proveedor…",
+      "oauthNotConfirmed": "No pudimos confirmar el inicio de sesión. Si cerró la ventana, seleccione Iniciar sesión para volver a intentarlo. Si terminó de iniciar sesión, cierre este panel y vuelva a abrirlo para comprobar si indica Conectado.",
+      "oauthTimedOut": "El inicio de sesión caducó después de 5 minutos. Seleccione Iniciar sesión para volver a intentarlo.",
       "authRequiredBeforeConfig": "Complete la autorización OAuth antes de configurar la sincronización y los filtros",
       "backToCredentials": "Volver a credenciales",
       "backFromConfigure": "Atrás",
@@ -4036,7 +4067,11 @@
         "confirm": "Eliminar conector",
         "alreadyRemovingTitle": "Ya se está eliminando",
         "alreadyRemovingDescription": "Este conector ya está siendo eliminado.",
-        "successTitle": "Conector eliminado",
+        "startedTitle": "Quitando {{name}}",
+        "startedDescription": "Se están eliminando sus registros. Un conector grande puede tardar varios minutos.",
+        "removedTitle": "{{name}} eliminado",
+        "revertedTitle": "No se pudo quitar {{name}}",
+        "revertedDescription": "Se ha restaurado tal como estaba. Intenta quitarlo de nuevo.",
         "errorTitle": "Error al eliminar el conector",
         "errorDescription": "Inténtelo de nuevo. Si sigue ocurriendo, póngase en contacto con el administrador de su espacio de trabajo."
       },
@@ -4245,6 +4280,10 @@
         "lastSynced": "Última sincronización",
         "syncEnabled": "Sincronización activada",
         "removing": "Este conector se está quitando.",
+        "removalStarted": "Iniciado {{time}}",
+        "removalProgress": "Registros restantes: {{records}} · iniciado {{time}}",
+        "removalRetrying": "Está tardando más de lo habitual. Se reintentará automáticamente a las {{time}}.",
+        "removalRetryingSoon": "Está tardando más de lo habitual. Se reintentará automáticamente.",
         "configureFirst": "Termine la configuración para poder activar la sincronización.",
         "authenticateFirst": "Autentique este conector para poder activar la sincronización.",
         "selected": "{{field}} seleccionados",
@@ -4276,7 +4315,9 @@
           "queuedTooltip": "Esperando un hueco libre de sincronización. Empezará automáticamente cuando haya uno disponible.",
           "removing": "Eliminando",
           "removingTooltip": "Esta instancia se está eliminando."
-        }
+        },
+        "limited": "Limitado",
+        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo o abrir su contenido. Como administrador, lo ves aquí para poder gestionarlo."
       },
       "localFsDesktop": {
         "offlineToast": "Abre la aplicación de escritorio de PipesHub en el equipo que gestiona esta carpeta para sincronizar.",
@@ -4332,7 +4373,9 @@
         "title": "Filtros de indexación y sincronización",
         "description": "Los filtros de indexación se aplican siempre: active o desactive los booleanos o ajuste los valores según necesite. En los filtros de sincronización, añada solo los que necesite; los filtros de lista y de fecha usan un operador y un valor, y puede borrar un filtro de sincronización cuando no quiera esa restricción.",
         "syncTitle": "Filtros de sincronización",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Filtros de indexación",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Añadir filtro",
         "incomplete": "Complete el operador y el valor de cada filtro de abajo para ver aquí un resumen.",
         "empty": "Aún no hay filtros. Use \"Añadir filtro\" para elegir uno de los filtros admitidos.",
@@ -5349,6 +5392,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "No se pudieron cargar los prompts guardados"
+      },
       "label": "System prompt",
       "labelDescription": "Define the behaviour and personality of the AI assistant",
       "title": "Custom system prompt",
@@ -5395,6 +5441,8 @@
       "verifyingConnection": "Verifying connection...",
       "sendImages": "Send images to LLM",
       "sendImagesDescription": "Control whether images are sent to the LLM during web search",
+      "enabledTitle": "Activar la búsqueda web",
+      "enabledDescription": "Desactive la búsqueda web sin eliminar los proveedores configurados. Vuelva a activarla para usarlos.",
       "imageSettingsTitle": "Imágenes",
       "imageSettingsDescription": "Lo que un asistente ve de las imágenes de las páginas web que lee",
       "maxImages": "Máximo de imágenes por página",
@@ -5410,6 +5458,8 @@
         "saveSuccessDescription": "Your changes have been applied successfully.",
         "saveError": "Failed to save web search settings",
         "imagesEnabled": "Images will be sent to LLM",
+        "enabled": "Búsqueda web activada",
+        "disabled": "Búsqueda web desactivada",
         "imagesDisabled": "Images will not be sent to LLM",
         "maxImagesUpdated": "Se enviarán hasta {{count}} imágenes por página",
         "updateError": "Failed to update setting",
@@ -5448,6 +5498,10 @@
         "deleteConfiguration": "Eliminar configuración"
       },
       "duckduckgoWarning": "Puede bloquearse o limitarse en servidores compartidos. No recomendado para equipos.",
+      "disabledNotice": {
+        "title": "La búsqueda web está desactivada.",
+        "description": "Sus proveedores están guardados pero no se usan. Active la búsqueda web para volver a usarlos."
+      },
       "notSetUp": {
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."
@@ -7052,6 +7106,7 @@
     "chatLabelNoName": "Versión del agente {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Su navegador no permitió la pantalla completa.",
     "sections": {
       "documentSummary": "Resumen",
       "documentFields": "Documento",
@@ -7155,6 +7210,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "Biblioteca de documentos de SharePoint",
         "LINK": "Enlace",
         "PROJECT": "Proyecto",
+        "RELEASE": "Versión",
+        "ITERATION": "Iteración",
         "PULL_REQUEST": "Pull request",
         "MEETING": "Reunión",
         "PRODUCT": "Producto",
@@ -7325,7 +7382,9 @@
       "showPassword": "Mostrar contraseña",
       "hidePassword": "Ocultar contraseña",
       "accountDisabled": "Su cuenta se ha deshabilitado.",
-      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces"
+      "tooManyIncorrectCredentials": "Ha introducido credenciales incorrectas demasiadas veces",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Inicio de sesión enviado a PipesHub",
@@ -7841,6 +7900,8 @@
     "loadingOptions": "Cargando opciones…",
     "refreshingOptions": "Actualizando opciones…",
     "loadingMore": "Cargando más…",
+    "loadMore": "Cargar más",
+    "nothingYet": "Aún no hay coincidencias. Queda más por revisar.",
     "clear": "Borrar filtro {{label}}"
   },
   "moveFolder": {

@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
 from app.config import file_types
-from app.connectors.core.base.content_cache.types import StoredRow
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     AccessLimit,
     AccessRule,
     AppStatus,
@@ -21,7 +21,6 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     EntityRelations,
-    FOLDER_MIME_TYPES,
     EventTypes,
     MimeTypes,
     OriginTypes,
@@ -29,34 +28,50 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordRelations,
 )
-from app.modules.indexing import refresh_intent
-from app.connectors.services.reindex_force import user_forced_intent_id, user_forced_reindex
-from app.connectors.core.base.data_processor.record_organizations import (
-    link_record_organization,
-)
 from app.connectors.core.base.connector.listed_authenticators import (
     add_listed_authenticator,
     read_listed_authenticators,
 )
-from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
-from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
+from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    DeindexScope,
+    load_deindex_scope,
+)
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    AccessLimitOwed,
+    note_limited,
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_processor.permission_sync_gate import gated as _gated
-from app.connectors.core.base.data_processor.permission_sync_gate import permission_sync_licensed
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
-from app.connectors.core.base.data_processor.indexing_off_deindex import DeindexScope, load_deindex_scope
+from app.connectors.core.base.data_processor.record_links import (
+    addresses_linking_to,
+    link_target,
+)
+from app.connectors.core.base.data_processor.record_organizations import (
+    link_record_organization,
+)
+from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
-from app.connectors.core.base.data_processor.system_files import is_office_lock_file, is_system_file_name
+from app.connectors.core.base.data_processor.system_files import (
+    is_office_lock_file,
+    is_system_file_name,
+)
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
 )
-from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.base.data_store.graph_data_store import (
     ends_explicit_transaction,
     ensure_written,
-    is_transient_conflict,
+    in_store_transaction,
     is_retryable,
     is_timeout,
+    is_transient_conflict,
     is_write_conflict,
     retried_transaction_timeout,
     retries_timeouts,
@@ -65,6 +80,9 @@ from app.connectors.core.base.data_store.graph_data_store import (
     wait_out_timeout,
     will_retry,
 )
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.sql.graph_links import move_incoming_relations
 from app.connectors.core.sync.full_sync_coverage import (
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
@@ -78,10 +96,17 @@ from app.connectors.core.sync.run_context import (
     SyncRunStats,
     current_run_stats,
     get_run_sync_id,
+    held_permission_skips,
 )
-from app.connectors.core.sql.graph_links import move_incoming_relations
-from app.connectors.core.interfaces.connector.apps import App, AppGroup
-from app.exceptions.graph_db_exceptions import GraphMemoryLimitError, RecordSchemaNarrowError
+from app.connectors.services.reindex_force import (
+    user_forced_intent_id,
+    user_forced_reindex,
+)
+from app.connectors.services.vector_cleanup_events import build_soft_delete_events
+from app.exceptions.graph_db_exceptions import (
+    GraphMemoryLimitError,
+    RecordSchemaNarrowError,
+)
 from app.models.entities import (
     AppMetadata,
     AppRole,
@@ -106,15 +131,17 @@ from app.models.entities import (
     User,
     WebpageRecord,
 )
-from app.connectors.core.base.data_processor.record_links import (
-    addresses_linking_to,
-    link_target,
-)
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
+from app.modules.indexing import refresh_intent
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
-from app.modules.indexing.record_diagnostics import FIRST_QUEUED_AT, INDEXING_ATTEMPTS, WriteKind
+from app.modules.indexing.record_diagnostics import (
+    FIRST_QUEUED_AT,
+    INDEXING_ATTEMPTS,
+    WriteKind,
+)
 from app.modules.indexing.record_diagnostics import reference as run_reference
+from app.schema.node_validator import SchemaValidationError
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
     notify_connector_slice_committed,
@@ -122,30 +149,50 @@ from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
     notify_principals_changed,
 )
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.services.featureflag.platform_settings import is_soft_delete_enabled
-from app.services.graph_db.push_claim import KB_DELETING_STATUS, PushClaim, PushExpect, PushSet
-from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, RecordVisibility, is_live_record
-from app.services.graph_db.common.utils import positive_min, record_created_at_insert_only
+from app.services.graph_db.common.record_visibility import (
+    HAS_INDEXED_COPY,
+    RecordVisibility,
+    is_live_record,
+)
+from app.services.graph_db.common.utils import (
+    positive_min,
+    record_created_at_insert_only,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     FolderChangedDuringDelete,
     IGraphDBProvider,
 )
+from app.services.graph_db.push_claim import (
+    KB_DELETING_STATUS,
+    PushClaim,
+    PushExpect,
+    PushSet,
+)
 from app.services.messaging.config import Topic
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.record_titles import (
     DELETE as TITLE_DELETE,
+)
+from app.services.messaging.record_titles import (
     UPSERT as TITLE_UPSERT,
+)
+from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
-from app.schema.node_validator import SchemaValidationError
-from app.telemetry.modules.schema_metrics import record_schema_rejection
-from app.telemetry.modules.soft_delete_metrics import record_restored, record_soft_deleted
-from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.services.messaging.utils import MessagingUtils
-from app.services.vector_db.membership import record_group_id_from_edge, remaining_record_keys
+from app.services.vector_db.membership import (
+    record_group_id_from_edge,
+    remaining_record_keys,
+)
+from app.telemetry.modules.schema_metrics import record_schema_rejection
+from app.telemetry.modules.soft_delete_metrics import (
+    record_restored,
+    record_soft_deleted,
+)
+from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -724,6 +771,19 @@ class DataSourceEntitiesProcessor:
     def full_sync_running(self, connector_id: str) -> bool:
         """Whether a full sync of this connector is in progress, so what it does not write is unlinked after it."""
         return self._full_sync_run(connector_id) is not None
+
+    def full_sync_memo(self, connector_id: str) -> dict[str, object] | None:
+        """A dict a connector may keep reads in for the rest of the full sync in progress; None when none runs."""
+        run = self._full_sync_run(connector_id)
+        return run.memo if run is not None else None
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        """The full sync in progress, if any, could not note stored nodes it means to keep, so nothing it did not
+        write may be unlinked after it. The runner reads this beside the connector's own coverage, so a connector
+        that carries on past the failure cannot let the unlink run."""
+        run = self._full_sync_run(connector_id)
+        if run is not None:
+            run.has_gap = True
 
     def _full_sync_run(self, connector_id: str | None) -> FullSyncSeen | None:
         runs = getattr(self, "_full_sync_runs", None)
@@ -1928,27 +1988,38 @@ class DataSourceEntitiesProcessor:
         """Limit an unlicensed connector (its app document ``app``) to its creator, or keep the limit it has. Once
         ``accessLimit`` and ``permissionModel: APP_LEVEL`` are both stored, the generation bump committed with them,
         so only the refreshes after the write run again: a crash may have left those undone, and writing again would
-        bump the generation, and re-stamp the whole connector, on every call. Raises like ``set_access_limit``."""
-        limit = app.get("accessLimit")
-        if limit and app.get("permissionModel") == PermissionModel.APP_LEVEL.value:
-            async with self._access_limit_refreshed(connector_id):
-                return
-        await self.set_access_limit(connector_id, AccessLimit(limit) if limit else AccessLimit.CREATOR)
+        bump the generation, and re-stamp the whole connector, on every call. Raises like ``set_access_limit``.
+
+        The licence watcher is told every time, once the write has returned or raised: one that raised may still
+        have committed, and told before the commit it could read the connector as not limited and settle. Telling it
+        about a connector that is not limited only makes it look again."""
+        try:
+            limit = app.get("accessLimit")
+            if limit and app.get("permissionModel") == PermissionModel.APP_LEVEL.value:
+                async with self._access_limit_refreshed(connector_id):
+                    return
+            await self.set_access_limit(connector_id, AccessLimit(limit) if limit else AccessLimit.CREATOR)
+        finally:
+            note_limited(connector_id)
 
     # ==================== The licence gate (permission_sync_gate) ====================
 
-    async def apply_licence_gate(self, connector_id: str, *, full_sync: bool) -> bool:
+    async def apply_licence_gate(self, connector_id: str, *, full_sync: bool, can_lift: bool = True) -> bool:
         """At the start of a sync of this connector, before it reads the source.
 
         Unlicensed (``permission_sync_gate.gated``): limit it to its creator, or keep the limit it has
         (``limit_unlicensed``); a stored limit has its refreshes run again, so one that failed after the write
         committed is made good by the next attempt. Licensed while still limited: it owes a full sync, and only that one may lift the
         limit (``lift_access_limit``); content that changed while it was limited has no fresh permissions until then.
+        ``can_lift`` False (a source that lists only part of what it holds): none is owed, since none would lift the
+        limit.
 
         Returns whether this run is that full sync. Raises when the licence, the app or a write cannot be read or
         written, so the sync does not start. A processor not yet initialized has no licence to read and changes
         nothing, as in ``_unlicensed``."""
         self.__dict__.setdefault("_permissions_skipped", set()).discard(connector_id)
+        known_limited = self.__dict__.setdefault("_known_limited", set())
+        known_limited.discard(connector_id)
         if not self.__dict__.get("_reads_licence"):
             return False
         graph = self.data_store_provider.graph_provider
@@ -1958,9 +2029,11 @@ class DataSourceEntitiesProcessor:
         limit = app.get("accessLimit")
         if not await permission_sync_licensed(self.config_service):
             await self.limit_unlicensed(connector_id, app)
+            known_limited.add(connector_id)
             return False
-        if limit is None:
+        if limit is None or not can_lift:
             return False
+        known_limited.add(connector_id)
         if not full_sync:
             ensure_written(
                 await graph.update_node(
@@ -1979,21 +2052,25 @@ class DataSourceEntitiesProcessor:
         if not await permission_sync_licensed(self.config_service):
             return False
         await self.clear_access_limit(connector_id, permission_model)
+        self.__dict__.setdefault("_known_limited", set()).discard(connector_id)
         return True
 
-    async def _unlicensed(self, connector_id: str | None) -> bool:
+    async def _unlicensed(self, connector_id: str | None, read: dict[str, Any] | None = None) -> bool:
         """True when this connector may not copy access from its source: the connector is company-wide and not a
         storage or database connector (``permission_sync_gate``), and the install has no licence for it. The licence is
-        read only for such a connector. A failed read of the licence or the app raises. A processor not yet initialized has no licence to read and changes
-        nothing."""
+        read only for such a connector. A failed read of the licence or the app raises. A processor not yet initialized
+        has no licence to read and changes nothing. The app document, when read here, is put in ``read["app"]``."""
         if not connector_id or not self.__dict__.get("_reads_licence"):
             return False
         apps = self.__dict__.setdefault("_gated_apps", {})
         if connector_id not in apps:
             # Scope and type never change, so one read per connector.
-            apps[connector_id] = _gated(await self.data_store_provider.graph_provider.get_document(
+            app = await self.data_store_provider.graph_provider.get_document(
                 connector_id, CollectionNames.APPS.value, raise_on_error=True,
-            ))
+            )
+            if read is not None:
+                read["app"] = app
+            apps[connector_id] = _gated(app)
         # An exempt connector never reads the licence, so it keeps writing while the licence cannot be read.
         return apps[connector_id] and not await permission_sync_licensed(self.config_service)
 
@@ -2002,11 +2079,70 @@ class DataSourceEntitiesProcessor:
         grant, source group and role, membership, user-app link, and withdrawal of one, leaves what is stored as it
         is. That is "not read this time", not "the source has none". Content still syncs, and the limit set at sync
         start (``apply_licence_gate``) decides who reads it. A skip is noted for the sync in progress, which then
-        does not lift the limit and keeps the groups and roles it did not write (``keep_skipped_groups``)."""
-        if not await self._unlicensed(connector_id):
-            return False
-        self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
+        does not lift the limit and keeps the groups and roles it did not write (``keep_skipped_groups``).
+
+        A connector not limited yet (the licence lapsed after its run began licensed) is limited here, at the first
+        skip, before it returns: a crash or a kill after it still leaves the connector limited, and only a licensed
+        full sync lifts it. The skip is noted first, so a limit that cannot be set is still owed and the end of the
+        run sets it (``limit_after_skipped_writes``); the failure raises, so the write and the run fail rather than go
+        on writing content under access that is no longer kept up to date. Inside a store transaction the limit is
+        not written (that would hold a second connection): ``AccessLimitOwed`` is raised instead, and the writers
+        that open one call ``limit_if_licence_lapsed`` before it.
+
+        Inside a sync run or a reindex batch (``held_permission_skips``), once it has skipped it skips to its end,
+        even if the licence comes back: a connector that skipped a source read earlier in it would otherwise have that
+        empty answer written as the source's access. Any other write, such as a webhook's, reads the licence every
+        time."""
+        read: dict[str, Any] = {}
+        held = held_permission_skips()
+        if held is None or connector_id not in held:
+            if not await self._unlicensed(connector_id, read):
+                return False
+            if held is not None:
+                held.add(connector_id)
+        if get_run_sync_id() is not None:
+            # Noted for the sync run only: a reindex or webhook skip beside a licensed run must not stop that run
+            # from lifting the limit or from replacing memberships (``lift_access_limit``, ``keep_skipped_groups``).
+            self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
+        known_limited = self.__dict__.setdefault("_known_limited", set())
+        if connector_id not in known_limited:
+            if in_store_transaction():
+                raise AccessLimitOwed(f"connector {connector_id} must be limited before this transaction")
+            app = read.get("app") or await self.data_store_provider.graph_provider.get_document(
+                connector_id, CollectionNames.APPS.value, raise_on_error=True,
+            )
+            if app.get("accessLimit") is None:
+                await self.limit_unlicensed(connector_id, app)
+            known_limited.add(connector_id)
         return True
+
+    async def limit_if_licence_lapsed(self, connector_ids: Iterable[str | None]) -> None:
+        """Before a store transaction whose writes may be skipped: limit, in a transaction of its own and committed
+        first, each of these connectors whose licence lapsed during its run (``skips_permission_writes``). A kill
+        after it leaves the connector limited, and no transaction waits on a second connection for the limit."""
+        for connector_id in {c for c in connector_ids if c}:
+            await self.skips_permission_writes(connector_id)
+
+    async def limit_after_skipped_writes(self, connector_id: str) -> None:
+        """At the end of a run that skipped a permission write of this connector while it was not limited: the
+        licence lapsed after the run began licensed, so ``apply_licence_gate`` did not limit it, and whatever the
+        source took away from then on was not written. The limit is set now, as at the next start, so no one keeps
+        reading what the source no longer lets them read. Raises like ``set_access_limit``.
+
+        The backstop for the limit set at the first skip (``skips_permission_writes``): it acts only when that one
+        failed, and a connector known to be limited is not read again."""
+        if connector_id not in self.__dict__.get("_permissions_skipped", ()) \
+                or connector_id in self.__dict__.get("_known_limited", ()):
+            return
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        if _gated(app) and app.get("accessLimit") is None:
+            await self.limit_unlicensed(connector_id, app)
+        elif _gated(app):
+            # The first skip's write may have committed and then raised: the watcher has to learn of it anyway.
+            note_limited(connector_id)
+        self.__dict__.setdefault("_known_limited", set()).add(connector_id)
 
     async def keep_skipped_groups(self, connector_id: str) -> None:
         """Before the unlink after a full sync that skipped permission writes: every stored user group and role of the
@@ -4084,6 +4220,7 @@ class DataSourceEntitiesProcessor:
         moved_virtual_record_ids: list[tuple[str, str | None]] = []
         title_changes: dict[str, Record] = {}
         pending_moves: list[PendingMove] = []
+        await self.limit_if_licence_lapsed(record.connector_id for record, _ in batch_slice)
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=_SLICE_EXPLICIT) as store:
             tx_store = _BatchLookups(store)
             # Per slice, not for the whole batch: the slices before this one
@@ -4237,6 +4374,7 @@ class DataSourceEntitiesProcessor:
         # record flagged ``rewrite_permissions`` would otherwise be rewritten
         # with nothing and lose all access. Only an explicit list (even []) replaces.
         replace = permissions is not None and bool(record.rewrite_permissions)
+        await self.limit_if_licence_lapsed([record.connector_id])
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction() as tx_store:
             processed_record, pending_moves = await self._process_record(
                 record,
@@ -4296,6 +4434,7 @@ class DataSourceEntitiesProcessor:
         moved_virtual_record_ids: list[tuple[str, str | None]] = []
         narrowed_connectors: set[str] = set()
         title_changes: dict[str, Record] = {}
+        await self.limit_if_licence_lapsed([record.connector_id])
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=True) as tx_store:
             if getattr(tx_store, "explicit", False) is not True:
                 # Without one transaction the claim commits alone, and two creates of a key can both win it.
@@ -4437,6 +4576,7 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str] = set()
         pending_moves: list[PendingMove] = []
         title_changes: dict[str, Record] = {}
+        await self.limit_if_licence_lapsed([record.connector_id])
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction() as tx_store:
             existing_record = await tx_store.get_record_by_external_id(connector_id=record.connector_id,
                                                                    external_id=record.external_record_id)
@@ -4505,6 +4645,7 @@ class DataSourceEntitiesProcessor:
             )
 
         try:
+            await self.limit_if_licence_lapsed(record.connector_id for _, record, _ in moves)
             async with self._drop_access_after(narrowed_connectors), self._sync_transaction() as tx_store:
                 # Snapshot old paths BEFORE any mutations in the loop.
                 # Sequential: an ArangoDB stream transaction does not support
@@ -6834,7 +6975,7 @@ class DataSourceEntitiesProcessor:
                 raise GraphMemoryLimitError(
                     f"{len(skipped)} of {len(user_groups)} user groups were not written because the graph "
                     "server's transaction memory pool refused their member list (the others are written and "
-                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_HEAP_MAX (with NEO4J_MEMORY_LIMIT)",
+                    f"not retried): {', '.join(skipped[:20])}. Raise NEO4J_MEMORY_LIMIT (the transaction memory is derived from it) or, if you pinned them, NEO4J_HEAP_MAX, NEO4J_dbms_memory_transaction_total_max or NEO4J_db_memory_transaction_max",
                     operation="group replace",
                     groups=skipped,
                 )
@@ -7353,15 +7494,26 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id, external_id=external_record_id, raise_on_error=raise_on_error,
             )
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many ids in one read: ``{external id: Record}`` for those that exist."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids))
+
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Record | None:
         """Like ``get_record_by_external_id``, but as its subclass (WebpageRecord, FileRecord, ...).
 
         The external-id lookup returns a base Record, which cannot be queued for indexing.
+        ``raise_on_error`` propagates a failed read instead of answering None, for a caller
+        that would otherwise take None for "nothing stored".
         """
-        record = await self.get_record_by_external_id(connector_id, external_record_id)
+        record = await self.get_record_by_external_id(connector_id, external_record_id, raise_on_error=raise_on_error)
         graph = getattr(self.data_store_provider, "graph_provider", None)
         if record is None or graph is None:
             return record
+        if raise_on_error:
+            return await graph.get_record_by_id(record.id, raise_on_error=True)
         return await graph.get_record_by_id(record.id)
 
     async def get_slack_message_records_in_span(
@@ -8491,6 +8643,7 @@ class DataSourceEntitiesProcessor:
     async def add_permission_to_record(self, record: Record, permissions: list[Permission]) -> None:
         """Add permissions to a record."""
 
+        await self.limit_if_licence_lapsed([record.connector_id])
         async with self.data_store_provider.transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store)
 
@@ -8582,6 +8735,13 @@ class DataSourceEntitiesProcessor:
         given -- before the delete, and loudly: once the edge is gone a retry
         finds nothing to delete and could never drop the search cache."""
 
+        if connector_id is None:
+            # Read before the write transaction: the licence check below may have to limit the connector, which it
+            # cannot do inside a store transaction (``AccessLimitOwed``).
+            async with self.data_store_provider.transaction() as tx_store:
+                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
+            connector_id = (stored or {}).get("connectorId")
+        await self.limit_if_licence_lapsed([connector_id])
         async with self.data_store_provider.transaction() as tx_store:
             # A user who could not be read is not a user who is not there: returning
             # here on a failed read would leave the permission in place unreported.
@@ -8590,9 +8750,6 @@ class DataSourceEntitiesProcessor:
                 self.logger.warning(f"User with email {user_email} not found in database")
                 return
 
-            if connector_id is None:
-                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
-                connector_id = (stored or {}).get("connectorId")
             if await self.skips_permission_writes(connector_id):
                 return
 

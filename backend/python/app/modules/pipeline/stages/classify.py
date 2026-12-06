@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Protocol
 
 from app.config.constants.arangodb import DepartmentNames
 from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
     EntityLookupStoreUnavailableError,
     EntityLookupUnavailableError,
 )
@@ -163,6 +164,14 @@ class ClassifyStage:
             metadata = await io.classify(blocks, job.org_id, await io.departments(job.org_id))
         except LLMNotConfiguredError as exc:
             return StageResult(outcome=StageOutcome.SKIPPED, reason=f"Extraction skipped: {exc}", record_view=job.view)
+        except AISettingsUnavailableError as exc:
+            # In process: the settings store is down, so no model was picked and nothing was sent. The job waits as it
+            # does when the Extraction service answers the same outage (a 424 that sent nothing); ``waited_for`` keeps
+            # the pause wall's reason from blaming the model provider.
+            return StageResult(
+                outcome=StageOutcome.PAUSED, reason=f"Classification deferred: {exc}", sent=False,
+                waited_for="AI settings store",
+            )
         except LLMUnavailableError as exc:
             # The model provider is down, not the document: wait without burning attempts.
             return StageResult.paused_for(exc, f"Model provider unavailable: {exc}", traced=current_pause_fields())

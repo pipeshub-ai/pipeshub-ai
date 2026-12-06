@@ -198,6 +198,42 @@ class _OrgDeleteContract:
                 await _outside_org(vector_service.delete_collection(name))
 
 
+class _RecordIndexEraseContract:
+    """The record index sits outside the registry: an org's erase still deletes its documents there and its residual
+    count sees them. A store with no record index has none to erase."""
+
+    async def test_the_erase_deletes_the_orgs_record_index_documents_and_counts_them(
+        self, vector_service: IVectorDBService,
+    ) -> None:
+        from app.services.vector_db.record_index import RecordIndexDocument
+
+        index = vector_service.record_index()
+        A, B = _orgs()
+        registry = _registry(vector_service, _Shared(f"oc_{uuid.uuid4().hex[:8]}"))
+        if index is None:
+            assert await count_org_vectors(A, registry, vector_service, None) == 0
+            await delete_org_vectors(logger, A, registry, vector_service, None)
+            return
+        collection = getattr(index, "_collection", "")
+        made = not await vector_service.collection_exists(collection)
+        try:
+            await _outside_org(index.ensure_collection())
+            for org, n in ((A, 4), (B, 3)):
+                docs = [RecordIndexDocument(org, f"r{i}", 1, "c1", "JIRA", "TICKET", ["status=DONE"]) for i in range(n)]
+                assert (await index.upsert(docs)).completed
+            assert await count_org_vectors(A, registry, vector_service, None) == 4
+            await delete_org_vectors(logger, A, registry, vector_service, None)
+            assert await count_org_vectors(A, registry, vector_service, None) == 0
+            assert await index.count_org(A) == 0
+            assert await index.count_org(B) == 3, "B lost record index documents"
+            assert await count_org_vectors(B, registry, vector_service, None) == 3
+        finally:
+            await index.delete_org(A)
+            await index.delete_org(B)
+            if made:
+                await _outside_org(vector_service.delete_collection(collection))
+
+
 class _SweepGraph:
     """The graph reads ``OrphanVectorPoints`` makes, in memory: which vrids a live or trashed record holds, which a
     mapping row names, and which orgs have any record at all."""
@@ -308,7 +344,7 @@ class _OrphanSweepContract:
 
 
 @pytest.mark.asyncio(loop_scope="module")      # qdrant_service is module-scoped
-class TestQdrant(_OrgDeleteContract, _OrphanSweepContract):
+class TestQdrant(_OrgDeleteContract, _RecordIndexEraseContract, _OrphanSweepContract):
     store = "qdrant"
 
     @pytest.fixture
@@ -316,7 +352,7 @@ class TestQdrant(_OrgDeleteContract, _OrphanSweepContract):
         return qdrant_service
 
 
-class TestPgVector(_OrgDeleteContract, _OrphanSweepContract):
+class TestPgVector(_OrgDeleteContract, _RecordIndexEraseContract, _OrphanSweepContract):
     store = "pgvector"
 
     @pytest.fixture
