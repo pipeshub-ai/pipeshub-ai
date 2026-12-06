@@ -4121,6 +4121,18 @@ snapshot_mongo_restarts() {
   done
 }
 
+# Every container's RestartCount before this run starts anything. The count is a lifetime one, so a container that
+# crash-looped weeks ago would read as looping now and end the health wait early; only restarts since then count.
+_RESTART_BASELINE=""
+snapshot_restarts() {
+  local id
+  _RESTART_BASELINE=""
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
+    _RESTART_BASELINE="${_RESTART_BASELINE}${id} $(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)
+"
+  done
+}
+
 # Restarts accumulated since the snapshot. An id absent from the baseline is a
 # container this run created or recreated, so all of its restarts are ours.
 # Cheap -- one inspect per container, no probing -- so the healthy path can call
@@ -5529,17 +5541,6 @@ sys.exit(0 if all(s.get(k) == 'healthy' for k in required) else 1)
 # names the actual symptom instead of guessing a cause. exit 137 = killed (often
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
-# Every container's RestartCount before this run starts anything. The count is a lifetime one, so a container that
-# crash-looped weeks ago would read as looping now and end the health wait early; only restarts since then count.
-_RESTART_BASELINE=""
-snapshot_restarts() {
-  local id
-  _RESTART_BASELINE=""
-  for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
-    _RESTART_BASELINE="${_RESTART_BASELINE}${id} $(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)
-"
-  done
-}
 crash_looping_containers() {
   local id name count base exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
