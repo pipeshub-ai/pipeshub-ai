@@ -8,13 +8,15 @@ import { journalContentFailure } from './sealed-journal-store';
  * The input fields sealed together as JSON, by part: the person's content
  * besides the query (GAPS-1), the history admission read when it is kept
  * in the run document rather than by reference (GAPS2-1), and a job's task in
- * its parts (BGUI-10). Each later one is its own part so a row sealed before it
+ * its parts (BGUI-10), and a pick from a block of answer choices, whose question
+ * is the person's own. Each later one is its own part so a row sealed before it
  * is never re-opened to add it.
  */
 const FIELD_PARTS = {
   details: ['attachments', 'filters', 'appliedFilters', 'caller'],
   history: ['previousConversations'],
   task: ['task'],
+  choice: ['answerChoice'],
 } as const;
 type FieldPart = keyof typeof FIELD_PARTS;
 type Part = 'query' | FieldPart;
@@ -35,6 +37,7 @@ const SEALED = {
   details: 'detailsSealed',
   history: 'historySealed',
   task: 'taskSealed',
+  choice: 'choiceSealed',
 } as const satisfies Record<Part, string>;
 type SealedField = (typeof SEALED)[Part];
 const FIELD_PART_NAMES = Object.keys(FIELD_PARTS) as FieldPart[];

@@ -170,3 +170,28 @@ describe('RunInputSeal: an inline history (GAPS2-1)', () => {
     expect(bare.input).not.to.have.any.keys('querySealed', 'detailsSealed', 'historySealed');
   });
 });
+
+describe('RunInputSeal: a pick from a block of answer choices', () => {
+  const PICKED: RunInputSnapshot = {
+    ...FULL,
+    answerChoice: {
+      blockId: 'blk1',
+      options: [{ id: 'o1', recordId: 'rec-9' }],
+      question: 'marker-I which travel policy applies to contractors?',
+    },
+  };
+
+  it('seals the question the pick answers again, and opens the input back exactly', async () => {
+    const seal = new RunInputSeal(dataKeyRing().cipher);
+    const sealed = await seal.seal(run(PICKED));
+    expect(JSON.stringify(sealed)).not.to.match(/marker-[A-I]/);
+    expect(sealed.input).not.to.have.property('answerChoice');
+    expect(await seal.open(sealed)).to.deep.equal(run(PICKED));
+  });
+
+  it('a sealed pick moved to another run does not open', async () => {
+    const seal = new RunInputSeal(dataKeyRing().cipher);
+    const sealed = await seal.seal(run(PICKED));
+    expect(await rejection(seal.open({ ...sealed, runId: 'run-2' }))).to.be.instanceOf(JournalPayloadMissingError);
+  });
+});
