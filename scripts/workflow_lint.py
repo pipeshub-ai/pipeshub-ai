@@ -249,6 +249,7 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
                     bases.add(_join("", wd))
             for _ in range(3):
                 bases |= {_join(b, d) for b in list(bases) for d in _CD.findall(script)}
+            bases = {b for b in bases if b != ".." and not b.startswith("../")}  # never look outside the checkout
             seen: set[str] = set()
             for named in (n for t in texts for n in _TEST_PATH.findall(t)):
                 if named in seen:

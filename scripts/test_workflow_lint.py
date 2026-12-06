@@ -302,6 +302,18 @@ class TestTestPaths(LintCase):
         self.assertEqual(len(found), 1)
         self.assertIn("integration-tests/unit/test_gone.py", str(found[0]))
 
+    def test_sec_d_12_a_cd_out_of_the_checkout_does_not_count(self) -> None:
+        # `cd ../..` from backend/python lands outside this repository root; a file there is not the repository's.
+        outer = self.root
+        self.write("backend/python/tests/unit/test_a.py", "")
+        repo = outer / "repo"
+        (repo / ".github/workflows").mkdir(parents=True)
+        (repo / ".github/CODEOWNERS").write_text(OWNERS, encoding="utf-8")
+        (repo / ".github/workflows/x.yml").write_text(
+            GOOD + "      - run: |\n          cd ../backend/python\n          pytest tests/unit/test_a.py\n", encoding="utf-8")
+        found = wl.run_checks(repo)
+        self.assertEqual({f.rule for f in found}, {"WF-TESTPATH"}, "\n".join(map(str, found)))
+
     def test_sec_d_12_a_path_named_twice_in_a_step_is_reported_once(self) -> None:
         self.run_step("pytest tests/unit/test_gone.py\npytest tests/unit/test_gone.py\n")
         self.assertEqual(len(self.assertOnly("WF-TESTPATH")), 1)
