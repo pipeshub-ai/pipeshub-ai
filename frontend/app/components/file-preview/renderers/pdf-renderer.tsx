@@ -42,6 +42,35 @@ type PdfJsViewer = {
   container?: HTMLElement;
 };
 
+/**
+ * PdfHighlighter with pdf.js's default text layer.
+ *
+ * react-pdf-highlighter 7 builds its PDFViewer with `textLayerMode: 2`, which pdf.js 4 reads as
+ * ENABLE_PERMISSIONS: the text layer then cancels every copy and puts nothing on the clipboard, so
+ * text could be selected but not copied. This is the library's `init` without that option.
+ */
+class CopyablePdfHighlighter extends PdfHighlighter<IHighlight> {
+  async init() {
+    const { pdfDocument } = this.props;
+    const pdfjs = await import('pdfjs-dist/web/pdf_viewer.mjs');
+    const eventBus = new pdfjs.EventBus();
+    const linkService = new pdfjs.PDFLinkService({ eventBus, externalLinkTarget: pdfjs.LinkTarget.BLANK });
+    if (!this.containerNodeRef.current) throw new Error('PdfHighlighter container is not mounted');
+    this.viewer =
+      this.viewer ||
+      new pdfjs.PDFViewer({
+        container: this.containerNodeRef.current,
+        eventBus,
+        removePageBorders: true,
+        linkService,
+      });
+    linkService.setDocument(pdfDocument);
+    linkService.setViewer(this.viewer);
+    this.viewer.setDocument(pdfDocument);
+    this.attachRef(eventBus);
+  }
+}
+
 function toValidPageNumber(value: unknown): number | null {
   const normalized =
     typeof value === 'number'
@@ -158,7 +187,7 @@ export function PDFRenderer({
   onHighlightClick,
 }: PDFRendererProps) {
   const scrollViewerTo = useRef<(highlight: IHighlight) => void>(() => {});
-  const highlighterRef = useRef<PdfHighlighter<IHighlight> | null>(null);
+  const highlighterRef = useRef<CopyablePdfHighlighter | null>(null);
   // The pdf.js viewer, once PdfHighlighter has built it.
   const getPdfJsViewer = useCallback(
     () => highlighterRef.current?.viewer as PdfJsViewer | undefined,
@@ -558,7 +587,7 @@ export function PDFRenderer({
               numPages={pdfDocument.numPages}
               onReport={handleDocumentLoaded}
             />
-            <PdfHighlighter<IHighlight>
+            <CopyablePdfHighlighter
               ref={highlighterRef}
               pdfDocument={pdfDocument}
               enableAreaSelection={(event: MouseEvent) => event.altKey}
