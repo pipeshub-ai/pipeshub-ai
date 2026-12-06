@@ -39,6 +39,9 @@ PINNED = {
     # A record-index build before main took 10 stamped 10 for its own rule (+ sourceAttributes); 11 is above it.
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
     12: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
+    # Builds of this change made before it moved above main's generation stamped 13 with this rule (the one of its first pin): a database such a build
+    # stamped still reads as this rule's, not as a newer one.
+    13: "07726cf93e12dd46373b06e8c5c7285393248f88abb7d6817c400cd659471fce",  # an earlier build of the owed-enrichment change (+ classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
