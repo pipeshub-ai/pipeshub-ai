@@ -5417,6 +5417,39 @@ class TestSweepPlaceholderRecords:
         assert [c.kwargs["fileId"] for c in ds.files_get.await_args_list] == ["child"]
 
     @pytest.mark.asyncio
+    async def test_under_a_folder_filter_a_later_user_still_reads_what_an_earlier_user_could_not(self) -> None:
+        """The folder filter keeps the ancestor out of every listing, so the sweep is its only read: A's 404 says
+        nothing about B, who can read it (a grantee of the folder), and B's sweep fills it."""
+        conn = _make_connector()
+        conn._folder_seed_ids = {"selected"}
+        conn._sync_ledger.incremental = True
+        conn._relink_seeds_with_new_parents = AsyncMock()
+        stub = self._stub("elsewhere")
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        user_a, user_b = AsyncMock(), AsyncMock()
+        user_a.files_get = AsyncMock(side_effect=_make_http_error(404))
+        user_b.files_get = AsyncMock(return_value={
+            "id": "elsewhere", "name": "Shared folder", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+        filled = MagicMock()
+        filled.parent_external_record_id = None
+
+        async def fill(metadata: list, *args: object, **kwargs: object) -> AsyncIterator[tuple]:
+            for _ in metadata:
+                yield (filled, [], MagicMock())
+
+        conn._process_drive_items_generator = fill
+
+        await self._sweep_as(conn, "a", "drive-a", user_a)
+        await self._sweep_as(conn, "b", "drive-b", user_b)
+
+        user_b.files_get.assert_awaited_once()
+        assert user_b.files_get.await_args.kwargs["fileId"] == "elsewhere"
+        conn.data_entities_processor.on_new_records.assert_awaited_once_with([(filled, [])])
+        assert filled.is_placeholder is False
+
+    @pytest.mark.asyncio
     async def test_a_new_run_tries_the_groupless_stubs_again(self) -> None:
         """Found missing for one run only: a later sync may have a reader for it."""
         conn = _make_connector()

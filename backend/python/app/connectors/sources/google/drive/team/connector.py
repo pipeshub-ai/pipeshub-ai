@@ -6048,9 +6048,13 @@ class GoogleDriveTeamConnector(BaseConnector):
         real are walked too: the listing skips them, so unless they are rewritten here
         the stale-record cleanup deletes them and the selected folders lose their path.
 
-        A stub with no record group is tried by every user. Once Drive answers 404 for
-        it, later users of the run skip it, except the users whose own drive it is the
-        root of: otherwise every user re-reads every unreadable stub on every sync.
+        A stub with no record group is tried by every user. Without a folder filter, once
+        Drive answers 404 for it, later users of the run skip it, except the users whose
+        own drive it is the root of: otherwise every user re-reads every unreadable stub on
+        every sync. That is safe because the sweep applies the listing's filters except
+        the folder filter, so a user who can read a stub that is not a drive root lists it
+        and writes it real. Under a folder filter the listing leaves such ancestors out,
+        so the sweep is their only read and a 404 for one user says nothing about the next.
         """
         if not synced_drive_ids:
             return
@@ -6076,7 +6080,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         # get_placeholder_records scopes by the internal record group key, but a
         # connector only knows external Drive ids, hence the client-side narrowing.
-        skip_ids = self._groupless_stubs_not_found - synced_drive_ids
+        skip_ids = set() if self._folder_seed_ids else self._groupless_stubs_not_found - synced_drive_ids
         seeds_by_drive: Dict[str, List[Record]] = {}
         for seed in seeds:
             if not seed.external_record_group_id and seed.external_record_id in skip_ids:
