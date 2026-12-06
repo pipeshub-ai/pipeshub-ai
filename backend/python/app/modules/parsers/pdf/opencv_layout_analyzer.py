@@ -1652,8 +1652,11 @@ def _extract_layout_regions(
         all_words=all_words,
     )
     if model_boxes:
+        pictures = model_boxes["picture"]
+        if model_boxes.get("gate_only"):
+            pictures = _gate_pictures_outside(pictures, image_regions, page_w, page_h)
         image_regions, table_regions = _prefer_model_pictures(
-            image_regions, table_regions, model_boxes["picture"], page_w, page_h,
+            image_regions, table_regions, pictures, page_w, page_h,
             table_boxes=model_boxes["table"],
         )
 
@@ -2982,6 +2985,20 @@ def _prefer_model_tables(
         ))
     kept = [r for r in rule_tables if not any(_boxes_overlap(r.bbox, m.bbox) for m in model)]
     return kept + model
+
+
+def _gate_pictures_outside(
+    boxes: list[Any], images: list[LayoutRegion], page_w: float, page_h: float,
+) -> list[Any]:
+    """The gate's small picture boxes that do not lie inside a rule-found image.
+
+    On a page heron skipped, an icon box inside a larger figure would replace the
+    figure in ``_prefer_model_pictures``; heron, which drew the whole figure, did
+    not run there."""
+    def inside(f: tuple[float, float, float, float]) -> bool:
+        bbox = (f[0] * page_w, f[1] * page_h, f[2] * page_w, f[3] * page_h)
+        return any(_overlap_ratio(bbox, r.bbox) >= 0.9 for r in images)
+    return [b for b in boxes if not inside(b[0])]
 
 
 def _prefer_model_pictures(

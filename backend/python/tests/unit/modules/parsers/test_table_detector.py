@@ -137,7 +137,8 @@ def test_batch_runs_heron_once_for_the_pages_the_gate_passes(monkeypatch: pytest
     assert len(heron.calls) == 1 and heron.calls[0]["images"].shape == (2, 3, td._HERON_SIZE, td._HERON_SIZE)
     assert heron.calls[0]["orig_target_sizes"].tolist() == [[612, 792], [612, 792]]
     assert [round(o["table"][0][0][0], 2) if o["table"] else None for o in out] == [0.1, None, 0.5]
-    assert out[1] == {"table": [], "picture": [], "caption": []}
+    assert out[1] == {"table": [], "picture": [], "caption": [], "gate_only": True}
+    assert "gate_only" not in out[0]
     assert out[0]["table"] is not out[2]["table"]
 
 
@@ -148,7 +149,7 @@ def test_batch_skips_heron_when_the_gate_passes_nothing(monkeypatch: pytest.Monk
     monkeypatch.setitem(td._sessions, "gate", object())
     monkeypatch.setattr(td, "_gate", lambda _gate, _img: (False, []))
 
-    assert td.detect_layout_boxes_batch([_page_img(1), _page_img(2)]) == [{"table": [], "picture": [], "caption": []}] * 2
+    assert td.detect_layout_boxes_batch([_page_img(1), _page_img(2)]) == [{"table": [], "picture": [], "caption": [], "gate_only": True}] * 2
     assert heron.calls == []
 
 
@@ -163,6 +164,38 @@ def test_batch_without_a_model_or_on_failure_is_none_per_page(monkeypatch: pytes
     monkeypatch.setitem(td._sessions, "heron", Broken())
     monkeypatch.setitem(td._sessions, "gate", None)
     assert td.detect_layout_boxes_batch([_page_img(1), _page_img(2)]) == [None, None]
+
+
+def test_a_heron_failure_keeps_the_gate_results_of_skipped_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken:
+        def run(self, *_args: object) -> None:
+            raise RuntimeError("bad input")
+
+    icon = [((0.1, 0.1, 0.12, 0.12), 0.8)]
+    monkeypatch.setenv("PDF_TABLE_MODEL", "heron")
+    monkeypatch.setitem(td._sessions, "heron", Broken())
+    monkeypatch.setitem(td._sessions, "gate", object())
+    monkeypatch.setattr(td, "_gate", lambda _gate, img: (False, icon) if int(img[0, 0, 0]) == 1 else (True, []))
+
+    out = td.detect_layout_boxes_batch([_page_img(1), _page_img(2)])
+
+    assert out == [{"table": [], "picture": icon, "caption": [], "gate_only": True}, None]
+
+
+def test_a_gate_failure_on_one_page_leaves_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    def gate(_sess: object, img: np.ndarray) -> tuple:
+        if int(img[0, 0, 0]) == 2:
+            raise RuntimeError("bad page")
+        return False, []
+
+    monkeypatch.setenv("PDF_TABLE_MODEL", "heron")
+    monkeypatch.setitem(td._sessions, "heron", _FakeHeron())
+    monkeypatch.setitem(td._sessions, "gate", object())
+    monkeypatch.setattr(td, "_gate", gate)
+
+    out = td.detect_layout_boxes_batch([_page_img(1), _page_img(2)])
+
+    assert out == [{"table": [], "picture": [], "caption": [], "gate_only": True}, None]
 
 
 def test_single_page_detection_is_a_batch_of_one(monkeypatch: pytest.MonkeyPatch) -> None:

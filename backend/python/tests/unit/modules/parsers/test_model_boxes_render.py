@@ -80,3 +80,13 @@ def test_a_failed_render_falls_back_to_rule_tables_and_says_so(caplog: pytest.Lo
         assert ola._detect_model_boxes(_page(), "/tmp/doc.pdf") is None
     detect.assert_not_called()
     assert "Data format error" in caplog.text
+
+
+def test_a_gate_icon_inside_a_rule_figure_does_not_replace_it() -> None:
+    figure = ola.LayoutRegion(type=ola.LayoutRegionType.IMAGE, bbox=(100.0, 100.0, 500.0, 400.0))
+    inside = ((0.2, 0.15, 0.24, 0.18), 0.8)  # (122, 119)-(147, 143) on a 612x792 page
+    margin = ((0.02, 0.6, 0.06, 0.63), 0.8)
+
+    kept = ola._gate_pictures_outside([inside, margin], [figure], 612.0, 792.0)
+
+    assert kept == [margin]
