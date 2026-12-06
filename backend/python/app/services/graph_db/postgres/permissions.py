@@ -104,9 +104,7 @@ ORDER BY kind, n""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).
     "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
     "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)", "$2"))
 # A fingerprint of what :data:`_GATE_SQL` and ``kh_listing.VIEWER_GRANTS`` return for the user ($5: the gated connectors' kg keys, $6: the organisation's share types), computed
-# where the rows are: every column of every row, in a total order (a grant's group sorted by connector, its keys sorted by array_agg DISTINCT). Equal fingerprints in two
-# snapshots are equal rows, so a page of a listing can take its probe's read of them without decoding them again; ``n`` (the source accounts' edge order) can only make
-# two equal states differ, which sends the page to its own read.
+# where the rows are: equal fingerprints in two snapshots are equal rows, so a page of a listing can take its probe's read of them without decoding them again.
 _VIEWER_PRINT = ("/* pipeshub:kg.viewer_print */ SELECT (SELECT md5(coalesce(string_agg(format('%L,%L,%L,%L,%L,%s', g.kind, g.coll, g.id, g.cid, g.via, g.n), ';' "
                  "ORDER BY g.kind, g.n, g.coll, g.id, g.cid, g.via), '')) FROM (" + _GATE_SQL.split("*/", 1)[1] + ") g) AS gate, "
                  "(SELECT md5(coalesce(string_agg(v.app_sk::text || ':' || v.sks::text, ';' ORDER BY v.app_sk), '')) FROM ("
