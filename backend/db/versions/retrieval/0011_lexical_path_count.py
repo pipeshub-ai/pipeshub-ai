@@ -1,4 +1,4 @@
-"""retrieval: the lexical search ranks equal scores by point id at every cut, so which of a tie it returns does not follow the write order"""
+"""retrieval: the lexical search counts the reader's points arm by arm, so choosing how to score stops after the points it needs"""
 from pathlib import Path
 
 from alembic import op
@@ -8,8 +8,8 @@ revision = "retrieval_0011"
 down_revision = "retrieval_0010"
 branch_labels = None
 depends_on = None
-older_code_compatible = ("replaces the body of the lexical search with the same signature, grants, owner and settings; it returns the same "
-                         "points and scores except which of a tie at the leg's cut it keeps, so older callers read the same columns")
+older_code_compatible = ("replaces the body of the lexical search with the same signature, grants, owner and settings; the count that picks "
+                         "the scoring path gives the same choice, so it returns the same points and scores to older callers")
 
 SIG = "retrieval.search_sparse(smallint, bigint[], real[], text[], text[], text[], text[], text[], int)"
 

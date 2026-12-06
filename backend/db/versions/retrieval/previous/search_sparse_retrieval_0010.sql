@@ -1,4 +1,4 @@
--- The function as retrieval_0010 left it (the generated file of that revision; retrieval_0008 wrote it), for the downgrade of retrieval_0011. Do not edit.
+-- The function as retrieval_0010 left it (the generated file of that release), for the downgrade of retrieval_0011. Do not edit.
 GRANT pipeshub_vetted_retrieval TO pipeshub_owner WITH SET TRUE;
 GRANT USAGE ON SCHEMA retrieval TO pipeshub_vetted_retrieval;           -- the body names objects of its own schema
 GRANT CREATE ON SCHEMA retrieval TO pipeshub_vetted_retrieval;

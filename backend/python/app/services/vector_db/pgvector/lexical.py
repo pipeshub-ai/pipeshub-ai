@@ -31,7 +31,7 @@ def lexical_sql(extra: str) -> str:
     """The function's rows in score order with ``ok``: whether the scope's extra conditions (``scope.extra_sql(first_param=11)``: fixed
     text, every value a ``$n``) hold. Without extra conditions every row is ``ok``.
 
-    Equal scores are in point id order, here and at the function's own cut at ``$10`` rows (retrieval_0011), so which of a tie larger
+    Equal scores are in point id order, here and at the function's own cut at ``$10`` rows (retrieval_0012), so which of a tie larger
     than the cut is returned does not depend on the order the points were written in."""
     return f"""/* pipeshub:pgvector.lexical */
     SELECT p.point_sk, p.point_id, (true{extra}) AS ok

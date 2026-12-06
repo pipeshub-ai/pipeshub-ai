@@ -3,8 +3,9 @@
 Counting event-loop turns cannot show this: a parser holding the GIL in a thread still lets the loop run every few
 milliseconds. What does show it is structural. After a real upload through the route, in a fresh process, the
 parser's libraries must never have been imported there, and the parse must have started a worker process of its
-own. The Word control runs the same probe on the DOCX path, which still parses in the service (Docling in a thread),
-so the probe is seen to tell the two apart.
+own. The same holds for a Word document, which Docling reads in a worker of its own pool; before that move the DOCX
+probe failed (Docling, torch and python-docx loaded in the service, no worker started), which is how the probe is
+known to tell the two apart.
 """
 from __future__ import annotations
 
@@ -46,9 +47,7 @@ def test_a_deck_upload_loads_no_parser_into_the_service_and_parses_in_a_worker(t
 
 @pytest.mark.timeout(300)
 @pytest.mark.real_docling
-def test_control_the_probe_sees_a_docx_parsed_in_the_service(tmp_path: Path) -> None:
-    """The DOCX path still runs Docling in a thread of the service: the probe must report exactly that, or its empty
-    answer for a deck would prove nothing."""
+def test_a_docx_upload_loads_no_parser_into_the_service_and_parses_in_a_worker(tmp_path: Path) -> None:
     from tests.unit.modules.parsers.real_files.samples import make_docx
 
     document = tmp_path / "notes.docx"
@@ -57,5 +56,6 @@ def test_control_the_probe_sees_a_docx_parsed_in_the_service(tmp_path: Path) -> 
     probe = _probe(document, DOCX)
 
     assert probe["parse_mode"] == "docling"
-    assert {"docling", "docx"} <= set(probe["loaded"])
-    assert probe["workers"] == []
+    assert probe["loaded"] == []
+    assert probe["workers"]
+    assert probe["pid"] not in probe["workers"]
