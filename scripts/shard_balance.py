@@ -46,6 +46,9 @@ HELD_OUT_CONNECTORS = frozenset({
 # does not hold, so both stay out of nightly shards and core. drupal_wiki_sim
 # runs on dispatch only: it takes about 40 min a leg, more than a shard has left.
 HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "drupal_wiki_sim"})
+# does not hold, so both stay out of nightly shards and core. zoom_sim's TLS front
+# takes the same trust setting as sharepoint_sim's, so it runs on dispatch only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "zoom_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
