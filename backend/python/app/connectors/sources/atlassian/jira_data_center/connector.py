@@ -1143,7 +1143,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 jira_users = await self._eligible_users(jira_users)
                 self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
                 if jira_users:
-                    await self.data_entities_processor.on_new_app_users(jira_users)
+                    await self._link_app_users(jira_users)
                     self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
                 await self._withdraw_unlisted_app_users(jira_users)
             await self.register_authenticated_source_user(
@@ -1689,7 +1689,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
             await self._sync_user_groups(jira_users)
 
     async def _fetch_users(self) -> list[AppUser]:
@@ -2358,10 +2358,42 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             keys.update(members)
         return keys
 
+    async def _link_app_users(self, jira_users: list[AppUser]) -> None:
+        """Link the listed accounts. An address whose one stored link names another account than the one account
+        listed with it was given to a new user: Jira does not keep emails unique
+        (https://support.atlassian.com/jira/kb/having-two-users-with-the-same-email-address-can-cause-email-problems-jraserver-9182/),
+        a user named on issues is deactivated rather than deleted
+        (https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html), and a new user
+        gets a new key (https://confluence.atlassian.com/jirasoftware/jira-software-8-4-x-upgrade-notes-1044101987.html).
+        That user's grants were written for the old account, and an issue naming it is not read again when nothing on
+        it changes, so they go first, by the user's node, and the old account stops counting as linked this run (on a
+        user list not read in full, ``_linked_not_read`` would resolve an issue naming it to the address). A failed
+        removal raises before anything is linked, and the next pass finds the old link and tries again. The link itself
+        is written by ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and
+        issues naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
+        for user in jira_users:
+            if user.email and user.source_user_id:
+                listed[user.email.lower()].append(user)
+        stored: dict[str, list[AppUser]] = defaultdict(list)
+        for user in self._stored_app_users:
+            if user.email and user.source_user_id and user.id:
+                stored[user.email.lower()].append(user)
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        replaced = [
+            stored[email][0] for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+        for old in replaced:
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        self._stored_app_users = [u for u in self._stored_app_users if u not in replaced]
+        await self.data_entities_processor.on_new_app_users(jira_users)
+
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser]) -> None:
         """Take the connector away from stored users without product access (deactivated ones
         included: the product groups are read without them), unless an account with their email
-        keeps it. Then the user stays linked through that account, but loses what the old one was granted."""
+        keeps it."""
         licensed = self._licensed_keys
         if licensed is None:
             return
@@ -2370,9 +2402,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             u.email.lower() for u in (*jira_users, *self._stored_app_users)
             if u.source_user_id in licensed and u.email
         }
-        ineligible = [u for u in self._stored_app_users if u.source_user_id and u.source_user_id not in licensed]
-        gone = [u for u in ineligible if (u.email or "").lower() not in kept_emails]
-        await self._drop_handed_over_grants([u for u in ineligible if u not in gone])
+        gone = [
+            u for u in self._stored_app_users
+            if u.source_user_id and u.source_user_id not in licensed and (u.email or "").lower() not in kept_emails
+        ]
         if gone:
             # Its own grants go with it, as for an account the user list no longer shows.
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
@@ -4349,15 +4382,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             return
         complete = self._directory_read_complete()
         kept_emails = {u.email.lower() for u in jira_users if u.email}
-        unlisted = [
+        gone = [
             u for u in self._stored_app_users
             if u.source_user_id and u.source_user_id not in self._listed_user_keys
             and (complete or u.source_user_id in self._seen_user_keys)
+            and (u.email or "").lower() not in kept_emails
         ]
-        gone = [u for u in unlisted if (u.email or "").lower() not in kept_emails]
-        # Not held like an absent account: the listed account with the email took over the link this sync
-        # (``on_new_app_users``), so no later sync sees the old one again.
-        await self._drop_handed_over_grants([u for u in unlisted if u not in gone])
         # A row that shows the account deactivated, or without product access, is evidence whatever the count; an
         # account missing from the list is held when many are, until later complete reads agree.
         absent = [u for u in gone if u.source_user_id not in self._seen_user_keys]
@@ -4386,19 +4416,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
             # No longer linked: the rest of this sync must not count them as linked accounts.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]
-
-    async def _drop_handed_over_grants(self, handed_over: list[AppUser]) -> None:
-        """An address given to a new account: Jira does not keep emails unique
-        (https://support.atlassian.com/jira/kb/having-two-users-with-the-same-email-address-can-cause-email-problems-jraserver-9182/),
-        and a user named on issues is deactivated rather than deleted
-        (https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html), so a new user
-        with the old one's email is another account, with a new key
-        (https://confluence.atlassian.com/jirasoftware/jira-software-8-4-x-upgrade-notes-1044101987.html). The user's own grants were written for the old account, and an issue
-        naming it is not read again when nothing on it changes. They go now; groups, roles and projects are written
-        again this sync, and issues naming the new account are read again because it is newly listed
-        (``_note_newly_listed``)."""
-        for email in {u.email.lower(): u.email for u in handed_over}.values():
-            await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, email)
 
     def _directory_read_complete(self) -> bool:
         """The active-user list was read in full through ``/user/list``: not cut short, refused, or read through

@@ -67,6 +67,7 @@ class JiraRecordsDb(FakeRecordsDb):
             for e in ("alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com", "eve@example.com")
         ]
         self.cached_app_users: list[AppUser] = []
+        self.stripped_nodes: list[str] = []  # users whose own grants were removed, their link kept
         self.app_roles: dict[str, list[Any]] = {}
         self.groups_saved: dict[str, list[Any]] = {}
 
@@ -83,6 +84,10 @@ class JiraRecordsDb(FakeRecordsDb):
         await super().on_new_app_users(users)
         listed = {u.source_user_id for u in users}
         self.withdrawn_users = [u for u in self.withdrawn_users if u.source_user_id not in listed]
+
+    async def remove_user_node_access_to_connector(self, connector_id: str, user_node_id: str) -> int:
+        self.stripped_nodes.append(user_node_id)
+        return 0
 
     async def on_new_app_roles(self, roles: list[tuple[Any, list[Any]]]) -> None:
         for role, members in roles:
@@ -412,6 +417,42 @@ class TestFullSync:
 
         assert jira.calls("GET", f"{API}/user/list") == []
         assert store.sync_points == {}
+
+
+    async def test_a_sync_takes_the_old_accounts_grants_before_linking_a_new_account_with_its_address(
+        self, jira, db, store, search,
+    ) -> None:
+        """alice's link names an account Jira no longer lists (deactivated, so it lost product access); her address is
+        on a new account. The sync removes her grants, by her node, before it links the new account; the next sync,
+        whose stored link names the new account, removes nothing."""
+        stub_site(jira, search)
+        first_page_eng(search)
+        db.cached_app_users = [AppUser(id="node-alice", app_name="JIRA DATA CENTER", connector_id=CONNECTOR_ID,
+                                       source_user_id="JIRAUSER10001", email="alice@example.com", full_name="alice")]
+        events: list[tuple] = []
+        link = db.on_new_app_users
+
+        async def remove(connector_id: str, node: str) -> int:
+            events.append(("remove", connector_id, node))
+            return 1
+
+        async def linked(users: list[Any]) -> None:
+            events.append(("link", sorted(u.source_user_id for u in users)))
+            await link(users)
+
+        db.remove_user_node_access_to_connector = remove
+        db.on_new_app_users = linked
+        connector, _ = await make_connector(db, store)
+
+        await connector.run_sync()
+
+        assert events[0] == ("remove", CONNECTOR_ID, "node-alice")
+        assert events[1][0] == "link" and "alice-key" in events[1][1]
+        assert [e for e in events if e[0] == "remove"] == [events[0]]
+        db.cached_app_users = []  # the store now holds the link the sync wrote
+        events.clear()
+        await connector.run_sync()
+        assert not [e for e in events if e[0] == "remove"]
 
 
 class TestIncrementalSync:
@@ -841,6 +882,7 @@ class TestProductAccess:
         await connector.run_sync()
 
         assert db.withdrawn_users == []
+        assert db.stripped_nodes == [db.cached_app_users[0].id], "the link stays; the old account's grants go"
 
     @pytest.mark.parametrize(
         "pages",

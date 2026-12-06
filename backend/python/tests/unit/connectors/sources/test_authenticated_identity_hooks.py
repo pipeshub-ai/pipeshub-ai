@@ -1398,6 +1398,8 @@ class TestJiraDataCenterSyncOrder:
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
         )
+        conn._stored_app_users = []
+        conn._link_app_users = partial(JiraDataCenterConnector._link_app_users, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch() -> list:
