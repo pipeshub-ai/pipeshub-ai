@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import gc
 import logging
 import os
 import time
@@ -1431,6 +1432,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     loop_lag_monitor = loop_lag_monitor_from_env(logger, "connector-main")
     if loop_lag_monitor is not None:
         loop_lag_monitor.start()
+
+    # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700, as the query
+    # service, so fewer of them promote a page's rows to the older generations.
+    gc.set_threshold(10_000, 10, 10)
 
     try:
         yield
