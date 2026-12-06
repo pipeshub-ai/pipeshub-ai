@@ -14,7 +14,7 @@ licence gate).
 import asyncio
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Any, List, Optional, Tuple
+from typing import Any, Optional
 
 from kiota_abstractions.base_request_configuration import RequestConfiguration
 from msgraph.generated.drives.item.drive_item_request_builder import (
@@ -201,7 +201,7 @@ class OneDrivePermissionsMixin:
             self._queue_unknown_inheritance(drive_id, item.id)
         return inherits
 
-    async def _convert_to_permissions(self, msgraph_permissions: List) -> List[Permission]:
+    async def _convert_to_permissions(self, msgraph_permissions: list) -> list[Permission]:
         """
         Convert Microsoft Graph permissions to our Permission model.
         Handles both user and group permissions.
@@ -264,7 +264,7 @@ class OneDrivePermissionsMixin:
         self,
         drive_id: str,
         folder_id: str,
-        inherited_permissions: Optional[List[Permission]] = None,
+        inherited_permissions: Optional[list[Permission]] = None,
         walk: Optional[_FolderWalk] = None,
     ) -> _FolderWalk:
         """
@@ -577,7 +577,7 @@ class OneDrivePermissionsMixin:
         self.logger.info(f"Initial full sync completed: processed {len(groups)} user groups")
         return all_groups_read
 
-    async def _process_single_group(self, group) -> Optional[Tuple[AppUserGroup, List[AppUser]]]:
+    async def _process_single_group(self, group: Group) -> Optional[tuple[AppUserGroup, list[AppUser]]]:
         """
         Processes a single group and returns a tuple of (user_group, app_users).
         Returns None if processing fails. A permanent member-read failure is raised
@@ -817,7 +817,7 @@ class OneDrivePermissionsMixin:
         await self.data_entities_processor.on_new_user_groups([(self._to_app_user_group(group), app_users)])
         self.logger.info(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
 
-    async def _get_users_from_nested_group(self, nested_group) -> List[AppUser]:
+    async def _get_users_from_nested_group(self, nested_group: object) -> list[AppUser]:
         """
         Fetches users from a nested group (one level deep only).
 
@@ -851,7 +851,7 @@ class OneDrivePermissionsMixin:
 
         return app_users
 
-    def _create_app_user_from_member(self, member) -> Optional[AppUser]:
+    def _create_app_user_from_member(self, member: object) -> Optional[AppUser]:
         """
         Helper method to create an AppUser from a Graph API user member.
 
