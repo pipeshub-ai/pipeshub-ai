@@ -170,6 +170,38 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(published()).to.deep.equal([])
   })
 
+  // The AI service's sign-in 503 comes before any check, as FastAPI's `{detail}`. It is relayed as the other
+  // health-check routes relay it (the 503, our own sentence or the stock one, Retry-After), not as a refused model.
+  for (const [detail, shown] of [
+    [
+      "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
+      "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
+    ],
+    ['upstream pool exhausted at 10.0.0.7', 'This part of PipesHub is briefly unavailable. Please try again in 5 seconds.'],
+  ] as const) {
+    it(`a 503 before the check ends the job as that 503, retryable, not HEALTH_CHECK_FAILED: "${shown}"`, async () => {
+      backend.on('POST', HEALTH, { status: 503, body: { detail }, headers: { 'retry-after': '5' } })
+      const before = kv.values.get(configPaths.aiModels)
+      const r = await put('cpu', (await preview('cpu')).diffHash)
+      const events = sseEvents(r.text)
+      expect(events[events.length - 1]).to.deep.equal({
+        event: 'error',
+        data: { code: 'HTTP_SERVICE_UNAVAILABLE', status: 503, message: shown, retryAfter: '5', modelKey: 'mk-local' },
+      })
+      expect(r.text).to.not.contain('10.0.0.7')
+      expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+      expect(published()).to.deep.equal([])
+    })
+  }
+
+  it("a check's own 503 answer is the model's refusal: HEALTH_CHECK_FAILED, its words not sent", async () => {
+    backend.on('POST', HEALTH, { status: 503, body: { status: 'error', message: 'provider down sk-provider-echo' } })
+    const r = await put('cpu', (await preview('cpu')).diffHash)
+    const events = sseEvents(r.text)
+    expect(events[events.length - 1]).to.deep.equal({ event: 'error', data: { code: 'HEALTH_CHECK_FAILED', modelKey: 'mk-local' } })
+    expect(r.text).to.not.contain('sk-provider-echo')
+  })
+
   it('a check that outlasts AI_MODE_HEALTH_TIMEOUT_MS fails the same way', async () => {
     process.env.AI_MODE_HEALTH_TIMEOUT_MS = '200'
     backend.on('POST', HEALTH, { status: 200, body: {}, delayMs: 3000 })

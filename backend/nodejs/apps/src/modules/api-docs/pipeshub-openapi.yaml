@@ -2380,7 +2380,10 @@ components:
         - `error` — `{ code }`, and `modelKey` for `HEALTH_CHECK_FAILED`. Codes: `HEALTH_CHECK_FAILED`
           (nothing saved), `AI_MODE_DIFF_CHANGED` (the settings changed during the job; nothing saved,
           preview again), `AI_MODE_SAVE_FAILED`, or the conflict code of a save that kept losing to other
-          writers. More codes may be added.
+          writers. More codes may be added. When the AI service answers 503 before a model's check runs (it
+          could not confirm the caller), the job ends with `{ code: HTTP_SERVICE_UNAVAILABLE, status: 503,
+          message, retryAfter?, modelKey }`, the same 503, sentence and `Retry-After` value the other
+          health-check routes answer with: nothing is saved and the change can be retried as is.
       properties:
         event:
           type: string

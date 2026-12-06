@@ -1240,7 +1240,9 @@ run. Each says why it failed on the request's lines:
 - **The AI mode change** (`PUT /configurationManager/ai-mode`) refuses a request through the error middleware before its
   stream starts; after that, a failure is the stream's last `error` event, inside a 200. A model the health check refuses is
   one WARNING `ai_model.health_check.failed` with `model_type` and `provider` (and `error_class` when the check could not
-  run), never the provider's text, and marks the access line `bad_request` (or that class). A document another write changed
+  run), never the provider's text, and marks the access line `bad_request` (or that class). A 503 the AI service sent before
+  the check ran is the same WARNING with `error_class`, marks the access line with that class, and ends the stream with the
+  relayed 503 (`unavailableBeforeCheck`), not as a refused model. A document another write changed
   since the preview marks it `conflict`, with no line of its own. A save that failed, and did not land when the document is
   read again, is one `ai_mode.save.failed` at `levelFor(error_class)` with the error, and marks the access line with that class.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`

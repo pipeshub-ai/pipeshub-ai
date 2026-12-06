@@ -509,28 +509,26 @@ export const updateAiMode =
             modelType
           ] as AIModelsConfig['llm']
         )?.find((m) => m.modelKey === modelKey);
-        let ok = false;
+        let health: Awaited<ReturnType<typeof healthCheckModel>> | undefined;
         try {
-          ok =
-            !!entry &&
-            (
-              await healthCheckModel(
-                appConfig,
-                req.headers as Record<string, string>,
-                modelType,
-                entry.provider,
-                // stored entries are not validated: one may have no configuration
-                (entry.configuration as Record<string, unknown> | undefined) ??
-                  {},
-                {
-                  isMultimodal: entry.isMultimodal,
-                  isReasoning: entry.isReasoning,
-                  isDefault: true,
-                  contextLength: entry.contextLength,
-                },
-                healthTimeoutMs(env),
-              )
-            ).ok;
+          health =
+            entry &&
+            (await healthCheckModel(
+              appConfig,
+              req.headers as Record<string, string>,
+              modelType,
+              entry.provider,
+              // stored entries are not validated: one may have no configuration
+              (entry.configuration as Record<string, unknown> | undefined) ??
+                {},
+              {
+                isMultimodal: entry.isMultimodal,
+                isReasoning: entry.isReasoning,
+                isDefault: true,
+                contextLength: entry.contextLength,
+              },
+              healthTimeoutMs(env),
+            ));
         } catch (error) {
           markRequestError(res, classifyRequestError(error, 500));
           logger.warn('ai_model.health_check.failed', {
@@ -541,7 +539,29 @@ export const updateAiMode =
           fail({ code: AI_MODE_ERROR_CODES.healthCheckFailed, modelKey });
           return;
         }
-        if (!ok) {
+        const unavailable = health?.unavailable;
+        if (unavailable instanceof BaseError) {
+          // The AI service answered 503 before the check ran (`unavailableBeforeCheck`): it says nothing about the
+          // model, so it is not HEALTH_CHECK_FAILED. Relayed as the other health-check routes relay it (the 503, the
+          // sentence only when it is one we wrote, Retry-After), in the error event since this stream already answered 200.
+          const errorClass = classifyRequestError(unavailable, 503);
+          markRequestError(res, errorClass);
+          logger.warn('ai_model.health_check.failed', {
+            model_type: modelType,
+            provider: entry?.provider,
+            error_class: errorClass,
+          });
+          const retryAfter: unknown = unavailable.metadata?.retryAfter;
+          fail({
+            code: unavailable.code,
+            status: 503,
+            message: unavailable.message,
+            ...(typeof retryAfter === 'string' ? { retryAfter } : {}),
+            modelKey,
+          });
+          return;
+        }
+        if (!health?.ok) {
           markRequestError(res, 'bad_request');
           // The provider's words can quote the key, so they are neither logged nor sent.
           logger.warn('ai_model.health_check.failed', {
