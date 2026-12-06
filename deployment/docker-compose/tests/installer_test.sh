@@ -1287,6 +1287,11 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   work="$TMP_ROOT/upgrade-version"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   [[ -f "$COMPOSE_DIR/docker-compose.yml" ]] && cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
+  # A stub docker: the host's real one may run a PipesHub stack, which stops the installer at its "existing deployment"
+  # prompt (and hangs it when stdin is open). The stub has no image labels, so this release's capabilities are given.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
 
   seed_env() {
     printf 'IMAGE_TAG=%s\nSECRET_KEY=do-not-touch\nMONGO_PASSWORD=keep-me\nAPP_PORT=3000\nPROJECT_NAME=testproj\n' \
@@ -1309,7 +1314,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
       envs+=("$1"); shift
     done
     local status=0
-    out="$(cd "$work" && env "${envs[@]}" bash ./install.sh "${args[@]}" --print-env-only 2>&1)" || status=$?
+    out="$(cd "$work" && env "${envs[@]}" PATH="$nodocker:$PATH" bash ./install.sh "${args[@]}" --print-env-only </dev/null 2>&1)" || status=$?
     if [[ $status -eq 0 ]]; then pass "$desc exits 0"; else fail "$desc exits 0 (got $status)"; fi
   }
 
