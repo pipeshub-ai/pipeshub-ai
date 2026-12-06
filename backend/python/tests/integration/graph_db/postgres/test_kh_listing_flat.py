@@ -1224,6 +1224,14 @@ async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_wha
             got, first, want, old = await both(q)
         assert got == want and first["total"] == old["total"], (q, got, want)
         assert (read[0] is not None) == by_index, (hits_max, q, read)
+    # A connector whose keys hold a wide gap before one row (keys are shared by every node of the org): the probes that fall in the gap all land on that row, so it is
+    # one row, not most of the sample, and a search that only it keeps still reads by the index.
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9000000000, 3, 'far', 3, k.sk, 'zebra', 'zebra', "
+                 "decode(regexp_replace(encode(convert_to('zebra', 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
+    read.clear()
+    await walk(p, org, 2, granted_ids=readable, filters={"search_query": "zebra"})
+    assert read and read[0] is not None, read
 
 
 async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:

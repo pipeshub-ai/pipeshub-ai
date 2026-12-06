@@ -57,8 +57,9 @@ WITHIN_MAX = 10_000
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
 NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
-NAME_SAMPLE = 200           # rows of the connector (spread over its keys) a name search samples first: kept by at least half of them, and on a connector large enough
-                            # that that share of it is twice NAME_HITS_MAX, the search walks without the trigram read (``_kh_name_hits``)
+NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) a name search samples first: at least three quarters of them distinct rows, kept by at
+                            # least half of those, on a connector large enough that that share of it is twice NAME_HITS_MAX, and the search walks without the
+                            # trigram read (``_kh_name_hits``)
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
 CLASS_MAX = 50_000          # classes of a connector a count evaluates
 # The classes one window of the flat listing asks about (``class_sets`` with ``only``) when the connector has more than CLASS_MAX: a window holds at most WINDOW_MAX rows, so
@@ -707,7 +708,7 @@ class KhListingMixin(PgBase):
         async def common(tx: Any) -> bool:  # noqa: ANN401
             p = kgl.Params([org, app_sk, NAME_SAMPLE])
             s = (await indexed_fetch(tx, kgl.name_sample_sql(filters["search_query"], p), *p.values))[0]
-            if s["seen"] < NAME_SAMPLE or s["hits"] * 2 < s["seen"]:
+            if s["seen"] * 4 < NAME_SAMPLE * 3 or s["hits"] * 2 < s["seen"]:      # a quarter of the probes on rows already seen: keys too gapped to judge by
                 return False
             return bool((await indexed_fetch(tx, kgl.NAME_REACH, org, app_sk, 2 * NAME_HITS_MAX * s["seen"] // s["hits"]))[0]["beyond"])
 

@@ -131,11 +131,12 @@ NAME_NODES = "/* pipeshub:kg.listing_name_nodes */ SELECT coll, node_id FROM gra
 # A name search common enough that the walk of the sort order meets its rows at once, told before the trigram read: that read builds the whole bitmap of its pattern
 # (about 3 million entries for one common trigram of a 10M org, 330 ms) whatever its limit, only for the listing to walk anyway past NAME_HITS_MAX matches. ``$3`` rows of
 # the connector spread evenly over its keys (one seek of records_app each: the first rows by key are its oldest, often its folders), and how many of them the search keeps
-# by its own condition (``filters_sql``).
+# by its own condition (``filters_sql``). Each row counts once: probes that fall in a gap of the keys (keys are shared by every node of the org) all land on the row
+# after it, so a connector whose keys hold a wide gap returns fewer rows than probes.
 def name_sample_sql(query: str, p: Params) -> str:
-    return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(*) AS seen, count(*) FILTER (WHERE true{filters_sql({'search_query': query}, p)}) AS hits "
+    return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(DISTINCT r.sk) AS seen, count(DISTINCT r.sk) FILTER (WHERE true{filters_sql({'search_query': query}, p)}) AS hits "
             "FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b CROSS JOIN generate_series(0, $3 - 1) AS g(i) "
-            "CROSS JOIN LATERAL (SELECT r.name_key FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
+            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
             "ORDER BY r.sk LIMIT 1) r")
 
 
