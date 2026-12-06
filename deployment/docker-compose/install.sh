@@ -2744,6 +2744,7 @@ apply_requested_tag() {
 # instead of building the checkout it was asked to build.
 apply_requested_image_source() {
   local requested=""
+  _IMAGE_SOURCE_CHANGED=false
   if $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; then
     requested=local
   elif [[ "${PIPESHUB_IMAGE_SOURCE:-}" == prebuilt ]]; then
@@ -2753,10 +2754,19 @@ apply_requested_image_source() {
   if [[ "$requested" == local && ! -f "${SCRIPT_DIR}/../../Dockerfile" ]]; then
     die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
   fi
+  # A local build is tagged "local", which no registry has: pulling it would fail and start the cached build again.
+  if [[ "$requested" == prebuilt && "${CLI_VERSION:-${PIPESHUB_VERSION:-${IMAGE_TAG:-}}}" == local ]]; then
+    die "This install's image tag is \"local\", which only a build makes. Pass --version with the release to pull, e.g. --version latest."
+  fi
   info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
   IMAGE_SOURCE="$requested"
-  # Saved, so a later plain --upgrade keeps doing what this run did.
-  persist_env_var IMAGE_SOURCE "$IMAGE_SOURCE"
+  _IMAGE_SOURCE_CHANGED=true
+}
+
+# Saved only once the run's checks have passed, so a refused upgrade leaves .env as it was, and a later plain
+# --upgrade keeps doing what this run did.
+persist_requested_image_source() {
+  if ${_IMAGE_SOURCE_CHANGED:-false}; then persist_env_var IMAGE_SOURCE "$IMAGE_SOURCE"; fi
 }
 
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too
@@ -2769,9 +2779,11 @@ if $FLAG_UPGRADE; then
   info "Upgrade mode — reusing existing .env."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  # Before the engine check, which reads the capabilities of the image this run will start.
+  apply_requested_image_source
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
-  apply_requested_image_source
+  persist_requested_image_source
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   # .env exists and --reconfigure was not requested: always reuse without prompting.
   # Use --reconfigure to overwrite. A newly chosen separate instance must not
@@ -2780,6 +2792,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
   apply_requested_image_source
+  persist_requested_image_source
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -5412,14 +5425,15 @@ if $_USE_BUILD; then
   info "Building image from source and starting containers..."
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
+  # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
+  # build with the service's image, and a pinned digest there is a tag Docker refuses.
+  env_file_set PIPESHUB_APP_PINNED ""
+  env_file_set PIPESHUB_SANDBOX_PINNED ""
   if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
     # The broker runs from the app image, so it is built before the switch.
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
       || die "Fix the build error above and re-run install.sh."
   fi
-  # A local build has no registry digest or release signature to pin.
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   upgrade_qdrant_storage
