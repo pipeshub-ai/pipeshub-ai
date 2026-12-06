@@ -70,3 +70,23 @@ async def test_a_failed_read_leaves_its_waiters_one_read_of_their_own(monkeypatc
     failed, *got = await asyncio.gather(kg_read.literals(_Tx(reads, fail=True), "o1", [1, 2]), *(kg_read.literals(_Tx(reads), "o1", [1, 2]) for _ in range(3)),
                                         return_exceptions=True)
     assert isinstance(failed, RuntimeError) and got == [{1: ("n1", False), 2: ("n2", False)}] * 3 and reads == [[1, 2]] and not kg_read._READING
+
+
+async def test_a_waiter_finds_the_read_another_waiter_started_after_the_first_ended(monkeypatch) -> None:
+    """A asks for [1], B and C for [1, 2], all at once: after A's read, B reads 2 and C waits for B's read instead of reading 2 as well."""
+    monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
+    reads: list[list[int]] = []
+    a, b, c = await asyncio.gather(*(kg_read.literals(_Tx(reads), "o1", lits) for lits in ([1], [1, 2], [1, 2])))
+    assert reads == [[1], [2]] and a == {1: ("n1", False)} and b == c == {1: ("n1", False), 2: ("n2", False)} and not kg_read._READING
+
+
+async def test_a_waiter_reads_itself_once_its_wait_is_spent(monkeypatch) -> None:
+    """The wait for another unit's read is bounded (its transaction is idle meanwhile): past SHARED_WAIT_S the waiter reads its literals itself."""
+    monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
+    monkeypatch.setattr(kg_read, "SHARED_WAIT_S", 0.05)
+    reads: list[list[int]] = []
+    slow = asyncio.create_task(kg_read.literals(_Tx(reads, delay=1.0), "o1", [1]))
+    await asyncio.sleep(0)
+    assert await asyncio.wait_for(kg_read.literals(_Tx(reads, delay=0), "o1", [1]), 0.5) == {1: ("n1", False)}
+    assert reads == [[1]]
+    await slow

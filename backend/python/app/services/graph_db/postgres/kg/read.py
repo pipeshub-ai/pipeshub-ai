@@ -133,6 +133,9 @@ LITERALS_KEPT = _Literals()
 # literals (tens of thousands at 10M records), so after a start or a write to the org's kg, concurrent listings each read the same set: 16 at once read it 16 times, and each
 # read took seconds. A unit of the same epoch that needs some of them waits for that read and takes what it kept: the answers of one epoch are the same in every snapshot.
 _READING: dict[tuple[int, str, int], list[tuple[frozenset[int], asyncio.Event]]] = {}
+# The longest a unit waits for others' reads in all, in seconds: its transaction is idle meanwhile, and a pooler ends a transaction idle too long (PgBouncer's
+# idle_transaction_timeout, 30 s in deployment/docker-compose/postgres/pgbouncer.ini).
+SHARED_WAIT_S = 10.0
 
 
 async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bool] | None]:
@@ -145,8 +148,12 @@ async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bo
     need = [sk for sk in lits if sk not in kept]
     hit = len(out)
     # looked up again after each wait: a waiter woken by a read that kept nothing it needs finds the read another waiter started meanwhile
+    until = asyncio.get_running_loop().time() + SHARED_WAIT_S
     while need and (flight := next((done for sks, done in _READING.get(key, ()) if not sks.isdisjoint(need)), None)) is not None:
-        await flight.wait()
+        try:
+            await asyncio.wait_for(flight.wait(), until - asyncio.get_running_loop().time())
+        except TimeoutError:
+            break                                       # this unit's transaction has been idle long enough: it reads the rest itself
         kept = LITERALS_KEPT.at(org, epoch)
         out.update({sk: kept[sk] for sk in need if sk in kept})
         need = [sk for sk in need if sk not in kept]
