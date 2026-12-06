@@ -193,19 +193,35 @@ class TestAgent(LintCase):
 
 
 class TestTestPaths(LintCase):
-    BODY = GOOD + "      - run: |\n          cd backend/python\n          pytest tests/unit/test_a.py tests/unit/test_gone.py\n"
+    def run_step(self, script: str, wd: str = "") -> None:
+        self.workflow(GOOD + "      - run: |\n" + textwrap.indent(textwrap.dedent(script), " " * 10)
+                      + (f"        working-directory: {wd}\n" if wd else ""))
 
     def test_sec_d_12_a_workflow_naming_a_missing_test_file_fails(self) -> None:
         self.write("backend/python/tests/unit/test_a.py", "")
-        self.workflow(self.BODY)
+        self.run_step("cd backend/python\npytest tests/unit/test_a.py tests/unit/test_gone.py\n")
         found = self.assertOnly("WF-TESTPATH")
         self.assertEqual(len(found), 1)
         self.assertIn("test_gone.py", str(found[0]))
 
     def test_sec_d_12_test_files_that_exist_pass(self) -> None:
         self.write("backend/python/tests/unit/test_a.py", "")
-        self.write("backend/python/tests/unit/test_gone.py", "")
-        self.workflow(self.BODY)
+        self.run_step("cd backend/python\npytest tests/unit/test_a.py\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_root_copy_does_not_excuse_a_deleted_test_in_the_cd_directory(self) -> None:
+        self.write("tests/unit/test_a.py", "")
+        self.run_step("cd backend/python\npytest tests/unit/test_a.py\n")
+        self.assertOnly("WF-TESTPATH")
+
+    def test_sec_d_12_cd_composes_with_working_directory(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.run_step("cd python\npytest tests/unit/test_a.py\n", wd="backend")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_leading_dot_directory_is_kept(self) -> None:
+        self.write(".ci/tests/test_a.py", "")
+        self.run_step("cd .ci\npytest tests/test_a.py\n")
         self.assertEqual(self.findings(), [])
 
 

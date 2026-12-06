@@ -16,7 +16,7 @@ the job can then do with its token, its secrets and the text it reads:
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
               workflow_run follows only workflows that pull requests cannot start.
 - WF-TESTPATH every test file a workflow names (`tests/.../x.py`) exists, relative to the repository root or a
-              directory the workflow `cd`s or sets as `working-directory`; a removed test cannot break the job.
+              directory the step is in (its `working-directory`, then each literal `cd`); a removed test cannot break the job.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
 
 Needs PyYAML (backend/python/requirements/install.sh tools). The security gate runs it through
@@ -195,21 +195,40 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
     return findings
 
 
-_TEST_PATH = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
-_BASE_DIR = re.compile(r"(?:\bcd\s+|working-directory:\s*)['\"]?([\w./-]+)")
+_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
+_CD = re.compile(r"^\s*cd\s+['\"]?([\w./-]+)['\"]?\s*(?:&&|;|$)")
+
+
+def _join(base: str, rel: str) -> str:
+    return os.path.normpath(os.path.join(base, rel)) if not rel.startswith("/") else rel
 
 
 def check_test_paths(repo: Path, path: Path) -> list[Finding]:
-    """Every `tests/**/x.py` a workflow names must exist, so deleting a test cannot leave a job failing."""
-    text = path.read_text(encoding="utf-8")
-    bases = [""] + [b.strip("./") for b in _BASE_DIR.findall(text)]
+    """Every `tests/**/x.py` a `run:` script names must exist from the directory the script is in there.
+
+    That directory starts at the step's (or job's) `working-directory` and follows each literal `cd` line.
+    A path that cannot be resolved literally (a variable, a `cd` into one) is not checked."""
+    data = _load(path)
     findings: list[Finding] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        for named in _TEST_PATH.findall(line):
-            rel = named.lstrip("./")
-            if not any((repo / base / rel).is_file() for base in bases):
-                findings.append(Finding("WF-TESTPATH", f"{path.name}:{lineno}", f"{named} does not exist; drop it "
-                                        "from the workflow or restore the test"))
+    run_defaults = (data.get("defaults") or {}).get("run") or {}
+    for job_id, job in (data.get("jobs") or {}).items():
+        job = job or {}
+        job_wd = ((job.get("defaults") or {}).get("run") or {}).get("working-directory") or run_defaults.get(
+            "working-directory") or ""
+        for index, step in _steps(job):
+            script = step.get("run")
+            if not isinstance(script, str):
+                continue
+            cwd = _join("", str(step.get("working-directory") or job_wd))
+            for line in script.splitlines():
+                cd = _CD.match(line)
+                if cd:
+                    cwd = _join(cwd, cd.group(1))
+                for named in _TEST_PATH.findall(line):
+                    rel = _join(cwd, named)
+                    if not (repo / rel).is_file():
+                        findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index}", f"{named} does "
+                                                f"not exist at {rel}; drop it from the workflow or restore the test"))
     return findings
 
 
