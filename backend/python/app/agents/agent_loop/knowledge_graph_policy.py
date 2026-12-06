@@ -26,17 +26,19 @@ they cannot disagree within a run even if a flag is saved in Labs meanwhile.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from app.core import org_context
+from app.modules.record_index.packs import pack_registry
 from app.modules.retrieval.entity_permissions import (
     NAMED_ENTITY_TYPE,
     ORGANIZATION_ENTITY_TYPE,
     PERSON_ENTITY_TYPE,
     RECORD_ENTITY_TYPE,
     RECORD_GROUP_ENTITY_TYPE,
+    SEARCHABLE_ENTITY_TYPES,
     TAXONOMY_ENTITY_TYPES,
 )
 from app.services.featureflag.platform_settings import knowledge_graph_flags
@@ -75,6 +77,9 @@ class KnowledgeGraphPolicy:
     """``knowledgegraph__search_by_entities`` is offered."""
     record_query: bool = False
     """``knowledgegraph__find_records`` replaces ``find_records_by_entity``."""
+    entity_kinds: tuple[str, ...] = ()
+    """The kinds of record or record group the domain packs declare in the org's apps, which
+    ``search_entities`` also finds (sorted; none without packs)."""
 
     @classmethod
     def from_flags(
@@ -141,6 +146,29 @@ def _serves_record_query(graph: IGraphDBProvider | None) -> bool:
     return callable(serves) and bool(serves(RECORD_QUERY_PROVIDER_METHOD))
 
 
+async def _declared_kinds(tool_state: Mapping[str, Any], org_id: str | None) -> tuple[str, ...]:
+    """The kinds the domain packs declare across the org's apps. Without packs nothing is read; a name that is
+    already an entity type stays that type. The apps are read once per request, and a failed read leaves the
+    kinds out rather than failing the request."""
+    registry = pack_registry()
+    graph = tool_state.get("graph_provider")
+    if not registry.packs() or graph is None or not org_id:
+        return ()
+    try:
+        apps = await graph.get_org_apps(org_id, raise_on_error=True)
+    except Exception as exc:
+        logger.warning("knowledge graph policy: domain-pack kinds left out, the apps could not be read (%s) org_id=%s",
+                       type(exc).__name__, org_id)
+        return ()
+    names = {
+        rule.kind
+        for app in apps or []
+        if (app_id := app.get("id") or app.get("_key"))
+        for rule in registry.kinds(org_id, str(app.get("type") or ""), str(app_id))
+    }
+    return tuple(sorted(names - SEARCHABLE_ENTITY_TYPES - {NAMED_ENTITY_TYPE}))
+
+
 def _org_for_log() -> str | None:
     try:
         return org_context.current_or_system().org_id
@@ -164,11 +192,15 @@ async def decide_knowledge_graph_policy(tool_state: MutableMapping[str, Any]) ->
         search_by_entities_wired=entity_search_tool_switched_on() and bool(tool_state.get("entity_vector_store")),
         record_query=flags.record_query and _serves_record_query(tool_state.get("graph_provider")),
     )
+    org_id = _org_for_log()
+    if policy.entity_tools:
+        policy = replace(policy, entity_kinds=await _declared_kinds(tool_state, org_id))
     tool_state[KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = policy
     logger.info(
-        "knowledge graph policy mode=%s named_entities=%s search_by_entities=%s org_id=%s conversation_id=%s",
-        policy.label, policy.named_entities, policy.search_by_entities,
-        _org_for_log(), tool_state.get("conversation_id"),
+        "knowledge graph policy mode=%s named_entities=%s search_by_entities=%s entity_kinds=%d org_id=%s "
+        "conversation_id=%s",
+        policy.label, policy.named_entities, policy.search_by_entities, len(policy.entity_kinds),
+        org_id, tool_state.get("conversation_id"),
     )
     return policy
 

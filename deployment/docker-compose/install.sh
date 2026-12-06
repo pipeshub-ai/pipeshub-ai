@@ -69,7 +69,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
               COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
-              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_SHM \
+              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
               PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
@@ -3315,6 +3315,7 @@ if ! ${SKIP_WIZARD:-false}; then
   QDRANT_MEMORY_RESERVATION="$(get_existing_val QDRANT_MEMORY_RESERVATION "${QDRANT_MEMORY_RESERVATION:-}")"
   PG_MEMORY_LIMIT="$(get_existing_val PG_MEMORY_LIMIT "${PG_MEMORY_LIMIT:-}")"
   PG_SHARED_BUFFERS="$(get_existing_val PG_SHARED_BUFFERS "${PG_SHARED_BUFFERS:-}")"
+  PG_EFFECTIVE_CACHE_SIZE="$(get_existing_val PG_EFFECTIVE_CACHE_SIZE "${PG_EFFECTIVE_CACHE_SIZE:-}")"
   PG_SHM="$(get_existing_val PG_SHM "${PG_SHM:-}")"
   # Qdrant's memory limit decides search speed once the index grows
   # (docs/deployment/vector-db-sizing.md); keep an operator's value.
@@ -3516,9 +3517,11 @@ PG_MIGRATE_PASSWORD=${PG_MIGRATE_PASSWORD}
 PG_BACKUP_PASSWORD=${PG_BACKUP_PASSWORD}
 # The login of the postgres-metrics exporters (pg_monitor only, reads no data).
 PG_MONITOR_PASSWORD='${PG_MONITOR_PASSWORD}'
-# Server memory: the container limit, shared_buffers (about a quarter of the limit) and /dev/shm for parallel index builds.
+# Server memory: the container limit, shared_buffers (about a quarter of the limit), effective_cache_size (unset: three quarters
+# of the limit) and /dev/shm for parallel index builds.
 $(optional_env_line PG_MEMORY_LIMIT "$PG_MEMORY_LIMIT" "4G")
 $(optional_env_line PG_SHARED_BUFFERS "$PG_SHARED_BUFFERS" "1GB")
+$(optional_env_line PG_EFFECTIVE_CACHE_SIZE "$PG_EFFECTIVE_CACHE_SIZE" "3GB")
 $(optional_env_line PG_SHM "$PG_SHM" "1g")
 
 # ── MongoDB ──────────────────────────────────────────────────────────────────

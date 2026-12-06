@@ -61,8 +61,8 @@ RECALL_DEADLINE_SECONDS = 4.0
 MAX_POSSIBLE_SHOWN = 10
 _SERVER_GRACE_SECONDS = 1.0
 # Fields search has nothing to look for in: they are filters, which the
-# graph decides on each hit.
-_NOT_SEARCH_TERMS = frozenset({"source", "record_type", "container"})
+# graph decides on each hit. A state category is a category no text is written in.
+_NOT_SEARCH_TERMS = frozenset({"source", "record_type", "container", "state_category"})
 # Pushdown keys the recall scan drops: their edges come from extraction, so a
 # hit without one is unknown and must reach the evaluator.
 _EDGE_KEYS = ("people", "organizations", "records")

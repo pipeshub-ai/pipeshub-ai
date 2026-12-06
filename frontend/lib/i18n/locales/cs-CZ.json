@@ -7443,6 +7443,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "Knihovna dokumentů SharePoint",
         "LINK": "Odkaz",
         "PROJECT": "Projekt",
+        "RELEASE": "Vydání",
+        "ITERATION": "Iterace",
         "PULL_REQUEST": "Pull request",
         "MEETING": "Schůzka",
         "PRODUCT": "Produkt",

@@ -111,6 +111,7 @@ class ProjectsSync:
             for step_name, step in (
                 ("members", lambda: self._sync_project_members_as_pseudo(project)),
                 ("issues", lambda: self.c.issues.fetch_issues_batched(project_id)),
+                ("milestones and iterations", lambda pid=project_id: self.c.work_periods.sync_project(pid)),
                 # Before the MRs: indexing links an MR to the code files it changed (MODIFIES) through
                 # the code checkpoint, which a first walk writes only when it ends. An MR indexed before
                 # that is never linked, and it is not indexed again until it changes.

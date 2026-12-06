@@ -97,6 +97,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
 from app.connectors.sources.atlassian.core.apps import JiraApp
 from app.connectors.sources.atlassian.core.html_utils import (
@@ -147,6 +148,20 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
     catalog_definitions,
     fetched_definitions,
     issue_attributes,
+)
+from app.connectors.sources.atlassian.jira.work_fields import (
+    WORK_SYSTEM_FIELDS,
+    WorkFieldIds,
+    stored_work_ticket,
+    with_stored_work_fields,
+    work_field_ids,
+    work_fields_of,
+)
+from app.connectors.sources.atlassian.jira.work_periods import (
+    SprintsSeen,
+    save_project_work_periods,
+    version_periods,
+    versions_sync_point_key,
 )
 from app.ee.permission_sync.jira_comment_access import (
     COMMENT_RECORD_PREFIX,
@@ -204,6 +219,7 @@ from app.utils.time_conversion import (
     get_epoch_timestamp_in_ms,
     resolve_zone,
 )
+from app.utils.url_redaction import redact_urls_in_text
 
 # API URLs
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -326,6 +342,9 @@ ISSUE_SEARCH_FIELDS: list[str] = [
     "issuelinks", "comment",
     # When the issue was resolved, and when it is due: shown with its status.
     "resolutiondate", "duedate",
+    # State category, releases and areas (work_fields_of); the sprint and story point fields have
+    # per-site ids and are added from _work_field_ids.
+    *WORK_SYSTEM_FIELDS,
 ]
 
 # Jira's ADF names an image or file shown in a description or comment by a media id only
@@ -342,6 +361,8 @@ ANCESTOR_STUB_FIELDS: list[str] = [
     "creator", "reporter", "assignee", "resolutiondate", "duedate",
     # A stub of a leveled ancestor must not show its title to everyone who can browse.
     "security",
+    # Tells a cancelled ancestor from a done one.
+    "resolution",
 ]
 
 
@@ -699,6 +720,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._issue_search_cut_short = False  # Jira may not have listed every issue of the project
         # issue external id -> the time of its read, stored once its comments and files are written (`_process_new_records`)
         self._settle_after_dependents: dict[str, int] = {}
+        # This site's sprint and story point field ids, read again at the start of each run so
+        # a field created since is picked up; a failed read keeps the last good ids. None
+        # until a read succeeds: tickets then keep the sprints and points stored.
+        self._work_field_ids: WorkFieldIds | None = None
+        self._sprints_seen = SprintsSeen()
         # Parents of stories, by issue id, as read this sync: an epic read with its project's
         # issues, or asked for when a story names it. None: Jira gave no usable answer.
         self._parent_levels: dict[str, _ParentLevel | None] = {}
@@ -1603,6 +1629,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             source_status=issue_data.get("source_status"),
             resolved_at=issue_data.get("resolved_at"),
             due_date=issue_data.get("due_date"),
+            state_category=issue_data["work_fields"]["state_category"],
             type=issue_data["issue_type"],
             creator_email=issue_data["creator_email"],
             creator_name=issue_data["creator_name"],
@@ -1994,6 +2021,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         """Delete a project's records (placeholders included) and the project; True when it is gone."""
         # Cleared first, so a project that comes back is read in full.
         await self.issues_sync_point.delete_sync_point(f"project_{project_key}")
+        await self.issues_sync_point.delete_sync_point(versions_sync_point_key(project_id))
         record_ids: list[str] = []
         after_key: str | None = None
         while True:
@@ -3871,6 +3899,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._skipped_holders_logged = set()
         self._parent_levels = {}
         self._parent_level_failures = set()
+        self._sprints_seen.clear()
 
         for project, _ in projects:
             try:
@@ -3892,7 +3921,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
                 self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
-                continue
+            await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()
 
@@ -3907,6 +3936,35 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             "full_sync_project_ids": full_sync_project_ids,
             "leveled_reread_project_ids": leveled_reread_project_ids,
         }
+
+    async def _read_project_versions(self, project: RecordGroup) -> list[Any] | None:
+        """Every version of the project from one unpaged call; None when the read failed."""
+        try:
+            response = await self._call_with_retry(
+                lambda ds: ds.get_project_versions(projectIdOrKey=project.external_group_id),
+                ctx=f"reading the versions of {project.short_name}",
+            )
+        except Exception as e:
+            self.logger.warning("Could not read the versions of project %s (%s)", project.short_name, type(e).__name__)
+            return None
+        if response.status != HttpStatusCode.OK.value:
+            self.logger.warning(
+                "Could not read the versions of project %s (HTTP %s)", project.short_name, response.status,
+            )
+            return None
+        return self._safe_json_parse(response, "GET /project/{id}/versions")
+
+    async def _sync_project_work_periods(self, project: RecordGroup) -> None:
+        """The project's versions and the sprints its issues named this run, as records."""
+        await save_project_work_periods(
+            self.data_entities_processor, self.issues_sync_point, self.logger,
+            connector_name=self.connector_name, connector_id=self.connector_id,
+            project_id=project.external_group_id, project_key=project.short_name,
+            versions=version_periods(
+                await self._read_project_versions(project), project_key=project.short_name, site_url=self.site_url,
+            ),
+            sprints=self._sprints_seen.pop(project.external_group_id),
+        )
 
     async def _sync_project_issues(
         self,
@@ -4690,6 +4748,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.warning("Jira custom fields not read (%d of %d items are not objects): issues sync "
                                     "without attributes", malformed, len(payload))
                 return
+            # The one field list read of the run also names the sprint and story point fields.
+            self._note_work_field_ids(payload)
             definitions, left_out = catalog_definitions(
                 payload, connector_id=self.connector_id,
                 connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
@@ -4713,9 +4773,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                          len(definitions), len(fetched))
 
     def _issue_search_fields(self, project_id: str) -> list[str]:
-        """The fields an issue search asks for: the fixed ones, the ones issue security reads, and the catalog's."""
-        return list(dict.fromkeys(
-            [*ISSUE_SEARCH_FIELDS, *self._issue_security_fields(project_id), *sorted(self._attribute_fields)]))
+        """The fields an issue search asks for: the fixed ones, the sprint and story point fields, the ones issue
+        security reads, and the catalog's."""
+        return list(dict.fromkeys([
+            *ISSUE_SEARCH_FIELDS, *self._work_custom_fields(), *self._issue_security_fields(project_id),
+            *sorted(self._attribute_fields),
+        ]))
 
     def _source_attributes(self, issue_data: dict[str, Any], existing: Record | None) -> dict[str, Any] | None:
         """The ticket's custom field values; empty clears what it holds. A sync that could not read the field list
@@ -4724,6 +4787,33 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             stored = getattr(existing, "source_attributes", None)
             return stored if isinstance(stored, dict) else None
         return dict(issue_data.get("source_attributes") or {})
+
+    async def _discover_work_field_ids(self) -> None:
+        """Find this site's sprint and story point fields: one GET /field per run, not per issue."""
+        try:
+            response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
+        except Exception as e:
+            self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
+            return
+        if response.status != HttpStatusCode.OK.value:
+            self.logger.warning(
+                "Could not read the Jira field list (HTTP %s); sprints and story points use the last ids read: %s",
+                response.status, redact_urls_in_text(str(response.text())[:300]),
+            )
+            return
+        fields_list = self._safe_json_parse(response, "GET /field")
+        if isinstance(fields_list, list):
+            self._note_work_field_ids(fields_list)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
+        self._work_field_ids = work_field_ids(fields_list)
+        self.logger.info(
+            "Jira work fields: sprint %s, story points %s",
+            list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
+        )
+
+    def _work_custom_fields(self) -> list[str]:
+        return self._work_field_ids.custom_fields() if self._work_field_ids else []
 
     def _issue_security_fields(self, project_id: str) -> list[str]:
         """Custom fields named by level holders (reporter-like fields), which the grants read."""
@@ -5175,6 +5265,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             "resolved_at": resolved_at,
             "due_date": due_date,
             "source_attributes": issue_attributes(fields, self._attribute_fields),
+            "work_fields": work_fields_of(fields, self._work_field_ids),
         }
 
     async def _build_issue_records(
@@ -5216,6 +5307,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         await self._learn_parent_levels(issues)
 
         for issue in issues:
+            self._sprints_seen.note(project_id, issue.get("fields") if isinstance(issue, dict) else None,
+                                    self._work_field_ids)
             # Isolate per-issue failures: a single malformed issue must not abort the whole
             # page. Aborting rolls back the batch, and because the project checkpoint only
             # advances on success, the same page would be re-fetched and re-fail every sync,
@@ -5353,6 +5446,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         parent_record_id = parent_external_id
         parent_record_type = RecordType.TICKET if parent_external_id else None
 
+        stored_ticket = await stored_work_ticket(
+            self.data_entities_processor, self.connector_id, existing_record, issue_data["work_fields"],
+        )
+
         # Every ticket is a root node
         issue_record = TicketRecord(
             id=record_id,
@@ -5363,6 +5460,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             resolved_at=issue_data.get("resolved_at"),
             due_date=issue_data.get("due_date"),
             source_attributes=self._source_attributes(issue_data, existing_record),
+            **with_stored_work_fields(issue_data["work_fields"], stored_ticket),
             type=issue_type,
             creator_email=creator_email,
             creator_name=creator_name,
@@ -7098,6 +7196,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 ),
             )
         try:
+            if is_work_period(record):
+                return await stream_work_period(self.data_entities_processor, record)
+
             if not self.data_source:
                 await self.init()
 
@@ -7192,6 +7293,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Ensure external clients are initialized
             if not self.data_source:
                 raise Exception("DataSource not initialized. Call init() first.")
+            await self._discover_work_field_ids()
 
             # Resolve emails against the synced user directory once. Jira's issue GET usually
             # omits emailAddress, so without this the reindex path would null out already-resolved
@@ -7282,6 +7384,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 )
             elif record.record_type == RecordType.FILE:
                 return await self._check_and_fetch_updated_attachment(record)
+            elif is_work_period(record):
+                # Refreshed by every sync from the versions and issues it reads; its content is what is stored.
+                return None
             else:
                 self.logger.warning(f"Unsupported record type for reindex: {record.record_type}")
                 return None
@@ -7429,6 +7534,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 due_date=issue_data.get("due_date"),
                 # A refresh asks Jira for fewer fields than a sync; what it did not read stays as stored.
                 source_attributes=issue_data.get("source_attributes") or getattr(record, "source_attributes", None),
+                **with_stored_work_fields(issue_data["work_fields"], record),
                 type=issue_data.get("issue_type"),
                 creator_email=issue_data["creator_email"],
                 creator_name=issue_data["creator_name"],
