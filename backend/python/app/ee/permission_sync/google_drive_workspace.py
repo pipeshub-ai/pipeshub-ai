@@ -14,8 +14,9 @@ import asyncio
 import hashlib
 import json
 import secrets
+from collections.abc import Iterable
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from googleapiclient.errors import HttpError
 
@@ -656,7 +657,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
         return True
 
-    async def _process_group(self, group: Dict) -> None:
+    async def _process_group(self, group: dict) -> None:
         """
         Process a single group: fetch members and create AppUserGroup with AppUser objects.
 
@@ -727,7 +728,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 user_members.append(m)
 
         # Create AppUser objects for each member
-        app_users: List[AppUser] = []
+        app_users: list[AppUser] = []
         for member in user_members:
             try:
                 member_email = member.get("email", "")
@@ -872,6 +873,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             await self.data_entities_processor.remove_user_grants_from_records(
                 [r.id for r in below if r.id], cut, self.connector_id
             )
+            if await self._copies_no_source_access():
+                return False  # the licence lapsed and the removal was skipped: the folder waits for a licensed run
             state.update(after=None, stripped=True, retry=[])
         read_as = {"inherited_permissions_disabled": False, "inherits_from_drive": True, "item_drive_id": drive_id}
 
@@ -1493,7 +1496,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         Without a licence key nothing is read: no grants, and the record's inherit flag is left alone; the processor
         keeps the stored grants and edges whatever it is handed (``skips_permission_writes``)."""
         new_permissions = []
-        individually_shared_emails: List[str] = []
+        individually_shared_emails: list[str] = []
         permissions_changed = is_updated = metadata_changed = False
         if await self._copies_no_source_access():
             return new_permissions, individually_shared_emails, True, existing_record is not None, False

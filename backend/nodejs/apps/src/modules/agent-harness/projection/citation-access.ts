@@ -38,10 +38,18 @@ export const REDACTED_CITATION = {
  * conversation's record-access redaction): upstream's redacted fields, plus its place and its `[N]` for
  * the chat UI. It names no source.
  */
-export const withheldCitation = (index: number, citation: unknown): Json => ({
+export const withheldCitation = (
+  index: number,
+  citation: unknown,
+  unverifiable = false,
+): Json => ({
   ...REDACTED_CITATION,
   citationId: `unavailable-${String(index)}`,
-  citationData: placeholder(citation),
+  citationData: {
+    ...placeholder(citation),
+    // Nothing verifies its source (a live item with no indexed copy): its reader's access is unknown, not refused.
+    ...(unverifiable && { unverifiable: true }),
+  },
 });
 
 function placeholder(citation: unknown): Json {
@@ -95,8 +103,10 @@ export class CitationAccess {
   /**
    * Conversation messages (`RUN_FINISHED`, the conversation GET). A hidden
    * entry's `citationId` is replaced too: it names the stored citation.
+   * `markUnverifiable`: a placeholder for a source nothing verifies says so
+   * (`unverifiable`), for a read that tells its reader why an answer is hidden.
    */
-  messages<T>(messages: T): T {
+  messages<T>(messages: T, { markUnverifiable = false } = {}): T {
     if (!Array.isArray(messages)) return messages;
     return messages.map((message: unknown) => {
       if (!isObject(message) || !Array.isArray(message['citations'])) {
@@ -105,11 +115,16 @@ export class CitationAccess {
       const data = citationDataOf(message);
       return {
         ...message,
-        citations: (message['citations'] as unknown[]).map((entry, index) =>
-          this.shows(data[index])
+        citations: (message['citations'] as unknown[]).map((entry, index) => {
+          const hidden = this.reason(data[index]);
+          return hidden === undefined
             ? entry
-            : withheldCitation(index, data[index]),
-        ),
+            : withheldCitation(
+                index,
+                data[index],
+                markUnverifiable && hidden === 'unverifiable',
+              );
+        }),
       };
     }) as T;
   }

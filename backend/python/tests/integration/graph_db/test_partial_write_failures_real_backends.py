@@ -109,6 +109,7 @@ from app.connectors.core.base.data_store import (
     graph_data_store as graph_data_store_module,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
 from app.core.org_context import OrgContext, bind
@@ -124,7 +125,6 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from app.services.messaging.kafka.handlers import entity as entity_handler_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.kb_org import bound_to_org
@@ -1467,6 +1467,22 @@ async def _add_org(w: _World) -> None:
     w.ids.add(w.org_id)
 
 
+async def _add_org_app(w: _World) -> None:
+    """The connector as an app the org has: an agent may attach only knowledge its org has."""
+    now = get_epoch_timestamp_in_ms()
+    await w.graph.batch_upsert_nodes(
+        [{"id": w.connector_id, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace",
+          "scope": "team", "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now,
+          "updatedAtTimestamp": now}],
+        collection=CollectionNames.APPS.value,
+    )
+    await w.graph.batch_create_edges(
+        [{"from_id": w.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": w.connector_id,
+          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+        collection=CollectionNames.ORG_APP_RELATION.value,
+    )
+
+
 def _holding_org(w: _World) -> contextlib.AbstractAsyncContextManager[None]:
     return _neo4j_hold(
         w, "MATCH (o:Organization {id: $id}) SET o.heldByTest = true RETURN count(o) AS n", {"id": w.org_id},
@@ -1592,7 +1608,7 @@ async def test_a_failed_default_knowledge_base_create_leaves_no_knowledge_base(
     await _add_org(w)
     user_key, _ = await _add_user(w, "newcomer")
     service = _entity_service(w)
-    monkeypatch.setattr(entity_handler_module.ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None))
+    monkeypatch.setattr(ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None))
 
     hold, expected = _holding_org_app_link(w)
     async with hold:
@@ -1700,6 +1716,7 @@ async def test_a_failed_agent_create_leaves_no_agent(world: _World) -> None:
     """The agent node and its owner edge used to commit before the org's edge failed."""
     w = world
     await _add_org(w)
+    await _add_org_app(w)
     owner, _ = await _add_user(w, "owner")
     body = {"name": "Helper", "shareWithOrg": True, "knowledge": [{"connectorId": w.connector_id}]}
 

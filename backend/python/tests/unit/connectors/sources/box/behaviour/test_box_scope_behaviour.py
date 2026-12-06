@@ -8,6 +8,8 @@ the shared removal helper (``folder_id_scope``), whose deletes ``FakeBoxRecordsD
 
 from __future__ import annotations
 
+import json
+import threading
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -27,7 +29,8 @@ from app.connectors.core.registry.filters import (
     FilterSettingsUnavailableError,
 )
 from app.connectors.core.sync import sync_runner
-from app.connectors.sources.box.connector import BoxConnector
+from app.connectors.sources.box.connector import UNFOUND_RECHECK_MS, BoxConnector
+from app.services.notification.types import NotificationSeverity, NotificationType
 
 ALICE, BOB, CAROL, DAN = "11", "12", "13", "14"
 NAMES = {ALICE: "alice", BOB: "bob", CAROL: "carol", DAN: "dan"}
@@ -349,39 +352,592 @@ class TestSharesOutOfAnExcludedFolder:
         assert [r.path for r in box_api.calls("GET", f"/2.0/folders/{SUB}/items")] == []
 
 
-class TestIncludeByFolderRefused:
-    """Include by folder is not available yet: the filter is Not in only. No In behaviour may run."""
+FOLDERS_TOLD = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_not_found"
+INNER, DEEP, LOOSE = "108", "109", "110"
 
-    def test_include_by_folder_is_refused_when_saved_and_not_offered(self) -> None:
-        problems = BoxConnector.sync_filter_problems({"folder_ids": listed("in", DOCS)})
+
+def nested(api: FakeBoxApi) -> None:
+    """Sub also holds Inner (deep.txt) and loose.txt."""
+    api.add_folder(INNER, "Inner", ALICE, parent=SUB)
+    api.add_file(DEEP, "deep.txt", ALICE, parent=INNER)
+    api.add_file(LOOSE, "loose.txt", ALICE, parent=SUB)
+
+
+def folder_notices(connector: BoxConnector) -> list[str]:
+    return [c.kwargs["message"] for c in connector.notify.await_args_list
+            if "folder filter" in c.kwargs.get("title", "")]
+
+
+async def included(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *folders: str,
+) -> BoxConnector:
+    """The company synced with no filter, then In on ``folders`` applied by a full sync."""
+    company(box_api, db)
+    connector = await scoped_connector(db, checkpoints)
+    await connector.run_sync()
+    set_filters(connector, folder_ids=listed("in", *folders))
+    again_as_a_full_sync(checkpoints)
+    await connector.run_sync()
+    return connector
+
+
+class TestIncludeByFolder:
+    """In syncs only the chosen folders, with what is in them, and the folders above them (for their access)."""
+
+    def test_include_is_offered_and_saved(self) -> None:
         fields = BoxConnector._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]
+        field = next(f for f in fields if f["name"] == "folder_ids")
 
-        assert problems == ["Include by folder is not available yet; use the owner filter for company content."]
-        assert next(f for f in fields if f["name"] == "folder_ids")["operators"] == ["not_in"]
-        # An In with nothing in it is no filter.
-        assert BoxConnector.sync_filter_problems({"folder_ids": listed("in", "", " ")}) == []
+        # No default operator: an empty list filter with one shows as set in the UI (test_box_governor.py).
+        assert sorted(field["operators"]) == ["in", "not_in"] and not field.get("defaultOperator")
+        assert "not available" not in field["description"]
+        assert BoxConnector.sync_filter_problems({"folder_ids": listed("in", SUB)}) == []
 
-    async def test_an_include_saved_anyway_stops_the_sync_and_the_reindex_check(self, box_api, db, checkpoints) -> None:
-        """Saved around the check: the sync stops before anything is read, written or removed, and so does the reindex
-        check, rather than reading as no filter."""
-        company(box_api, db)
-        connector = await scoped_connector(db, checkpoints)
-        await connector.run_sync()
-        stored = set(db.records)
-        set_filters(connector, folder_ids=listed("in", SUB))
+    async def test_only_the_chosen_folder_and_the_folders_above_it_stay(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        # Docs is kept for its access (bob's collaboration reaches Sub through it); its other file is not.
+        assert reads(db, BOB) == {DOCS, SUB, SPEC} and reads(db, ALICE) == {DOCS, SUB, SPEC}
+        assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["102"]}'}
+        assert folder_notices(connector) == []
+
+    async def test_a_new_walk_under_include_reads_nothing_outside_the_path_to_the_chosen_folder(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
         again_as_a_full_sync(checkpoints)
         start = len(box_api.requests)
 
-        with pytest.raises(FilterSettingsUnavailableError):
-            await connector.run_sync()
-        records = [await db.get_record_by_external_id(CONNECTOR_ID, k) for k in sorted(stored)]
-        with pytest.raises(FilterSettingsUnavailableError):
-            await connector.records_outside_sync_filters(records, FilterCollection.from_dict(
-                {"folder_ids": listed("in", SUB)},
-            ))
+        await connector.run_sync()
 
-        assert set(db.records) == stored and db.deleted_records == []
-        assert box_calls(box_api, since=start) == 0
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        assert touched(box_api, {PRIV, SECRET, MINE, TODO, PUB, FLYER}, since=start) == []
+
+    async def test_a_file_moved_into_the_chosen_folder_is_written_and_one_moved_out_is_removed(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        upload(box_api, "120", "draft.txt", ALICE, PRIV)
+        await connector.run_sync()
+        assert "120" not in db.records
+
+        move(box_api, "120", SUB)
+        move(box_api, SPEC, PRIV)
+        await connector.run_sync()
+
+        assert set(db.records) == {DOCS, SUB, "120"}
+        assert reads(db, BOB) == {DOCS, SUB, "120"}
+
+    async def test_a_renamed_chosen_folder_stays_chosen(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        box_api.items[SUB]["name"] = "Specs"
+        box_api.add_event("RENAME", {"item_type": "folder", "item_id": SUB, "item_name": "Specs",
+                                     "owned_by": {"type": "user", "id": ALICE}},
+                          created_by={"type": "user", "id": ALICE, "login": login(ALICE)})
+
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, SUB, SPEC} and db.records[SUB].record_name == "Specs"
+
+    async def test_the_chosen_folder_moved_elsewhere_takes_its_new_parents_and_leaves_the_old_ones(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Sub moves into Private. Private is above it now: written in the same run, so access granted on it reaches
+        Sub. Docs, above it no more, goes with the next walk (no event names it)."""
+        connector = await included(box_api, db, checkpoints, SUB)
+        move(box_api, SUB, PRIV)
+        await connector.run_sync()
+        assert {PRIV, SUB, SPEC} <= set(db.records) and SECRET not in db.records
+        assert db.records[SUB].parent_external_record_id == PRIV
+        again_as_a_full_sync(checkpoints)
+
+        await connector.run_sync()
+
+        assert set(db.records) == {PRIV, SUB, SPEC}
+
+    async def test_nested_chosen_folders_keep_both(self, box_api, db, checkpoints) -> None:
+        nested(box_api)
+        connector = await included(box_api, db, checkpoints, DOCS, INNER)
+
+        assert set(db.records) == UNDER_DOCS | {INNER, DEEP, LOOSE}
+        assert folder_notices(connector) == []
+
+    async def test_a_folder_moved_out_of_a_chosen_one_keeps_only_the_path_to_the_chosen_folder_in_it(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """A folder kept only for a chosen folder in it, moved out of a chosen one. In [Docs, Inner], Inner inside Sub inside Docs. Sub moves into Private: it stays, as
+        it holds Inner, but spec.md and loose.txt were in scope only through Docs and go."""
+        nested(box_api)
+        connector = await included(box_api, db, checkpoints, DOCS, INNER)
+        move(box_api, SUB, PRIV)
+
+        await connector.run_sync()
+
+        # Private is above Inner now: kept for its access, its own file not.
+        assert set(db.records) == {DOCS, PLAN, PRIV, SUB, INNER, DEEP}
+        assert reads(db, BOB) == {DOCS, PLAN}
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, PLAN, PRIV, SUB, INNER, DEEP}
+
+    async def test_a_chosen_folder_deleted_holds_the_filter_and_tells_the_admin_once(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        below = [SUB, SPEC]
+        box_api.trash(SUB)
+        for gone in below:
+            # Box logs a DELETE for each item of a deleted tree.
+            box_api.add_event("DELETE", {"item_type": "folder" if gone == SUB else "file", "item_id": gone,
+                                         "item_name": gone, "parent": {"type": "folder", "id": DOCS if gone == SUB else SUB},
+                                         "owned_by": {"type": "user", "id": ALICE}},
+                              created_by={"type": "user", "id": ALICE, "login": login(ALICE)})
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert not {SUB, SPEC} & set(db.records) and DOCS in db.records
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [SUB], "left_out": []}
+        assert FOLDERS_MARK not in checkpoints.kv or checkpoints.kv[FOLDERS_MARK] == {"applied": None}
+
+
+class TestIncludeByFolderHeld:
+    """A chosen folder not found holds the filter (D-3): nothing removed, nothing new outside written."""
+
+    async def test_a_mistyped_folder_removes_nothing_and_writes_nothing_new_outside(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", SUB, "999"))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        upload(box_api, "120", "draft.txt", ALICE, PRIV)
+        upload(box_api, "121", "draft2.txt", ALICE, SUB)
+        box_api.items[SECRET]["name"] = "secret-2.txt"
+        box_api.add_event("RENAME", {"item_type": "file", "item_id": SECRET, "item_name": "secret-2.txt",
+                                     "owned_by": {"type": "user", "id": ALICE}},
+                          created_by={"type": "user", "id": ALICE, "login": login(ALICE)})
+
+        await connector.run_sync()
+
+        assert set(db.records) == EVERYTHING | {"121"} and db.deleted_records == []
+        assert db.records[SECRET].record_name == "secret-2.txt"
+        [notice] = folder_notices(connector)
+        assert "entry 2 of the folder filter were not found" in notice
+
+    async def test_a_chosen_folder_never_synced_is_found_after_the_walk_that_wrote_it(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In from the first run: Sub is not stored, so the first walk holds (it writes Sub and what is in it, nothing
+        else). That walk wrote Sub, so the run finds it afterwards: it writes Docs above it and the filter applies in
+        the same run, with no "not found" warning for a folder that exists."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", SUB))
+
+        await connector.run_sync()
+
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        assert reads(db, BOB) == {DOCS, SUB, SPEC}
+        assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["102"]}'}
+        assert folder_notices(connector) == []
+
+        await connector.run_sync()
+
+        assert set(db.records) == {DOCS, SUB, SPEC} and db.deleted_records == []
+
+    async def test_the_folders_above_a_chosen_folder_found_are_written_while_another_is_still_missing(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Sub, 999] from the first run: the walk holds and writes Sub, not Docs above it. Sub is found after the
+        walk, so Docs is written in the same run (bob reaches Sub through it); 999 still holds the removal."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", SUB, "999"))
+
+        await connector.run_sync()
+
+        assert {DOCS, SUB, SPEC} <= set(db.records) and db.deleted_records == []
+        assert reads(db, BOB) == {DOCS, SUB, SPEC}
+        assert FOLDERS_MARK not in checkpoints.kv or checkpoints.kv[FOLDERS_MARK] == {"applied": None}
+        [notice] = folder_notices(connector)
+        assert "entry 2 of the folder filter were not found" in notice
+
+    async def test_a_chosen_folder_its_owner_cannot_read_is_not_found(self, box_api, db, checkpoints) -> None:
+        """Not readable as its owner when the run begins, nor when it looks again after its walk."""
+        connector = await included(box_api, db, checkpoints, SUB)
+        box_api.fail("GET", f"/2.0/folders/{SUB}", 404, times=2, as_user=ALICE)
+        again_as_a_full_sync(checkpoints)
+
+        await connector.run_sync()
+
+        assert {DOCS, SUB, SPEC} <= set(db.records) and len(folder_notices(connector)) == 1
+        # Its owner is an active PipesHub user, so it is not found, never a folder waiting for its owner.
+        assert SCOPE_HELD_ITEM in [i.code for i in connector.last_action_items or []]
+        assert not [c for c in connector.notify.await_args_list if "sign in to PipesHub" in c.kwargs.get("title", "")]
+
+
+EVE, PROJ, README = "20", "400", "401"
+OWNER_HINTS = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_owners"
+UNFOUND = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_unfound"
+
+
+def pending_notices(connector: BoxConnector) -> list[Any]:
+    """The soft notes on chosen folders waiting for their owner to sign in to PipesHub (the notify calls)."""
+    return [c.kwargs for c in connector.notify.await_args_list if "sign in to PipesHub" in c.kwargs.get("title", "")]
+
+
+def item_codes(connector: BoxConnector) -> list[str]:
+    return [i.code for i in connector.last_action_items or []]
+
+
+async def eve_picked(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *extra_folders: str,
+    hint: bool = False,
+) -> BoxConnector:
+    """eve is an active Box user who has not signed in to PipesHub (her email is no active PipesHub user), so no full
+    sync walks her. She owns Proj/readme.md. The company is synced with no filter, then In on Proj (plus
+    ``extra_folders``) is applied by a full sync. Picked from the folder browser, Proj leaves no owner hint; with
+    ``hint``, the one a typed ID or path leaves (``remember_picked_owner``)."""
+    company(box_api, db)
+    box_api.add_user(EVE, "eve@acme.test", "Eve")
+    box_api.add_folder(PROJ, "Proj", EVE)
+    box_api.add_file(README, "readme.md", EVE, parent=PROJ)
+    connector = await scoped_connector(db, checkpoints)
+    await connector.run_sync()
+    set_filters(connector, folder_ids=listed("in", PROJ, *extra_folders))
+    again_as_a_full_sync(checkpoints)
+    if hint:
+        await connector.remember_picked_owner(PROJ, EVE)
+    connector.notify = AsyncMock()
+    await connector.run_sync()
+    return connector
+
+
+class TestIncludeByFolderPendingOwner:
+    """A chosen folder whose owner has not signed in to PipesHub yet. It exists and the app reads it as its owner, so it
+    is found: the filter applies as for any folder found, and the admin gets a soft note, never "were not found". What
+    is in it syncs once its owner signs in to PipesHub and the walk reads them."""
+
+    @pytest.mark.parametrize("hint", [False, True], ids=["picked_from_the_browser", "with_an_owner_hint"])
+    async def test_it_is_found_and_told_as_a_soft_note_not_a_not_found_banner(
+        self, box_api, db, checkpoints, hint,
+    ) -> None:
+        connector = await eve_picked(box_api, db, checkpoints, hint=hint)
+
+        assert folder_notices(connector) == []
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+        [note] = pending_notices(connector)
+        assert note["severity"] is NotificationSeverity.INFO and note["type"] is NotificationType.CONNECTOR_INFO
+        assert "eve@acme.test" in note["message"] and "sign in to PipesHub" in note["message"]
+        assert "were not found" not in note["message"]
+        # Found, so the filter applies: what is outside Proj is removed, as for any folder found.
+        assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["400"]}'}
+        assert set(db.records) == set()
+        # The run remembers whom to read it as, so later runs need no search.
+        assert checkpoints.kv[OWNER_HINTS]["owners"][PROJ] == EVE
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": [], "pending": [PROJ]}
+
+    async def test_the_note_is_told_once(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+
+    async def test_it_syncs_once_the_owner_signs_in_to_pipeshub(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints)
+
+        db.active_emails.add("eve@acme.test")  # eve signs in to PipesHub
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+        await connector.run_sync()
+
+        assert {PROJ, README} <= set(db.records)
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+        assert checkpoints.kv[FOLDERS_TOLD]["pending"] == []
+
+    async def test_a_folder_really_not_found_still_warns_while_another_waits(self, box_api, db, checkpoints) -> None:
+        """In [Proj (owner not signed in), 999 (no such folder)]: 999 keeps the "not found" warning and holds the filter;
+        Proj is only a soft note."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        [notice] = folder_notices(connector)
+        assert "entry 2 of the folder filter were not found" in notice and "eve@acme.test" not in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+        [note] = pending_notices(connector)
+        assert "entry 1 of the folder filter" in note["message"]
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": ["999"], "left_out": [], "pending": [PROJ]}
+
+    async def test_a_trashed_folder_of_an_owner_not_signed_in_is_still_not_found(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.trash(PROJ)
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector) and pending_notices(connector) == []
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        # A trashed folder may be restored: Box's "trashed" answer is not kept as one no user finds.
+        assert UNFOUND not in checkpoints.kv
+
+    async def test_what_was_told_stands_while_the_pipeshub_users_cannot_be_read(self, box_api, db, checkpoints) -> None:
+        """An incremental run that cannot read the active PipesHub users neither clears the note nor tells it again."""
+        connector = await eve_picked(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
+
+        db.fail_active_users = True
+        await connector.run_sync()
+        assert checkpoints.kv[FOLDERS_TOLD]["pending"] == [PROJ]
+        db.fail_active_users = False
+        await connector.run_sync()
+
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+        assert checkpoints.kv[FOLDERS_TOLD]["pending"] == [PROJ]
+
+    async def test_an_owner_the_owner_filter_leaves_out_adds_nothing_and_is_not_pending(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Proj] by folder and In [alice] by owner: Proj is found, its owner is left out, so it adds nothing."""
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "add nothing" in connector.notify.await_args_list[-1].kwargs["title"] and "were not found" not in notice
+        assert pending_notices(connector) == [] and SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_users_no_walk_reads_are_read_a_few_at_once(self, box_api, db, checkpoints) -> None:
+        """In [Proj, 999 (no such folder)] with nine Box users not signed in to PipesHub: 999 is read as them a few at a
+        time, as the folder picker reads Box, not one after another."""
+        others = [str(n) for n in range(30, 38)]
+        lock, state, two_at_once = threading.Lock(), {"in": 0, "first": True}, threading.Event()
+
+        def read() -> None:
+            with lock:
+                state["in"] += 1
+                first, state["first"] = state["first"], False
+                if state["in"] >= 2:
+                    two_at_once.set()
+            if first:
+                # Bounded: read one at a time, no second read reaches Box while the first waits.
+                two_at_once.wait(timeout=5)
+            with lock:
+                state["in"] -= 1
+
+        for user_id in others:
+            box_api.add_user(user_id, f"u{user_id}@acme.test", f"U{user_id}")
+        for user_id in [EVE, *others]:
+            box_api.flip("/2.0/folders/999", user_id, read)
+
+        await eve_picked(box_api, db, checkpoints, "999")
+
+        assert {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")} >= {EVE, *others}
+        assert two_at_once.is_set()
+
+    async def test_a_folder_none_of_them_finds_is_not_looked_for_again_under_the_same_filter(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Proj, 999 (no such folder)]: every user no walk reads answers 404 for 999. The next full sync under the
+        same filter reads it as none of them, and 999 is still told as not found."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert before > 0 and len(box_api.calls("GET", "/2.0/folders/999")) == before
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+        kept = checkpoints.kv[UNFOUND]
+        assert (json.loads(kept["filter"])["folders"], kept["ids"]) == ({"exclude": False, "folders": ["400", "999"]}, ["999"])
+
+    async def test_a_folder_given_later_to_a_user_asked_before_is_found_a_day_on(self, box_api, db, checkpoints) -> None:
+        """999 did not exist when every user no walk reads answered 404. Made later in eve's Box, it stays not found
+        while that answer is less than a day old, and the first full sync after that finds it: the filter applies."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        box_api.add_folder("999", "Later", EVE)
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+
+        kept = checkpoints.kv[UNFOUND]
+        checkpoints.kv[UNFOUND] = {**kept, "at": kept["at"] - UNFOUND_RECHECK_MS - 1}
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_a_user_added_since_is_asked(self, box_api, db, checkpoints) -> None:
+        """A Box user who joins after 999 was found as no one, and whom no walk reads either, is asked about it at the
+        next full sync: they may see it."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        box_api.add_user("7001", "zoe@acme.test", "Zoe")
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert "7001" in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_filter_changed_and_changed_back_looks_again(self, box_api, db, checkpoints) -> None:
+        """In [Proj, 999], then In [Proj] (found, so nothing is missing), then In [Proj, 999] again: 999 is looked for
+        again, not taken from the answer kept under the first filter."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ, "999"))
+        again_as_a_full_sync(checkpoints)
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_changed_filter_looks_again(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        set_filters(connector, folder_ids=listed("in", PROJ, "999", DOCS))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+        assert json.loads(checkpoints.kv[UNFOUND]["filter"])["folders"] == {"exclude": False, "folders": ["101", "400", "999"]}
+
+    async def test_a_changed_owner_filter_looks_again(self, box_api, db, checkpoints) -> None:
+        """The owner filter decides whom a look reads a folder as: a change to it looks for 999 again."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        set_filters(connector, folder_ids=listed("in", PROJ, "999"), owner_ids=listed("not_in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_look_with_a_server_error_is_not_kept(self, box_api, db, checkpoints, caplog) -> None:
+        """A 503 that outlasts the retries leaves the look unfinished: it is logged, nothing is kept, and the next full
+        sync looks again."""
+        box_api.fail("GET", "/2.0/folders/999", 503, times=50, as_user=EVE)
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        assert UNFOUND not in checkpoints.kv
+        [unread] = [r for r in caplog.records if r.getMessage() == "box.scope.owner_probe_unread"]
+        assert (unread.item_id, unread.status, unread.operation) == ("999", 503, "folders_get_folder_by_id")
+        box_api.faults.clear()
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+        assert checkpoints.kv[UNFOUND]["ids"] == ["999"]
+
+    async def test_pipeshub_users_read_as_none_find_nothing_by_users_no_walk_reads(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """A read of the active PipesHub users that answers none is taken as one that failed: as no user, every Box user
+        would be one no walk reads. Proj is not read as them, so it stays not found, the filter holds and nothing is
+        removed."""
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+        db.active_emails.clear()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector) and pending_notices(connector) == []
+        assert db.deleted_records == []
+
+
+class TestIncludeByFolderWithOwners:
+    async def test_folder_in_and_owner_in_narrow_by_both(self, box_api, db, checkpoints) -> None:
+        """In [Docs, Public] by folder and In [alice] by owner: dan's Public is left out by its owner."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+
+        await connector.run_sync()
+
+        assert set(db.records) == UNDER_DOCS
+
+    async def test_folder_in_and_owner_not_in(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("not_in", ALICE))
+        again_as_a_full_sync(checkpoints)
+
+        await connector.run_sync()
+
+        assert set(db.records) == {PUB, FLYER}
+
+
+class TestIncludeByFolderReindex:
+    async def test_the_reindex_puts_what_include_leaves_out_outside_once_applied(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        upload(box_api, "120", "draft.txt", ALICE, DOCS)
+        # Stored by a sync before the filter, then left out: placed outside by the reindex check.
+        records = [await db.get_record_by_external_id(CONNECTOR_ID, k) for k in (DOCS, SUB, SPEC)]
+        saved = FilterCollection.from_dict({"folder_ids": listed("in", SUB)})
+
+        check = await connector.records_outside_sync_filters(records, saved)
+
+        assert check.outside == frozenset()
+        assert {r.external_record_id for r in records if r.id in check.unsure} == {DOCS}
+        assert await reindex_batch(db, checkpoints, connector, [SUB, SPEC]) == {SUB, SPEC}
+
+    async def test_the_reindex_sends_nothing_out_of_scope(self, box_api, db, checkpoints) -> None:
+        """A record the filter leaves out, stored by a run that held it, is not reindexed once the filter applied."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        records = {k: await db.get_record_by_external_id(CONNECTOR_ID, k) for k in EVERYTHING}
+        set_filters(connector, folder_ids=listed("in", SUB))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        for k, r in records.items():
+            db.records.setdefault(k, r)
+
+        kept = await reindex_batch(db, checkpoints, connector, sorted(EVERYTHING))
+
+        assert kept <= {DOCS, SUB, SPEC} and {SUB, SPEC} <= kept
 
 
 class TestRemoval:
@@ -1467,6 +2023,29 @@ class TestReindex:
         assert db.reindexed == []
 
 
+    async def test_a_reindex_under_in_writes_no_file_that_moved_out_of_the_chosen_folder(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Folders In [Docs]: plan.txt moved to Private, and the move's event is not read yet. The reindex, which does
+        not locate the chosen folders, reads plan.txt as its owner: its path names no chosen folder, so it is not
+        written back. spec.md, still under Docs, is."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", DOCS))
+        await connector.run_sync()
+        box_api.items[PLAN]["parent"] = PRIV
+        box_api.items[PLAN]["etag"] = box_api.items[SPEC]["etag"] = "1"
+        records = [await db.get_record_by_external_id(CONNECTOR_ID, e) for e in (PLAN, SPEC)]
+        writes = len(db.record_batches)
+        api_process = await ready_connector(db, checkpoints, config_service=connector.config_service)
+
+        await api_process.reindex_records(records)
+
+        written = {r.external_record_id for batch in db.record_batches[writes:] for r in batch}
+        published = {r.external_record_id for r in db.reindexed}
+        assert PLAN not in written | published
+        assert SPEC in written | published
+
+
 class TestOwnerFilter:
     async def test_an_owner_left_out_is_not_walked_and_none_of_their_content_is_stored(self, box_api, db, checkpoints) -> None:
         company(box_api, db)
@@ -1621,3 +2200,389 @@ class TestSavedFilters:
             await connector.run_sync()
 
         assert db.records == {}
+
+
+def deleted_external(db, ids: dict[str, str]) -> list[str]:
+    return [ids[r] for r in db.deleted_records if r in ids]
+
+
+class TestIncludeByFolderWithOwnersLeftOut:
+    """A chosen folder whose owner the owner filter leaves out is found and adds nothing: it does not hold the folder
+    filter, which applies, and the admin is told once that its owner is left out, not that it was not found."""
+
+    async def test_fresh_connector_folder_in_and_owner_in(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(
+            db, checkpoints, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("in", ALICE),
+        )
+
+        await connector.run_sync()
+        # Applied by the first run already: its walk met Public at alice's root, as dan's.
+        assert set(db.records) == UNDER_DOCS
+        for _ in range(2):
+            await connector.run_sync()
+
+        assert set(db.records) == UNDER_DOCS
+        # Not held: the folder filter applied.
+        assert checkpoints.kv.get(FOLDERS_MARK) == {"applied": '{"exclude": false, "folders": ["101", "301"]}'}
+        assert not any("were not found" in n for n in folder_notices(connector)), folder_notices(connector)
+        # Told once, by position, why entry 2 adds nothing.
+        [told] = folder_notices(connector)
+        assert "entry 2 of the folder filter are owned by users the owner filter leaves out" in told
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": [PUB]}
+        # Public, met at alice's and dan's roots, is read as dan alone: no other user is tried for it.
+        assert {r.as_user for r in box_api.requests if r.path == f"/2.0/folders/{PUB}"} == {DAN}
+
+    async def test_a_folder_left_out_while_another_is_missing_does_not_promise_a_removal(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Docs, Public, 999] with owner In [alice]: Public adds nothing, and 999 still holds the folder filter, so
+        nothing is removed yet; the notice on Public says the removal waits."""
+        company(box_api, db)
+        connector = await scoped_connector(
+            db, checkpoints, folder_ids=listed("in", DOCS, PUB, "999"), owner_ids=listed("in", ALICE),
+        )
+
+        await connector.run_sync()
+
+        told = [n for n in folder_notices(connector) if "owned by users the owner filter leaves out" in n]
+        assert len(told) == 1 and "entry 2 of the folder filter" in told[0]
+        assert "is removed." not in told[0]
+        assert "once every folder it names is found" in told[0]
+        assert db.deleted_records == []
+
+    async def test_a_nested_folder_of_an_owner_left_out_is_found_by_reading_it_as_that_owner(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Dan's Inner sits inside his Public, and the owner filter In [alice] removed both before Inner was chosen: it
+        is not stored, no walk meets it at a user's root, and no run learned its owner. After the walk, the run reads it
+        as each owner the owner filter leaves out, finds it as dan's, and the folder filter applies in that run."""
+        company(box_api, db)
+        box_api.add_folder("303", "Inner", DAN, parent=PUB)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert not {PUB, "303"} & set(db.records)
+        set_filters(connector, folder_ids=listed("in", DOCS, "303"), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+
+        await connector.run_sync()
+
+        assert set(db.records) == UNDER_DOCS
+        assert checkpoints.kv.get(FOLDERS_MARK) == {"applied": '{"exclude": false, "folders": ["101", "303"]}'}
+        [told] = folder_notices(connector)
+        assert "entry 2 of the folder filter are owned by users the owner filter leaves out" in told
+        # Read as bob, carol and dan (the owners left out), not as alice, whose content the walk read.
+        assert ALICE not in {r.as_user for r in box_api.requests if r.path == "/2.0/folders/303"}
+
+    async def test_a_folder_left_out_is_told_once_and_a_second_one_alone_later(self, box_api, db, checkpoints) -> None:
+        """Each chosen folder whose owner is left out is told once: not again when another entry is not found, and a
+        second such folder added later is told on its own."""
+        company(box_api, db)
+        box_api.add_folder("302", "Shelf", DAN)
+        connector = await scoped_connector(
+            db, checkpoints, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("in", ALICE),
+        )
+        for _ in range(2):
+            await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB, "999"), owner_ids=listed("in", ALICE))
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB, "302"), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        for _ in range(2):
+            await connector.run_sync()
+
+        adds_nothing = [n for n in folder_notices(connector) if "owner filter leaves out" in n]
+        assert len(adds_nothing) == 2, folder_notices(connector)
+        assert "entry 2 of the folder filter are owned" in adds_nothing[0]
+        assert "entry 3 of the folder filter are owned" in adds_nothing[1]
+        assert "entry 2" not in adds_nothing[1]
+        assert sum("were not found" in n for n in folder_notices(connector)) == 1
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": ["301", "302"]}
+
+    async def test_a_mistyped_folder_with_the_owner_filter_still_holds(self, box_api, db, checkpoints) -> None:
+        """A value no owner reads is not found, owner filter or not: nothing is removed and the admin is told."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", DOCS, "999"), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+
+        for _ in range(3):
+            await connector.run_sync()
+
+        assert {PRIV, SECRET, NOTES} <= set(db.records)
+        assert checkpoints.kv.get(FOLDERS_MARK) in (None, {"applied": None})
+        [told] = folder_notices(connector)
+        assert "entry 2 of the folder filter were not found" in told
+
+    async def test_public_removed_earlier_then_owner_in(self, box_api, db, checkpoints) -> None:
+        """In [Sub] removes Public; then In [Docs, Public] with owner In [alice]: Public is never stored again."""
+        connector = await included(box_api, db, checkpoints, SUB)
+        assert PUB not in db.records
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+
+        for _ in range(3):
+            await connector.run_sync()
+
+        assert set(db.records) == UNDER_DOCS
+        assert checkpoints.kv.get(FOLDERS_MARK) == {"applied": '{"exclude": false, "folders": ["101", "301"]}'}
+        assert not any("were not found" in n for n in folder_notices(connector)), folder_notices(connector)
+
+    async def test_owner_not_in_leaves_the_chosen_folders_owner_out(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(
+            db, checkpoints, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("not_in", DAN),
+        )
+
+        for _ in range(3):
+            await connector.run_sync()
+
+        assert set(db.records) == UNDER_DOCS
+        assert checkpoints.kv.get(FOLDERS_MARK) == {"applied": '{"exclude": false, "folders": ["101", "301"]}'}
+        assert not any("were not found" in n for n in folder_notices(connector)), folder_notices(connector)
+
+    async def test_owner_filter_first_then_folder_in_never_removes_what_it_leaves_out(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Owner In [alice] applied first (dan's Public goes); then folder In [Docs, Public] is added. Public is not
+        stored, yet it is found (its owner is learned from the walk), so alice's Private/secret.txt and notes.txt,
+        which the filters leave out, are removed."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert PUB not in db.records
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        for _ in range(2):
+            await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        for _ in range(2):
+            await connector.run_sync()
+
+        assert not {PRIV, SECRET, NOTES} & set(db.records), sorted({PRIV, SECRET, NOTES} & set(db.records))
+        assert not any("were not found" in n for n in folder_notices(connector)), folder_notices(connector)
+
+    async def test_while_held_by_this_nothing_stored_outside_is_removed(self, box_api, db, checkpoints) -> None:
+        """Nothing new outside the chosen folders is written, whatever run finds Public."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", SUB))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()                      # Public removed
+        set_filters(connector, folder_ids=listed("in", DOCS, PUB), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        upload(box_api, "130", "later.txt", ALICE, PRIV)
+        for _ in range(3):
+            await connector.run_sync()
+        # Private/secret.txt etc. were removed by In [Sub] earlier; nothing outside Docs is written again.
+        assert "130" not in db.records
+
+
+class TestUnknownBecomesKnown:
+    async def test_an_unknown_value_that_becomes_a_folder_applies_and_removes_once(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        ids = record_ids(db)
+        set_filters(connector, folder_ids=listed("in", SUB, "999"))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        assert len(folder_notices(connector)) == 1
+
+        # 999 is created later (a folder of alice's, at her root) with a file.
+        upload(box_api, "999", "Later", ALICE, "0", folder=True)
+        upload(box_api, "998", "later.txt", ALICE, "999")
+        await connector.run_sync()                      # event path writes 999 (chosen) while held
+        await connector.run_sync()                      # found: located, whole pass
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert set(db.records) == {DOCS, SUB, SPEC, "999", "998"}
+        gone = deleted_external(db, ids)
+        assert sorted(gone) == sorted(set(gone)), f"deleted more than once: {gone}"
+        assert set(gone) == EVERYTHING - {DOCS, SUB, SPEC}
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": []}
+
+
+class TestOperatorAndValueChanges:
+    async def test_in_then_not_in_then_in_again(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        assert set(db.records) == {DOCS, SUB, SPEC}
+
+        set_filters(connector, folder_ids=listed("not_in", SUB))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == EVERYTHING - {SUB, SPEC}
+        assert reads(db, BOB) == {DOCS, PLAN, MINE, TODO}
+
+        set_filters(connector, folder_ids=listed("in", SUB))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        assert reads(db, BOB) == {DOCS, SUB, SPEC}
+
+    async def test_in_with_zero_values_is_no_filter(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in"))
+        await connector.run_sync()
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        assert folder_notices(connector) == []
+
+    async def test_in_with_only_blank_values_is_no_filter(self, box_api, db, checkpoints) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", "  "))
+        await connector.run_sync()
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+
+    async def test_a_value_added_then_removed(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        set_filters(connector, folder_ids=listed("in", SUB, PRIV))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, SUB, SPEC, PRIV, SECRET}
+
+        set_filters(connector, folder_ids=listed("in", PRIV))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == {PRIV, SECRET}
+        assert reads(db, BOB) == set()
+
+
+class TestSharedFromOutside:
+    async def test_a_collaboration_outside_the_chosen_folder_stays_out(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        invite(box_api, PRIV, CAROL, by=ALICE)
+        invite(box_api, SECRET, BOB, by=ALICE)
+        invite(box_api, PUB, BOB, by=DAN)
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        assert reads(db, CAROL) == set() and reads(db, BOB) == {DOCS, SUB, SPEC}
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        assert reads(db, CAROL) == set()
+
+    async def test_a_collaboration_on_the_chosen_folder_reaches_it_and_nothing_above(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        invite(box_api, SUB, CAROL, by=ALICE)
+        await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert reads(db, CAROL) == {SUB, SPEC}
+        assert set(db.records) == {DOCS, SUB, SPEC}
+
+
+class TestChosenFolderMoves:
+    async def test_chosen_folder_moved_under_another_chosen_folder(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB, PRIV)
+        assert set(db.records) == {DOCS, SUB, SPEC, PRIV, SECRET}
+        move(box_api, SUB, PRIV)
+        await connector.run_sync()
+        assert {SUB, SPEC, PRIV, SECRET} <= set(db.records)
+        assert db.records[SUB].parent_external_record_id == PRIV
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert set(db.records) == {SUB, SPEC, PRIV, SECRET}
+        assert reads(db, BOB) == set()
+
+    @pytest.mark.xfail(strict=True, reason="a folder kept only above a chosen folder that moved away stays until a "
+                       "full walk: only that folder's record, with its own access; its other content was never stored")
+    async def test_the_old_parent_of_a_moved_chosen_folder_goes_without_a_full_walk(self, box_api, db, checkpoints) -> None:
+        """Docs was kept only as the folder above Sub. Sub moves to alice's root: Docs is above nothing chosen now.
+        Incremental runs only (no full walk): Docs, with bob's access, goes."""
+        connector = await included(box_api, db, checkpoints, SUB)
+        move(box_api, SUB, "0")
+        await connector.run_sync()
+        await connector.run_sync()
+        assert set(db.records) == {SUB, SPEC}, sorted(db.records)
+        assert reads(db, BOB) == set()
+
+    async def test_chosen_folder_trashed_then_restored(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        box_api.trash(SUB)
+        for gone in (SUB, SPEC):
+            box_api.add_event("DELETE", {"item_type": "folder" if gone == SUB else "file", "item_id": gone,
+                                         "item_name": gone, "parent": {"type": "folder", "id": DOCS if gone == SUB else SUB},
+                                         "owned_by": {"type": "user", "id": ALICE}},
+                              created_by={"type": "user", "id": ALICE, "login": login(ALICE)})
+        await connector.run_sync()
+        assert not {SUB, SPEC} & set(db.records)
+
+        for back in (SUB, SPEC):
+            box_api.items[back] = box_api.trash_bin.pop(back)
+        box_api.add_event("UNDELETE", {"item_type": "folder", "item_id": SUB, "item_name": "Sub",
+                                       "owned_by": {"type": "user", "id": ALICE}},
+                          created_by={"type": "user", "id": ALICE, "login": login(ALICE)})
+        await connector.run_sync()
+        await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert set(db.records) == {DOCS, SUB, SPEC}
+        assert reads(db, BOB) == {DOCS, SUB, SPEC}
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": []}
+
+
+class TestFirstSyncNotice:
+    async def test_first_sync_under_in_does_not_say_a_real_folder_was_not_found(self, box_api, db, checkpoints) -> None:
+        """A new connector set to In on an existing folder: its first walk writes the folder, so the run finds it
+        before it tells the admin anything."""
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("in", SUB))
+        await connector.run_sync()
+        assert folder_notices(connector) == []
+        assert SUB in db.records
+
+
+class TestReindexUnderIn:
+    @pytest.mark.parametrize("held", [False, True])
+    async def test_reindex_under_in_keeps_nothing_out_of_scope(self, box_api, db, checkpoints, held: bool) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        before = {k: await db.get_record_by_external_id(CONNECTOR_ID, k) for k in EVERYTHING}
+        set_filters(connector, folder_ids=listed("in", SUB))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        if held:
+            set_filters(connector, folder_ids=listed("in", SUB, "999"))
+        # Re-store records the filter removed, as a stale copy (a sync from before the filter).
+        for k, r in before.items():
+            db.records.setdefault(k, r)
+        assert PRIV in db.records
+
+        kept = await reindex_batch(db, checkpoints, connector, sorted(EVERYTHING))
+
+        assert {SUB, SPEC} <= kept <= {DOCS, SUB, SPEC}
+
+
+class TestOwnerChange:
+    async def test_a_chosen_folder_given_to_another_owner(self, box_api, db, checkpoints) -> None:
+        connector = await included(box_api, db, checkpoints, SUB)
+        box_api.items[SUB]["owner"] = BOB
+        box_api.items[SPEC]["owner"] = BOB
+        box_api.add_event("RENAME", {"item_type": "folder", "item_id": SUB, "item_name": "Sub",
+                                     "owned_by": {"type": "user", "id": BOB}},
+                          created_by={"type": "user", "id": ALICE, "login": login(ALICE)})
+        for _ in range(2):
+            await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        await connector.run_sync()
+        assert {SUB, SPEC} <= set(db.records)
+        assert not {PRIV, SECRET, NOTES, MINE, TODO, PUB, FLYER} & set(db.records)
+        # Read as its old owner, Sub names bob as its owner: it is read again as bob, and found.
+        assert folder_notices(connector) == []

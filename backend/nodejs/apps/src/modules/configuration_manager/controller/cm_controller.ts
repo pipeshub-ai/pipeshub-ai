@@ -175,6 +175,7 @@ import {
   smtpSettingsProblem,
 } from '../../mail/utils/smtp-transport';
 import { SmtpConfig } from '../../mail/middlewares/types';
+import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
 import {
   buildS3HealthCheckErrorMessage,
   validateS3Capabilities,
@@ -184,6 +185,7 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
+import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 
 const logger = Logger.getInstance({
@@ -335,10 +337,19 @@ export const createStorageConfig =
           });
 
           if (!s3HealthCheck.success) {
-            throw new BadRequestError(
-              buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
-              { s3HealthCheck: s3HealthCheck.checks },
-            );
+            // Answered here, not by the error middleware, which would log the
+            // vendor's text the checks quote for the admin (IAM user, bucket, object path).
+            // The check's own WARN lines record which operation failed, with the
+            // status and code when the failure has them.
+            markRequestError(res, 'bad_request');
+            res.status(400).json({
+              error: {
+                code: 'HTTP_BAD_REQUEST',
+                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
           }
 
           const encryptedS3Config = EncryptionService.getInstance(
@@ -1134,6 +1145,7 @@ const labsDecision = (save: {
   notices?: unknown;
   agentHarness?: unknown;
   dataRetention?: unknown;
+  responseLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1165,6 +1177,7 @@ export const setPlatformSettings =
         notices,
         agentHarness,
         dataRetention,
+        responseLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1205,6 +1218,7 @@ export const setPlatformSettings =
         notices,
         agentHarness,
         dataRetention,
+        responseLanguage,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1218,6 +1232,7 @@ export const setPlatformSettings =
                 notices,
                 agentHarness,
                 dataRetention,
+                responseLanguage,
                 expected,
               }),
             ),
@@ -3137,6 +3152,15 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
 
 type HealthCheckBody = { details?: Record<string, unknown> };
 
+/** Throws the AI service's sign-in 503 (see `unavailableBeforeCheck`) before a relay reads it as a check's answer. */
+const throwIfUnavailableBeforeCheck = (
+  response: AIServiceResponse | undefined,
+  operation: string,
+): void => {
+  const unavailable = unavailableBeforeCheck(response, operation);
+  if (unavailable) throw unavailable;
+};
+
 /**
  * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
  * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
@@ -3144,13 +3168,14 @@ type HealthCheckBody = { details?: Record<string, unknown> };
  * when the provider failed or did not answer. Each of those is passed on with its reason and its own
  * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
  * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
- * having expired.
+ * having expired. A 503 from before the check (sign-in) keeps its status, words and Retry-After.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
+  throwIfUnavailableBeforeCheck(response, fallback);
   const status = response?.statusCode;
   if (typeof status === 'number') {
     const reason = (): string =>
@@ -3858,6 +3883,7 @@ export const addAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -4161,6 +4187,7 @@ export const updateAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -4198,6 +4225,7 @@ export const updateAIModelProvider =
           req,
           appConfig,
         );
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4500,6 +4528,7 @@ export const deleteAIModelProvider =
               : lastEmbeddingModelRefusalMessage(takeover),
           );
         }
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4693,6 +4722,7 @@ export const updateDefaultAIModel =
             (await aiServiceCommand.execute()) as AIServiceResponse;
         }
 
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
         if (!aiResponseData?.data || aiResponseData?.statusCode !== 200) {
           const errData: any = aiResponseData?.data ?? {};
           const fallback =
@@ -5056,6 +5086,7 @@ export const getWebSearchProviders =
           status: 'success',
           providers: [],
           configured: false,
+          enabled: true,
           settings: DEFAULT_WEB_SEARCH_SETTINGS,
           message: 'No web search providers found',
         });
@@ -5086,11 +5117,14 @@ export const getWebSearchProviders =
           : p,
       );
       const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      const enabled = webSearchConfig.enabled !== false;
 
       res.status(200).json({
         status: 'success',
         providers,
-        configured: isWebSearchConfigured(storedProviders),
+        // Chat reads this to allow its web search switch, so a disabled search is not configured.
+        configured: enabled && isWebSearchConfigured(storedProviders),
+        enabled,
         settings,
         message: 'Web search providers retrieved successfully',
       });
@@ -5103,7 +5137,7 @@ export const updateWebSearchSettings =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { includeImages, maxImages } = req.body;
+      const { includeImages, maxImages, enabled } = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
 
       // Use Compare-and-Set (CAS) pattern with retries to prevent race conditions
@@ -5135,7 +5169,10 @@ export const updateWebSearchSettings =
           webSearchConfig.settings,
         );
         normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
+          includeImages:
+            typeof includeImages === 'boolean'
+              ? includeImages
+              : existingSettings.includeImages,
           maxImages:
             typeof maxImages === 'number'
               ? maxImages
@@ -5143,6 +5180,7 @@ export const updateWebSearchSettings =
         });
 
         webSearchConfig.settings = normalizedSettings;
+        if (typeof enabled === 'boolean') webSearchConfig.enabled = enabled;
 
         const encryptedUpdatedConfig = EncryptionService.getInstance(
           configManagerConfig.algorithm,
@@ -5209,6 +5247,10 @@ export const addWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5357,6 +5399,10 @@ export const updateWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5551,6 +5597,10 @@ export const updateDefaultWebSearchProvider =
         const duckduckgoHealth = (await new AIServiceCommand(
           duckduckgoCheckOptions,
         ).execute()) as AIServiceResponse;
+        throwIfUnavailableBeforeCheck(
+          duckduckgoHealth,
+          'check the web search provider',
+        );
         // Choosing DuckDuckGo stays possible while it refuses the test search (blocked, rate limited):
         // that is how a shared server looks, not a broken setup, and it often passes later. The admin
         // is told. Any other failure still refuses, as it does for every other provider.
@@ -5675,6 +5725,10 @@ export const updateDefaultWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({

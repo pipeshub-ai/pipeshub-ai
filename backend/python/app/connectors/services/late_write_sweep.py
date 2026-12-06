@@ -7,7 +7,8 @@ not prove those writers are done, and once the app is gone nothing else knows
 the connector existed. So the deleting service records an intent before the
 graph delete, and ``LateWriteSweeper`` sweeps the connector again, from the
 connectors service under a Redis leader lease, until nothing has been written
-for it for ``QUIET_MS``.
+for it for ``QUIET_MS``. Each pass also sends the connector's vector and entity
+cleanup again, for the points such a run writes after the delete's purge.
 """
 
 from __future__ import annotations
@@ -16,9 +17,9 @@ import asyncio
 from collections import Counter
 from functools import partial
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     held_by_another_org,
@@ -124,6 +125,7 @@ class LateWriteSweeper:
         processor_for: Callable[[str], Awaitable[Any]],
         now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
         release_storage: Callable[[str, str], Awaitable[int]] | None = None,
+        republish_cleanup: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self.logger = logger
         self.graph = graph_provider
@@ -135,6 +137,9 @@ class LateWriteSweeper:
         self.now_ms = now_ms
         # (org, connector) -> stored files removed: what indexing stored for the connector after its release ran.
         self.release_storage = release_storage
+        # (org, connector): the connector's vector cleanup sent again. An indexing run in flight at the delete writes
+        # its chunk and entity points after the delete's own purge ran; that purge finds points by their connectorIds.
+        self.republish_cleanup = republish_cleanup
 
     async def tick(self) -> dict[str, int]:
         """How many intents ended each way: ``swept``, ``retrying``, ``cleared``, ``dropped``,
@@ -178,17 +183,7 @@ class LateWriteSweeper:
                         org_id, connector_id,
                     )
                     return "dropped"
-                # A sync that outlived the delete's bounded stop writes records after its last pass.
-                # Before the block sweep, so it takes the blocks of these records too.
-                late = await self._delete_late_records(org_id, connector_id)
-                removed, left = await self.graph.sweep_deleted_connector_writes(
-                    connector_id, [str(g) for g in intent.get("recordGroupIds") or []],
-                )
-                removed += late
-                # The delete drops these once, best effort; a store without them does nothing.
-                await self.graph.kh_scope_forget(connector_id)
-                if self.release_storage is not None:
-                    removed += await self.release_storage(org_id, connector_id)
+                removed, left = await self._sweep_pass(intent, org_id, connector_id)
         except Exception:
             if now - requested >= GIVE_UP_MS:
                 await self._clear(intent)
@@ -225,6 +220,45 @@ class LateWriteSweeper:
             return "given_up"
         await self._reschedule(intent, now)
         return "swept"
+
+    async def _sweep_pass(self, intent: dict[str, Any], org_id: str, connector_id: str) -> tuple[int, int]:
+        """One pass: the graph, the stored files and the vector cleanup. Each is attempted whatever the others did (a
+        storage release that keeps failing must not hold back the vector cleanup), and a failure of any is raised
+        after all ran, so the pass is retried. Returns (removed, left)."""
+        removed = left = 0
+        failures: list[Exception] = []
+
+        async def graph() -> None:
+            nonlocal removed, left
+            # A sync that outlived the delete's bounded stop writes records after its last pass.
+            # Before the block sweep, so it takes the blocks of these records too.
+            late = await self._delete_late_records(org_id, connector_id)
+            removed, left = await self.graph.sweep_deleted_connector_writes(
+                connector_id, [str(g) for g in intent.get("recordGroupIds") or []],
+            )
+            removed += late
+            # The delete drops these once, best effort; a store without them does nothing.
+            await self.graph.kh_scope_forget(connector_id)
+
+        async def storage() -> None:
+            nonlocal removed
+            if self.release_storage is not None:
+                removed += await self.release_storage(org_id, connector_id)
+
+        async def vectors() -> None:
+            if self.republish_cleanup is not None:
+                await self.republish_cleanup(org_id, connector_id)
+
+        for step in (graph, storage, vectors):
+            try:
+                await step()
+            except Exception as exc:  # raised below, after the other steps ran
+                failures.append(exc)
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise ExceptionGroup("late-write sweep pass failed", failures)
+        return removed, left
 
     async def _delete_late_records(self, org_id: str, connector_id: str) -> int:
         rows = await self.graph.get_nodes_by_filters(
@@ -279,14 +313,11 @@ async def release_late_storage(
         StorageCleanupHelper,
     )
     from app.connectors.services.storage_release import (
-        PENDING_DIRECTORY as STORAGE_RELEASE_PENDING,
+        read_pending_storage_release,
     )
 
     # While its release is pending, the delete or the storage reconciler still owns the connector's storage.
-    pending = await config_service.get_config(
-        f"{STORAGE_RELEASE_PENDING}{connector_id}", use_cache=False, raise_on_error=True,
-    )
-    if pending is not None:
+    if await read_pending_storage_release(config_service, org_id, connector_id) is not None:
         return 0
     helper = StorageCleanupHelper(logger, graph_provider, config_service)
     try:
@@ -298,6 +329,17 @@ async def release_late_storage(
     return result.deleted
 
 
+async def republish_vector_cleanup(producer: Any, org_id: str, connector_id: str) -> None:  # noqa: ANN401 - the messaging producer
+    """The gone connector's vector and entity cleanup, sent again: both purges are idempotent and find the points by
+    their ``connectorIds``. Raises when an event is not sent, so the pass is retried."""
+    from app.connectors.services.vector_cleanup_events import (
+        build_gone_connector_cleanup_events,
+    )
+
+    for event in build_gone_connector_cleanup_events(org_id=org_id, connector_id=connector_id, connector_name=None):
+        await producer.send_message(topic="record-events", message=event)
+
+
 async def run_late_write_sweep_loop(
     app_container: Any,  # noqa: ANN401
     graph_provider: IGraphDBProvider,
@@ -306,7 +348,7 @@ async def run_late_write_sweep_loop(
 ) -> None:
     logger = app_container.logger()
     await sleep(STARTUP_GRACE_SECONDS)
-    owner = f"late-write-sweep:{uuid4().hex}"
+    owner = f"late-write-sweep:{leader_owner_identity()}"
     lock: VectorMembershipBackfillLeaderLock | None = None
     processors: dict[str, Any] = {}
 
@@ -335,6 +377,7 @@ async def run_late_write_sweep_loop(
                     logger=logger, graph_provider=graph_provider,
                     config_service=config_service, lock=lock, processor_for=processor_for,
                     release_storage=partial(release_late_storage, logger, graph_provider, config_service),
+                    republish_cleanup=partial(republish_vector_cleanup, app_container.messaging_producer),
                 ).tick()
                 backoff = 1
             except asyncio.CancelledError:

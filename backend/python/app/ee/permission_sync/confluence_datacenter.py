@@ -34,6 +34,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.sources.external.confluence.confluence import ConfluenceDataSource
 
 # ------------------------------------------------------------------------------
 # API Compatibility Mode
@@ -237,7 +238,7 @@ class ConfluenceDataCenterPermissionsMixin:
             last_sync_time_ms = last_audit_sync.get("last_sync_time_ms") if last_audit_sync else None
 
             # Current time as checkpoint
-            current_time_ms = int(datetime.now().timestamp() * 1000)
+            current_time_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
             # First run: Initialize checkpoint and skip (permissions already synced during content sync)
             if last_sync_time_ms is None:
@@ -350,7 +351,7 @@ class ConfluenceDataCenterPermissionsMixin:
             paging_info = response_data.get("pagingInfo", {})
             if paging_info.get("lastPage", True):
                 break
-            
+
             page_cursor = paging_info.get("nextPageCursor")
             if not page_cursor:
                 break
@@ -419,7 +420,7 @@ class ConfluenceDataCenterPermissionsMixin:
             Content ID (page/blog) or None if not a content permission change or ID missing
         """
         normalized = self._normalize_audit_record(record)
-        
+
         if normalized["category"] != "pages and blogs":
             return None
 
@@ -598,7 +599,7 @@ class ConfluenceDataCenterPermissionsMixin:
 
         # Deduplicate IDs
         unique_ids = list(set(content_ids))
-        
+
         total_synced = 0
         total_skipped = 0
         total_permissions = 0
@@ -901,6 +902,7 @@ class ConfluenceDataCenterPermissionsMixin:
         principal_type: str,
         principal_id: str,
         permission_type: PermissionType,
+        *,
         create_pseudo_group_if_missing: bool = False
     ) -> Optional[Permission]:
         """
@@ -1242,9 +1244,8 @@ class ConfluenceDataCenterPermissionsMixin:
             return PermissionType.READ
 
         # Page/blogpost/attachment operations = WRITE
-        if target_type in ["page", "blogpost", "attachment"]:
-            if operation_key in ["create", "delete", "archive"]:
-                return PermissionType.WRITE
+        if target_type in ["page", "blogpost", "attachment"] and operation_key in ["create", "delete", "archive"]:
+            return PermissionType.WRITE
 
         # Everything else = READ
         return PermissionType.READ
@@ -1495,7 +1496,7 @@ class ConfluenceDataCenterPermissionsMixin:
     async def _resolve_user_email(
         self,
         user_identifier: str,
-        datasource: Any,
+        datasource: ConfluenceDataSource,
         *,
         lookup_as: Literal["key", "accountId"] = "key",
     ) -> Optional[str]:

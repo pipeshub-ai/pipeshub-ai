@@ -36,6 +36,7 @@ from app.modules.retrieval.entity_permissions import (
     admitted_node_ids,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
+from app.modules.retrieval.record_fields import FIELDS
 from app.modules.retrieval.record_query.evaluate import (
     NOT_CLASSIFIED,
     ROLE_OF_EDGE,
@@ -62,6 +63,7 @@ from app.modules.retrieval.record_query.model import (
 )
 from app.modules.retrieval.record_query.paging import page
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.record_query_rows import classification_pending
 
 if TYPE_CHECKING:
@@ -83,6 +85,9 @@ DEADLINE_SECONDS = 20.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
 SELF_ID = "me"
+# Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
+# matches nothing while the conditions around it are still evaluated.
+NO_PERSON_ID = "no person"
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -90,14 +95,17 @@ _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "co
 
 
 def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str]:
-    """As ``connector_scope``: a record group the user cannot reach lists only
-    app-level connectors' records, where app access alone grants them."""
+    """As ``connector_scope``, per condition: a record group the user cannot reach
+    lists only app-level connectors' records, where app access alone grants them.
+    The groups of one container condition are alternatives (their connectors add
+    up); every condition must hold (theirs intersect)."""
     pushed = pushdown(query)
-    groups_named = [e["id"] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
-    groups_named += [g for named in pushed.get("containers", []) for g in named]
-    if any(g not in context.record_group_ids for g in groups_named):
-        return sorted(context.app_level_app_ids)
-    return sorted(context.app_ids)
+    clauses = [[e["id"]] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
+    clauses += [list(named) for named in pushed.get("containers", [])]
+    connectors = set(context.app_ids)
+    for clause in clauses:
+        connectors &= {c for g in clause for c in context.connector_scope(RECORD_GROUP_ENTITY_TYPE, g)}
+    return sorted(connectors)
 
 
 async def run_record_query(
@@ -147,7 +155,7 @@ async def run_record_query(
             found = await graph_provider.get_record_query_candidates(
                 context.org_id, connector_ids=connector_ids, pushdown=pushed, scan_cap=candidate_cap,
                 timeout_seconds=deadline_seconds + _SERVER_GRACE_SECONDS,
-                within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+                within=candidate_filters(context.row_scopes),
             )
         except Exception as exc:
             logger.debug("record query %s: scan failed", qid)
@@ -197,7 +205,9 @@ async def run_record_query(
         admitted_rows.append({**row, "sortTs": k.sort_ts})
     undecided = any(k.id not in decided for k in found.keys)
     stopped = None
-    if len(admitted_rows) >= scan_cap and (over or found.capped or undecided):
+    # The admissions of every scan: one admitted by an earlier scan that has since left the candidates still
+    # stopped this scan at the cap, before every candidate was decided.
+    if admitted_count >= scan_cap and (over or found.capped or undecided):
         stopped = "limit"
     elif stopped_early or found.capped:
         stopped = "incomplete"
@@ -427,6 +437,8 @@ def _first_use_doc(row: Row) -> dict[str, Any]:
 def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]:
     out: dict[str, list[Group]] = {}
     for name in query.describe:
+        if name not in FIELDS:  # an attribute lookup, answered from the catalog by the caller
+            continue
         counts = Counter(str(v) for r in matched if (v := field_value(r, name)) is not None)
         out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
     return out
@@ -458,6 +470,6 @@ def row_view(row: Row) -> dict[str, Any]:
 
 
 __all__ = [
-    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
+    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
     "QueryNotRunnable", "resolve_mentions", "resolve_people", "row_view", "run_record_query",
 ]

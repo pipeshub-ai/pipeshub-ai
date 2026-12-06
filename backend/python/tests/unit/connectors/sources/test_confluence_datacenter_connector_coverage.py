@@ -27,7 +27,7 @@ from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     ConfluenceDataCenterConnector,
     ContentListing,
 )
-from app.ee.permission_sync.confluence_datacenter import (
+from app.ee.permission_sync.confluence_datacenter import (  # noqa: E402
     PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
