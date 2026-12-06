@@ -362,8 +362,13 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                         f"✅ Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
                     )
                     return await self._create_llm_from_config(role_config)
-            except Exception:
-                pass
+            except Exception as e:
+                # The scan below may still find a multimodal model; logged so a
+                # role lookup that fails on every scanned page is visible.
+                log_failure(
+                    self.logger, "vlm_ocr.indexing_role_unresolved", e,
+                    level=logging.WARNING, include_error_text=False,
+                )
 
             # 2. Scan all LLM configs for the best multimodal candidate
             # `{}` until an admin saves AI settings. A store that cannot be read

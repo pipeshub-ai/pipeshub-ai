@@ -349,6 +349,7 @@ export const platformSettingsSchema = z.object({
       .object({
         featureFlags: z.record(z.string(), z.boolean()).optional(),
         fileUploadMaxSizeBytes: z.number().int().positive().optional(),
+        responseLanguage: z.string().trim().max(64).optional(),
       })
       .strict()
       .optional()
@@ -372,6 +373,14 @@ export const platformSettingsSchema = z.object({
       .optional()
       .describe(
         'Durable agent harness rollout; modelFamilies null allows every model family',
+      ),
+    responseLanguage: z
+      .string()
+      .trim()
+      .max(64)
+      .optional()
+      .describe(
+        'Language agents answer in, e.g. "Hindi"; empty clears it, left out keeps the stored value',
       ),
   }),
 });

@@ -3889,11 +3889,18 @@
       "fileUploadLimit": "文件上传限制",
       "fileUploadLimitLabel": "文件上传限制",
       "fileUploadLimitDescription": "上传文件的最大大小",
+      "responseLanguage": {
+        "title": "回复语言",
+        "description": "聊天和全局智能体使用此语言回答。在 Agent Builder 中创建的智能体仍使用各自的指令。",
+        "default": "与提问语言一致（默认）"
+      },
       "fileUploadLimitPlaceholder": "最大 1000",
       "callout": "更改将立即应用于所有文件上传，包括 Knowledge Hub 及其他由后端强制执行的上传",
       "toasts": {
         "saveSuccess": "文件上传限制已保存",
         "saveSuccessDescription": "您以后可以随时更改此限制",
+        "languageSaveSuccess": "回复语言已保存",
+        "languageSaveSuccessDescription": "从下一条消息起，新的回答将使用该语言",
         "saveError": "更新实验室设置失败",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
@@ -4151,7 +4158,11 @@
         "confirm": "移除连接器",
         "alreadyRemovingTitle": "正在移除中",
         "alreadyRemovingDescription": "此连接器已在移除中。",
-        "successTitle": "连接器已移除",
+        "startedTitle": "正在移除 {{name}}",
+        "startedDescription": "正在删除其记录。大型连接器可能需要几分钟。",
+        "removedTitle": "已移除 {{name}}",
+        "revertedTitle": "无法移除 {{name}}",
+        "revertedDescription": "已恢复原状。请重新尝试移除。",
         "errorTitle": "移除连接器失败",
         "errorDescription": "请重试；如果问题持续出现，请联系您的工作区管理员。"
       },
@@ -4359,6 +4370,10 @@
         "lastSynced": "上次同步",
         "syncEnabled": "已启用同步",
         "removing": "正在移除此连接器。",
+        "removalStarted": "开始于{{time}}",
+        "removalProgress": "剩余记录：{{records}} · 开始于{{time}}",
+        "removalRetrying": "耗时比平常更长。将于 {{time}} 自动重试。",
+        "removalRetryingSoon": "耗时比平常更长。将自动重试。",
         "configureFirst": "请先完成配置，然后才能启用同步。",
         "authenticateFirst": "请先认证此连接器，然后才能启用同步。",
         "selected": "已选择 {{field}}",
@@ -4390,7 +4405,9 @@
           "queuedTooltip": "正在等待空闲的同步名额。名额空出后将自动开始。",
           "removing": "正在移除",
           "removingTooltip": "此实例正在被删除。"
-        }
+        },
+        "limited": "受限",
+        "limitedTooltip": "此连接器的访问受到限制。只有其限制允许的人员才能看到它或打开其内容。作为管理员，您可以在此处看到它以便进行管理。"
       },
       "localFsDesktop": {
         "offlineToast": "请在拥有此文件夹的电脑上打开 PipesHub 桌面应用以进行同步。",

@@ -11,7 +11,7 @@ import socket
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
@@ -197,6 +197,37 @@ def _is_locally_served_endpoint(endpoint: str | None) -> bool:
     return "." not in host
 
 
+_SHOWN_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*")
+_SHOWN_HOST = re.compile(r"[a-z0-9._\-]+|[0-9a-f:.]+")
+
+
+def _shown(endpoint: object) -> str:
+    """*endpoint* as it may appear in an error or log line: the scheme and host only, quoted.
+
+    Never userinfo, port, path, query or fragment. A parser ends the authority at the first
+    ``/``, ``?`` or ``#`` in a password or token and would show what is left as the host, so
+    the host is shown only when the text after the last ``@``, parsed the same way, names the
+    same one. A port that is not a number (a password's second ``:`` part) fails the parse.
+    Anything that does not parse that safely is shown as ``<redacted-url>``.
+    """
+    if not isinstance(endpoint, str):
+        return repr(type(endpoint).__name__)
+    try:
+        parsed = urlsplit(endpoint)
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port  # a non-numeric port is where the rest of a "user:password" ends up
+        if "@" in endpoint:
+            after = urlsplit("//" + endpoint.rpartition("@")[2])
+            if (after.hostname or "").lower() != host:
+                host = ""
+            _ = after.port
+    except ValueError:
+        host = ""
+    if not (host and _SHOWN_SCHEME.fullmatch(parsed.scheme) and _SHOWN_HOST.fullmatch(host)):
+        return repr("<redacted-url>")
+    return repr(f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}")
+
+
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
 
 
@@ -208,6 +239,7 @@ def _endpoint_host(endpoint: object) -> str:
     """
     if not isinstance(endpoint, str):
         raise ValueError(f"Model endpoint must be a URL, got {type(endpoint).__name__}.")
+    host: str | None
     try:
         parsed = urlparse(endpoint if _URL_SCHEME.match(endpoint) else f"//{endpoint}")
         host = (parsed.hostname or "").lower()
@@ -217,8 +249,12 @@ def _endpoint_host(endpoint: object) -> str:
             # Clients convert the name with IDNA before connecting, which reads "。" and
             # "．" as dots: "169.254．169.254" is dialed as 169.254.169.254.
             host = host.encode("idna").decode("ascii")
-    except ValueError as e:
-        raise ValueError(f"Model endpoint {endpoint!r} must be an http(s) URL.") from e
+    except ValueError:
+        # The parser's own error can quote the raw netloc, password included, so it is
+        # not kept as the cause or context: raise outside this handler.
+        host = None
+    if host is None:
+        raise ValueError(f"Model endpoint {_shown(endpoint)} must be an http(s) URL.")
     return host.removesuffix(".")
 
 
@@ -241,7 +277,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
     ip = literal_ip(host)
     if (ip is not None and is_never_allowed_address(ip)) or host == "metadata.google.internal":
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a link-local or cloud metadata address, which is never allowed."
+            f"Model endpoint {_shown(endpoint)} is a link-local or cloud metadata address, which is never allowed."
         )
     if (
         private_addresses_blocked()
@@ -249,7 +285,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
         and (_ip_is_blocked(ip) if ip is not None else _is_locally_served_endpoint(f"//{host}"))
     ):
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a private or internal address, which this deployment "
+            f"Model endpoint {_shown(endpoint)} is a private or internal address, which this deployment "
             f"does not allow ({PRIVATE_ADDRESS_SWITCH_ENV})."
         )
 
@@ -261,8 +297,8 @@ def _resolved_addresses(host: str) -> list[IPAddress]:
 
 def _unresolved_reason(endpoint: str, error: Exception | None) -> str:
     if isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN:
-        return f"Model endpoint {endpoint!r} could not be checked: temporary DNS failure. Try again."
-    return f"Model endpoint {endpoint!r} does not resolve: no address was found for its host name."
+        return f"Model endpoint {_shown(endpoint)} could not be checked: temporary DNS failure. Try again."
+    return f"Model endpoint {_shown(endpoint)} does not resolve: no address was found for its host name."
 
 
 async def require_public_endpoint(endpoint: str | None) -> None:
@@ -294,7 +330,7 @@ async def require_public_endpoint(endpoint: str | None) -> None:
         raise ValueError(_unresolved_reason(endpoint, lookup_error)) from lookup_error
     reason = address_refusal(addresses, allow_private=private_allowed_for(endpoint))
     if reason is not None:
-        raise ValueError(f"Model endpoint {endpoint!r} resolves to {reason}.")
+        raise ValueError(f"Model endpoint {_shown(endpoint)} resolves to {reason}.")
 
 
 def _endpoint_client_kwargs(base_url: str, config: Mapping[str, Any] | None = None) -> dict[str, Any]:

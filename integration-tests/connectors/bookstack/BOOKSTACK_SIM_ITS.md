@@ -48,3 +48,10 @@ these run the same stories through the deployed product.
 
 Notifications (no notification reader in this suite), the connection test, streaming under a 429, the upgrade
 path and clock skew: the harness covers them.
+
+## Gap-fill cases (`bookstack_sim_gaps_test.py`)
+
+PAR-001 nineteen people incl. the admin; ACL-007 changed e-mail; ACL-008 deleted role; ACL-009 new user and a user
+with no roles; SYNC-009 renamed book/chapter and a full sync keeping record ids; FILT-001 book "in" filter changed;
+FILT-002/003 created and modified date filters; IDX-001 manual indexing and indexing one page on demand; FAIL-005
+user and role listings failing on a full sync. BookStack has no disabled users.

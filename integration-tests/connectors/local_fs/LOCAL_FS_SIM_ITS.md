@@ -51,3 +51,10 @@ runs `npm ci` in `backend/nodejs/apps` (and in `frontend` unless the Playwright 
 All 22 tests passed three times in a row on fresh stacks, on both Neo4j (about 9.6 min) and ArangoDB (about
 13.3 min), on 2026-10-29. Those runs used a local copy of the CI job: the same compose file and image,
 Redis as the broker, Azure OpenAI as the model and two pytest workers.
+
+## Gap-fill cases (`local_fs_sim_gaps_test.py`)
+
+PAR-001 fourteen other members and the admin open nothing; SYNC-009 single file rename, move, delete and re-create;
+SYNC-010 full sync keeps ids and picks up a file written while the app was closed; FILT-001 extension "not in"
+changed; FILT-002 modified-date filter; FILT-003 no subfolders; IDX-001 manual indexing and on demand. The scenario
+matrix cannot run here (no desktop client), so these are the only filter and indexing checks.
