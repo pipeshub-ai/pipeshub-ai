@@ -6098,6 +6098,7 @@ class ConfluenceConnector(BaseConnector):
                     self.logger.warning(f"Failed to fetch attachments for streaming: {e}", exc_info=True)
                     attachments_data = []
 
+                indexed_attachment_ids: set[str] = set()
                 attachment_children_map = await self._process_page_attachments_for_children(
                     attachments_data,
                     record.external_record_id,
@@ -6105,6 +6106,7 @@ class ConfluenceConnector(BaseConnector):
                     record.external_record_group_id,
                     record.weburl,
                     attachment_api_base_url=attachments_api_base_url,
+                    indexed_out=indexed_attachment_ids,
                 )
 
                 # Build MIME types map from attachments_data
@@ -6127,6 +6129,7 @@ class ConfluenceConnector(BaseConnector):
                     attachment_mime_types=attachment_mime_types,
                     attachments_data=attachments_data,
                     record_type=record.record_type,
+                    linked_ids=frozenset(indexed_attachment_ids),
                 )
 
                 # Serialize and stream
@@ -7012,6 +7015,7 @@ class ConfluenceConnector(BaseConnector):
         attachment_mime_types: dict[str, str] | None = None,
         attachments_data: list[dict[str, Any]] | None = None,
         record_type: RecordType | None = None,
+        linked_ids: frozenset[str] | None = None,
     ) -> BlocksContainer:
         """
         Parse Confluence page ADF content into BlocksContainer with comments.
@@ -7032,6 +7036,8 @@ class ConfluenceConnector(BaseConnector):
             attachment_mime_types: Map of attachment_id -> mime_type
             attachments_data: List of attachment objects from API (for fileId matching)
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
+            linked_ids: Attachments whose indexed record is linked instead of inlining the image
+                (default: every attachment in ``attachment_children_map``)
 
         Returns:
             BlocksContainer with BlockGroups and Blocks
@@ -7057,8 +7063,9 @@ class ConfluenceConnector(BaseConnector):
         content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
-        # An image that already has a file record is linked as a child, not inlined: one indexed copy each.
-        kept_as_records = frozenset(attachment_children_map or {})
+        # An image whose file record is indexed is linked as a child, not inlined: one indexed copy each.
+        # One whose record is not indexed (AUTO_INDEX_OFF) stays inline, or its content would be in neither.
+        kept_as_records = frozenset(attachment_children_map or {}) if linked_ids is None else linked_ids
         media_fetcher = self._create_confluence_media_fetcher(
             page_id, content_type, attachments_data=attachments_data, kept_as_records=kept_as_records,
         )
@@ -7433,12 +7440,14 @@ class ConfluenceConnector(BaseConnector):
         space_id: str,
         page_weburl: str | None,
         attachment_api_base_url: str | None = None,
+        indexed_out: set[str] | None = None,
     ) -> dict[str, ChildRecord]:
         """Link a page's stored attachment records as children of its blocks.
 
         Read only: the sync owns attachment records (it applies the attachment indexing
         filters and leaves images shown in the page out), so streaming never creates one.
         An attachment added since the last sync is linked once the sync has stored it.
+        ``indexed_out`` collects the ids whose record is indexed (not AUTO_INDEX_OFF).
         """
         attachment_children_map: dict[str, ChildRecord] = {}
         for attachment in attachments_data:
@@ -7455,6 +7464,8 @@ class ConfluenceConnector(BaseConnector):
                     child_id=existing_record.id,
                     child_name=existing_record.record_name,
                 )
+                if indexed_out is not None and existing_record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value:
+                    indexed_out.add(str(attachment_id))
         return attachment_children_map
 
     async def _fetch_attachment_content(self, record: Record) -> AsyncGenerator[bytes, None]:

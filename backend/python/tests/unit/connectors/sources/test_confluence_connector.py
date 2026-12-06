@@ -8837,6 +8837,39 @@ class TestParseConfluencePageToBlocks:
         assert all(b.type != BlockType.IMAGE for b in container.blocks)
 
     @pytest.mark.asyncio
+    async def test_shown_image_whose_record_is_not_indexed_stays_inline(self) -> None:
+        """With attachment indexing off the record is AUTO_INDEX_OFF; linking it would leave the image in neither."""
+        c = _mk_connector()
+        records = {
+            "img-1": MagicMock(id="rec-img", record_name="photo.png", indexing_status=ProgressStatus.AUTO_INDEX_OFF.value),
+            "pdf-1": MagicMock(id="rec-pdf", record_name="doc.pdf", indexing_status=ProgressStatus.COMPLETED.value),
+        }
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: records.get(external_record_id)
+        )
+        listed = [{"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3},
+                  {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 3}]
+        indexed: set[str] = set()
+        children = await c._process_page_attachments_for_children(listed, "page-4", "rec-p", "sp", None, indexed_out=indexed)
+        assert indexed == {"pdf-1"} and set(children) == {"img-1", "pdf-1"}
+        adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"}}]}
+        c._fetch_page_comments_recursive = AsyncMock(return_value=[])
+        c._batch_fetch_user_display_names = AsyncMock(return_value={})
+        ds = MagicMock()
+
+        async def _download(**_kwargs: object) -> AsyncIterator[bytes]:
+            yield b"img"
+
+        ds.download_attachment = _download
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        container = await c._parse_confluence_page_to_blocks(
+            page_data={"body": {"atlas_doc_format": {"value": json.dumps(adf)}}}, page_id="page-4", page_title="P",
+            weburl="https://wiki.example.com/wiki/spaces/ENG/pages/4", attachment_children_map=children,
+            attachments_data=listed, record_type=RecordType.CONFLUENCE_PAGE, linked_ids=frozenset(indexed),
+        )
+        assert any(b.type == BlockType.IMAGE for b in container.blocks)
+
+    @pytest.mark.asyncio
     async def test_shown_image_without_a_file_record_is_inlined(self) -> None:
         children = {"pdf-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf")}
         container, ds = await self._parse_page_showing_an_image(children)
