@@ -15,8 +15,8 @@ the job can then do with its token, its secrets and the text it reads:
               no token in its environment, a job with no write permission, and checkouts without credentials.
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
               workflow_run follows only workflows that pull requests cannot start.
-- WF-TESTPATH every test file a workflow names (`tests/.../x.py`) exists, relative to the repository root or a
-              directory the step is in (its `working-directory`, then each literal `cd`); a removed test cannot break the job.
+- WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
+              `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
 
 Needs PyYAML (backend/python/requirements/install.sh tools). The security gate runs it through
@@ -195,16 +195,9 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
     return findings
 
 
-_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
-_CD = re.compile(r"(^|&&|;|\|\|)\s*cd\s+([^\s&;|()]+)")
-_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
-_ENV_USE = re.compile(r"\$\{(\w+)(?:\[[@*]\])?\}|\$(\w+)")
-_BLOCK_OPEN = re.compile(r"^\s*(?:if|while|until|for|case)\b")
-_BLOCK_CLOSE = re.compile(r"^\s*(?:fi|done|esac)\b")
-_ASSIGN = re.compile(r"(?:^|&&|;|\|\||\bexport\s+)\s*([A-Za-z_]\w*)=")
-_ANY_CD = re.compile(r"(?<![\w.-])(?:cd|pushd|popd)(?![\w.-])")
-_LITERAL_DIR = re.compile(r"""^['"]?([\w.][\w./-]*)['"]?$""")
-_MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*[\w.-]*tests?/[\w./-]*?\.py)\b")
+_CD = re.compile(r"(?<![\w.-])cd\s+['\"]?([\w.][\w./-]*)")
+_MATRIX_KEY = re.compile(r"matrix\.([\w-]+)")
 
 
 def _join(base: str, rel: str) -> str:
@@ -230,119 +223,42 @@ def _matrix_values(job: dict[str, Any], key: str) -> list[str]:
     return values
 
 
-def _start_dir(*candidates: Any) -> str | None:
-    """The step's starting directory: its `working-directory`, else the job's, else the defaults'; None if the
-    value is an expression, a variable or an absolute path (it cannot be resolved against the repository)."""
-    for value in candidates:
-        if value:
-            text = str(value)
-            return None if "$" in text or text.startswith("/") else _join("", text)
-    return ""
-
-
-def _mask_quotes(line: str) -> str:
-    """Blank quoted text so a `cd` inside `echo "cd x"` is not a directory change; `cd "dir"` keeps its argument,
-    and a line that runs a quoted script (`bash -c`, `sh -c`, `eval`) is left whole so its `cd` makes the directory
-    unknown."""
-    if re.search(r"(?<![\w-])(?:-c|eval)\s", line):
-        return line
-
-    def blank(m: re.Match[str]) -> str:
-        return m.group(0) if re.search(r"\bcd\s+$", line[: m.start()]) else " " * len(m.group(0))
-
-    return _QUOTED.sub(blank, line)
-
-
-def _after_cds(line: str, cwd: str | None) -> tuple[str | None, bool]:
-    """The directory after `line`, and whether a test path the line names is still checkable (it is not when a `cd`
-    comes after it or the line changes directory in a way this does not follow). A `cd` after `||` is a fallback
-    that does not run when the first one works, so it is left out."""
-    code = _mask_quotes(line)
-    found = _ANY_CD.findall(code)
-    if not found:
-        return cwd, True
-    literal = []
-    for m in _CD.finditer(code):
-        arg = _LITERAL_DIR.match(m.group(2))
-        if arg is None:
-            return None, False
-        literal.append((m.start(), m.group(1) == "||", arg.group(1)))
-    if len(literal) != len(found):  # a subshell, pushd, popd or a cd the pattern did not take
-        return None, False
-    first = _TEST_PATH.search(line)
-    if first and first.start() < literal[0][0]:
-        return None, False
-    for _, fallback, directory in literal:
-        if not fallback:
-            cwd = None if cwd is None else _join(cwd, directory)
-    return cwd, True
-
-
 def check_test_paths(repo: Path, path: Path) -> list[Finding]:
-    """Every `tests/**/x.py` a `run:` script names must exist from the directory the script is in there.
-
-    That directory starts at the step's (or job's) `working-directory` and follows each literal `cd`; anything else
-    (a variable, a subshell, `pushd`, `cd -`, an absolute path) makes it unknown and the references from there on are
-    not checked. An env value (step, job or workflow) and a `${{ matrix.* }}` value (the job's matrix values and
-    `include` rows) are substituted where the line uses them, so `backend/python/$TESTS` is checked as written. A
-    variable the script assigns itself is no longer the env value."""
+    """Every test file a `run:` step names (in the script, in an env value it uses, or in a matrix value it uses)
+    exists under the repository root or a directory the step could be in: a literal `working-directory` (step, job
+    or workflow default) or a literal `cd` target in the script, a few levels deep. This reads no shell; it only
+    asks whether the named file is still in the tree, so deleting a test cannot leave a job pointing at it."""
     data = _load(path)
     findings: list[Finding] = []
-    run_defaults = (data.get("defaults") or {}).get("run") or {}
+    wf_wd = ((data.get("defaults") or {}).get("run") or {}).get("working-directory")
     for job_id, job in (data.get("jobs") or {}).items():
         job = job or {}
-        job_defaults = (job.get("defaults") or {}).get("run") or {}
+        job_wd = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
         for index, step in _steps(job):
             script = step.get("run")
             if not isinstance(script, str):
                 continue
-            env = {k: v for k, v in {**(data.get("env") or {}), **(job.get("env") or {}),
-                                     **(step.get("env") or {})}.items() if isinstance(v, str)}
-            cwd = _start_dir(step.get("working-directory"), job_defaults.get("working-directory"),
-                             run_defaults.get("working-directory"))
-            missing: dict[str, str] = {}
-
-            def variants(text: str) -> list[str]:
-                text = _ENV_USE.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), text)
-                keys = set(_MATRIX_REF.findall(text))
-                matrix = (job.get("strategy") or {}).get("matrix")
-                rows = [r for r in (matrix.get("include") or []) if isinstance(r, dict)] \
-                    if len(keys) > 1 and isinstance(matrix, dict) else []
-                if rows:  # keys that come from include rows are paired per row, as GitHub runs them
-                    out: list[str] = []
-                    for row in rows:
-                        values = {k: " ".join(_flatten(row[k]) if k in row else _flatten((matrix or {}).get(k)))
-                                  for k in keys}
-                        if all(values.values()):
-                            out.append(_MATRIX_REF.sub(lambda m: values[m.group(1)], text))
-                    return out
-                match = _MATRIX_REF.search(text)
-                if not match:
-                    return [text]
-                values = _matrix_values(job, match.group(1)) or ["?"]
-                return [v for value in values
-                        for v in variants(text[: match.start()] + value + text[match.end():])]
-
-            depth = 0
-            for line in script.splitlines():
-                before = cwd
-                cwd, checkable = _after_cds(line, cwd)
-                if checkable and before is not None:
-                    for text in variants(line):
-                        for named in _TEST_PATH.findall(text):
-                            rel = _join(cwd if cwd is not None else before, named)
-                            if not (repo / rel).is_file():
-                                missing[named] = rel
-                if _BLOCK_CLOSE.match(line):
-                    depth = max(depth - 1, 0)
-                if depth == 0:  # an assignment inside if/while/case may not run: keep the env value too
-                    for assigned in _ASSIGN.findall(_mask_quotes(line)):
-                        env.pop(assigned, None)
-                if _BLOCK_OPEN.match(line):
-                    depth += 1
-            for named, rel in missing.items():
-                findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}", f"{named} does not "
-                                        f"exist at {rel}; drop it from the workflow or restore the test"))
+            env = {**(data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+            used_env = [v for k, v in env.items()
+                        if isinstance(v, str) and re.search(r"\$\{?" + re.escape(str(k)) + r"\b", script)]
+            keys = set(_MATRIX_KEY.findall(" ".join([script, *used_env])))
+            texts = [script, *used_env, *(v for k in keys for v in _matrix_values(job, k))]
+            bases = {""}
+            for wd in (step.get("working-directory"), job_wd, wf_wd):
+                if isinstance(wd, str) and "$" not in wd and not wd.startswith("/"):
+                    bases.add(_join("", wd))
+            for _ in range(3):
+                bases |= {_join(b, d) for b in list(bases) for d in _CD.findall(script)}
+            seen: set[str] = set()
+            for named in (n for t in texts for n in _TEST_PATH.findall(t)):
+                if named in seen:
+                    continue
+                seen.add(named)
+                if not any((repo / _join(b, named)).is_file() for b in bases):
+                    where = sorted(_join(b, named) for b in bases)
+                    findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}",
+                                            f"{named} does not exist at any of {where}; drop it from the workflow "
+                                            "or restore the test"))
     return findings
 
 

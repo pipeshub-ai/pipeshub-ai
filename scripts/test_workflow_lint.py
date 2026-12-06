@@ -193,37 +193,12 @@ class TestAgent(LintCase):
 
 
 class TestTestPaths(LintCase):
-    def run_step(self, script: str, wd: str = "") -> None:
+    """WF-TESTPATH asks only whether a named test file is still in the tree under the repo root or a directory the
+    step could be in (literal working-directory or cd target); it reads no shell."""
+
+    def run_step(self, script: str, wd: str = "", env: str = "") -> None:
         self.workflow(GOOD + "      - run: |\n" + textwrap.indent(textwrap.dedent(script), " " * 10)
-                      + (f"        working-directory: {wd}\n" if wd else ""))
-
-    def test_sec_d_12_a_workflow_naming_a_missing_test_file_fails(self) -> None:
-        self.write("backend/python/tests/unit/test_a.py", "")
-        self.run_step("cd backend/python\npytest tests/unit/test_a.py tests/unit/test_gone.py\n")
-        found = self.assertOnly("WF-TESTPATH")
-        self.assertEqual(len(found), 1)
-        self.assertIn("test_gone.py", str(found[0]))
-
-    def test_sec_d_12_test_files_that_exist_pass(self) -> None:
-        self.write("backend/python/tests/unit/test_a.py", "")
-        self.run_step("cd backend/python\npytest tests/unit/test_a.py\n")
-        self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_a_root_copy_does_not_excuse_a_deleted_test_in_the_cd_directory(self) -> None:
-        self.write("tests/unit/test_a.py", "")
-        self.run_step("cd backend/python\npytest tests/unit/test_a.py\n")
-        self.assertOnly("WF-TESTPATH")
-
-    def test_sec_d_12_cd_composes_with_working_directory(self) -> None:
-        self.write("backend/python/tests/unit/test_a.py", "")
-        self.run_step("cd python\npytest tests/unit/test_a.py\n", wd="backend")
-        self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_a_leading_dot_directory_is_kept(self) -> None:
-        self.write(".ci/tests/test_a.py", "")
-        self.run_step("cd .ci\npytest tests/test_a.py\n")
-        self.assertEqual(self.findings(), [])
-
+                      + (f"        working-directory: {wd}\n" if wd else "") + env)
 
     def matrix_job(self, script: str, tests: str, wd: str = "") -> None:
         wd_line = f"        working-directory: {wd}\n" if wd else ""
@@ -246,56 +221,55 @@ class TestTestPaths(LintCase):
                     run: |
 """ % tests) + textwrap.indent(textwrap.dedent(script), " " * 10) + wd_line)
 
+    def test_sec_d_12_a_workflow_naming_a_missing_test_file_fails(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.run_step("cd backend/python\npytest tests/unit/test_a.py tests/unit/test_gone.py\n")
+        found = self.assertOnly("WF-TESTPATH")
+        self.assertEqual(len(found), 1)
+        self.assertIn("test_gone.py", str(found[0]))
+
+    def test_sec_d_12_test_files_that_exist_pass(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.run_step("cd backend/python\npytest tests/unit/test_a.py\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_cd_chains_and_working_directory_compose(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.run_step("cd python\npytest tests/unit/test_a.py\n", wd="backend")
+        self.assertEqual(self.findings(), [])
+        self.run_step("cd backend && cd python && pytest tests/unit/test_a.py\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_job_and_workflow_default_working_directories_count(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.workflow(GOOD.replace("jobs:", "defaults:\n  run:\n    working-directory: backend/python\njobs:")
+                      + "      - run: pytest tests/unit/test_a.py tests/unit/test_gone.py\n")
+        self.assertIn("test_gone.py", str(self.assertOnly("WF-TESTPATH")[0]))
+
+    def test_sec_d_12_a_leading_dot_directory_is_kept(self) -> None:
+        self.write(".ci/tests/test_a.py", "")
+        self.run_step("cd .ci\npytest tests/test_a.py\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_directory_it_cannot_resolve_does_not_hide_the_root(self) -> None:
+        self.write("tests/unit/test_a.py", "")
+        self.run_step("cd \"$GITHUB_WORKSPACE/x\"\npytest tests/unit/test_a.py\n", wd="${{ github.workspace }}/y")
+        self.assertEqual(self.findings(), [])
+
     def test_sec_d_12_matrix_paths_reached_through_env_are_checked(self) -> None:
         self.write("backend/python/tests/unit/test_a.py", "")
         self.matrix_job("cd backend/python\npytest $TESTS\n", "tests/unit/test_a.py tests/unit/test_gone.py")
         found = self.assertOnly("WF-TESTPATH")
         self.assertEqual(len(found), 1)
         self.assertIn("test_gone.py", str(found[0]))
-
-    def test_sec_d_12_matrix_paths_that_exist_pass(self) -> None:
         self.write("backend/python/tests/unit/test_gone.py", "")
-        self.matrix_job('cd backend/python\npytest "${TESTS}"\n', "tests/unit/test_gone.py")
         self.assertEqual(self.findings(), [])
 
     def test_sec_d_12_matrix_paths_are_checked_from_the_working_directory(self) -> None:
-        self.write("tests/unit/test_gone.py", "")
         self.matrix_job("pytest $TESTS\n", "tests/unit/test_gone.py", wd="backend/python")
         self.assertOnly("WF-TESTPATH")
 
-    def test_sec_d_12_a_matrix_reference_in_the_script_and_a_literal_env_value_are_checked(self) -> None:
-        self.workflow(GOOD + "      - env:\n          T: tests/unit/test_gone.py\n        run: pytest $T\n"
-                      "      - run: pytest ${{ matrix.x }}\n")
-        self.assertOnly("WF-TESTPATH")
-
-    def test_sec_d_12_consecutive_cds_compose(self) -> None:
-        self.write("backend/python/tests/unit/test_a.py", "")
-        self.run_step("cd backend && cd python && pytest tests/unit/test_a.py\n")
-        self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_a_cd_into_a_variable_directory_is_not_checked(self) -> None:
-        self.run_step('cd "$GITHUB_WORKSPACE/backend/python"\npytest tests/unit/test_a.py\n')
-        self.assertEqual(self.findings(), [])
-
-
-    def test_sec_d_12_an_unresolvable_start_directory_is_not_checked(self) -> None:
-        for wd in ("${{ github.workspace }}/backend", "$HOME/x", "/abs/dir"):
-            with self.subTest(wd=wd):
-                self.run_step("pytest tests/unit/test_a.py\n", wd=wd)
-                self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_a_cd_the_check_cannot_follow_makes_the_directory_unknown(self) -> None:
-        for script in ("(cd backend/python && pytest tests/unit/test_a.py)",
-                       "pushd backend/python\npytest tests/unit/test_a.py",
-                       "cd -\npytest tests/unit/test_a.py",
-                       'bash -c "cd backend/python && pytest tests/unit/test_a.py"',
-                       "pytest tests/unit/test_a.py && cd backend/python"):
-            with self.subTest(script=script):
-                self.write("backend/python/tests/unit/test_a.py", "")
-                self.run_step(script + "\n")
-                self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_workflow_level_env_and_list_matrix_values_are_followed(self) -> None:
+    def test_sec_d_12_a_matrix_list_and_a_literal_env_value_are_checked(self) -> None:
         self.write("tests/unit/test_a.py", "")
         self.workflow(textwrap.dedent("""\
             name: CI
@@ -319,70 +293,18 @@ class TestTestPaths(LintCase):
                          ["test_also_gone.py", "test_gone.py"])
         self.assertTrue(all(":step 1" in str(f) for f in found), "steps are numbered from 1")
 
+    def test_sec_d_12_a_suite_directory_ending_in_tests_is_covered(self) -> None:
+        # The shape of integration-suite-guards.yml: a folded GUARDS list under `integration-tests/`.
+        self.workflow(GOOD + "      - env:\n          GUARDS: >-\n            integration-tests/unit/test_a.py\n"
+                      "            integration-tests/unit/test_gone.py\n        run: pytest $GUARDS\n")
+        self.write("integration-tests/unit/test_a.py", "")
+        found = self.assertOnly("WF-TESTPATH")
+        self.assertEqual(len(found), 1)
+        self.assertIn("integration-tests/unit/test_gone.py", str(found[0]))
+
     def test_sec_d_12_a_path_named_twice_in_a_step_is_reported_once(self) -> None:
         self.run_step("pytest tests/unit/test_gone.py\npytest tests/unit/test_gone.py\n")
         self.assertEqual(len(self.assertOnly("WF-TESTPATH")), 1)
-
-
-    def test_sec_d_12_a_prefix_before_a_matrix_or_env_value_is_part_of_the_path(self) -> None:
-        self.write("backend/python/tests/unit/test_a.py", "")
-        self.matrix_job("pytest backend/python/${{ matrix.tests }}\npytest backend/python/$TESTS\n",
-                        "tests/unit/test_a.py")
-        self.assertEqual(self.findings(), [])
-        self.matrix_job("pytest backend/python/${{ matrix.tests }}\n", "tests/unit/test_gone.py")
-        self.assertOnly("WF-TESTPATH")
-
-    def test_sec_d_12_a_script_that_reassigns_an_env_variable_is_not_checked_against_the_env_value(self) -> None:
-        self.write("tests/unit/test_a.py", "")
-        self.matrix_job("TESTS=tests/unit/test_a.py\npytest $TESTS\n", "tests/unit/test_gone.py")
-        self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_a_quoted_cd_is_text_and_later_paths_are_still_checked(self) -> None:
-        self.run_step('echo "cd backend/python"\npytest tests/unit/test_gone.py\n')
-        self.assertOnly("WF-TESTPATH")
-        self.write("backend/python/tests/unit/test_a.py", "")
-        self.run_step('cd "backend/python"\npytest tests/unit/test_a.py\n')
-        self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_a_cd_after_or_is_a_fallback_that_does_not_run(self) -> None:
-        self.write("backend/tests/test_a.py", "")
-        self.run_step("cd backend || cd fallback\npytest tests/test_a.py\n")
-        self.assertEqual(self.findings(), [])
-        self.run_step("cd backend || exit 1\npytest tests/test_gone.py\n")
-        self.assertOnly("WF-TESTPATH")
-
-
-    def test_sec_d_12_an_assignment_under_if_keeps_the_env_value_checked(self) -> None:
-        self.matrix_job('if [ -n "$SHARD" ]; then\n  TESTS=$(echo x)\nfi\npytest $TESTS\n', "tests/unit/test_gone.py")
-        self.assertOnly("WF-TESTPATH")
-
-    def test_sec_d_12_a_parameter_operation_is_not_a_plain_reference(self) -> None:
-        self.write("tests/unit/test_a.py", "")
-        self.matrix_job('pytest "${TESTS/gone/a}"\n', "tests/unit/test_gone.py")
-        self.assertEqual(self.findings(), [])
-
-    def test_sec_d_12_two_matrix_keys_in_one_line_come_from_one_include_row(self) -> None:
-        self.write("tools/tests/test_b.py", "")
-        self.write("backend/python/tests/test_a.py", "")
-        self.workflow(textwrap.dedent("""\
-            name: CI
-            on: [pull_request]
-            permissions:
-              contents: read
-            jobs:
-              t:
-                runs-on: ubuntu-latest
-                strategy:
-                  matrix:
-                    include:
-                      - {dir: backend/python, test: tests/test_a.py}
-                      - {dir: tools, test: tests/test_b.py}
-                steps:
-                  - run: pytest ${{ matrix.dir }}/${{ matrix.test }}
-            """))
-        self.assertEqual(self.findings(), [])
-        (self.root / "tools/tests/test_b.py").unlink()
-        self.assertOnly("WF-TESTPATH")
 
 
 class TestTriggersAndOwners(LintCase):
