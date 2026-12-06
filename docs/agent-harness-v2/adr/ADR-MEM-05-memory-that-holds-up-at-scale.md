@@ -170,20 +170,27 @@ Rejected: least-recently-used eviction, an unseen delete of something the person
 
 ### D3. A fact is stored once (MEM-05c)
 
-Decision: an exact restatement (the normalised key a tombstone uses) is idempotent across turns, enforced by the
-store, with no model-judged merge or delete.
+Decision: an exact restatement of the same fact is idempotent across turns, enforced by the store, with no
+model-judged merge or delete. "The same fact" means the same normalised content (`memoryKey`) and:
+
+- for `user` and `session` memories, the same org and the tombstone identity: owner, scope, and the conversation
+  for `session`;
+- for `agent` memories, the same org and `agentKey`. Source documents are not part of the identity.
 
 Invariants:
 
-- At most one current settled memory (`proposed` or `accepted`, suppressed included) per key, under concurrent
-  turns too. A proposal that would make a second one settles as a duplicate and is logged as such.
+- At most one current settled memory (`proposed` or `accepted`, suppressed included) per `user` or `session` fact,
+  under concurrent turns too. A proposal that would make a second one settles as a duplicate and is logged as such.
+- For an `agent` fact, at most one current settled copy among those the settling person can read, under concurrent
+  turns too. A further copy exists only for a person who can read none of the existing ones, and it carries their
+  own label.
 - The duplicate test counts rows the serving rule would not serve (waiting for review, suppressed), so "Don't use
   this again" survives restatement and always-review does not queue the same fact twice.
 - A fact is never lost to a row that did not survive: a row discarded at settlement does not block its twin. A row
   rejected in review or deleted does not bring its duplicates back.
 - The same fact in another conversation is that conversation's own `session` memory, so it can recall it.
-- An `agent` memory whose source the proposer cannot read does not block them: their proposal is stored with its own
-  source. No restatement ever widens who can read an existing memory.
+- An `agent` memory whose source the proposer cannot read does not block them (above). No restatement ever widens
+  who can read an existing memory.
 - Corrections stay `replaces`. Two memories that disagree without one are both kept.
 - The after-turn pass's "known" list includes D2's top related memories, not only the recalled ones.
 
@@ -201,6 +208,9 @@ Invariants:
 - The edited fact never depends on a memory the person would not be served. It is merged into an existing copy only
   if that copy is accepted, current, not suppressed and readable by them; otherwise the correction is stored.
 - An edit leaves one current copy of the fact (D3), and withdraws only the person's own duplicate proposals.
+- A correction is never itself settled as a duplicate, including when its text normalises to the target's own key
+  (a change of case or punctuation). The target, and any proposal of the person's that holds the same fact, leave
+  the current set naming the correction in the same step the correction becomes current.
 - The person sees one memory in the list, not two. Deleting it deletes its chain.
 
 ### D5. A small profile, pinned in every run (MEM-05e)
