@@ -178,8 +178,7 @@ from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
-from app.utils import error_class
-from app.utils import graph_call_metrics
+from app.utils import error_class, graph_call_metrics
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.gc_startup import freeze_startup_heap
