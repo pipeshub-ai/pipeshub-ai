@@ -8,9 +8,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
 from app.modules.retrieval.record_fields import (
-    FIELDS,
-    INTERNAL_FIELDS,
-    LIST_FIELDS,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
 )
@@ -20,11 +17,10 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
 
 # The Ticket list properties a pushed ``lists`` entry may name; any other is
-# refused, since the name is written into the query.
-PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset(
-    [str(FIELDS[name].property) for name in LIST_FIELDS]
-    + [str(f.property) for f in INTERNAL_FIELDS.values() if f.multi],
-)
+# refused, since the name is written into the query text. Spelled out, not
+# derived from the field registry, so the query-text guard can prove the name
+# closed; a unit test keeps it equal to the registry's multi-valued fields.
+PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset({"labels", "components", "fixVersions", "iterations", "iterationIds"})
 
 # People, organisations and links read per row beyond the ones the query
 # decides on (``Pushdown["facts"]``), which are read whole: hydration runs once
@@ -60,9 +56,11 @@ __all__ = [
 def pushed_list_property(entry: dict[str, Any]) -> str:
     """The property of a pushed ``lists`` entry; a ValueError for any other name."""
     prop = str(entry.get("property") or "")
-    if prop not in PUSHED_LIST_PROPERTIES:
-        raise ValueError(f"not a list property: {prop!r}")
-    return prop
+    # The registry's own string is returned, never the entry's: only a member reaches the query text.
+    for known in PUSHED_LIST_PROPERTIES:
+        if known == prop:
+            return known
+    raise ValueError(f"not a list property: {prop!r}")
 
 
 def classification_pending(row: dict[str, Any]) -> bool:

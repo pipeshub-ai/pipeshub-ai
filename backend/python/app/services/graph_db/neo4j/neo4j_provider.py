@@ -1091,6 +1091,9 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
+# The children a record query's walk may enter. At module level, not in the class
+# body, so the query-text guard can prove the walk statements built from it closed.
+_WALK_CHILD_OK = "c.orgId = $org_id AND NOT coalesce(c.isDeleted, false) AND c.recordType IN $record_types"
 # The file-type re-queue's paging index, created by ensure_schema.
 _UNSUPPORTED_PAGE_INDEX = "record_connector_status_id"
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
@@ -27495,9 +27498,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     # the first level the records a root links to as their member. Only the
     # frontier is expanded, so a diamond or a cycle costs one read per level,
     # never one per path as a variable-length pattern would.
-    _WALK_CHILD_OK = (
-        "c.orgId = $org_id AND NOT coalesce(c.isDeleted, false) AND c.recordType IN $record_types"
-    )
     _WALK_LEVEL = f"""
         UNWIND $frontier AS pid
         MATCH (p:Record {{id: pid}})-[r:NODE_RELATION]->(c:Record)

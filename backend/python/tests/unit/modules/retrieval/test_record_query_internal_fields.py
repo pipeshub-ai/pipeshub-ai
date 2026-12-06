@@ -81,6 +81,29 @@ def test_an_internal_list_field_is_pushed_and_compared_as_iterations_is() -> Non
     assert evaluate_all([_cond(field="iteration_id", **{"in": ["jira-sprint-1-8"]})], row).value is False
 
 
+
+def test_the_pushed_list_properties_are_the_registrys_multi_valued_fields() -> None:
+    """The names written into a query are spelled out for the query-text guard; they stay the registry's."""
+    registry = {FIELDS[name].property for name in LIST_FIELDS} | {
+        f.property for f in INTERNAL_FIELDS.values() if f.multi
+    }
+    assert registry == PUSHED_LIST_PROPERTIES
+
+
+@pytest.mark.parametrize("name", [
+    "", "status", "labels}) OR true //", "labels ", "LABELS", "n.labels", "`labels`",
+])
+def test_a_list_property_not_in_the_registry_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="not a list property"):
+        pushed_list_property({"property": name, "values": ["x"]})
+
+
+def test_the_property_returned_is_the_registrys_string_not_the_entrys() -> None:
+    asked = "".join(["fix", "Versions"])
+    got = pushed_list_property({"property": asked})
+    assert got == asked
+    assert any(got is known for known in PUSHED_LIST_PROPERTIES)
+
 @pytest.mark.parametrize(("ticket", "missing"), [
     (None, True),  # no Ticket node
     ({"iterations": ["Sprint 12"]}, True),  # synced before ids were stored: no property
