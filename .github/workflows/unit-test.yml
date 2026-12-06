@@ -733,6 +733,8 @@ jobs:
         run: |
           python -m pytest -p tests.support.shard_plugin --shard="${{ matrix.shard }}/3" tests/integration/spend \
             tests/unit/services/llm_gateway/test_fleet_breaker.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script_redis.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_processes_redis.py \
             tests/unit/modules/pipeline/test_hold_ledger.py \
             tests/unit/modules/pipeline/test_pause_budget_simulation.py \
             tests/unit/services/messaging/test_fleet_state_startup.py \
