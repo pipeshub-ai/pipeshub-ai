@@ -3542,6 +3542,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 else AccessRule.STRICT
             )
             webpage_record.rewrite_permissions = True
+            # A filtered ancestor stays a stub until its real record syncs, whoever reads it (sweep or reindex).
+            webpage_record.is_placeholder = record.is_placeholder
 
             return (webpage_record, permissions)
 
