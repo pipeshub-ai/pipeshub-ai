@@ -30,6 +30,7 @@ from unittest.mock import MagicMock
 import httpx
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -481,12 +482,24 @@ class World:
             await self.graph.delete_sync_points_by_connector_id(connector_id=self.connector_id)
             processor, seen = sync_runner._begin_full_sync_run(self.connector, self.connector_id)
         try:
-            await self.connector.run_sync()
+            incomplete: IncompleteSyncError | None = None
+            try:
+                await self.connector.run_sync()
+            except IncompleteSyncError as exc:
+                incomplete = exc  # ran to the end: the runner still settles the full sync, then fails the run
             if seen is not None:
-                assert await sync_runner._unlink_what_full_sync_missed(
+                settled = await sync_runner._unlink_what_full_sync_missed(
                     self.connector, self.connector_id, self.graph, self.logger, seen
-                ), "the unlink after the full sync failed"
+                )
+                if incomplete is None:
+                    assert settled, "the unlink after the full sync failed"
+                elif not settled:
+                    self.pending_full_sync = True  # the one retry an incomplete full sync owes
+            if incomplete is not None:
+                raise incomplete
         except Exception as exc:
+            if full and not isinstance(exc, IncompleteSyncError):
+                self.pending_full_sync = True  # cut short: the runner owes the next sync in full
             await self._drain()
             if index:
                 await self.index()
@@ -711,6 +724,7 @@ class World:
     # ------------------------------------------------------------------ teardown
 
     async def destroy(self) -> None:
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(self.connector_id)
         if self.connector is not None:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()
