@@ -343,8 +343,14 @@ _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 # `%2541` and `%252541` are escapes too: the `%` of a value's own `%41`, encoded once or more. A server
 # can encode each escape of a value a different number of times, so every depth decodes to one byte.
 _TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))*[0-9A-Fa-f]{2}")
+# A text is decoded again at most this many times, so a long one stays linear. One that still has an
+# escape after them is withheld whole (`WITHHELD`): only an echo built to hide a value nests that deep.
 _MAX_DECODE_PASSES = 8
-WITHHELD = "[withheld: the text repeats a credential too short to mask]"
+WITHHELD = "[withheld: the text repeats a credential that cannot be masked in it]"
+
+
+class _TooDeep(Exception):
+    """A text still has an escape after `_MAX_DECODE_PASSES` more decodings."""
 
 
 def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
@@ -445,7 +451,8 @@ def _decodings(text: str) -> list[dict[str, bool]]:
 def _fully_decoded(view: _View) -> _View | None:
     """``view`` decoded again until nothing changes, mapped to the text it came from, or None if it
     has no escape left. A server can encode the characters of an escape themselves: `%25%32%35%34%31`
-    decodes to `%2541`, and that to `A`."""
+    decodes to `%2541`, and that to `A`. Raises `_TooDeep` if it still has one after
+    `_MAX_DECODE_PASSES`."""
     text, starts, ends = view.text, view.starts, view.ends
     escaped = [after - before for before, after in zip(view.escapes_before, view.escapes_before[1:])]
     changed = False
@@ -474,6 +481,9 @@ def _fully_decoded(view: _View) -> _View | None:
         ends = new_ends + ends[copied_to:]
         escaped = new_escaped + escaped[copied_to:]
         changed = True
+    else:
+        if _TEXT_ESCAPE.search(text):
+            raise _TooDeep
     return _View(text, starts, ends, [0, *accumulate(escaped)]) if changed else None
 
 
@@ -512,11 +522,8 @@ def _decoded_forms(value: str) -> set[str]:
             _url_decoded(value, plus_is_space=plus_is_space, one_level=one_level).text for one_level in (False, True)
         }
         fully = _url_decoded(value, plus_is_space=plus_is_space).text
-        # Each pass makes the form shorter, and a few passes cover any value a server sends.
-        for _ in range(_MAX_DECODE_PASSES):
-            decoded = _TEXT_ESCAPE.sub(lambda escape: chr(int(escape.group()[-2:], 16)), fully)
-            if decoded == fully:
-                break
+        # Each pass makes the form shorter, and a value is one this process sends, so no cap is needed.
+        while (decoded := _TEXT_ESCAPE.sub(lambda escape: chr(int(escape.group()[-2:], 16)), fully)) != fully:
             fully = decoded
         forms.add(fully)
     return forms
@@ -619,12 +626,16 @@ def redact_values(text: str, values: Iterable[object]) -> str:
     holds it (any of its characters percent-encoded, in either case of hex), and overlapping matches
     are masked as one, so no part of either survives. A value under 4 characters is masked where it
     stands alone, encoded or not; if one that could still be a secret is also inside a word, the
-    whole text is ``WITHHELD``."""
+    whole text is ``WITHHELD``, as is a text that still has an escape after `_MAX_DECODE_PASSES`
+    decodings."""
     found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
     found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
     if not text or not found:
         return text
-    spans = sorted(_value_spans(found, text))
+    try:
+        spans = sorted(_value_spans(found, text))
+    except _TooDeep:
+        return WITHHELD
     merged: list[list[int]] = []
     for start, end in spans:
         if merged and start <= merged[-1][1]:

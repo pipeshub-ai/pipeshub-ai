@@ -1070,6 +1070,15 @@ class TestRedactValues:
 
         assert leaks == []
 
+    def test_a_text_too_deep_to_decode_is_withheld(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        prefix = "q7Rz2mXv9LpT4wKsN3bY"
+        # Each pass decodes the last `%31` to `1`, so `%4%3...%31` is `%41` after ten passes.
+        for blocks, expected in ((8, f"rejected {REDACTED}"), (9, WITHHELD), (20, WITHHELD)):
+            assert redact_values(f"rejected {prefix}%4{'%3' * blocks}1", (prefix + "A",)) == expected
+        assert redact_values("the table is 100%25 full", ("q7Rz2mXv9L",)) == "the table is 100%25 full"
+
     @pytest.mark.parametrize("repeated", ["Q", "%51"])
     def test_a_repetitive_value_in_a_long_text_takes_linear_time(self, repeated: str) -> None:
         from app.utils.log_redaction import redact_values
