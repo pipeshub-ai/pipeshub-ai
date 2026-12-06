@@ -9,6 +9,7 @@ Authentication: API token (personal access token or HTTP basic with API token).
 import asyncio
 import uuid
 import re
+from collections import defaultdict
 from collections.abc import AsyncGenerator
 from datetime import datetime
 from logging import Logger
@@ -639,17 +640,18 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # Whether /user/list names deactivated users is not documented, so the listing proves the
             # authenticator present but never absent. A user without an email is an unidentified row.
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
-            # The account each address is linked through now, to tell when an address moved to another account.
-            stored = {
-                u.email.lower(): u
-                for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
-                if u.email and u.source_user_id
-            }
-            listed: set[tuple[str, str]] = set()  # (address, account key) of every user listed this run
-            held_back: list[AppUser] = []  # listed users whose address is linked through another account
+            # The users linked now and the accounts listed this run, by address, to tell when an address moved to
+            # another account.
+            stored: dict[str, list[AppUser]] = defaultdict(list)
+            for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True):
+                if u.email and u.source_user_id and u.id:
+                    stored[u.email.lower()].append(u)
+            listed: dict[str, list[AppUser]] = defaultdict(list)  # in listing order
+            held_back: list[AppUser] = []  # listed users whose address's one link names another account
 
             def moved(u: AppUser) -> bool:
-                return stored.get(u.email.lower(), u).source_user_id != u.source_user_id
+                links = stored.get(u.email.lower(), [])
+                return len(links) == 1 and links[0].source_user_id != u.source_user_id
 
             async def save(app_users: list[AppUser]) -> int:
                 """Link these listed users and move what their pseudo-groups held to them; how many were saved."""
@@ -739,7 +741,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if app_user:
                         app_users.append(app_user)
 
-                listed.update((u.email.lower(), u.source_user_id) for u in app_users)
+                for u in app_users:
+                    listed[u.email.lower()].append(u)
                 held_back += [u for u in app_users if moved(u)]
                 total_synced += await save([u for u in app_users if not moved(u)])
 
@@ -752,18 +755,24 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     break
 
             # A user key "will never change for a given user"
-            # (https://developer.atlassian.com/server/confluence/renamable-users-in-confluence-5-2/), so an address now
-            # on another key went to a new account, e.g. after its user was deleted
-            # (https://confluence.atlassian.com/doc/delete-or-disable-users-138318.html). The person's own grants were
-            # written for the old key, and a page restricted to it is not read again while it is unchanged: they go
-            # before the new key is linked; spaces and groups are written again later this sync. One address can be on
-            # two accounts (https://confluence.atlassian.com/conf86/import-a-space-from-confluence-cloud-1295819332.html),
-            # so an old key still listed with the address keeps it. When the listing was cut, an old key on a page not
-            # read counts as gone: the person may lose grants until their pages are read again, never keep an old key's.
-            for email in {stored[u.email.lower()].email for u in held_back
-                          if (u.email.lower(), stored[u.email.lower()].source_user_id) not in listed}:
-                await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, email)
+            # (https://developer.atlassian.com/server/confluence/renamable-users-in-confluence-5-2/), so an address whose
+            # one link names another key than the one account listed with it went to a new account, e.g. after its
+            # user was deleted (https://confluence.atlassian.com/doc/delete-or-disable-users-138318.html). That user's
+            # grants were written for the old key, and a page restricted to it is not read again while it is
+            # unchanged, so they go first, by the user's node; spaces and groups are written again later this sync.
+            # A failed removal raises before the new key is linked, and the next pass finds the old link and tries
+            # again. Once linked, the old key resolves to nobody (``get_user_by_source_id`` reads the link). On a
+            # listing cut short this acts on what was listed, as on a complete one.
+            # shortcut: an address held by two accounts on either side is left as it was, since the email upsert
+            # cannot place two accounts on one address; revisit with links keyed by account.
+            moved_to = {u.email.lower() for u in held_back}
+            for old in [stored[email][0] for email in sorted(moved_to) if len(listed[email]) == 1]:
+                await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
             total_synced += await save(held_back)
+            # Saved late, a held-back user must not take an address two listed accounts share from the one a save
+            # in listing order would have left linked (the last listed).
+            await save([listed[email][-1] for email in sorted(moved_to)
+                        if listed[email][-1] is not [u for u in held_back if u.email.lower() == email][-1]])
 
             self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
 
