@@ -125,7 +125,9 @@ async def test_a_removal_the_licence_gate_skipped_leaves_the_folder_pending() ->
 @pytest.mark.parametrize("gated", [True, False])
 async def test_the_one_time_drive_relist_waits_for_a_licence(gated: bool) -> None:
     """Its cleanup is skipped while unlicensed, so relisting then would list every drive in full on every run."""
-    from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+    from app.connectors.sources.google.drive.team.connector import (
+        GoogleDriveTeamConnector,
+    )
 
     connector = MagicMock()
     connector._copies_no_source_access = AsyncMock(return_value=gated)
