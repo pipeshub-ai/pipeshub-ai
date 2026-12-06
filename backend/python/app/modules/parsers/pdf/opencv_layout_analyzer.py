@@ -21,6 +21,7 @@ detection actually finds two columns.
 import io
 import logging
 import re
+import weakref
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -61,6 +62,8 @@ class LayoutRegion:
     image_data: Optional[bytes] = None
     image_ext: str = "png"
     table_grid: Optional[List[List[str]]] = None
+    # TABLE only: (top, bottom) in PDF points of each table_grid row, or None when the grid's row geometry is unknown.
+    table_row_spans: Optional[list[tuple[float, float]]] = None
     list_items: List[str] = field(default_factory=list)
     # Box from the layout model; it already spans the figure, so it is not merged or grown.
     from_model: bool = False
@@ -2436,6 +2439,7 @@ def _detect_tables(
     pp_candidates: List[
         Tuple[Tuple[float, float, float, float], Optional[List[List[Optional[str]]]]]
     ] = []
+    known_spans: dict[int, tuple[list[Optional[str]], tuple[float, float]]] = {}
     for t in tables:
         try:
             bbox = tuple(float(v) for v in t.bbox)
@@ -2446,6 +2450,7 @@ def _detect_tables(
         try:
             band, body = _table_grid_and_band(t)
             grid = [*band, *body]
+            _remember_row_spans(known_spans, grid, _table_row_spans(t, len(band)))
         except Exception:
             band, body, grid = [], None, None
         pieces = []
@@ -2467,13 +2472,14 @@ def _detect_tables(
         grid = _rescue_columns_if_single(page, bbox, grid, page_w, page_h)
         if not _is_plausible_table(bbox, grid, page_w, page_h, image_bboxes):
             continue
-        clean_grid = _trim_empty_rows_cols(grid)
+        clean_grid, spans = _trim_with_spans(grid, _known_row_spans(known_spans, grid))
         text = _grid_to_text(clean_grid) if clean_grid else _safe_text_in_bbox(page, bbox)
         regions.append(LayoutRegion(
             type=LayoutRegionType.TABLE,
             bbox=bbox,
             text=text,
             table_grid=clean_grid,
+            table_row_spans=spans,
         ))
 
     vec_boxes = _detect_table_boxes_from_vectors(page, page_w, page_h)
@@ -2489,18 +2495,19 @@ def _detect_tables(
             continue
         try:
             sub = page.within_bbox(_clamp_bbox(box, page_w, page_h))
-            grid = _extract_table_by_words(sub)
+            grid, spans = _extract_table_and_spans(sub)
         except Exception:
-            grid = None
+            grid = spans = None
         if not _is_plausible_table(box, grid, page_w, page_h, image_bboxes):
             continue
-        clean_grid = _trim_empty_rows_cols(grid)
+        clean_grid, spans = _trim_with_spans(grid, spans)
         text = _grid_to_text(clean_grid) if clean_grid else _safe_text_in_bbox(page, box)
         regions.append(LayoutRegion(
             type=LayoutRegionType.TABLE,
             bbox=box,
             text=text,
             table_grid=clean_grid,
+            table_row_spans=spans,
         ))
 
     n_hor_rules = 0
@@ -2648,9 +2655,11 @@ def _detect_ruled_row_tables(
         return []
     out: list[LayoutRegion] = []
     pieces: list[tuple[tuple[float, float, float, float], list[list[Optional[str]]]]] = []
+    known_spans: dict[int, tuple[list[Optional[str]], tuple[float, float]]] = {}
     for t in tables:
         try:
             band, body = _table_grid_and_band(t)
+            _remember_row_spans(known_spans, [*band, *body], _table_row_spans(t, len(band)))
             pieces.extend(_split_stacked_table(t, body, band))
         except Exception:
             continue
@@ -2665,7 +2674,7 @@ def _detect_ruled_row_tables(
             continue
         if not _is_plausible_table(bbox, grid, page_w, page_h, image_bboxes):
             continue
-        clean = _trim_empty_rows_cols(grid)
+        clean, spans = _trim_with_spans(grid, _known_row_spans(known_spans, grid))
         if len(clean) < _RULED_ROWS_MIN_ROWS:
             continue
         cell_words = sorted(len(c.split()) for row in clean for c in row if c and c.strip())
@@ -2676,6 +2685,7 @@ def _detect_ruled_row_tables(
             bbox=bbox,
             text=_grid_to_text(clean),
             table_grid=clean,
+            table_row_spans=spans,
         ))
     return out
 
@@ -2795,10 +2805,10 @@ def _detect_aligned_tables(
             )
             try:
                 sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
-                grid = _extract_table_by_words(sub, _ALIGNED_SETTINGS)
+                grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
             except Exception:
                 continue
-            clean = _trim_empty_rows_cols(grid)
+            clean, spans = _trim_with_spans(grid, spans)
             if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
                 continue
             if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
@@ -2807,7 +2817,7 @@ def _detect_aligned_tables(
                 continue
             out.append(LayoutRegion(
                 type=LayoutRegionType.TABLE, bbox=bbox,
-                text=_grid_to_text(clean), table_grid=clean,
+                text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
             ))
     return out
 
@@ -2826,8 +2836,15 @@ _PROJ_MAX_CROSSING = 0.15
 def _grid_by_projection(words: list[dict[str, Any]]) -> Optional[list[list[str]]]:
     """Grid that keeps every word: rows are text lines, columns are split at
     vertical whitespace channels most rows share."""
+    return _grid_and_spans_by_projection(words)[0]
+
+
+def _grid_and_spans_by_projection(
+    words: list[dict[str, Any]],
+) -> tuple[Optional[list[list[str]]], Optional[list[tuple[float, float]]]]:
+    """``_grid_by_projection`` and the (top, bottom) of each of its rows."""
     if not words:
-        return None
+        return None, None
     rows: list[list[dict[str, Any]]] = []
     for w in sorted(words, key=lambda w: (float(w["top"]) + float(w["bottom"])) / 2):
         cy = (float(w["top"]) + float(w["bottom"])) / 2
@@ -2861,7 +2878,10 @@ def _grid_by_projection(words: list[dict[str, Any]]) -> Optional[list[list[str]]
             cx = (float(w["x0"]) + float(w["x1"])) / 2
             cells[sum(1 for c in cuts if cx > c)].append(str(w["text"]))
         grid.append([" ".join(c) for c in cells])
-    return grid
+    spans = [
+        (min(float(w["top"]) for w in row), max(float(w["bottom"]) for w in row)) for row in rows
+    ]
+    return grid, spans
 
 
 def _detect_model_boxes(
@@ -2909,17 +2929,18 @@ def _prefer_model_tables(
         bbox = _clamp_bbox((fx0 * page_w, fy0 * page_h, fx1 * page_w, fy1 * page_h), page_w, page_h)
         if not _valid_bbox(bbox) or any(_boxes_overlap(bbox, m.bbox) for m in model):
             continue
-        grid = _reextract_grid_for_bbox(page, bbox, page_w, page_h)
+        grid, spans = _reextract_grid_and_spans(page, bbox, page_w, page_h)
         words = [w for w in all_words if _word_center_in_bbox(w, bbox)]
         if (not grid or max(len(r) for r in grid) < 2
                 or _grid_char_coverage(grid, words) < _GRID_MIN_WORD_COVERAGE):
             # pdfplumber's finders cover only part of the box, or find one column
             # in an unruled table; split it by whitespace instead.
-            grid = _trim_empty_rows_cols(_grid_by_projection(words))
+            grid, spans = _trim_with_spans(*_grid_and_spans_by_projection(words))
         if not grid or len(grid) < 2 or max(len(r) for r in grid) < 2:
             continue
         model.append(LayoutRegion(
             type=LayoutRegionType.TABLE, bbox=bbox, text=_grid_to_text(grid), table_grid=grid,
+            table_row_spans=spans,
         ))
     kept = [r for r in rule_tables if not any(_boxes_overlap(r.bbox, m.bbox) for m in model)]
     return kept + model
@@ -2983,6 +3004,10 @@ def _table_grid_by_words(
     return [*band, *grid]
 
 
+# The row extents ``_table_grid_and_band`` measured for each table, read by ``_table_row_spans``.
+_ROW_EXTENTS: "weakref.WeakKeyDictionary[Table, list[tuple[float, float]]]" = weakref.WeakKeyDictionary()
+
+
 def _table_grid_and_band(
     table: "Table", region: Optional["Page"] = None,
 ) -> tuple[list[list[str | None]], list[list[str | None]]]:
@@ -3033,6 +3058,9 @@ def _table_grid_and_band(
     if not cells:
         return [], table.extract()
     placed: list[tuple[dict[str, Any], int, int]] = []
+    # Each row's (top, bottom) grown to cover the words placed in it: a word outside every
+    # cell joins the nearest row's text, so its citation box must reach it too.
+    extents = [(float(r.bbox[1]), float(r.bbox[3])) for r in rows]
     for w in words:
         cx = (float(w["x0"]) + float(w["x1"])) / 2.0
         cy = (float(w["top"]) + float(w["bottom"])) / 2.0
@@ -3048,6 +3076,10 @@ def _table_grid_and_band(
             )
         buckets[home[0]][home[1]].extend(w["chars"])
         placed.append((w, home[0], home[1]))
+        if str(w.get("text", "")).strip():
+            top, bottom = extents[home[0]]
+            extents[home[0]] = (min(top, float(w["top"])), max(bottom, float(w["bottom"])))
+    _ROW_EXTENTS[table] = extents
 
     grid: list[list[Optional[str]]] = []
     for row, row_buckets in zip(rows, buckets):
@@ -3299,12 +3331,73 @@ def _extract_table_by_words(
     page: "Page", settings: Optional[dict[str, Any]] = None,
 ) -> Optional[list[list[Optional[str]]]]:
     """``page.extract_table(settings)`` built on ``_table_grid_by_words``."""
+    return _extract_table_and_spans(page, settings)[0]
+
+
+def _extract_table_and_spans(
+    page: "Page", settings: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[list[list[Optional[str]]]], Optional[list[tuple[float, float]]]]:
+    """``_extract_table_by_words`` and the (top, bottom) of each of its rows."""
     tables = page.find_tables(settings) if settings else page.find_tables()
     if not tables:
-        return None
+        return None, None
     # Same pick as pdfplumber's extract_table: most cells, then topmost, leftmost.
     largest = min(tables, key=lambda t: (-len(t.cells), t.bbox[1], t.bbox[0]))
-    return _table_grid_by_words(largest, region=page)
+    band, body = _table_grid_and_band(largest, page)
+    return [*band, *body], _table_row_spans(largest, len(band))
+
+
+def _table_row_spans(table: "Table", n_band: int) -> list[tuple[float, float]]:
+    """(top, bottom) of each row of ``[*band, *grid]`` from ``_table_grid_and_band``.
+
+    shortcut: the header band rows and row 0 all get row 0's span, as the band was cut out of
+    it; split the span at the band's last line if a header row's or first row's box matters.
+    """
+    spans = _ROW_EXTENTS.get(table) or [(float(r.bbox[1]), float(r.bbox[3])) for r in table.rows]
+    return spans[:1] * n_band + spans
+
+
+def _remember_row_spans(
+    known: dict[int, tuple[list[Optional[str]], tuple[float, float]]],
+    grid: Optional[list[list[Optional[str]]]],
+    spans: Optional[list[tuple[float, float]]],
+) -> None:
+    """Record each row list of *grid* with its span, for ``_known_row_spans``.
+
+    The entry holds the row itself, so its id cannot be reused while *known* lives.
+    """
+    if grid and spans and len(spans) == len(grid):
+        known.update((id(row), (row, span)) for row, span in zip(grid, spans))
+
+
+def _known_row_spans(
+    known: dict[int, tuple[list[Optional[str]], tuple[float, float]]],
+    grid: Optional[list[list[Optional[str]]]],
+) -> Optional[list[tuple[float, float]]]:
+    """Spans of *grid* when every row is a list recorded by ``_remember_row_spans``.
+
+    Splitting and stacking candidates reuse the row lists, so their spans follow;
+    a grid extracted again has new rows and gets None.
+    """
+    spans = []
+    for row in grid or ():
+        entry = known.get(id(row))
+        if entry is None or entry[0] is not row:
+            return None
+        spans.append(entry[1])
+    return spans or None
+
+
+def _trim_with_spans(
+    grid: Optional[list[list[Optional[str]]]],
+    spans: Optional[list[tuple[float, float]]],
+) -> tuple[Optional[list[list[Optional[str]]]], Optional[list[tuple[float, float]]]]:
+    """``_trim_empty_rows_cols(grid)`` and the spans of the rows it keeps (None when they do not line up)."""
+    clean = _trim_empty_rows_cols(grid)
+    if not clean or not spans or len(spans) != len(grid):
+        return clean, None
+    kept = [s for row, s in zip(grid, spans) if any(c is not None and str(c).strip() for c in row)]
+    return clean, kept if len(kept) == len(clean) else None
 
 
 # Share of the characters inside a table's bbox its grid must keep. Below it the
@@ -3388,12 +3481,22 @@ def _reextract_grid_for_bbox(
     page_w: float,
     page_h: float,
 ) -> Optional[List[List[Optional[str]]]]:
+    return _reextract_grid_and_spans(page, bbox, page_w, page_h)[0]
+
+
+def _reextract_grid_and_spans(
+    page: "Page",
+    bbox: tuple[float, float, float, float],
+    page_w: float,
+    page_h: float,
+) -> tuple[Optional[list[list[Optional[str]]]], Optional[list[tuple[float, float]]]]:
+    """``_reextract_grid_for_bbox`` and the (top, bottom) of each of its rows."""
     try:
         sub = page.within_bbox(_clamp_bbox(_snap_to_border(page, bbox), page_w, page_h))
     except Exception:
-        return None
+        return None, None
     if sub is None:
-        return None
+        return None, None
 
     strategies = [
         None,  # pdfplumber defaults (rule lines)
@@ -3413,13 +3516,14 @@ def _reextract_grid_for_bbox(
     # text strategies can split a chart's value labels into more columns while
     # silently dropping some of them.
     best: Optional[List[List[Optional[str]]]] = None
+    best_spans: Optional[list[tuple[float, float]]] = None
     best_key: tuple[bool, float] = (False, -1.0)
     for s in strategies:
         try:
-            grid = _extract_table_by_words(sub, s)
+            grid, spans = _extract_table_and_spans(sub, s)
         except Exception:
-            grid = None
-        clean = _trim_empty_rows_cols(grid)
+            grid = spans = None
+        clean, spans = _trim_with_spans(grid, spans)
         if not clean or len(clean) < 2 or not clean[0]:
             continue
         coverage = _grid_char_coverage(clean, bbox_words)
@@ -3427,8 +3531,8 @@ def _reextract_grid_for_bbox(
         key = (keeps_words, float(len(clean[0])) if keeps_words else coverage)
         if key > best_key:
             best_key = key
-            best = clean
-    return best
+            best, best_spans = clean, spans
+    return best, best_spans
 
 
 def _detect_borderless_tables(
@@ -3624,6 +3728,7 @@ def _detect_borderless_tables(
             continue
 
         best_clean: Optional[List[List[Optional[str]]]] = None
+        best_spans: Optional[list[tuple[float, float]]] = None
         best_cols = 0
         try:
             sub = page.within_bbox(bbox)
@@ -3632,16 +3737,16 @@ def _detect_borderless_tables(
         if sub is not None:
             for s in (settings_text, settings_lines):
                 try:
-                    grid = _extract_table_by_words(sub, s)
+                    grid, spans = _extract_table_and_spans(sub, s)
                 except Exception:
-                    grid = None
-                clean = _trim_empty_rows_cols(grid)
+                    grid = spans = None
+                clean, spans = _trim_with_spans(grid, spans)
                 if not clean or len(clean) < 2 or not clean[0]:
                     continue
                 n_cols = len(clean[0])
                 if n_cols > best_cols:
                     best_cols = n_cols
-                    best_clean = clean
+                    best_clean, best_spans = clean, spans
 
         clean = best_clean
         if not clean or len(clean) < 2 or not clean[0] or len(clean[0]) < 2:
@@ -3656,6 +3761,7 @@ def _detect_borderless_tables(
             bbox=bbox,
             text=text,
             table_grid=clean,
+            table_row_spans=best_spans,
         ))
     return out
 
@@ -4251,14 +4357,14 @@ def _split_side_by_side_tables(
             continue
         parts: list[LayoutRegion] = []
         for box in boxes:
-            grid = _reextract_grid_for_bbox(page, box, page_w, page_h)
+            grid, spans = _reextract_grid_and_spans(page, box, page_w, page_h)
             box_words = [w for w in all_words if _word_center_in_bbox(w, box)]
             if not grid or _grid_char_coverage(grid, box_words) < _GRID_MIN_WORD_COVERAGE:
                 parts = []
                 break
             parts.append(LayoutRegion(
                 type=LayoutRegionType.TABLE, bbox=box, text=_grid_to_text(grid),
-                table_grid=grid, font_size=r.font_size, is_bold=r.is_bold,
+                table_grid=grid, table_row_spans=spans, font_size=r.font_size, is_bold=r.is_bold,
             ))
         if not parts:
             result.append(r)
@@ -5352,6 +5458,7 @@ def _merge_regions(primary: LayoutRegion, other: LayoutRegion) -> LayoutRegion:
         image_data=new_image_data,
         image_ext=primary.image_ext,
         table_grid=primary.table_grid,
+        table_row_spans=primary.table_row_spans,
         list_items=new_list_items,
         from_model=primary.from_model,
     )
@@ -5364,9 +5471,10 @@ def _reextract_region_payload(
     if region.type == LayoutRegionType.TABLE:
         if page is None:
             return region
-        grid = _reextract_grid_for_bbox(page, region.bbox, page_w, page_h)
+        grid, spans = _reextract_grid_and_spans(page, region.bbox, page_w, page_h)
         if grid:
             region.table_grid = grid
+            region.table_row_spans = spans
             region.text = _grid_to_text(grid)
         return region
 

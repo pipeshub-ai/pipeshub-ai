@@ -12282,6 +12282,7 @@ components:
         - recordGroupType
         - indexingStatus
         - reason
+        - uploadedBy
         - embedDone
         - embedTotal
         - createdAt
@@ -12365,6 +12366,10 @@ components:
           type: string
           nullable: true
           description: Failure or status reason when set; otherwise `null`.
+        uploadedBy:
+          type: string
+          nullable: true
+          description: User id of the person who added a collection item; `null` when the item records none (connector items, apps).
         embedDone:
           type: integer
           nullable: true
