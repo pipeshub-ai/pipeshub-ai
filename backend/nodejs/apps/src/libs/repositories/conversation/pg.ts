@@ -3362,6 +3362,7 @@ export class PgConversationRepository
       state: ClosedShareRequestState;
       by?: readonly string[];
       notSince?: string | null;
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]> {
