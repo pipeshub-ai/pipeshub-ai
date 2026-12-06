@@ -63,6 +63,7 @@ export function ChatInputExpansionPanel({
   return (
     <Flex
       id={id}
+      data-chat-expansion-panel
       direction="column"
       gap="2"
       style={{

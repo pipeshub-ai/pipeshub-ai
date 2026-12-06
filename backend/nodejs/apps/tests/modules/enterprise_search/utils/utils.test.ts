@@ -486,6 +486,15 @@ describe('Enterprise Search Utils', () => {
       expect(message.unavailableTools).to.deep.equal([{ ...gmail, needed: true }, { ...gmail, instanceId: 'i-2' }])
     })
 
+    it("keeps an action's scope (org, personal or unknown), and only a known one", () => {
+      const jira = { kind: 'toolset', instanceId: 'i-jira', displayName: 'Jira', problem: 'not_configured', sharedCredential: false, userCanConnect: false }
+      const message = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', unavailableTools: [{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2', scope: 'everyone' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }] },
+      } as any)
+      expect(message.unavailableTools).to.deep.equal([{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }])
+    })
+
     it('stores no unavailableTools when the run had none', () => {
       const message = buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hi', unavailableTools: [] } } as any)
       expect(message).to.not.have.property('unavailableTools')
@@ -4214,7 +4223,7 @@ describe('chatSessions helpers', () => {
     expect(ids).to.deep.equal([String(accessible)])
     const [scope, own] = (find.firstCall.args[0] as { $and: Array<Record<string, unknown>> }).$and
     // The policy's own filter, as given, and the rule that a Compare models branch is never listed.
-    expect(scope).to.deep.equal({ $and: [filter, { compareOf: { $exists: false } }] })
+    expect(scope).to.deep.equal({ $and: [{ $and: [filter, { isTemporary: { $ne: true } }] }, { compareOf: { $exists: false } }] })
     expect(own).to.deep.equal({ orgId: new mongoose.Types.ObjectId(VALID_OID2), userId: new mongoose.Types.ObjectId(VALID_OID) })
     expect(chain.sort.firstCall.args[0]).to.deep.equal({ lastActivityAt: -1, _id: -1 })
     // one past the cap, to tell whether the scan was cut short

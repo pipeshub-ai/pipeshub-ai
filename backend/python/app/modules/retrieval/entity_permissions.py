@@ -28,6 +28,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.modules.retrieval.person_identity import expand_person_nodes, people_of
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
+    candidate_filters,
     limits_rows,
     resolve_request_scopes,
     row_limit_key,
@@ -46,7 +47,10 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
 
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.graph_db.interface.graph_db_provider import (
+        IGraphDBProvider,
+        RowScope,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +82,12 @@ SEARCH_DEADLINE_SECONDS = 4.0
 # On a large entity collection under load the vector search alone can use the
 # whole deadline, leaving no time for a single permission probe.
 PROBE_MIN_SECONDS = 1.5
+# The user's grants are one statement, which a graph store plans cold after a
+# restart or a plan-cache eviction: seconds on Neo4j. A search reads them while
+# the vector request runs and waits for what is left at most this long, outside
+# SEARCH_DEADLINE_SECONDS, so a cold plan does not leave the probes no time.
+# Past it the search fails closed (EntitySearchTimedOut).
+ACCESS_RESOLVE_CAP_SECONDS = 20.0
 # Probes may use the whole deadline; the spellings of the records they found
 # are still looked up, as one keyed query.
 NAME_LOOKUP_MIN_SECONDS = 1.0
@@ -130,7 +140,7 @@ class EntityAccessContext:
     # The turn's limit (a selection below app level, a saved agent's or a
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
-    row_scopes: tuple[SelectionScope, ...] = ()
+    row_scopes: tuple[RowScope, ...] = ()
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -142,7 +152,7 @@ class EntityAccessContext:
     @property
     def limited_group_ids(self) -> frozenset[str]:
         """Record groups the turn's limit names (selection or bound), nested ones included."""
-        return frozenset(g for scope in self.row_scopes for g in scope.groups)
+        return frozenset(g for scope in self.row_scopes if hasattr(scope, "groups") for g in scope.groups)
 
     def connector_scope(self, entity_type: str, entity_id: str) -> list[str]:
         """Connectors whose records may be listed for this entity. A record
@@ -345,7 +355,7 @@ async def _load_access_context(
 
 async def _row_scopes(
     graph_provider: "IGraphDBProvider", context: EntityAccessContext, filters: Mapping[str, Any] | None,
-) -> tuple[SelectionScope, ...]:
+) -> tuple[RowScope, ...]:
     try:
         _, scopes = await resolve_request_scopes(graph_provider, context.user_key, context.org_id, filters)
     except PermissionVerificationUnavailableError as exc:
@@ -357,7 +367,8 @@ async def _row_scopes(
     # sources already limit; only scopes that cut into an app narrow anything.
     return tuple(
         scope for scope in scopes
-        if scope.groups or scope.records or not context.app_ids <= scope.app_ids
+        if not isinstance(scope, SelectionScope)
+        or scope.groups or scope.records or not context.app_ids <= scope.app_ids
     )
 
 
@@ -376,6 +387,23 @@ async def _fetch_permitted(
     candidate window per ref. The query only pages: it is given every
     connector of the refs, so each window comes back whole and in order, and
     one ``check_access`` decides all of its rows."""
+    found = await _candidate_windows(
+        graph_provider, context, refs, record_types=record_types, offset=offset, window=window, deadline=deadline,
+    )
+    return await _admit_windows(graph_provider, context, found, limit_per_entity=limit_per_entity)
+
+
+async def _candidate_windows(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    refs: list[dict[str, Any]],
+    *,
+    record_types: list[str] | None,
+    offset: int,
+    window: int,
+    deadline: float,
+) -> dict[tuple[str, str], PermittedEntityRows]:
+    """One candidate window per ref, not yet access-checked."""
     timeout = max(0.0, deadline - time.monotonic()) + SERVER_TIMEOUT_GRACE_SECONDS
     try:
         found = await graph_provider.get_permitted_entity_records(
@@ -384,7 +412,7 @@ async def _fetch_permitted(
             context.user_key,
             app_level_connector_ids=sorted({c for ref in refs for c in ref.get("connectorIds") or ()}),
             record_types=record_types,
-            within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+            within=candidate_filters(context.row_scopes),
             limit_per_entity=window,
             offset=offset,
             window=window,
@@ -399,6 +427,17 @@ async def _fetch_permitted(
                 f"Entity record lookup returned {len(rows)} of {rows.window_size} candidates "
                 f"for {entity_type}/{entity_id}"
             )
+    return found
+
+
+async def _admit_windows(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    found: dict[tuple[str, str], PermittedEntityRows],
+    *,
+    limit_per_entity: int,
+) -> dict[tuple[str, str], PermittedEntityRows]:
+    """The rows of each candidate window the access check admits, first ``limit_per_entity`` kept."""
     admitted = await admitted_node_ids(
         graph_provider, context, (str(row.get("_key") or "") for rows in found.values() for row in rows),
     )
@@ -422,13 +461,9 @@ async def admitted_node_ids(
     if not ids:
         return frozenset()
     try:
-        resolved = context._resolved_access
-        if "access" not in resolved:
-            resolved["access"] = await graph_provider.get_knowledge_hub_access_v3(
-                context.user_key, context.org_id,
-            )
+        access = await _user_access(graph_provider, context)
         check = await graph_provider.check_access(
-            context.user_key, context.org_id, node_ids=ids, access=resolved["access"],
+            context.user_key, context.org_id, node_ids=ids, access=access,
             scopes=context.row_scopes,
         )
         return frozenset(check.node_ids_in_scope if context.row_scopes else check.node_ids)
@@ -436,11 +471,108 @@ async def admitted_node_ids(
         raise EntityAccessError("Entity access check failed") from exc
 
 
+# The loop holds tasks weakly: a grants read is held here until it ends, also after its context let it go.
+_ACCESS_READS: set[asyncio.Task] = set()
+
+
+def _join_grants_read(graph_provider: "IGraphDBProvider", context: EntityAccessContext) -> asyncio.Task:
+    """The context's one grants read, started when there is none or the last one failed or was stopped
+    (decided here, when joining, so nobody joins a read that already failed). The caller counts as
+    needing it until ``_leave_grants_read``. The statement is bounded by ``ACCESS_RESOLVE_CAP_SECONDS``
+    in the store. Searches of one context run at once: entity linking searches every mention on one."""
+    resolved = context._resolved_access
+    task = resolved.get("read")
+    if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+        task = spawn_in_request(graph_provider.get_knowledge_hub_access_v3(
+            context.user_key, context.org_id, timeout=ACCESS_RESOLVE_CAP_SECONDS,
+        ))
+        _ACCESS_READS.add(task)
+        task.add_done_callback(_ACCESS_READS.discard)
+        # A failure nobody waited for is retrieved, so it is not logged as lost.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        resolved["read"], resolved["users"] = task, 0
+    resolved["users"] += 1
+    return task
+
+
+def _leave_grants_read(context: EntityAccessContext, task: asyncio.Task) -> None:
+    """The caller no longer needs ``task``. The last one to leave a read still running detaches it from
+    the context, then stops it; a read that finished stays for the next check."""
+    resolved = context._resolved_access
+    if resolved.get("read") is not task:      # replaced since: it failed or was stopped
+        return
+    resolved["users"] -= 1
+    if resolved["users"] == 0 and not task.done():
+        del resolved["read"]
+        task.cancel()
+
+
+@dataclass
+class _Grants:
+    """The grants read a search started or joined, awaited when an access decision first needs it, at most
+    ``ACCESS_RESOLVE_CAP_SECONDS``. ``waited`` is not charged to the search's deadline. Held here, so the
+    search sees its own read fail even after the context dropped it for the next check."""
+
+    read: asyncio.Task | None
+    waited: float = 0.0
+    _awaited: bool = False
+
+    @property
+    def pending(self) -> bool:
+        """Whether an access decision still has to wait for the read."""
+        return self.read is not None and not self._awaited
+
+    async def ready(self) -> None:
+        if not self.pending:
+            return
+        self._awaited = True
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(asyncio.shield(self.read), ACCESS_RESOLVE_CAP_SECONDS)
+        except TimeoutError as exc:
+            raise EntitySearchTimedOut(
+                "Entity search timed out before it could check the matches the user may reach"
+            ) from exc
+        except Exception as exc:
+            raise EntityAccessError("Entity access check failed") from exc
+        finally:
+            self.waited = time.monotonic() - started
+
+
+async def _user_access(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, timeout: float | None = None,
+) -> Any:  # noqa: ANN401 - the provider's access object
+    """The user's grants, read once per context: the context's read when one is running or succeeded,
+    else a read of the caller's own, bounded by ``timeout`` when given."""
+    resolved = context._resolved_access
+    if "access" in resolved:
+        return resolved["access"]
+    task = resolved.get("read")
+    if task is not None and not task.done():
+        task = _join_grants_read(graph_provider, context)
+        try:
+            # Shielded: this wait cut short leaves the read to the others that need it.
+            access = await asyncio.wait_for(asyncio.shield(task), timeout)
+        finally:
+            _leave_grants_read(context, task)
+    elif task is not None and not task.cancelled() and task.exception() is None:
+        access = task.result()
+    elif timeout is None:
+        access = await graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id)
+    else:      # bounded in the store and here, as the context's read is
+        access = await asyncio.wait_for(
+            graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id, timeout=timeout), timeout,
+        )
+    resolved["access"] = access
+    return access
+
+
 async def _run_probes(
     graph_provider: "IGraphDBProvider",
     context: EntityAccessContext,
     probes: list[_Probe],
     deadline: float,
+    grants: _Grants | None = None,
 ) -> tuple[int, bool]:
     """Find permitted records for every probe in rounds, one candidate query
     and one access check per round, each walking a wider window of the newest
@@ -450,15 +582,21 @@ async def _run_probes(
 
     A record group the user reaches is first asked of the access check: an
     admitted one is kept without records, a refused one is probed like any
-    other entity."""
+    other entity. The wait for ``grants`` is not charged to ``deadline``."""
+    grants = grants or _Grants(None)
+
+    def until() -> float:
+        return deadline + grants.waited
+
     reachable = [
         p for p in probes
         if p.entity_type == RECORD_GROUP_ENTITY_TYPE and p.entity_id in context.record_group_ids
     ]
     if reachable:
+        await grants.ready()
         try:
             admitted = await _within(
-                deadline, admitted_node_ids(graph_provider, context, (p.entity_id for p in reachable)),
+                until(), admitted_node_ids(graph_provider, context, (p.entity_id for p in reachable)),
             )
         except TimeoutError:
             return 0, True
@@ -474,7 +612,7 @@ async def _run_probes(
         ]
         if not pending:
             break
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= until():
             timed_out = True
             break
         rounds += 1
@@ -482,17 +620,31 @@ async def _run_probes(
         # Undecided probes have walked the same windows so far, so one offset
         # serves them all.
         offset = pending[0].walked
+        # One timer for the round's query and access check, as when they were one call; it is paused while
+        # the round waits for the grants, so that wait is not charged to it.
+        loop = asyncio.get_running_loop()
         try:
-            by_entity = await _within(deadline, _fetch_permitted(
-                graph_provider,
-                context,
-                [{"id": p.entity_id, "type": p.entity_type, "connectorIds": p.connector_ids} for p in pending],
-                record_types=None,
-                limit_per_entity=PREVIEW_RECORD_COUNT + 1,
-                offset=offset,
-                window=window,
-                deadline=deadline,
-            ))
+            async with asyncio.timeout_at(loop.time() + max(0.0, until() - time.monotonic())) as timer:
+                found = await _candidate_windows(
+                    graph_provider,
+                    context,
+                    [{"id": p.entity_id, "type": p.entity_type, "connectorIds": p.connector_ids} for p in pending],
+                    record_types=None,
+                    offset=offset,
+                    window=window,
+                    deadline=until(),
+                )
+                # an entity with no candidates needs no grants
+                if grants.pending and any(len(rows) for rows in found.values()):
+                    left = (timer.when() or loop.time()) - loop.time()
+                    if left <= 0:      # the round's time is spent: it ends undecided, without waiting for grants
+                        raise TimeoutError
+                    timer.reschedule(None)
+                    await grants.ready()
+                    timer.reschedule(loop.time() + max(0.0, left))
+                by_entity = await _admit_windows(
+                    graph_provider, context, found, limit_per_entity=PREVIEW_RECORD_COUNT + 1,
+                )
         except TimeoutError:
             timed_out = True
             break
@@ -675,81 +827,91 @@ async def search_entities_for_user(
     passes = _search_passes(context)
     if not passes or time.monotonic() >= deadline:
         return EntitySearchHits()
+    read = None if "access" in context._resolved_access else _join_grants_read(graph_provider, context)
+    grants = _Grants(read)
     try:
-        per_pass = await entity_vector_store.search_entities_passes(
-            query,
-            context.org_id,
-            [EntitySearchPass(rg_ids, connector_ids, org_wide) for _, rg_ids, connector_ids, org_wide in passes],
-            entity_types=entity_types,
-            kinds=kinds,
-            top_k=fetch_k,
-            include_named=include_named,
-        )
-    except Exception as exc:
-        raise EntityAccessError("Entity vector search failed") from exc
+        try:
+            per_pass = await entity_vector_store.search_entities_passes(
+                query,
+                context.org_id,
+                [EntitySearchPass(rg_ids, connector_ids, org_wide) for _, rg_ids, connector_ids, org_wide in passes],
+                entity_types=entity_types,
+                kinds=kinds,
+                top_k=fetch_k,
+                include_named=include_named,
+            )
+        except Exception as exc:
+            raise EntityAccessError("Entity vector search failed") from exc
 
-    seen: set[tuple[str, str]] = set()
-    probes: list[_Probe] = []
-    stats: list[str] = []
-    for (pass_name, *_), hits in zip(passes, per_pass):
-        added = 0
-        for hit in hits:
-            entity_id = hit.get("entityId")
-            entity_type = hit.get("entityType")
-            if not entity_id or entity_type not in allowed:
-                continue
-            if (entity_type, entity_id) in seen or len(probes) >= MAX_EVALUATED_HITS:
-                continue
-            seen.add((entity_type, entity_id))
-            added += 1
-            probes.append(_Probe(
-                hit=hit,
-                entity_id=entity_id,
-                entity_type=entity_type,
-                connector_ids=context.connector_scope(entity_type, entity_id),
-            ))
-        stats.append(f"{pass_name}=hits:{len(hits)},new:{added}")
+        seen: set[tuple[str, str]] = set()
+        probes: list[_Probe] = []
+        stats: list[str] = []
+        for (pass_name, *_), hits in zip(passes, per_pass):
+            added = 0
+            for hit in hits:
+                entity_id = hit.get("entityId")
+                entity_type = hit.get("entityType")
+                if not entity_id or entity_type not in allowed:
+                    continue
+                if (entity_type, entity_id) in seen or len(probes) >= MAX_EVALUATED_HITS:
+                    continue
+                seen.add((entity_type, entity_id))
+                added += 1
+                probes.append(_Probe(
+                    hit=hit,
+                    entity_id=entity_id,
+                    entity_type=entity_type,
+                    connector_ids=context.connector_scope(entity_type, entity_id),
+                ))
+            stats.append(f"{pass_name}=hits:{len(hits)},new:{added}")
 
-    deadline = max(deadline, time.monotonic() + PROBE_MIN_SECONDS)
-    rounds, timed_out = await _run_probes(graph_provider, context, probes, deadline) if probes else (0, False)
-    kept_probes = [probe for probe in probes if _is_kept(probe)]
-    shown_names, naming_timed_out = await _names_from_permitted_records(
-        graph_provider, context, kept_probes, deadline,
-    )
-    kept = [
-        EntityHit(
-            entity_id=probe.entity_id,
-            entity_type=probe.entity_type,
-            name=shown_names[(probe.entity_type, probe.entity_id)],
-            score=float(probe.hit.get("score") or 0.0),
-            records=probe.permitted[:PREVIEW_RECORD_COUNT],
-            more_records=(
-                len(probe.permitted) > PREVIEW_RECORD_COUNT
-                or not probe.exhausted
-                or probe.capped
-            ),
-            filter_name=_stored_name(probe),
-            kind=str(probe.hit.get("kind") or ""),
-            **_record_indexing(probe),
+        deadline = max(deadline, time.monotonic() + PROBE_MIN_SECONDS)
+        rounds, timed_out = (
+            await _run_probes(graph_provider, context, probes, deadline, grants) if probes else (0, False)
         )
-        for probe in kept_probes
-        if (probe.entity_type, probe.entity_id) in shown_names
-    ]
-    kept.sort(key=lambda h: h.score, reverse=True)
-    kept = await _one_hit_per_person(graph_provider, context, kept)
-    undecided = [p for p in probes if not _is_kept(p) and not p.exhausted] if timed_out else []
-    # Only these may change the answer: an undecided match that was walked had
-    # its candidates refused, and must read as no match (see the docstring).
-    unchecked = sum(1 for p in undecided if p.walked == 0)
-    logger.info(
-        "entity search org=%s passes=[%s] evaluated=%d rounds=%d kept=%d deadline_hit=%s "
-        "undecided=%d unchecked=%d naming_timed_out=%s latency_ms=%d",
-        context.org_id, "; ".join(stats), len(probes), rounds, len(kept), timed_out,
-        len(undecided), unchecked, naming_timed_out, int((time.monotonic() - started) * 1000),
-    )
-    if not kept and (unchecked or (naming_timed_out and kept_probes)):
-        raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
-    return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, cut=kept[top_k:])
+        deadline += grants.waited      # not charged to the search
+        kept_probes = [probe for probe in probes if _is_kept(probe)]
+        shown_names, naming_timed_out = await _names_from_permitted_records(
+            graph_provider, context, kept_probes, deadline,
+        )
+        kept = [
+            EntityHit(
+                entity_id=probe.entity_id,
+                entity_type=probe.entity_type,
+                name=shown_names[(probe.entity_type, probe.entity_id)],
+                score=float(probe.hit.get("score") or 0.0),
+                records=probe.permitted[:PREVIEW_RECORD_COUNT],
+                more_records=(
+                    len(probe.permitted) > PREVIEW_RECORD_COUNT
+                    or not probe.exhausted
+                    or probe.capped
+                ),
+                filter_name=_stored_name(probe),
+                kind=str(probe.hit.get("kind") or ""),
+                **_record_indexing(probe),
+            )
+            for probe in kept_probes
+            if (probe.entity_type, probe.entity_id) in shown_names
+        ]
+        kept.sort(key=lambda h: h.score, reverse=True)
+        kept = await _one_hit_per_person(graph_provider, context, kept)
+        undecided = [p for p in probes if not _is_kept(p) and not p.exhausted] if timed_out else []
+        # Only these may change the answer: an undecided match that was walked had
+        # its candidates refused, and must read as no match (see the docstring).
+        unchecked = sum(1 for p in undecided if p.walked == 0)
+        logger.info(
+            "entity search org=%s passes=[%s] evaluated=%d rounds=%d kept=%d deadline_hit=%s "
+            "undecided=%d unchecked=%d naming_timed_out=%s latency_ms=%d",
+            context.org_id, "; ".join(stats), len(probes), rounds, len(kept), timed_out,
+            len(undecided), unchecked, naming_timed_out, int((time.monotonic() - started) * 1000),
+        )
+        if not kept and (unchecked or (naming_timed_out and kept_probes)):
+            raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
+        return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, cut=kept[top_k:])
+    finally:
+        # Whichever way the search ends, a grants read only it still needs does not outlive it.
+        if read is not None:
+            _leave_grants_read(context, read)
 
 
 async def _one_hit_per_person(

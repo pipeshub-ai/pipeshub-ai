@@ -18,6 +18,9 @@ from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    gated as gated_connector,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -261,6 +264,15 @@ def _parse_knowledge_sources(raw_knowledge: list[Any]) -> dict[str, dict[str, An
             filters = json.loads(filters) if filters.strip() else {}
         if not isinstance(filters, dict):
             filters = {}
+        nodes = filters.get("nodes")
+        if nodes is not None and not (
+            isinstance(nodes, list)
+            and all(isinstance(n, dict) and isinstance(n.get("id", ""), str) for n in nodes)
+        ):
+            raise InvalidRequestError(
+                f"The filters of knowledge source '{connector_id}' cannot be read. "
+                "Give nodes as a list of objects whose id is a string."
+            )
 
         knowledge_sources[connector_id] = {
             "connectorId": connector_id,
@@ -1562,13 +1574,39 @@ def _assert_no_personal_toolsets(
         )
 
 
+async def _assert_knowledge_sources_exist(
+    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str,
+) -> None:
+    """Every knowledge source attached to an agent must exist and be visible in the caller's
+    organisation. A connectorId that resolves to nothing would be stored and then resolve to an
+    unknown source on every turn, so it is refused here, as a missing action or MCP server is."""
+    ids = list(dict.fromkeys(connector_ids))
+    if not ids:
+        return
+    try:
+        apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=ids)
+    except Exception as e:
+        error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+        raise AgentError(
+            "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+            status_code=503,
+        ) from e
+    found = {str(a.get("_key") or a.get("id")) for a in apps}
+    missing = [cid for cid in ids if cid not in found]
+    if missing:
+        raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(missing)}.")
+
+
 async def _assert_service_account_knowledge(
     connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, user_id: str, *, bound: bool,
+    licensed: Callable[[], Awaitable[bool]],
 ) -> None:
     """A service-account agent may be used by anyone in the organisation, so it may only be
     given sources shared with the whole organisation: no personal connector, and a collection
-    only when it is bound to a service account. A source that is not the organisation's (or no
-    longer exists) is refused too. The run applies the same rule."""
+    only when it is bound to a service account. Without a licence key, an unbound agent
+    searches as its creator, so it may only be given the connectors everyone can already see.
+    A source that is not the organisation's (or no longer exists) is refused too. The run
+    applies the same rule."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
@@ -1603,4 +1641,22 @@ async def _assert_service_account_knowledge(
         raise InvalidRequestError(
             f"Collections ({', '.join(collections)}) can be attached to a service-account agent only when it is "
             "bound to a service account."
+        )
+    gated = [] if bound else [
+        label(a) for a in apps if a.get("type") != kb and gated_connector(a)
+    ]
+    if not gated:
+        return
+    try:
+        is_licensed = await licensed()
+    except Exception as e:
+        raise AgentError(
+            "The licence couldn't be checked, so this agent can't be saved right now. Please try again in a moment.",
+            status_code=503,
+        ) from e
+    if not is_licensed:
+        raise InvalidRequestError(
+            f"Without a licence key, an agent that isn't bound to a service account searches as its creator, so it "
+            f"can use only sources everyone in the organization can see. Remove {', '.join(gated)}, or bind the "
+            "agent to a service account."
         )

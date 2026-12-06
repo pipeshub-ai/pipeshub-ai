@@ -93,6 +93,8 @@ export function accessFilter(
       {
         orgId: oid(orgId),
         isDeleted: false,
+        // A temporary chat is reached by its id alone, never through a list or a search.
+        isTemporary: { $ne: true },
         ...kindClause(access),
         $or: branches,
       },
@@ -106,8 +108,9 @@ export const scopeFilter = (
   scope: ListScope,
   archiveRules = true,
 ): Filter =>
-  scope.editionFilter ??
-  accessFilter(orgId, userId, scope.access, archiveRules);
+  scope.editionFilter
+    ? { $and: [scope.editionFilter, { isTemporary: { $ne: true } }] }
+    : accessFilter(orgId, userId, scope.access, archiveRules);
 
 const ARCHIVED: Record<ConversationListFilter['archived'], Filter> = {
   no: { isArchived: false },
@@ -470,6 +473,7 @@ export async function archivedAgentGroups(q: {
     userId: oid(q.userId),
     ...(q.editionState ?? ARCHIVED.only),
     isDeleted: false,
+    isTemporary: { $ne: true },
     sessionType: 'agent',
     ...(q.deletedAgentKeys !== null && {
       agentKey: { $nin: q.deletedAgentKeys },

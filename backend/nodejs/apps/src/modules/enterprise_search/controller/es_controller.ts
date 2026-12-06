@@ -35,6 +35,7 @@ import {
   getConversationRepository,
   type ChatSessionDto,
   type ConversationListPart,
+  type EditionRowFilter,
   type EditionSessionFilter,
   type ConversationRepository,
   type SessionScope,
@@ -55,11 +56,18 @@ import {
   ConflictError,
   GatewayTimeoutError,
   InternalServerError,
+  LargePayloadError,
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import {
+  CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+  CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+} from '../../storage/mimetypes/file-types.generated';
 import { logLevelFor } from '../../../libs/utils/error.middleware.utils';
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { abortOnClientClose } from '../../../libs/utils/release-on-close';
 import {
   AICommandOptions,
   AIServiceCommand,
@@ -263,6 +271,13 @@ import { regenerateQuery } from '../utils/chat-command';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { keepsTypedOnly } from '../../agent-harness/domain/commands';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import { envFlag } from '../../../libs/utils/env-flags';
+import {
+  assertNotTemporary,
+  isTemporarySession,
+} from '../utils/temporary-chat';
+import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 /** Node hand-builds the AI request body, so the protocol has to ride in it: a header alone never reaches Python. */
@@ -485,7 +500,10 @@ async function checkedForViewer(
     ),
   ]);
   if (access?.unavailable === true) ids.checkFailed = true;
-  return withArtifacts.messages(access?.messages(messages) ?? messages);
+  // A placeholder for a source the check could not verify says so: the reader check words that answer as unconfirmed.
+  return withArtifacts.messages(
+    access?.messages(messages, { markUnverifiable: true }) ?? messages,
+  );
 }
 
 /** Whether a session change writes fields beyond `own` (the access policy's placement fields or access version). */
@@ -677,7 +695,8 @@ const TURN_READ_STEPS = 10;
  * The rows a page's first and last turns hold past its edges. A turn's rows go with its hidden answer wherever they
  * sit, and a turn can run past either edge of the page, so the rows back to the turn's question and forward to the
  * next one are read through the repository and judged with the page. Each side reads at most `TURN_READ_STEPS` steps
- * of `TURN_READ_ROWS`; past that the turn's rows on the page are hidden as unconfirmed, never shown.
+ * of `TURN_READ_ROWS`; past that the turn's rows on the page are hidden as unconfirmed, never shown. An edition's row
+ * filter (`filter`) is read with them, so the rows around the page are the same rows its `skip` and `total` count.
  */
 interface TurnEdges<M> {
   lead: M[];
@@ -691,12 +710,14 @@ const turnEdgesOf = async <M extends ViewerMessage>(
   messages: M[],
   skip: number,
   total: number,
+  filter?: EditionRowFilter,
 ): Promise<TurnEdges<M>> => {
   const read = async (from: number, limit: number): Promise<M[]> =>
     (await getMessages(conversation._id, {
       orgId: conversation.orgId,
       skip: from,
       limit,
+      ...(filter !== undefined && { filter }),
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
@@ -898,6 +919,8 @@ const redactPageForViewer = async <M extends object>(
   citationsDecided = false,
   // The harness's citation check could not be made: another person's answers are unconfirmed.
   checkFailed = false,
+  // The edition's row filter the page was read with: the rows around the page are read with it too.
+  filter?: EditionRowFilter,
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
@@ -906,6 +929,7 @@ const redactPageForViewer = async <M extends object>(
     messages as unknown as ViewerMessage[],
     skip,
     total,
+    filter,
   );
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
@@ -1029,7 +1053,6 @@ export const validateAttachmentFile = async (
   return actualMime ? { ...passthrough, mimeType: actualMime } : passthrough;
 };
 
-/** Shared with `projects/controller/project.controller.ts` — project file uploads reuse this same chat-attachment pipeline. */
 export const SUPPORTED_CHAT_ATTACHMENT_MIMETYPES = new Set([
   'image/jpeg',
   'image/jpg',
@@ -1042,20 +1065,87 @@ export const SUPPORTED_CHAT_ATTACHMENT_MIMETYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx
   'text/csv',
   'text/tab-separated-values', // .tsv
+  // PowerPoint, and the types that follow it into the file-type registry (`chat_max_bytes`).
+  ...Object.values(CHAT_ATTACHMENT_MIME_TO_CANONICAL),
 ]);
 
+/** Per file, unless the registry gives its type a cap of its own (a deck carries its pictures and fonts). */
+export const CHAT_ATTACHMENT_DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** The largest file any chat attachment type may be: what multer has to let through. */
+export const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = Math.max(
+  CHAT_ATTACHMENT_DEFAULT_MAX_BYTES,
+  ...Object.values(CHAT_ATTACHMENT_MAX_BYTES),
+);
+
+/** What one upload may carry in all, as the query service enforces it: ten files at the default cap, or two decks. */
+export const CHAT_ATTACHMENT_MAX_REQUEST_BYTES =
+  10 * CHAT_ATTACHMENT_DEFAULT_MAX_BYTES;
+
+/** The multipart framing and the conversationId field, on top of the files. */
+export const CHAT_ATTACHMENT_FIELDS_BYTES = 1024 * 1024;
+
+export const chatAttachmentMaxBytes = (mimeType: string): number => {
+  // The internal route forwards the type as sent, so an alias is looked up by its canonical type.
+  const declared = mimeType.trim().toLowerCase();
+  const canonical = Object.prototype.hasOwnProperty.call(
+    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+    declared,
+  )
+    ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[declared]
+    : declared;
+  return (
+    (canonical && CHAT_ATTACHMENT_MAX_BYTES[canonical]) ||
+    CHAT_ATTACHMENT_DEFAULT_MAX_BYTES
+  );
+};
+
+/**
+ * Refuses a file over its type's cap, or an upload over the total, from the bytes multer received (never the size a
+ * client declares). Before base64: that copy is a third larger again.
+ */
+export const assertChatAttachmentSizes = (
+  files: Pick<Express.Multer.File, 'originalname' | 'mimetype' | 'size'>[],
+): void => {
+  let total = 0;
+  for (const file of files) {
+    const max = chatAttachmentMaxBytes(file.mimetype || '');
+    if (file.size > max) {
+      throw new LargePayloadError(
+        `${file.originalname} is larger than the ${Math.floor(max / (1024 * 1024))} MB a file attached to a message can be. Attach a smaller file, or add it to a knowledge base.`,
+      );
+    }
+    total += file.size;
+  }
+  if (total > CHAT_ATTACHMENT_MAX_REQUEST_BYTES) {
+    throw new LargePayloadError(
+      'These attachments are too large to upload together. Attach fewer or smaller files.',
+    );
+  }
+};
+
+// Every extension a supported type is commonly saved with: a named file's type is decided by its extension, so a
+// spelling missing here refuses a file the browser labels correctly (Windows saves web images as .jfif and labels
+// .log text/plain).
 const CHAT_ATTACHMENT_MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
   png: 'image/png',
   txt: 'text/plain',
+  text: 'text/plain',
+  log: 'text/plain',
   md: 'text/markdown',
+  markdown: 'text/markdown',
+  mkd: 'text/markdown',
   mdx: 'text/mdx',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv',
   tsv: 'text/tab-separated-values',
+  ...CHAT_ATTACHMENT_EXTENSION_TO_MIME,
 };
 
 /** Types a client sends when it does not know the real one (curl, SDKs, some browsers). */
@@ -1067,27 +1157,75 @@ const GENERIC_UPLOAD_MIMETYPES = new Set([
   'application/binary',
 ]);
 
+/** `image/jpg` and `image/jpeg` are one type with two spellings; a registry alias (application/x-mspowerpoint) is its canonical type. */
+const canonicalChatMime = (mime: string): string => {
+  if (mime === 'image/jpg') return 'image/jpeg';
+  return Object.prototype.hasOwnProperty.call(
+    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+    mime,
+  )
+    ? (CHAT_ATTACHMENT_MIME_TO_CANONICAL[mime] ?? mime)
+    : mime;
+};
+
+const REGISTRY_CHAT_MIMETYPES = new Set(
+  Object.values(CHAT_ATTACHMENT_MIME_TO_CANONICAL),
+);
+
 /**
- * The supported attachment type for an upload, or null. A generic or missing
- * content type falls back to the file extension, so `curl -F files=@x.xlsx`
- * is not refused for a type the error message says is supported.
+ * A file name's extension, lower-cased, or undefined when it has none. A leading dot (`.env`) starts a name, not an
+ * extension, as Python's `Path.suffix` reads it. A trailing dot is an empty extension, which no type has: Windows
+ * drops it, so `run.exe.` would save as `run.exe`.
+ */
+const chatAttachmentExtension = (name: string): string | undefined => {
+  const dot = name.lastIndexOf('.');
+  return dot <= 0 ? undefined : name.slice(dot + 1).toLowerCase();
+};
+
+/**
+ * The supported attachment type for an upload, or null. A file name with an extension decides the type: a declared
+ * type is honoured only when the extension maps to a supported type of the same kind, so a `run.exe` sent as
+ * `text/plain` is not stored as text, and an unknown or disallowed extension is refused whatever the header claims. A generic or
+ * missing declared type (curl, SDKs, some browsers) falls back to the extension, so `curl -F files=@x.xlsx` is not
+ * refused for a type the error says is supported. A name without an extension (`README`) keeps a supported declared
+ * type, as before.
  */
 export const resolveChatAttachmentMimeType = (
   file: Pick<Express.Multer.File, 'mimetype' | 'originalname'>,
 ): string | null => {
   const declared = (file.mimetype || '').trim().toLowerCase();
-  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
-  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
-  const name = file.originalname || '';
-  const dot = name.lastIndexOf('.');
-  if (dot < 0) return null;
-  const extension = name.slice(dot + 1).toLowerCase();
+  const extension = chatAttachmentExtension(file.originalname || '');
   // Own keys only: a file named "x.constructor" would otherwise resolve to Object.
-  return Object.prototype.hasOwnProperty.call(
-    CHAT_ATTACHMENT_MIME_BY_EXTENSION,
-    extension,
-  )
-    ? (CHAT_ATTACHMENT_MIME_BY_EXTENSION[extension] ?? null)
+  const fromExtension =
+    extension !== undefined &&
+    Object.prototype.hasOwnProperty.call(
+      CHAT_ATTACHMENT_MIME_BY_EXTENSION,
+      extension,
+    )
+      ? (CHAT_ATTACHMENT_MIME_BY_EXTENSION[extension] ?? null)
+      : null;
+  // A generic or missing type is the client saying "I don't know": trust the extension.
+  if (GENERIC_UPLOAD_MIMETYPES.has(declared)) return fromExtension;
+  const canonical = canonicalChatMime(declared);
+  if (!SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(canonical)) return null;
+  if (extension === undefined) return canonical;
+  if (!fromExtension) return null;
+  // A browser labels .ppt and .pptx alike: which of the registry's types the bytes are is the reader's call.
+  if (
+    REGISTRY_CHAT_MIMETYPES.has(canonical) &&
+    REGISTRY_CHAT_MIMETYPES.has(fromExtension)
+  ) {
+    return canonical;
+  }
+  // busboy labels a part sent without a Content-Type text/plain, so on a named file it says no more than a generic
+  // type. Text labels are loose (a .md as text/plain, a .tsv as text/csv), and an image is stored as the type its
+  // bytes are (validateAttachmentFile), so within text or images the extension decides.
+  const family = canonical.slice(0, canonical.indexOf('/') + 1);
+  return canonical === fromExtension ||
+    canonical === 'text/plain' ||
+    ((family === 'text/' || family === 'image/') &&
+      fromExtension.startsWith(family))
+    ? fromExtension
     : null;
 };
 
@@ -1098,6 +1236,7 @@ export const uploadChatAttachments =
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    let clientGone: AbortSignal | undefined;
     try {
       const files = (req.files as Express.Multer.File[]) || [];
       if (!Array.isArray(files) || files.length === 0) {
@@ -1109,11 +1248,12 @@ export const uploadChatAttachments =
         if (!resolved) {
           const received = (file.mimetype || '').trim() || 'none';
           throw new BadRequestError(
-            `Unsupported attachment type: ${file.originalname} (received content type: ${received}). Supported types: PDF, JPEG, PNG, TXT, MD, MDX, DOCX, XLSX, CSV, TSV.`,
+            `Unsupported attachment type: ${file.originalname} (received content type: ${received}). Supported types: PDF, JPEG, PNG, TXT, MD, MDX, DOCX, XLSX, PPTX, PPT, CSV, TSV.`,
           );
         }
         file.mimetype = resolved;
       }
+      assertChatAttachmentSizes(files);
 
       const conversationIdRaw = req.body?.conversationId;
       const conversationId =
@@ -1136,6 +1276,7 @@ export const uploadChatAttachments =
         })),
       };
 
+      clientGone = abortOnClientClose(res);
       const aiCommandOptions: AICommandOptions = {
         uri: `${appConfig.aiBackend}/api/v1/chat/attachments/upload`,
         method: HttpMethod.POST,
@@ -1147,12 +1288,15 @@ export const uploadChatAttachments =
         // Every attempt stores the files as new records, so a retry after a
         // slow first attempt leaves duplicates the user never sees.
         maxAttempts: 1,
+        // The client left (a removed chip, a closed tab): the query service stops reading and storing the file.
+        signal: clientGone,
       };
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiServiceCommand.execute();
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (aiResponse.statusCode >= 400 && aiResponse.data === undefined) {
+      // Every refusal leaves in the error envelope, with Retry-After: the query service answers `{detail}`, and a
+      // 5xx's words reach the reader only when they were written for one.
+      if (aiResponse.statusCode >= 400) {
         throw handleBackendError(aiResponse, 'Upload Chat Attachments');
       }
       const statusCode = aiResponse?.statusCode || 500;
@@ -1160,6 +1304,8 @@ export const uploadChatAttachments =
 
       res.status(statusCode).json(responseData);
     } catch (error: any) {
+      // Nobody is waiting for an answer: an upload the client abandoned is not a server error.
+      if (clientGone?.aborted && !res.writableFinished) return;
       next(handleBackendError(error, 'Upload Chat Attachments'));
     }
   };
@@ -1214,6 +1360,7 @@ export const uploadChatAttachmentsInternal =
     res: Response,
     next: NextFunction,
   ) => {
+    let clientGone: AbortSignal | undefined;
     try {
       await hydrateScopedRequestAsUser(req, appConfig, keyValueStoreService);
 
@@ -1222,6 +1369,7 @@ export const uploadChatAttachmentsInternal =
         throw new BadRequestError('At least one attachment is required');
       }
 
+      assertChatAttachmentSizes(files);
       const normalizedFiles = await Promise.all(
         files.map((file) => validateAttachmentFile(file)),
       );
@@ -1245,6 +1393,7 @@ export const uploadChatAttachmentsInternal =
 
       const aiPayload = { conversationId, attachments, isServiceAgent };
 
+      clientGone = abortOnClientClose(res);
       const aiCommandOptions: AICommandOptions = {
         uri: `${appConfig.aiBackend}/api/v1/chat/attachments/upload`,
         method: HttpMethod.POST,
@@ -1255,12 +1404,14 @@ export const uploadChatAttachmentsInternal =
         body: aiPayload,
         // Not retried, for the same reason as uploadChatAttachments.
         maxAttempts: 1,
+        // The client left (a removed chip, a closed tab): the query service stops reading and storing the file.
+        signal: clientGone,
       };
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiServiceCommand.execute();
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (aiResponse.statusCode >= 400 && aiResponse.data === undefined) {
+      // In the error envelope, as on the public route.
+      if (aiResponse.statusCode >= 400) {
         throw handleBackendError(
           aiResponse,
           'Upload Chat Attachments (Internal)',
@@ -1271,6 +1422,8 @@ export const uploadChatAttachmentsInternal =
 
       res.status(statusCode).json(responseData);
     } catch (error: any) {
+      // Nobody is waiting for an answer: an upload the client abandoned is not a server error.
+      if (clientGone?.aborted && !res.writableFinished) return;
       next(handleBackendError(error, 'Upload Chat Attachments (Internal)'));
     }
   };
@@ -1604,6 +1757,7 @@ export const getConversationById =
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
+        rowFilter,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -1695,6 +1849,61 @@ async function stopDeletedChatRun(
     });
   }
 }
+
+const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
+
+export const purgeTemporaryConversation =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next?: NextFunction,
+  ): Promise<void> => {
+    const requestId = req.context?.requestId;
+    const conversationId = req.params.conversationId ?? '';
+    try {
+      const userId = req.user?.userId as string | undefined;
+      const orgId = req.user?.orgId as string | undefined;
+      const actor = { orgId: String(orgId), userId: String(userId) };
+      const existing = await convRepo().findOwned(
+        { kind: 'chat' },
+        conversationId,
+        actor,
+      );
+      if (!existing) {
+        throw new NotFoundError('Conversation not found');
+      }
+      if (!isTemporarySession(existing)) {
+        throw new BadRequestError('Not a temporary chat');
+      }
+      // Artifacts first (strict); then this chat's attachment recordIds only
+      // (best-effort). A normal chat that uploaded the same file has a different
+      // recordId, so that copy is not touched.
+      await purgeTemporaryChatSideEffects(appConfig, conversationId, {
+        authorization:
+          typeof req.headers.authorization === 'string'
+            ? req.headers.authorization
+            : '',
+        orgId: orgId ?? '',
+        userId: userId ?? '',
+      });
+      const result = await unitOfWork.run((tx) =>
+        convRepo().hardDeleteTemporary(conversationId, actor, tx),
+      );
+      if (!result) {
+        throw new NotFoundError('Conversation not found');
+      }
+      res.status(HTTP_STATUS.NO_CONTENT).end();
+    } catch (error: unknown) {
+      logger.error('Error purging temporary conversation', {
+        requestId,
+        conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (next) next(error);
+      else throw error;
+    }
+  };
 
 const deleteConversation = async (
   appConfig: AppConfig,
@@ -2872,6 +3081,8 @@ async function regenerateAnswersInternal(
         {
           appConfig,
           known: accessMemo,
+          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+          unfiltered: regenHistory,
           ownerId: String(existingConversation.userId),
           ...(typeof existingConversation.agentKey === 'string' &&
             existingConversation.agentKey !== '' && {
@@ -4087,6 +4298,21 @@ async function performFeedbackUpdate(params: {
     throw new InternalServerError('Failed to update feedback');
   }
 
+  // A reader rating another person's answer is told nothing of the asker's run: the stored entry keeps it.
+  const asker = rowOwnerOf(conversation.initiator)(message);
+  if (asker !== String(userId)) {
+    const {
+      runId: _runId,
+      agentKey: _agentKey,
+      agentVersion: _agentVersion,
+      ...forReader
+    } = feedbackEntry as typeof feedbackEntry & {
+      runId?: unknown;
+      agentKey?: unknown;
+      agentVersion?: unknown;
+    };
+    return { updatedConversation: conversation, feedbackEntry: forReader };
+  }
   return { updatedConversation: conversation, feedbackEntry };
 }
 
@@ -4381,6 +4607,7 @@ const setConversationPinned =
 
       // The guard proves the caller can see the chat; this pin is its creator's.
       const grant = conversationGrantOf(req);
+      assertNotTemporary(grant.session);
       const updated = await convRepo().setPinned(
         String(grant.session._id),
         { orgId, userId },
@@ -4745,7 +4972,8 @@ export const search =
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
     try {
-      const { query, limit, filters, rewriteQuery, timeline } = req.body;
+      const { query, limit, filters, rewriteQuery, timeline, codeVectorScope } =
+        req.body;
       // Only the bounds the caller set, so a search without dates sends what it always did.
       const body = req.body as Record<string, unknown>;
       const dateBounds: Record<string, string> = {};
@@ -4782,6 +5010,7 @@ export const search =
           // Sent only when the caller set it, so other searches send what they always did.
           ...(typeof rewriteQuery === 'boolean' ? { rewriteQuery } : {}),
           ...(typeof timeline === 'string' ? { timeline } : {}),
+          ...(typeof codeVectorScope === 'string' ? { codeVectorScope } : {}),
         },
       });
 
@@ -4962,6 +5191,7 @@ export const retrieve =
         'limit',
         'maxChunksPerRecord',
         'rewriteQuery',
+        'codeVectorScope',
         ...SEARCH_DATE_BOUNDS,
       ]) {
         if (body[key] !== undefined) forwarded[key] = body[key];
@@ -6596,6 +6826,7 @@ export const getAgentConversationById =
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
+        rowFilter,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(

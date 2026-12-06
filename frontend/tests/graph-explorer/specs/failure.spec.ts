@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, fake, openExplorer, waitForNodes, FOCUS_BADGE } from './helpers';
+import { cyNodeIds, fake, openExplorer, waitForNodes, FOCUS_BADGE, UI } from './helpers';
 
 test.describe('failure and recovery', () => {
   test('during an outage Expand keeps the picture, shows an error with Retry, and Retry recovers', async ({ page }) => {
@@ -7,8 +7,11 @@ test.describe('failure and recovery', () => {
     await waitForNodes(page, 2);
     const before = await cyNodeIds(page);
     await fake(page, (f) => (f.outage = true));
-    await page.getByRole('button', { name: 'Expand' }).first().click();
+    await page.getByRole('button', { name: UI.showList }).click();
+    await page.getByRole('button', { name: UI.expand }).first().click();
     await expect(page.getByRole('alert')).toContainText("Couldn't load this right now.");
+    await page.getByRole('button', { name: UI.showGraph }).click();
+    await waitForNodes(page, before.length);
     expect(await cyNodeIds(page)).toEqual(before);
     await fake(page, (f) => (f.outage = false));
     await page.getByRole('button', { name: 'Retry' }).click();
@@ -20,10 +23,10 @@ test.describe('failure and recovery', () => {
     await waitForNodes(page, 2);
     const before = await cyNodeIds(page);
     await fake(page, (f) => (f.outage = true));
-    await page.getByRole('button', { name: 'Show as table' }).click();
-    await page.getByRole('row').filter({ hasNotText: FOCUS_BADGE }).nth(1).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('button', { name: UI.showList }).click();
+    await page.getByRole('row').filter({ hasNot: page.getByText(FOCUS_BADGE, { exact: true }) }).nth(1).getByRole('button', { name: UI.open }).click();
     await expect(page.getByRole('alert')).toBeVisible();
-    await page.getByRole('button', { name: 'Show as graph' }).click();
+    await page.getByRole('button', { name: UI.showGraph }).click();
     await waitForNodes(page, before.length);
     expect((await cyNodeIds(page)).sort()).toEqual([...before].sort());
     expect(new URL(page.url()).searchParams.get('node')).toBe('block:b0001');
@@ -76,14 +79,15 @@ test.describe('failure and recovery', () => {
     };
     for (const [status, text] of Object.entries(lines)) {
       await page.evaluate((s) => ((window as unknown as { __fake: { status: string } }).__fake.status = s), status);
-      await page.getByRole('button', { name: 'Show as table' }).click();
-      await page.getByRole('row').filter({ hasNotText: FOCUS_BADGE }).nth(1).getByRole('button', { name: 'Expand' }).click();
+      await page.getByRole('button', { name: UI.showList }).click();
+      // A node shows its links once: each status reads a node not read before.
+      await page.getByRole('button', { name: UI.expand }).first().click();
       await expect(page.getByText(text)).toBeVisible();
-      await page.getByRole('button', { name: 'Show as graph' }).click();
+      await page.getByRole('button', { name: UI.showGraph }).click();
     }
     await page.evaluate(() => ((window as unknown as { __fake: { status: string } }).__fake.status = 'never_built'));
-    await page.getByRole('button', { name: 'Show as table' }).click();
-    await page.getByRole('row').filter({ hasNotText: FOCUS_BADGE }).nth(1).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('button', { name: UI.showList }).click();
+    await page.getByRole('row').filter({ hasNot: page.getByText(FOCUS_BADGE, { exact: true }) }).nth(1).getByRole('button', { name: UI.open }).click();
     await expect(page.getByText('This repository has no code graph yet.')).toBeVisible();
   });
 
@@ -91,8 +95,8 @@ test.describe('failure and recovery', () => {
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
     await page.evaluate(() => ((window as unknown as { __fake: { incomplete: boolean } }).__fake.incomplete = true));
-    await page.getByRole('button', { name: 'Show as table' }).click();
-    await page.getByRole('row').filter({ hasNotText: FOCUS_BADGE }).nth(1).getByRole('button', { name: 'Expand' }).click();
+    await page.getByRole('button', { name: UI.showList }).click();
+    await page.getByRole('row').filter({ hasNot: page.getByText(FOCUS_BADGE, { exact: true }) }).nth(1).getByRole('button', { name: UI.expand }).click();
     await expect(page.getByText('Some links may be missing.')).toBeVisible();
   });
 });

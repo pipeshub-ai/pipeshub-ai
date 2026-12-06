@@ -674,20 +674,23 @@ class Reads(Component):
 
     def __init__(self, stack: Stack, writer: KernelDB, reader: KernelDB, step: int = 1, kh_step: int = 1) -> None:
         super().__init__()
-        from tests.integration.graph_db.postgres.pg_support import corpus
         from tests.integration.graph_db.postgres.test_conformance import PgLayer
         from tests.integration.graph_db.postgres.test_conformance_kh_pg import _Ns
+        from tests.permissions.scenario import load_all
 
         class KhReader(PgLayer):
             name = "postgres-kh"
             not_ready = 0
 
+            def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+                super().__init__(*args, **kwargs)
+                self.refused: list = []      # check() of test_conformance_kh_pg appends the worlds the listing refused as not copied
+
             async def _ns(self, world: Any) -> Any:  # noqa: ANN401
                 await super()._ns(world)
                 return _Ns(self._prefix[world])
-        # scenarios can share a world: each is asked once; ``step``/``kh_step`` keep every n-th (a shorter run). The corpus
-        # PostgreSQL is held to (pg_support.corpus): its gate does not have the access-limit rule yet.
-        self.worlds = list({s.final_world(): s.id for s in corpus()}.items())[::step]
+        # scenarios can share a world: each is asked once; ``step``/``kh_step`` keep every n-th (a shorter run)
+        self.worlds = list({s.final_world(): s.id for s in load_all()}.items())[::step]
         self.kh_worlds = self.worlds[::kh_step]
         self.writer = writer
         self.write_layer = PgLayer(PostgresGraphProvider(log, writer), writer)
@@ -725,11 +728,18 @@ class Reads(Component):
         return [f"{f.kind} {f.scenario} {f.viewer} -> {f.node}: {f.reason}" for f in report.findings]
 
     async def _kh_world(self, world: Any, sid: str) -> list[str]:  # noqa: ANN401
-        from tests.integration.graph_db.postgres.test_conformance_kh_pg import _bad
+        from tests.integration.graph_db.postgres.test_conformance_kh_pg import (
+            KNOWN_REFUSED,
+            _bad,
+        )
         from tests.integration.graph_db.postgres.test_conformance_kh_pg import (
             check as kh_check,
         )
-        return [f"kh {f.kind} {f.scenario} {f.viewer}: {f.detail}" for f in _bad(await kh_check(self.kh, world, sid))]    # type: ignore[arg-type]
+        refused = self.kh.refused.count(world)      # by world: passes may run side by side
+        found = await kh_check(self.kh, world, sid)    # type: ignore[arg-type]
+        if self.kh.refused.count(world) > refused and sid not in KNOWN_REFUSED:      # a refused world is never listed: only a known one may pass unchecked
+            return [f"kh {sid}: refused as not copied, so never held to the oracle, and not in KNOWN_REFUSED"]
+        return [f"kh {f.kind} {f.scenario} {f.viewer}: {f.detail}" for f in _bad(found)]
 
     def _asks(self) -> list[Callable[[], Awaitable[list[str]]]]:
         """One question per reader and world: what the loop and the check ask."""
