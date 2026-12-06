@@ -38,6 +38,12 @@ PINNED = {
     10: "7d343b9badd63aad4db5825c66a0cf482137ae08d8d14527e2e49e68fe136ad3",  # + purgeLastFailedAt
     # A record-index build before main took 10 stamped 10 for its own rule (+ sourceAttributes); 11 is above it.
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
+    12: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
+    # Builds of this change made before it moved above main's generation stamped 13, with one of two rules: most of those commits wrote
+    # `375180d3...` (the owed fields without `owedSince`), and a few wrote this one (with it). Neither is pinned as a current rule: the current
+    # generation is above both, so a database stamped 13 is widened to the current rule (RecordSchemaGuard.ensure_wide) whichever it carries.
+    13: "07726cf93e12dd46373b06e8c5c7285393248f88abb7d6817c400cd659471fce",  # an earlier build of the owed-enrichment change (+ classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince)
+    14: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince (12's rule again, above the 13 an earlier build stamped)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -107,3 +113,9 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
         "record_group_schema changed: raise RECORD_GROUP_SCHEMA_GENERATION and pin the new hash in this file"
     )
     assert generation_of_schema(record_group_schema) == RECORD_GROUP_SCHEMA_GENERATION
+
+
+def test_a_new_generation_is_the_next_number() -> None:
+    """A process applies its schema only while the live generation is lower, so a skipped number is a schema that installs which ran this
+    build never apply: a change takes the generation after the last pinned one, and whichever change merges later takes the next."""
+    assert sorted(PINNED) == list(range(min(PINNED), RECORD_SCHEMA_GENERATION + 1))

@@ -150,6 +150,7 @@ class FakeConnectorGraph:
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        entities_owed: bool = False,
     ) -> int:
         """Promote the QUEUED records with the same md5 in the same org."""
         self.calls["update_queued_duplicates_status"] += 1

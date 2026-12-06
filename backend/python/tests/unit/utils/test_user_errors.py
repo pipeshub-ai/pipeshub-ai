@@ -151,11 +151,11 @@ class TestSpecificCauses:
 
     def test_a_copy_of_a_locked_file_is_not_a_classification_failure(self) -> None:
         from app.services.graph_db.interface.graph_db_provider import (
-            promoted_duplicate_extraction_status,
+            copy_enrichment_fields,
         )
 
-        assert promoted_duplicate_extraction_status("PASSWORD_PROTECTED", {}) == "SKIPPED"
-        assert promoted_duplicate_extraction_status("FAILED", {}) == "FAILED"
+        assert copy_enrichment_fields("PASSWORD_PROTECTED", {}, 0) == {"extractionStatus": "SKIPPED"}
+        assert copy_enrichment_fields("FAILED", {}, 0) == {"extractionStatus": "FAILED"}
 
     def test_a_copy_of_a_locked_file_says_so(self) -> None:
         assert "password-protected" in ue.duplicate_password_protected(ue.PASSWORD_PROTECTED)

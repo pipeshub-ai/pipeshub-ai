@@ -15,6 +15,15 @@ from app.modules.artifacts.store import NodeArtifactStore
 from app.modules.pipeline.connector_gate import ConnectorDeletingCheck
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.duplicates import QueuedCopies
+from app.modules.pipeline.followers import (
+    FOLLOWER_TOPIC,
+    FollowerEnrichment,
+    FollowerJobHandler,
+    FollowerPublisher,
+    FollowerSweep,
+    RepresentativePicker,
+)
+from app.modules.pipeline.followers_io import GraphFollowerIO
 from app.modules.pipeline.ingress import EMBED, StageIngress
 from app.modules.pipeline.leases import RecordLeases
 from app.modules.pipeline.models import HeadlineField, StageJob
@@ -66,6 +75,15 @@ class PipelineRuntime:
     # Concurrent jobs per stage consumer. Classification is bounded by the LLM, so it
     # shares the existing indexing LLM cap rather than a knob of its own.
     stage_limits: Mapping[str, int]
+    # The ``pipeline-followers`` consumer's handler (not a registered stage), its publisher and the copy sweep of the recovery pass.
+    followers: FollowerJobHandler
+    follower_publisher: FollowerPublisher
+    follower_sweep: FollowerSweep
+    follower_enrichment: FollowerEnrichment
+
+    @property
+    def follower_topic(self) -> str:
+        return FOLLOWER_TOPIC
 
     def stats(self) -> PipelineHealth:
         """The ``stages`` block of the indexing service's /health."""
@@ -137,11 +155,19 @@ def build_pipeline_runtime(
     connector_deleting = ConnectorDeletingCheck(graph, logger)
     sidecars = ArtifactSidecars(NodeArtifactStore(sink.blob_storage, logger), config_service, logger)
     queued_copies = QueuedCopies(graph, sink, logger)
+
+    async def _named_entities_enabled() -> bool:
+        from app.services.featureflag.platform_settings import named_entities_owed
+
+        return await named_entities_owed(config_service)
+
+    queued_copies.bind_named_entities_enabled(_named_entities_enabled)
     # The pause budget lives in the fleet Redis the indexing service binds at start-up (lazily read).
     pause_store = PauseStore()
+    follower_publisher = FollowerPublisher(publisher, states, logger=logger)
     coordinator = Coordinator(
         registry, states, headlines, publisher, policy_for=lambda _org: DEFAULT_POLICY, logger=logger,
-        pause_store=pause_store,
+        pause_store=pause_store, followers=follower_publisher,
     )
 
     def io_for(job: StageJob, deadline: Deadline) -> StageIO:
@@ -176,6 +202,31 @@ def build_pipeline_runtime(
             sidecars=sidecars,
         )
 
+    def follower_io(job: StageJob) -> GraphFollowerIO:
+        return GraphFollowerIO(lambda stage_job: io_for(stage_job, Deadline(300.0)), graph)
+
+    async def connector_active(connector_id: str) -> bool:
+        return not await connector_deleting(connector_id)
+
+    async def lease_free(record_id: str) -> bool:
+        holder = await record_leases.claim(record_id)
+        if holder is None:
+            # No lease manager means nobody to contend with; a live holder means busy.
+            return not record_leases.bound
+        await record_leases.release(record_id, holder)
+        return True
+
+    follower_enrichment = FollowerEnrichment(
+        graph, states, follower_io, logger=logger, stage_registered=registry.has,
+        sync_entities=sink.sync_entities_for_duplicate, record_leases=record_leases,
+        entities_owed=_named_entities_enabled,
+    )
+    picker = RepresentativePicker(connector_active, lease_free)
+    follower_handler = FollowerJobHandler(
+        graph, states, follower_enrichment, follower_publisher, coordinator, picker, logger=logger
+    )
+    follower_sweep = FollowerSweep(graph, states, follower_enrichment, coordinator, picker, logger=logger)
+
     async def on_headline_settled(job: StageJob, record_ids: Sequence[str], status: ProgressStatus) -> None:
         stage = registry.get(job.stage) if registry.has(job.stage) else None
         if stage is not None and stage.headline is HeadlineField.EXTRACTION:
@@ -190,6 +241,7 @@ def build_pipeline_runtime(
         handler=StageJobHandler(
             registry, states, headlines, coordinator, io_for, logger=logger, on_headline_settled=on_headline_settled,
             pause_judge=PauseJudge(pause_store, logger=logger, limits_source=spend_limits_source(config_service)),
+            followers=follower_publisher,
         ),
         publisher=publisher,
         # Both are bounded by the LLM, so each shares the existing indexing LLM cap rather
@@ -198,4 +250,8 @@ def build_pipeline_runtime(
             ClassifyStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
             EntitiesStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
         },
+        followers=follower_handler,
+        follower_publisher=follower_publisher,
+        follower_sweep=follower_sweep,
+        follower_enrichment=follower_enrichment,
     )
