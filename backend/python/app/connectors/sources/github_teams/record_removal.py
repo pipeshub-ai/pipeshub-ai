@@ -40,6 +40,7 @@ class RecordRemover:
         if not records:
             return
         survivors: list[str] = []
+        files: list[str] = []
         for record in records:
             if not record.external_record_id:
                 continue
@@ -47,15 +48,19 @@ class RecordRemover:
                 self._connector_id, record.external_record_id
             )
             survivors.extend(c.id for c in children if c.record_type == RecordType.TICKET.value)
+            if record.record_type == RecordType.PULL_REQUEST.value:
+                # A pull request's files hang off it by PARENT_CHILD edges, which
+                # cascade_children=False does not follow: remove them here.
+                files.extend(c.id for c in children if c.record_type == RecordType.FILE.value)
         removed_ids = {r.id for r in records}
         survivors = [s for s in dict.fromkeys(survivors) if s not in removed_ids]
         if survivors:
             await self._processor.on_records_detached_from_parent(survivors)
         result = await self._processor.on_records_deleted_cascade(
-            [r.id for r in records], self._connector_id,
+            [*(r.id for r in records), *dict.fromkeys(files)], self._connector_id,
             cascade_children=False, include_trashed_roots=True,
         )
-        self._raise_on_failure(result, len(records))
+        self._raise_on_failure(result, len(records) + len(files))
 
     async def remove_group(self, external_group_id: str) -> int:
         """Remove every record of a record group, then the group itself."""

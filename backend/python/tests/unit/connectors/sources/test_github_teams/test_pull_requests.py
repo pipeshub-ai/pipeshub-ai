@@ -20,7 +20,10 @@ from fastapi import HTTPException
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.comments import CommentsHelper
-from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
+from app.connectors.sources.github_teams.common.utils import (
+    epoch_ms_or_now,
+    resume_fields_to_clear,
+)
 from app.connectors.sources.github_teams.pull_requests import PullRequestsSync
 from app.models.blocks import BlocksContainer
 from app.models.entities import PullRequestRecord
@@ -107,6 +110,50 @@ class TestFetchPrsBatched:
         c.issues._write_checkpoint = AsyncMock()
         c.comments.clean_github_content = AsyncMock(return_value=("", []))
         return sync
+
+    async def test_pull_requests_turned_off_hide_every_record_without_failing(self) -> None:
+        """GitHub answers 404 for the listing of a repository with pull requests turned off."""
+        c = make_mock_connector()
+        c.issue_reconciler.remove_all = AsyncMock()
+        sync = self._sync(c)
+        c.issues._read_checkpoint = AsyncMock(return_value={"last_sync_time": 5})
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = False
+
+        assert await sync.fetch_prs_batched(repo) is True
+
+        c.issue_reconciler.remove_all.assert_awaited_once_with(repo, "10-pull-requests", "pull")
+        c.runtime.ds_call.assert_not_called()
+        # The watermark and any saved place go, so turning pull requests back on reads them all again.
+        c.issues._write_checkpoint.assert_awaited_once_with(
+            "10-pull-requests", {"last_sync_time": None, **resume_fields_to_clear(None)},
+        )
+
+    async def test_off_drops_the_watermark_even_when_the_checkpoint_read_returned_nothing(self) -> None:
+        """``_read_checkpoint`` turns a store error into ``{}``; the write must not depend on it,
+        and sync-point writes merge, so every saved-place field is nulled too."""
+        c = make_mock_connector()
+        c.issue_reconciler.remove_all = AsyncMock()
+        sync = self._sync(c)
+        c.issues._read_checkpoint = AsyncMock(return_value={})
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = False
+
+        assert await sync.fetch_prs_batched(repo) is True
+
+        written = c.issues._write_checkpoint.await_args.args[1]
+        assert written["last_sync_time"] is None
+        assert written.keys() > {"last_sync_time"}
+        assert all(v is None for v in written.values())
+
+    async def test_a_listing_404_with_pull_requests_on_still_fails(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock(return_value=failed_response("Not Found", status_code=404))
+        sync = self._sync(c)
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = True
+
+        assert await sync.fetch_prs_batched(repo) is False
 
     async def test_a_failure_past_the_first_page_saves_where_it_stopped(self) -> None:
         c = make_mock_connector()

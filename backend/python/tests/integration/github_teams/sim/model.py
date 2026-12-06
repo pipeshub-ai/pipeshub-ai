@@ -241,6 +241,7 @@ class Repo:
     default_branch: str = "main"
     archived: bool = False
     has_issues: bool = True
+    has_pull_requests: bool = True
     deleted: bool = False
     collaborators: dict[int, str] = field(default_factory=dict)  # direct grants
     issues: dict[int, Issue] = field(default_factory=dict)

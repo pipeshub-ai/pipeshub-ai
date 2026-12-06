@@ -71,6 +71,15 @@ class TestRecordRemover:
         args, kwargs = p.on_records_deleted_cascade.call_args
         assert args[0] == ["parent"] and kwargs["cascade_children"] is False
 
+    async def test_a_pull_requests_files_go_with_it_but_its_other_children_do_not(self) -> None:
+        p = _processor()
+        p.get_records_by_parent = AsyncMock(return_value=[
+            _record("file", "https://x#1/pull/1", RecordType.FILE.value),
+            _record("other", "1/pull/9", RecordType.PULL_REQUEST.value)])
+        pr = _record("pr", "1/pull/1", RecordType.PULL_REQUEST.value)
+        await RecordRemover(p, "conn", MagicMock()).remove_records([pr])
+        assert p.on_records_deleted_cascade.call_args.args[0] == ["pr", "file"]
+
     async def test_a_refused_delete_raises(self) -> None:
         p = _processor()
         p.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "locked"})
@@ -228,6 +237,12 @@ class TestIssueReconciler:
         subject, remover, _ = _reconciler({"graphql": []}, stored)
         await subject.remove_all(make_repo(), "1001-work-items")
         assert [r.id for r in remover.remove_records.call_args.args[0]] == ["r1", "r2"]
+
+    async def test_remove_all_for_pull_requests_takes_only_pull_requests(self) -> None:
+        stored = [_record("r1", "1001/pull/1", RecordType.PULL_REQUEST.value), _record("r2", "1001/issues/2")]
+        subject, remover, _ = _reconciler({"graphql": []}, stored)
+        await subject.remove_all(make_repo(), "1001-pull-requests", "pull")
+        assert [r.id for r in remover.remove_records.call_args.args[0]] == ["r1"]
 
     async def test_a_missed_issue_that_cannot_be_read_makes_the_sweep_unclear(self) -> None:
         subject, remover, _ = _reconciler({
