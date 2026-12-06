@@ -11,6 +11,7 @@ import httpx
 
 from app.web.errors import UnknownProvider
 from app.web.ports import SearchProvider
+from app.web.search.autom import AutomSearch
 from app.web.search.brave import BraveSearch
 from app.web.search.ddgs_search import DdgsSearch
 from app.web.search.duckduckgo_html import DuckDuckGoHtml
@@ -45,6 +46,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         ProviderSpec("searxng", SearxngSearch.name, SearxngSearch),
         ProviderSpec("firecrawl", FirecrawlSearch.name, FirecrawlSearch),
         ProviderSpec("keenable", KeenableSearch.name, KeenableSearch),
+        ProviderSpec("autom", AutomSearch.name, AutomSearch),
     )
 }
 
