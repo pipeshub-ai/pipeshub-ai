@@ -167,6 +167,11 @@ class FollowupsStep:
             items = parse_followups(response.message.text or "", self._question)
         except TimeoutError:
             self._log.info("followups.skipped", reason="deadline")
+        except Exception:
+            # The block does not depend on the suggestions; the error still reaches the kernel, which logs it.
+            if choices is not None:
+                await self._deliver([], choices)
+            raise
         self._log.info("followups.offered", count=len(items), choices=choices is not None)
         if items or choices is not None:
             await self._deliver(items, choices)

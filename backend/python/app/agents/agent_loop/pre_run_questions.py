@@ -122,6 +122,7 @@ class PreRunSearch:
         )
         from app.core.org_context import bound_org_id
         from app.harness.knowledge.caller import caller_user_id_of
+        from app.utils.record_access import knowledge_user_id_of
 
         state = self._state
         retrieval_service = state.get("retrieval_service")
@@ -143,7 +144,7 @@ class PreRunSearch:
         response = await retrieval_service.search_with_filters(
             queries=[self._query if query is None else query],
             org_id=org_id,
-            user_id=state.get("user_id", ""),
+            user_id=knowledge_user_id_of(state),
             limit=limit,
             filter_groups=filter_groups,
             time_range=None,
@@ -188,6 +189,8 @@ def validated_questions(raw: object, admitted: Iterable[str]) -> list[dict[str, 
     # Every field is listed, so a text that could name a record has nowhere to go.
     if not set(question) <= _QUESTION_FIELDS or question.get("question") != RECORD_CHOICE_QUESTION:
         raise InvalidQuestions("a question holds text other than the template")
+    if "multiSelect" in question and not isinstance(question["multiSelect"], bool):
+        raise InvalidQuestions("multiSelect is not a boolean")
     for number, option in enumerate(options, 1):
         if not set(option) <= _OPTION_FIELDS or option.get("label") != record_option_label(number):
             raise InvalidQuestions("an option holds text other than its number")

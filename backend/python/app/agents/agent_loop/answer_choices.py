@@ -17,6 +17,7 @@ The block never reaches the model: it is not part of the answer text, a tool row
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -42,6 +43,9 @@ MAX_LABEL_CHARS: Final = 200
 # The label of a block whose options name a record, whatever the extension wrote: that text could quote a record's
 # title. Node holds the same text.
 RECORD_CHOICES_LABEL: Final = "Choose one to go on"
+
+# How long the finished answer waits for the extension's block; the durable run's offer has the same limit.
+OFFER_DEADLINE_S: Final = 5.0
 
 # Request-state key: a turn ran a call that is not classified read-only.
 _NON_READ_KEY: Final = "answer_choices_non_read"
@@ -243,7 +247,8 @@ async def offer_answer_choices(
         state=state,
     )
     try:
-        offered = await edition_services.answer_choices(turn_context, AnsweredTurn(answer, tuple(cited_record_ids)))
+        async with asyncio.timeout(OFFER_DEADLINE_S):
+            offered = await edition_services.answer_choices(turn_context, AnsweredTurn(answer, tuple(cited_record_ids)))
     except Exception as exc:
         logger.warning("answer_choices.failed errorType=%s", type(exc).__name__)
         return None

@@ -174,6 +174,18 @@ async def test_an_extension_error_or_an_invalid_block_offers_none(monkeypatch: p
     assert await offer_answer_choices(context, "A.") is None
 
 
+async def test_an_extension_that_never_answers_offers_none_in_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    never = asyncio.Event()
+
+    async def _hangs(*_a: Any) -> Any:  # noqa: ANN401
+        await never.wait()
+
+    monkeypatch.setattr(edition_services, "answer_choices", _hangs)
+    monkeypatch.setattr(ac, "OFFER_DEADLINE_S", 0.01, raising=False)
+    # The outer bound only stops a hung offer from hanging the test; the offer's own deadline must end it first.
+    assert await asyncio.wait_for(offer_answer_choices(_watched(), "A."), timeout=5) is None
+
+
 async def test_a_cancelled_turn_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _cancelled(*_a: Any) -> Any:  # noqa: ANN401
         raise asyncio.CancelledError

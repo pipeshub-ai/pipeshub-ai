@@ -8,6 +8,7 @@ cancels the check.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 from typing import Any
@@ -116,37 +117,43 @@ class TestAStalledTurnStillUsesAQuestionGivenInTime:
         assert await pre_run_question(_request(), "q", None) is None
 
     @staticmethod
-    def threaded(monkeypatch: pytest.MonkeyPatch, started: threading.Event) -> None:
+    def threaded(monkeypatch: pytest.MonkeyPatch, stamped: threading.Event, deadlines: list[float]) -> None:
         def work() -> Any:  # noqa: ANN401
-            started.set()
-            time.sleep(0.010)
-            return rr.review_clock()
+            stamp = rr.review_clock()
+            stamped.set()
+            return stamp
 
         async def check(context: PreRunContext, prefetch: Any, deadline: float) -> Any:  # noqa: ANN401
+            deadlines.append(deadline)
             await context.search(None)
             stamp = await asyncio.get_running_loop().run_in_executor(None, work)
             return _card("r1", "r2"), stamp
 
         install(monkeypatch, check, budget=0.1)
 
+    @staticmethod
+    async def stalled_turn(stamped: threading.Event, deadlines: list[float]) -> Any:  # noqa: ANN401
+        """Run the turn, and once the worker has stamped its answer hold the turn's loop until the deadline has passed:
+        the turn wakes late."""
+        task = asyncio.ensure_future(pre_run_question(_request(), "q", None))
+        await asyncio.to_thread(stamped.wait, 5)
+        assert stamped.is_set(), "the check's worker never stamped"
+        while rr.review_clock() <= deadlines[0]:
+            time.sleep(0.005)  # blocks the loop on purpose: the turn is held, the condition is the deadline
+        return await settle(task)
+
     @pytest.mark.asyncio
     async def test_on_the_real_clock_with_the_check_on_another_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        started = threading.Event()
-        self.threaded(monkeypatch, started)
-        task = asyncio.ensure_future(pre_run_question(_request(), "q", None))
-        await asyncio.to_thread(started.wait, 5)
-        time.sleep(0.3)  # the turn's loop is held
-        assert await task is not None
+        stamped, deadlines = threading.Event(), []
+        self.threaded(monkeypatch, stamped, deadlines)
+        assert await self.stalled_turn(stamped, deadlines) is not None
 
     @pytest.mark.asyncio
     async def test_negative_control_on_the_real_clock(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        started = threading.Event()
-        self.threaded(monkeypatch, started)
+        stamped, deadlines = threading.Event(), []
+        self.threaded(monkeypatch, stamped, deadlines)
         caller_clock_rule(monkeypatch)
-        task = asyncio.ensure_future(pre_run_question(_request(), "q", None))
-        await asyncio.to_thread(started.wait, 5)
-        time.sleep(0.3)
-        assert await task is None
+        assert await self.stalled_turn(stamped, deadlines) is None
 
 
 def outcome_check(outcome: str, clock: ReviewClock) -> Any:  # noqa: ANN401
@@ -256,20 +263,24 @@ class TestCancellation:
 
     @pytest.mark.asyncio
     async def test_a_check_that_ignores_its_cancellation_cannot_hold_the_turn(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        finished = asyncio.Event()
+        release, finished = asyncio.Event(), asyncio.Event()
 
         async def stubborn(*_a: Any) -> None:  # noqa: ANN401
-            for _ in range(20):
-                try:
-                    await asyncio.sleep(0.1)
-                except asyncio.CancelledError:
-                    continue
-            finished.set()
+            try:
+                while not release.is_set():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await release.wait()
+            finally:
+                finished.set()
 
         install(monkeypatch, stubborn, budget=0.05)
-        assert await pre_run_question(_request(), "q", None) is None
-        # The turn went on while the check was still ignoring its cancellation.
-        assert not finished.is_set()
+        try:
+            assert await pre_run_question(_request(), "q", None) is None
+            # The turn went on while the check was still ignoring its cancellation.
+            assert not finished.is_set()
+        finally:
+            release.set()
+            await settle(finished.wait())
 
     @pytest.mark.asyncio
     async def test_a_check_that_cancels_itself_is_a_failed_check_not_a_cancelled_turn(

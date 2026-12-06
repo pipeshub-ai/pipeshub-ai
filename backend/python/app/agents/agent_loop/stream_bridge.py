@@ -468,9 +468,17 @@ async def _stream_run(
             ):
                 # A question about the request, asked before anything runs: the same card path,
                 # no model call, no tool.
-                await emit_supplied_pre_run_card(context, goal.description, card, event_sink=context.event_sink)
-                await emit_run_usage(context, agent, model=model_name or None)
-                stop_reason = "awaiting_input"
+                if context.cancellation_token is not None and context.cancellation_token.is_cancelled:
+                    # Stop sets the token without cancelling this task: the turn ends stopped, with no card.
+                    await emit_run_usage(context, agent, model=model_name or None)
+                    await AnswerFinalizer(context, CitationCollector(context)).run(
+                        agent_success=False, agent_error=None, agent_cancelled=True, event_sink=context.event_sink,
+                    )
+                    stop_reason = "cancelled"
+                else:
+                    await emit_supplied_pre_run_card(context, goal.description, card, event_sink=context.event_sink)
+                    await emit_run_usage(context, agent, model=model_name or None)
+                    stop_reason = "awaiting_input"
             else:
                 collector = CitationCollector(context)
                 streamer = TerminalAnswerStreamer(context, collector, context.event_sink)
@@ -770,6 +778,11 @@ async def run_agent_loop_stream(
         )
         exclude_from_state(chat_state, demo_excluded)
         await note_org_real_data(chat_state, graph_provider, user_info.get("orgId", ""), log)
+        # Before any tool runs, as on the chat route: the records chosen earlier, or the mark that they could not load.
+        await apply_chosen_records(
+            chat_state, org_id=bound_org_id() or "", user_id=str(user_info.get("userId") or ""),
+            conversation_id=str(chat_state.get("conversation_id") or ""),
+        )
         chat_state["allowed_sql_connector_ids"] = (
             sql_connector_instance_ids(sql_instances, user_info["orgId"])
             & agent_knowledge_sql_connector_ids(chat_state.get("agent_knowledge"))

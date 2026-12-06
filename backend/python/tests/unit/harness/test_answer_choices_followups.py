@@ -236,6 +236,43 @@ async def test_an_offer_that_fails_or_is_slow_leaves_the_suggestions() -> None:
     assert w.sink.calls == [(ITEMS, None)]
 
 
+async def test_a_suggestion_call_that_fails_still_keeps_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failed_call(_prepared: Any) -> Any:  # noqa: ANN401
+        raise RuntimeError("provider down")
+
+    w = await _World().open()
+    step = w.step(_block)
+    monkeypatch.setattr(step, "_call", failed_call)
+    # The error still reaches the kernel, which logs it, as it does for a run with no block.
+    with pytest.raises(RuntimeError):
+        await step.run(await step.prepare(_ending("search")))
+    assert w.sink.calls == [([], BLOCK)]
+
+
+async def test_a_suggestion_call_that_fails_with_no_block_delivers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failed_call(_prepared: Any) -> Any:  # noqa: ANN401
+        raise RuntimeError("provider down")
+
+    w = await _World().open()
+    step = w.step()
+    monkeypatch.setattr(step, "_call", failed_call)
+    with pytest.raises(RuntimeError):
+        await step.run(await step.prepare(_ending("search")))
+    assert w.sink.calls == []
+
+
+async def test_a_cancelled_suggestion_call_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def cancelled(_prepared: Any) -> Any:  # noqa: ANN401
+        raise asyncio.CancelledError
+
+    w = await _World().open()
+    step = w.step(_block)
+    monkeypatch.setattr(step, "_call", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await step.run(await step.prepare(_ending("search")))
+    assert w.sink.calls == []
+
+
 class _Claim:
     run_id = "run-1"
     fence = 2

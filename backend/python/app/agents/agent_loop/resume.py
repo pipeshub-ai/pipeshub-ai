@@ -109,6 +109,8 @@ def _card_expired(turn: Any, now: datetime | None = None) -> bool:  # noqa: ANN4
     for row in turn.get("tool_results") or [] if isinstance(turn, dict) else []:
         if not (isinstance(row, dict) and "ask_user_question" in str(row.get("tool_name") or "")):
             continue
+        if row.get("status") == "error":  # a failed ask showed no card, as turn_showed_card counts it
+            continue
         result = row.get("result")
         if isinstance(result, str):
             try:

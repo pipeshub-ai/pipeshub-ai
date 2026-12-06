@@ -54,3 +54,10 @@ def test_a_card_without_an_expiry_stays_open_as_before() -> None:
 def test_the_clock_defaults_to_now() -> None:
     assert not is_open_card_reply([USER, _card("2000-01-01T00:00:00Z")], "PLAT")
     assert is_open_card_reply([USER, _card("2999-01-01T00:00:00Z")], "PLAT")
+
+
+def test_a_failed_ask_beside_an_expired_card_does_not_keep_it_open() -> None:
+    turn = _card(_iso(NOW - timedelta(seconds=1)))
+    turn["tool_results"].insert(0, {"tool_name": "internaltools__ask_user_question", "status": "error",
+                                    "result": "invalid arguments"})
+    assert not is_open_card_reply([USER, turn], "PLAT", now=NOW)

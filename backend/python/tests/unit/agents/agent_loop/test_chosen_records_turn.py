@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -20,6 +20,7 @@ from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.chat_modes.policy import INTERNAL_SEARCH_POLICY
+from app.modules.retrieval import chosen_records
 from app.modules.retrieval.chosen_records import (
     CHOSEN_RECORD_IDS_STATE_KEY,
     CHOSEN_RECORDS_UNAVAILABLE_STATE_KEY,
@@ -40,10 +41,9 @@ def _bound_org():  # noqa: ANN202 - a pytest fixture
 
 
 @pytest.fixture(autouse=True)
-def _default_notice() -> Any:  # noqa: ANN401
-    register_chosen_records_notice(DEFAULT_CHOSEN_RECORDS_NOTICE)
-    yield
-    register_chosen_records_notice(DEFAULT_CHOSEN_RECORDS_NOTICE)
+def _default_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    # monkeypatch puts back whatever notice the process had, even after a test replaces it.
+    monkeypatch.setattr(chosen_records, "_notice", DEFAULT_CHOSEN_RECORDS_NOTICE)
 
 
 class _Sink:
@@ -217,3 +217,57 @@ async def test_the_seam_is_asked_with_the_verified_caller_and_conversation(monke
 async def test_cancellation_while_the_request_is_set_up_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(asyncio.CancelledError):
         await _setup_state(monkeypatch, asyncio.CancelledError())
+
+
+# ---- the request's setup in run_agent_loop_stream (Agent mode and saved agents) ----
+
+
+async def _agent_setup_state(monkeypatch: pytest.MonkeyPatch, answer: Any) -> dict[str, Any]:  # noqa: ANN401
+    """Run ``run_agent_loop_stream`` up to the point it opens its context; the state it hands on."""
+    _install(monkeypatch, answer)
+    chat_state: dict[str, Any] = {
+        "review_strict": False, CHOSEN_RECORD_IDS_STATE_KEY: (), CHOSEN_RECORDS_UNAVAILABLE_STATE_KEY: False,
+        "conversation_id": "c-1", "org_id": "org-1", "user_id": "user-1",
+    }
+    opened: list[dict[str, Any]] = []
+
+    def _open(state: dict[str, Any], **kwargs: Any) -> Any:  # noqa: ANN401
+        opened.append({k: v for k, v in state.items() if k in chat_state})
+        return MagicMock(), MagicMock(), MagicMock()
+
+    async def _run(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        yield "frame"
+
+    with (
+        patch("app.utils.connector_instances.fetch_user_connector_instances", AsyncMock(return_value=[])),
+        patch("app.modules.agents.qna.chat_state.build_initial_state", lambda *a, **k: chat_state),
+        patch.object(stream_bridge, "demo_exclusions_for_run", AsyncMock(return_value=None)),
+        patch.object(stream_bridge, "exclude_from_query", lambda q, _e: q),
+        patch.object(stream_bridge, "exclude_from_state", lambda *_a, **_k: None),
+        patch.object(stream_bridge, "note_org_real_data", AsyncMock()),
+        patch.object(stream_bridge, "_open_context", new=_open),
+        patch.object(stream_bridge, "_stream_run", new=_run),
+    ):
+        frames = [
+            frame async for frame in stream_bridge.run_agent_loop_stream(
+                query_info={"query": "q", "chatMode": "quick"}, user_info={"userId": "user-1", "orgId": "org-1"},
+                llm=MagicMock(), log=MagicMock(), retrieval_service=MagicMock(), graph_provider=MagicMock(),
+                reranker_service=MagicMock(), config_service=MagicMock(),
+            )
+        ]
+    assert frames == ["frame"]
+    [state_at_open] = opened
+    return state_at_open
+
+
+async def test_an_agent_run_carries_the_chosen_records_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = await _agent_setup_state(monkeypatch, ChosenRecords(record_ids=("rec-a",)))
+    assert state["review_strict"] is True
+    assert state[CHOSEN_RECORD_IDS_STATE_KEY] == ("rec-a",)
+
+
+async def test_an_agent_run_with_no_choice_is_left_as_it_was(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = await _agent_setup_state(monkeypatch, None)
+    assert state["review_strict"] is False
+    assert state[CHOSEN_RECORD_IDS_STATE_KEY] == ()
+    assert state[CHOSEN_RECORDS_UNAVAILABLE_STATE_KEY] is False

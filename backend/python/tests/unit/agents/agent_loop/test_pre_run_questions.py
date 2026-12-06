@@ -34,6 +34,7 @@ from app.agents.chat_modes.prefetch import PrefetchResult
 from app.agents.chat_modes.setup import timeline_replaces_prefetch
 from app.utils.chat_helpers import CitationRefMapper
 from tests.support.bound_org import bind_test_org
+from tests.support.log_capture import assert_not_logged
 from tests.support.review_seam import ReviewClock, stamped_check
 
 if TYPE_CHECKING:
@@ -278,6 +279,28 @@ async def test_the_pre_run_search_makes_the_same_call_as_the_knowledge_search_to
     assert pre_kwargs == tool_kwargs
 
 
+async def test_a_service_agents_pre_run_search_reads_under_the_agents_grants_not_the_callers() -> None:
+    """A service agent's request checks records under the agent's knowledge identity, as its search tool does: a
+    record only the person asking can read never reaches the check or its options."""
+
+    def _state(service: MagicMock) -> dict[str, Any]:
+        return {
+            "org_id": "org-1", "user_id": "user-1", "knowledge_user_id": "agent-account-1", "filters": {},
+            "retrieval_service": service, "graph_provider": _graph(), "logger": logging.getLogger("t"),
+            "user_info": {"callerUserId": "user-1"},
+        }
+
+    tool_service = _retrieval()
+    with contextlib.suppress(Exception):  # what the tool does after its search is not under test
+        await _execute_search(_state(tool_service), "leave policy")
+    pre_service = _retrieval()
+    await mod.PreRunSearch(_state(pre_service), "leave policy")(None)
+
+    pre_kwargs = pre_service.search_with_filters.await_args.kwargs
+    assert pre_kwargs["user_id"] == "agent-account-1"
+    assert pre_kwargs == tool_service.search_with_filters.await_args_list[0].kwargs
+
+
 async def test_reusing_the_prefetch_alone_asks_nothing_in_agent_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """Control: only search mode prefetches, so a check that reads only the prefetch never asks here."""
     assert INTERNAL_SEARCH_POLICY.prefetch_retrieval is True
@@ -490,7 +513,23 @@ async def test_a_check_that_fails_asks_nothing_and_the_turn_runs_as_it_would_hav
     assert run.finalizer.await_count == 1, "the turn ran"
     [line] = [r for r in caplog.records if r.getMessage() == "pre_run_questions.failed"]
     assert getattr(line, "reason", None) == reason
-    assert "secret-text" not in caplog.text and "not-admitted" not in caplog.text
+    assert_not_logged(caplog.records, "secret-text", "not-admitted")
+
+
+async def test_a_stop_during_the_check_ends_the_turn_stopped_and_shows_no_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _stopped_while_checking(ctx: PreRunContext, prefetch: PrefetchResult | None) -> Any:  # noqa: ANN401
+        card = await _ask_from_own_search(ctx, prefetch)
+        ctx.request.cancellation_token.cancel()  # Stop acknowledged: the token is set, the task is not cancelled
+        return card
+
+    _installed(monkeypatch, _stopped_while_checking)
+    run = _Run()
+    run.finalizer = AsyncMock(return_value={"answer": ""})
+    frames = await _agent_mode_turn(run)
+    assert _cards(frames) == []
+    assert not run.stream.called, "nothing runs after the stop"
+    run.finalizer.assert_awaited_once()
+    assert run.finalizer.await_args.kwargs["agent_cancelled"] is True
 
 
 async def test_a_disconnect_during_the_check_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -657,6 +696,22 @@ def test_a_card_of_records_holds_only_neutral_text(where: str, change: Callable[
     change(raw[0])
     with pytest.raises(mod.InvalidQuestions):
         validated_questions(raw, {"a", "b"})
+
+
+@pytest.mark.parametrize("value", [_TITLE, "", 1, None])
+def test_a_multi_select_that_is_not_a_boolean_is_refused(value: Any) -> None:  # noqa: ANN401
+    raw = _card("a", "b")
+    raw[0]["multiSelect"] = value
+    with pytest.raises(mod.InvalidQuestions):
+        validated_questions(raw, {"a", "b"})
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_boolean_multi_select_is_kept(value: bool) -> None:
+    raw = _card("a", "b")
+    raw[0]["multiSelect"] = value
+    asked = validated_questions(raw, {"a", "b"})
+    assert asked is not None and asked[0]["multiSelect"] is value
 
 
 def _leaves(value: Any, at: str = "") -> list[tuple[str, Any]]:  # noqa: ANN401
