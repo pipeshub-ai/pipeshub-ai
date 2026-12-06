@@ -48,7 +48,8 @@ KB_ROLE = {name: "READER" if name in OPEN else None for name in GRANTS}
 VIA = {"reader": "KNOWLEDGE_BASE", "retired": "KNOWLEDGE_BASE", "both": "KNOWLEDGE_BASE", "member": "KNOWLEDGE_BASE_TEAM"}
 # Through a group's grant the batch check, the gate and the details open the record on every store. Not compared, as the stores
 # differ there already (pre-existing): search, the entity context and the user's app list leave a group's knowledge base out on
-# Neo4j and ArangoDB but not on PostgreSQL, and the details label the group's path differently.
+# Neo4j and ArangoDB but not on PostgreSQL, and the details label the group's path differently (``check`` only asserts that the
+# label is not the direct grant's).
 NOT_COMPARED = {"norole_group": {"search", "entity", "user_apps", "detail_via"}}
 
 
@@ -170,6 +171,9 @@ async def check(world: tuple) -> None:
     """The same answers on every store (PostgreSQL runs this from postgres/test_kb_direct_grant_role_pg.py)."""
     got, want = await seen(world), expected(world)
     wrong = {name: {k: (got[name][k], v) for k, v in want[name].items() if got[name][k] != v} for name in want}
+    # The group's path is labelled per store, but it is never the role-less direct grant's.
+    if got["norole_group"]["detail_via"] == "KNOWLEDGE_BASE":
+        wrong["norole_group"]["detail_via"] = ("KNOWLEDGE_BASE", "not KNOWLEDGE_BASE")
     assert not any(wrong.values()), repr({name: diff for name, diff in wrong.items() if diff})
 
 
