@@ -30,6 +30,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     permission_sync_licensed,
 )
 from app.connectors.core.base.data_store.graph_data_store import _OPEN_TRANSACTION
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.models.entities import AppUser
@@ -121,15 +122,36 @@ async def test_two_connectors_on_one_processor_keep_their_own_skips_and_lifts() 
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_skipped_keeps_skipping_after_the_licence_returns_until_the_next_run() -> None:
+async def test_a_run_that_skipped_keeps_skipping_after_the_licence_returns_until_it_ends() -> None:
     """A source read skipped while unlicensed answers "no access"; written after the licence returns, that answer
-    would remove the stored grants. So the run keeps skipping to its end, and the next run starts afresh."""
+    would remove the stored grants. So the run keeps skipping to its end, and the next run reads the licence again."""
     proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
-    assert await proc.skips_permission_writes("A") is True
+    token = set_run_sync_id("run-1")
+    try:
+        assert await proc.skips_permission_writes("A") is True
+        proc.config_service = _config(LICENSED)
+        assert await proc.skips_permission_writes("A") is True, "same run: still skipped"
+    finally:
+        reset_run_sync_id(token)
+    token = set_run_sync_id("run-2")
+    try:
+        assert await proc.skips_permission_writes("A") is False, "the next run reads the licence again"
+    finally:
+        reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_a_write_outside_a_run_reads_the_licence_every_time() -> None:
+    """A webhook's write, after a run that skipped: once the licence is back it is written, not dropped."""
+    proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
+    token = set_run_sync_id("run-1")
+    try:
+        assert await proc.skips_permission_writes("A") is True
+    finally:
+        reset_run_sync_id(token)
+    assert await proc.skips_permission_writes("A") is True, "still unlicensed"
     proc.config_service = _config(LICENSED)
-    assert await proc.skips_permission_writes("A") is True, "same run: still skipped"
-    await proc.apply_licence_gate("A", full_sync=True)
-    assert await proc.skips_permission_writes("A") is False, "the next run reads the licence again"
+    assert await proc.skips_permission_writes("A") is False
 
 
 @pytest.mark.asyncio

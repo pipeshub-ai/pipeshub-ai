@@ -2032,15 +2032,18 @@ class DataSourceEntitiesProcessor:
         not written (that would hold a second connection): ``AccessLimitOwed`` is raised instead, and the writers
         that open one call ``limit_if_licence_lapsed`` before it.
 
-        Once a run has skipped, it skips to its end (``apply_licence_gate`` starts the next run afresh), even if the
-        licence comes back: a connector that skipped a source read earlier in the run would otherwise have that empty
-        answer written as the source's access."""
+        Inside a sync run (``get_run_sync_id``), once the run has skipped it skips to its end, even if the licence
+        comes back: a connector that skipped a source read earlier in the run would otherwise have that empty answer
+        written as the source's access. A write outside a run, such as a webhook's, reads the licence every time."""
         read: dict[str, Any] = {}
-        skipped = self.__dict__.setdefault("_permissions_skipped", set())
-        if connector_id not in skipped:
+        run_id = get_run_sync_id()
+        held = self.__dict__.setdefault("_skips_held", {})
+        if run_id is None or held.get(connector_id) != run_id:
             if not await self._unlicensed(connector_id, read):
                 return False
-            skipped.add(connector_id)
+            if run_id is not None:
+                held[connector_id] = run_id
+        self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
         known_limited = self.__dict__.setdefault("_known_limited", set())
         if connector_id not in known_limited:
             if in_store_transaction():

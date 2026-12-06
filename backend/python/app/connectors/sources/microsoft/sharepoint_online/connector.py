@@ -4146,7 +4146,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # the next run that applies the filter removes that in full: delta does not report it again.
                 await forget_applied_scope(self.config_service, self.connector_id, filter_key=self.folder_scope_filter)
             model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
-            self._rewrite_all_items = int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION
+            # Only a run that reads the source's access rewrites every item: an unlicensed one keeps using its delta
+            # links, and the first licensed run lists in full once and stamps the version.
+            self._rewrite_all_items = (
+                int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION
+                and not await self._copies_no_source_access()
+            )
 
             try:
                 await self._report_missing_graph_permission()
@@ -4213,8 +4218,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self._apply_folder_scope()
             await self._finish_created_by()
 
-            # A run that skipped the source's permission reads while unlicensed read no item's access: the next
-            # licensed run still has to read every item.
+            # Checked again: a licence that lapsed partway left items unread.
             if self._health.complete and self._rewrite_all_items and not await self._copies_no_source_access():
                 await self.drive_delta_sync_point.update_sync_point(
                     PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}

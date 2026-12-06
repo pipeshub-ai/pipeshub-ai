@@ -630,7 +630,8 @@ class TestSharePointMisc:
             for call in c.drive_delta_sync_point.update_sync_point.await_args_list
             if call.args and call.args[0] == PERMISSION_MODEL_SYNC_POINT_KEY
         ]
-        # A gated pass read no item's access, so the next licensed run must still read every item.
+        # A gated pass reads no item's access: it keeps its delta links and leaves every item to the next licensed run.
+        assert c._rewrite_all_items is not gated
         assert versions == ([] if gated else [PERMISSION_MODEL_VERSION])
 
     @pytest.mark.asyncio
