@@ -367,21 +367,36 @@ async def test_a_page_refused_mid_read_fails_the_mailbox_instead_of_looping() ->
 
 
 class OverlapStore(FakeStore):
-    """Records how many record writes run at once."""
+    """Records how many writes (new records, moves, deletes) run at once."""
 
     def __init__(self) -> None:
         super().__init__()
         self.running = 0
         self.most_at_once = 0
+        self.kinds_at_once: set[frozenset[str]] = set()
+        self._now: list[str] = []
 
-    async def on_new_records(self, batch: list, replace_permissions: bool = True) -> None:
+    async def _write(self, kind: str, write: Any) -> None:  # noqa: ANN401 - the wrapped store call
         self.running += 1
+        self._now.append(kind)
         self.most_at_once = max(self.most_at_once, self.running)
+        if self.running > 1:
+            self.kinds_at_once.add(frozenset(self._now))
         try:
             await asyncio.sleep(0.01)
-            await super().on_new_records(batch, replace_permissions)
+            await write
         finally:
             self.running -= 1
+            self._now.remove(kind)
+
+    async def on_new_records(self, batch: list, replace_permissions: bool = True) -> None:
+        await self._write("new", super().on_new_records(batch, replace_permissions))
+
+    async def on_record_metadata_update(self, record: SimpleNamespace) -> None:
+        await self._write("move", super().on_record_metadata_update(record))
+
+    async def on_record_deleted(self, record_id: str) -> None:
+        await self._write("delete", super().on_record_deleted(record_id))
 
 
 @pytest.mark.asyncio
@@ -398,3 +413,37 @@ async def test_mailboxes_sharing_a_write_lock_write_one_at_a_time(shared_lock: b
     await asyncio.gather(*(s.run() for s in syncs))
     assert store.most_at_once == most_at_once
     assert set(store.records) == {f"m{i}" for i in range(4)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_lock", [True, False])
+async def test_moves_and_deletes_take_the_write_lock_too(shared_lock: bool) -> None:
+    # A move rewrites a mail's person edges and a delete detaches them, so either one running beside another
+    # mailbox's record write locks the same people in a different order, like two record writes do.
+    store = OverlapStore()
+    lock = asyncio.Lock() if shared_lock else None
+    first = mailbox_of(6)
+    first_point = FakeSyncPoint()
+    await make(first, store, first_point).run()
+    first.relabel("m0", ["Label_3"])  # archived: leaves INBOX
+    first.relabel("m1", ["SENT"])
+    first.delete("m2")
+    first.relabel("m3", ["TRASH"])
+    first.delete("m4")
+    second = FakeGmail()
+    for i in range(8):
+        second.add(f"n{i}", f"u{i}", ["INBOX"], 2000 + i)
+    store.most_at_once, store.kinds_at_once = 0, set()
+    changes, reads = make(first, store, first_point), make(second, store, FakeSyncPoint())
+    changes.write_lock = reads.write_lock = lock
+    # The lock is not reentrant: a move flushes the batch first, and taking it twice would hang here.
+    await asyncio.wait_for(asyncio.gather(changes.run(), reads.run()), timeout=10)
+    assert changes.stats["moved"] == 2 and changes.stats["deleted"] == 3
+    assert store.records["m0"].external_record_group_id == f"{MAILBOX}:OTHERS"
+    assert store.records["m1"].external_record_group_id == f"{MAILBOX}:SENT"
+    assert not {"m2", "m3", "m4"} & set(store.records)
+    assert {f"n{i}" for i in range(8)} <= set(store.records)
+    if shared_lock:
+        assert store.most_at_once == 1
+    else:
+        assert store.kinds_at_once & {frozenset({"move", "new"}), frozenset({"delete", "new"})}

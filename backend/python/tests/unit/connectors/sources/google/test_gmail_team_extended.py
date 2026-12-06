@@ -1091,16 +1091,16 @@ class TestCreateConnector:
 # ===========================================================================
 
 class TestMailboxWriteLock:
-    async def test_every_mailbox_shares_the_connector_write_lock(self, connector):
+    async def test_every_mailbox_shares_the_connector_write_lock(self, connector: MagicMock) -> None:
         connector._create_user_gmail_client = AsyncMock(return_value=MagicMock())
-        built = []
+        built: list[dict] = []
 
         class _Sync:
-            def __init__(self, **kwargs):
+            def __init__(self, **kwargs: object) -> None:
                 built.append(kwargs)
-                self.stats = {}
+                self.stats: dict = {}
 
-            async def run(self):
+            async def run(self) -> None:
                 return None
 
         with patch("app.connectors.sources.google.gmail.team.connector.GmailMailboxSync", _Sync):

@@ -20,7 +20,9 @@ The rules it keeps:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -273,17 +275,21 @@ class GmailMailboxSync:
             await self._flush()
         return mail_id
 
+    def _writing(self) -> AbstractAsyncContextManager[Any]:
+        """Held around every write that touches the people a mail names: new records, moves and deletes.
+
+        Mailboxes synced side by side name the same people, so their transactions lock the same person and
+        user nodes in different orders and deadlock; one write at a time cannot. The lock is not reentrant:
+        never take it around a call that takes it again (such as `_flush`).
+        """
+        return self.write_lock if self.write_lock is not None else contextlib.nullcontext()
+
     async def _flush(self) -> None:
         """Writes the queued records, then the links between them (a link needs both records stored)."""
         if self._batch:
             batch, self._batch = self._batch, []
-            if self.write_lock is None:
+            async with self._writing():
                 await self.processor.on_new_records(batch, replace_permissions=True)
-            else:
-                # Mailboxes synced side by side name the same people, so their record transactions lock
-                # the same person nodes in different orders and deadlock; one write at a time cannot.
-                async with self.write_lock:
-                    await self.processor.on_new_records(batch, replace_permissions=True)
         if self._siblings:
             siblings, self._siblings = self._siblings, []
             for previous, current in siblings:
@@ -414,18 +420,22 @@ class GmailMailboxSync:
         are rebuilt from the message (the store returns untyped records) and saved as a metadata change, so
         nothing is indexed again."""
         await self._flush()
-        for record, _ in await self.build_records(message, thread_id):
-            await self.processor.on_record_metadata_update(record)
+        records = await self.build_records(message, thread_id)
+        async with self._writing():
+            for record, _ in records:
+                await self.processor.on_record_metadata_update(record)
         self.stats["moved"] += 1
 
     async def _remove_message(self, message_id: str) -> None:
         record = await self.processor.get_record_by_external_id(self.connector_id, message_id)
         if record is None:
             return
-        for attachment in await self.processor.get_records_by_parent(self.connector_id, message_id,
-                                                                      RecordTypes.FILE.value):
-            await self.processor.on_record_deleted(attachment.id)
-        await self.processor.on_record_deleted(record.id)
+        attachments = await self.processor.get_records_by_parent(self.connector_id, message_id,
+                                                                 RecordTypes.FILE.value)
+        async with self._writing():
+            for attachment in attachments:
+                await self.processor.on_record_deleted(attachment.id)
+            await self.processor.on_record_deleted(record.id)
         self.stats["deleted"] += 1
 
     async def _remove_unseen(self, seen: set[str]) -> None:
