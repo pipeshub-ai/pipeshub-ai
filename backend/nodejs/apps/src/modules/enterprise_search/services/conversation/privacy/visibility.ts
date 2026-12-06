@@ -6787,13 +6787,17 @@ async function unemptiedServiceAnswers<R extends object>(
       const row = asRows[i] as ReaderRow & Plain;
       const id = idOf(row._id);
       const verdict = id === undefined ? undefined : verdicts.get(id);
+      const before = storedAt(i) as ReaderRow | undefined;
+      const judged = id === undefined ? undefined : stored.get(id);
       return (
-        id !== undefined &&
-        storedAt(i) !== undefined &&
+        before !== undefined &&
+        judged !== undefined &&
+        // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
+        versionOf(before) === versionOf(judged) &&
         verdict?.verdict === 'visible' &&
         verdict.basis === 'label' &&
         rowAuthorOf(row, ownerId) === reader.userId &&
-        writtenByServiceAgent(stored.get(id))
+        writtenByServiceAgent(judged)
       );
     }),
   );

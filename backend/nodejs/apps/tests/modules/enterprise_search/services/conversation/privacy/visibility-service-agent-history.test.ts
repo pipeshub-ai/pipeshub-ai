@@ -79,11 +79,21 @@ const recordCheck = (ai: FakeAIBackend, readable: readonly string[] = []): void 
   }))
 }
 
-/** The card's answer as the asker's model is sent it; `cites` adds a citation of a record the label does not name. */
-const cardAsSent = async (w: ReturnType<typeof chat>, opts: { cites?: boolean } = {}) => {
-  const rows = w.store.messagesOf(w.session._id).map((row) =>
-    opts.cites && String(row._id) === String(w.card._id) ? { ...row, citations: [{ citationData: { metadata: { recordId: CITED } } }] } : row,
-  )
+const EARLIER = 'An earlier answer, rewritten since.'
+
+/**
+ * The card's answer as the asker's model is sent it; `cites` adds a citation of a record the label does not name, and
+ * `earlier` reads the answer at an earlier version than the store now holds (its own label bound to its own text).
+ */
+const cardAsSent = async (w: ReturnType<typeof chat>, opts: { cites?: boolean; earlier?: boolean } = {}) => {
+  const earlierVer = new Types.ObjectId().toHexString()
+  const rows = w.store.messagesOf(w.session._id).map((row) => {
+    if (String(row._id) !== String(w.card._id)) return row
+    if (opts.cites) return { ...row, citations: [{ citationData: { metadata: { recordId: CITED } } }] }
+    if (opts.earlier)
+      return { ...row, content: EARLIER, labelVer: earlierVer, provenance: { ...(row.provenance as object), ver: earlierVer, contentHash: labelContentHash(EARLIER, row.parts as never) } }
+    return row
+  })
   const history = await includableRows(
     { userId: ASKER, orgId: ORG, member: true },
     w.session.toObject() as never,
@@ -144,6 +154,17 @@ describe("a service agent's answer the history filter emptied", () => {
 
     expect(card.answerHidden).to.not.equal(undefined)
     expect(card).to.not.have.property('_ref')
+  })
+
+  it('stays emptied when the version read is not the one the store holds now, which the label check judged', async () => {
+    const w = chat()
+    recordCheck(w.ai)
+
+    const card = await cardAsSent(w, { earlier: true })
+
+    expect(card.answerHidden).to.not.equal(undefined)
+    expect(card).to.not.have.property('_ref')
+    expect(JSON.stringify(card)).to.not.include(EARLIER)
   })
 
   it('stays emptied when its question carries a file the asker can no longer open', async () => {
