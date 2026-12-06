@@ -8944,28 +8944,35 @@ class TestParseConfluencePageToBlocks:
 class TestSyncContentEmbeddedImages:
     """Cover _sync_content embedded image detection (connector.py 1488-1649)."""
 
-    @pytest.mark.asyncio
-    async def test_image_now_shown_in_page_drops_its_old_file_record(self) -> None:
-        """An attachment stored as a file that the page now shows is in the page's blocks: its record goes."""
+    @staticmethod
+    async def _sync_with_stored_image(
+        *, image_size: object = 1024, in_body: bool = True, in_comment: bool = False,
+        stored_revision: str = "1", listed_revision: str = "2", adf_status: int = 200,
+    ) -> list[str]:
+        """Sync a page whose image attachment was stored as a file record before; return the deleted record ids."""
         c = _mk_connector()
         _setup_sync_content(c)
-        attachments = [
-            {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"},
-            {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf"},
-        ]
-        page_data = _sync_page_data_with_attachments(attachments)
-        adf_body = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file"}}]}
-        ds = _mock_ds_for_embedded_images(content_type="page", attachments_v2=attachments, adf_body=adf_body)
-        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(200, {"results": [page_data], "_links": {}}))
+        image = {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"}
+        if image_size is not None:
+            image["fileSize"] = image_size
+        attachments = [image, {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 10}]
+        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file"}}
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments, adf_status=adf_status,
+            adf_body={"type": "doc", "content": [media] if in_body else []},
+            footer_comments=[{"body": {"atlas_doc_format": {"value": json.dumps(
+                {"type": "doc", "content": [media]})}}}] if in_comment else None,
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         c._fetch_page_permissions = AsyncMock(return_value=[])
-        page_record = MagicMock(id="rec-p1", inherit_permissions=True)
+        page_record = MagicMock(id="rec-p1", inherit_permissions=True, external_revision_id=listed_revision, version=1)
         c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=page_record))
-        stored_page = MagicMock(id="rec-p1")
+        stored_page = MagicMock(id="rec-p1", external_revision_id=stored_revision, is_placeholder=False)
         c.data_entities_processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
         )
-        # Stored by an earlier sync, before the page showed the image.
         old_image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
         pdf = MagicMock(id="rec-pdf-1", external_record_id="pdf-1", record_type=RecordType.FILE, mime_type="application/pdf")
         c.data_entities_processor.get_records_by_parent = AsyncMock(
@@ -8973,36 +8980,33 @@ class TestSyncContentEmbeddedImages:
                 [old_image, pdf] if parent_external_record_id == "100001" else []
             )
         )
-
         await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        return [call.args[0] for call in c.data_entities_processor.on_record_deleted.await_args_list]
 
-        deleted = [call.args[0] for call in c.data_entities_processor.on_record_deleted.await_args_list]
-        assert deleted == ["rec-img-1"]
+    @pytest.mark.asyncio
+    async def test_image_now_shown_in_a_changed_page_drops_its_old_file_record(self) -> None:
+        """The page is indexed again with the image in its blocks, so the separate file record goes."""
+        assert await self._sync_with_stored_image() == ["rec-img-1"]
+
+    @pytest.mark.asyncio
+    async def test_unchanged_page_keeps_the_file_record(self) -> None:
+        """An unchanged page is not indexed again, so its blocks may not hold the image yet."""
+        assert await self._sync_with_stored_image(listed_revision="1") == []
+
+    @pytest.mark.asyncio
+    async def test_image_only_in_a_comment_keeps_the_file_record(self) -> None:
+        """Comment images are read from one page of comments; only page-body images count."""
+        assert await self._sync_with_stored_image(in_body=False, in_comment=True) == []
+
+    @pytest.mark.asyncio
+    async def test_image_of_unknown_size_keeps_the_file_record(self) -> None:
+        """Without a size the inline limit was not checked, and the page may leave the image out."""
+        assert await self._sync_with_stored_image(image_size=None) == []
 
     @pytest.mark.asyncio
     async def test_failed_image_detection_keeps_old_file_records(self) -> None:
         """Without the page body the shown images are unknown, so every listed attachment stays a record."""
-        c = _mk_connector()
-        _setup_sync_content(c)
-        attachments = [{"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"}]
-        page_data = _sync_page_data_with_attachments(attachments)
-        ds = _mock_ds_for_embedded_images(
-            content_type="page", attachments_v2=attachments, adf_body={"type": "doc", "content": []}, adf_status=500,
-        )
-        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(200, {"results": [page_data], "_links": {}}))
-        c._get_fresh_datasource = AsyncMock(return_value=ds)
-        c._fetch_page_permissions = AsyncMock(return_value=[])
-        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1")))
-        stored_page = MagicMock(id="rec-p1")
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(
-            side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
-        )
-        old_image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
-        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[old_image])
-
-        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
-
-        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+        assert await self._sync_with_stored_image(adf_status=500) == []
 
     @pytest.mark.asyncio
     async def test_page_skips_embedded_image_saves_pdf(self):

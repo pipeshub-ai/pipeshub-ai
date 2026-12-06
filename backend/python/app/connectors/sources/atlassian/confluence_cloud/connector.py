@@ -127,6 +127,7 @@ from app.connectors.sources.atlassian.core.confluence_html import (
 )
 from app.connectors.sources.atlassian.core.confluence_sync import (
     save_synced_records,
+    source_content_changed,
     synced,
 )
 from app.connectors.sources.atlassian.core.oauth import AtlassianScope
@@ -2492,6 +2493,8 @@ class ConfluenceConnector(BaseConnector):
                             attachment_data.get("_links") or {}
                         ).get("next")
                         embedded_image_ids: set[str] = set()
+                        # Images in the page body of known size: the ones the page's own blocks carry once it is indexed.
+                        body_image_ids: set[str] = set()
 
                         # An empty v1 list that says more exist is read through v2 like a non-empty one.
                         if attachments or not attachments_complete:
@@ -2566,6 +2569,8 @@ class ConfluenceConnector(BaseConnector):
                                             mime_type = attachment_mime_types.get(attachment_id, "")
                                             if mime_type.startswith("image/") and attachment_id not in oversized_image_ids:
                                                 embedded_image_ids.add(attachment_id)
+                                                if self._attachment_size_known(attachments, attachment_id):
+                                                    body_image_ids.add(attachment_id)
 
                                 # Comments are streamed into the page only when indexed; otherwise their images stay files.
                                 if comments_indexed:
@@ -2644,6 +2649,7 @@ class ConfluenceConnector(BaseConnector):
                             except Exception as adf_error:
                                 self.logger.warning(f"Failed to detect embedded images for {content_type} {item_id}, all attachments will be created as FileRecords: {adf_error}")
                                 embedded_image_ids = set()
+                                body_image_ids = set()
 
                             for attachment in attachments:
                                 try:
@@ -2687,11 +2693,11 @@ class ConfluenceConnector(BaseConnector):
                                     continue
 
                         if attachments_complete and existing_record is not None:
-                            # An image now shown in the page is in its blocks, so its old file record goes too.
+                            # An image now shown in the page body goes into the page's blocks only when the page is
+                            # indexed again, so its old file record goes only with a page this sync republishes.
+                            shown = body_image_ids if source_content_changed(existing_record, webpage_record) else set()
                             await self._remove_attachments_gone(
-                                item_id,
-                                {str(a.get("id")) for a in attachments if a.get("id")} - embedded_image_ids,
-                                space_key,
+                                item_id, {str(a.get("id")) for a in attachments if a.get("id")} - shown, space_key
                             )
 
                     except AtlassianQuotaExhausted:
@@ -3486,12 +3492,22 @@ class ConfluenceConnector(BaseConnector):
                     unread=False,
                 )
 
+    @staticmethod
+    def _attachment_size_known(attachments: list[dict[str, Any]], attachment_id: str) -> bool:
+        """Whether the listing gives the attachment's size, so ``images_not_inlined`` judged it and did not count it as 0."""
+        for att in attachments:
+            if att.get("id") == attachment_id:
+                size = att.get("fileSize", (att.get("extensions") or {}).get("fileSize"))
+                return isinstance(size, int) and not isinstance(size, bool)
+        return False
+
     async def _remove_attachments_gone(self, page_id: str, current_ids: set[str], space_key: str) -> None:
         """Delete a page's stored attachment records that are not in ``current_ids``.
 
-        ``current_ids`` are the attachments kept as records: the complete attachment list
-        less the images shown in the page, which its blocks carry. Removing an attachment,
-        or showing it in the page, leaves the page in place, so nothing else removes its record.
+        ``current_ids`` are the attachments kept as records: the complete attachment list,
+        less the images in the body of a page this sync republishes, which its blocks carry.
+        Removing an attachment, or showing it in the page, leaves the page in place, so
+        nothing else removes its record.
         """
         try:
             children = await self.data_entities_processor.get_records_by_parent(
