@@ -135,6 +135,27 @@ async def test_a_record_only_kind_is_one_record_request(kind: str, facet: tuple)
     assert _asked(store) == [EntityFacetRequest("record", (facet,), EVERY_APP)]
 
 
+async def test_apps_that_map_a_kind_to_different_types_get_their_own_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One request over both apps would let Confluence's tickets and ServiceNow's pages, which no rule of
+    theirs makes the kind, fill the bounded candidates ahead of the ones that are."""
+    from app.modules.record_index.pack_api import KindRule
+
+    pack = use_ops_pack(monkeypatch)
+    monkeypatch.setattr(pack, "kinds", lambda _org, name, _app: [
+        KindRule("playbook", record_types={"TICKET"} if name.upper() == "SERVICENOW" else {"WEBPAGE"}),
+    ])
+    store = _store([])
+
+    await _search(store, _Graph(), ["playbook"])
+
+    assert _asked(store) == [
+        EntityFacetRequest("record", (("recordType", ("TICKET",)),), frozenset({DESK})),
+        EntityFacetRequest("record", (("recordType", ("WEBPAGE",)),), frozenset({WIKI})),
+    ]
+
+
 async def test_entity_types_asked_for_are_searched_beside_the_kind() -> None:
     store = _store([_hit("topic-1", "topic", 0.9)])
     await _search(store, _Graph(), ["recording"], entity_types=["topic"])
@@ -241,6 +262,34 @@ class TestWhenUnfilteredCandidatesFillTheirRequest:
         store = _reporting_store([_hit("c-disk", "record", 0.95)], lambda request: bool(request.facets))
         hits = await _search(store, _Graph(backfilled=frozenset({DESK})), ["runbook"])
         assert (hits.incomplete, hits.preparing) == (False, False)
+
+    async def test_unfiltered_candidates_cut_by_the_probe_cap_are_flagged_though_the_request_was_not_full(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The candidates past the cap were never checked: the only one of the kind may be among them."""
+        from app.modules.retrieval.entity_permissions import MAX_EVALUATED_HITS
+
+        count = MAX_EVALUATED_HITS + 5
+        for i in range(count):
+            monkeypatch.setitem(_NODES, f"c-{i}", _row(f"c-{i}", WIKI, recordType="CONFLUENCE_PAGE"))
+        store = _reporting_store([_hit(f"c-{i}", "record", 0.99 - i / 1000) for i in range(count)], lambda r: False)
+
+        hits = await _search(store, _Graph(backfilled=frozenset({DESK})), ["runbook"])
+
+        assert hits == []
+        assert hits.preparing is True
+
+    async def test_a_cut_of_filtered_candidates_only_is_not_preparing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.retrieval.entity_permissions import MAX_EVALUATED_HITS
+
+        count = MAX_EVALUATED_HITS + 5
+        for i in range(count):
+            monkeypatch.setitem(_NODES, f"w-{i}", _row(f"w-{i}", WIKI, recordType="WEBPAGE"))
+        store = _reporting_store([_hit(f"w-{i}", "record", 0.99 - i / 1000) for i in range(count)], lambda r: False)
+
+        hits = await _search(store, _Graph(), ["runbook"])
+
+        assert hits.preparing is False
 
     async def test_nothing_is_preparing_once_every_app_is_backfilled(self) -> None:
         store = _reporting_store([_hit("w-disk", "record", 0.9)], lambda request: True)

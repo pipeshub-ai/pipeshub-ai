@@ -843,11 +843,8 @@ async def _kind_plan(
         for app_id, declared in app_rules.items()
         if (found := tuple(r for r in declared if r.kind in kinds))
     }
-    record_types = sorted({t for found in rules.values() for r in found for t in r.record_types})
-    item_types = sorted({t for found in rules.values() for r in found for t in r.item_types})
     record_apps = {a for a, found in rules.items() if any(r.record_types or r.item_types for r in found)}
     group_apps = {a for a, found in rules.items() if any(r.group_types for r in found)}
-    group_types = sorted({t for a in group_apps for r in rules[a] for t in r.group_types})
     if RECORD_ENTITY_TYPE not in allowed:
         record_apps = set()
     if RECORD_GROUP_ENTITY_TYPE not in allowed:
@@ -864,20 +861,31 @@ async def _kind_plan(
         done = {str(d.get("id") or d.get("_key")) for d in docs or [] if facets_complete(d)}
         pending = frozenset((record_apps | group_apps) - done)
     requests: list[EntityFacetRequest] = []
-    record_done = frozenset(record_apps - pending)
-    if record_done:
+    # One request per set of apps whose rules give the same types: a type one app maps a kind to must not fill the
+    # bounded candidates with another app's points of that type, which no rule of theirs makes the kind.
+    for (record_types, item_types), apps in _apps_by_types(rules, record_apps - pending, "record_types", "item_types"):
         if record_types:
-            requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (("recordType", tuple(record_types)),), record_done))
+            requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (("recordType", record_types),), apps))
         if item_types:
-            requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (("itemType", tuple(item_types)),), record_done))
+            requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (("itemType", item_types),), apps))
     if record_apps & pending:
         requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (), frozenset(record_apps & pending)))
-    group_done = frozenset(group_apps - pending)
-    if group_done:
-        requests.append(EntityFacetRequest(RECORD_GROUP_ENTITY_TYPE, (("groupType", tuple(group_types)),), group_done))
+    for (group_types,), apps in _apps_by_types(rules, group_apps - pending, "group_types"):
+        requests.append(EntityFacetRequest(RECORD_GROUP_ENTITY_TYPE, (("groupType", group_types),), apps))
     if group_apps & pending:
         requests.append(EntityFacetRequest(RECORD_GROUP_ENTITY_TYPE, (), frozenset(group_apps & pending)))
     return _KindPlan(kinds, rules, tuple(requests), pending)
+
+
+def _apps_by_types(
+    rules: Mapping[str, tuple[KindRule, ...]], apps: set[str], *fields: str,
+) -> list[tuple[tuple[tuple[str, ...], ...], frozenset[str]]]:
+    """``apps`` grouped by the types their rules give in each of ``fields`` (``record_types``, ...), sorted."""
+    grouped: dict[tuple[tuple[str, ...], ...], set[str]] = {}
+    for app_id in apps:
+        key = tuple(tuple(sorted({t for r in rules[app_id] for t in getattr(r, name)})) for name in fields)
+        grouped.setdefault(key, set()).add(app_id)
+    return [(key, frozenset(grouped[key])) for key in sorted(grouped)]
 
 
 def _kind_of(
@@ -1033,6 +1041,7 @@ async def search_entities_for_user(
         seen: set[tuple[str, str]] = set()
         probes: list[_Probe] = []
         stats: list[str] = []
+        over_cap = False
         for (pass_name, *_), hits in zip(passes, per_pass):
             added = 0
             for hit in hits:
@@ -1040,7 +1049,10 @@ async def search_entities_for_user(
                 entity_type = hit.get("entityType")
                 if not entity_id or entity_type not in allowed:
                     continue
-                if (entity_type, entity_id) in seen or len(probes) >= MAX_EVALUATED_HITS:
+                if (entity_type, entity_id) in seen:
+                    continue
+                if len(probes) >= MAX_EVALUATED_HITS:
+                    over_cap = True
                     continue
                 seen.add((entity_type, entity_id))
                 added += 1
@@ -1103,10 +1115,12 @@ async def search_entities_for_user(
         # Only these may change the answer: an undecided match that was walked had
         # its candidates refused, and must read as no match (see the docstring).
         unchecked = sum(1 for p in undecided if p.walked == 0)
-        # Only a full unfiltered request of a pending app can have left an entity of the kind unchecked; a full
-        # filtered request holds only points of the kind, and a request that was not full returned every point it had.
-        preparing = plan is not None and any(
-            plan.pending_requests & getattr(hits, "full_facet_requests", frozenset()) for hits in per_pass
+        # Only an unfiltered request of a pending app can have left an entity of the kind unchecked, when it came back
+        # full or when the probe cap cut its candidates; a filtered request holds only points of the kind, and one that
+        # was neither full nor cut had every point it returned checked.
+        preparing = plan is not None and (
+            any(plan.pending_requests & getattr(hits, "full_facet_requests", frozenset()) for hits in per_pass)
+            or (over_cap and bool(plan.pending_requests))
         )
         logger.info(
             "entity search org=%s passes=[%s] evaluated=%d rounds=%d kept=%d deadline_hit=%s "
