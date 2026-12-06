@@ -48916,12 +48916,14 @@ paths:
 
         Include a new file in a multipart request to replace the existing content. The file
         extension must match the original: a file with another extension is answered `400`
-        with storage's sentence. A file whose leading bytes do not match its own type, or the
-        type the record is served as (PNG, JPEG, GIF, WebP, PDF and Office files are checked), is
-        answered `400` before anything is stored. When a file is sent, `recordName` is ignored and the record
+        with storage's sentence. When a file is sent, `recordName` is ignored and the record
         is named after the file (without its extension). When storage refuses the new file,
         the record is left as it was. A file within this route's limit but over storage's own is
         answered `413` by storage after the handler runs, with storage's sentence.
+
+        A file whose leading bytes do not match its own type, or the type the record is
+        served as (PNG, JPEG, GIF, WebP, PDF and Office files are checked), is answered `400`
+        before anything is stored.
 
         **Side effects:**
 
