@@ -34,6 +34,7 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
     FOLDER_EXPAND_PARAMS,
+    LINKS_RECORD_BY_STATUS,
     PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     CommentsUnreadable,
@@ -8836,22 +8837,25 @@ class TestParseConfluencePageToBlocks:
         assert any(b.type == BlockType.TEXT and "photo.png" in str(b.data) for b in container.blocks)
         assert all(b.type != BlockType.IMAGE for b in container.blocks)
 
+    LINKED_STATUSES = {"COMPLETED", "NOT_STARTED", "QUEUED", "IN_PROGRESS"}
+
+    def test_every_indexing_status_has_a_link_decision(self) -> None:
+        """A new status must be decided explicitly: linked only when the record's content is indexed or on its way."""
+        assert set(LINKS_RECORD_BY_STATUS) == {s.value for s in ProgressStatus}
+        assert {s for s, linked in LINKS_RECORD_BY_STATUS.items() if linked} == self.LINKED_STATUSES
+
     @pytest.mark.asyncio
-    async def test_shown_image_whose_record_is_not_indexed_stays_inline(self) -> None:
-        """With attachment indexing off the record is AUTO_INDEX_OFF; linking it would leave the image in neither."""
+    @pytest.mark.parametrize("status", [s.value for s in ProgressStatus])
+    async def test_shown_image_is_linked_only_while_its_record_is_indexed(self, status: str) -> None:
+        """Linked when its record is indexed or on its way; inlined for any other status, or it would be in neither."""
         c = _mk_connector()
-        records = {
-            "img-1": MagicMock(id="rec-img", record_name="photo.png", indexing_status=ProgressStatus.AUTO_INDEX_OFF.value),
-            "pdf-1": MagicMock(id="rec-pdf", record_name="doc.pdf", indexing_status=ProgressStatus.COMPLETED.value),
-        }
+        records = {"img-1": MagicMock(id="rec-img", record_name="photo.png", indexing_status=status)}
         c.data_entities_processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda connector_id, external_record_id: records.get(external_record_id)
         )
-        listed = [{"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3},
-                  {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 3}]
+        listed = [{"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3}]
         indexed: set[str] = set()
         children = await c._process_page_attachments_for_children(listed, "page-4", "rec-p", "sp", None, indexed_out=indexed)
-        assert indexed == {"pdf-1"} and set(children) == {"img-1", "pdf-1"}
         adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"}}]}
         c._fetch_page_comments_recursive = AsyncMock(return_value=[])
         c._batch_fetch_user_display_names = AsyncMock(return_value={})
@@ -8867,7 +8871,8 @@ class TestParseConfluencePageToBlocks:
             weburl="https://wiki.example.com/wiki/spaces/ENG/pages/4", attachment_children_map=children,
             attachments_data=listed, record_type=RecordType.CONFLUENCE_PAGE, linked_ids=frozenset(indexed),
         )
-        assert any(b.type == BlockType.IMAGE for b in container.blocks)
+        inlined = any(b.type == BlockType.IMAGE for b in container.blocks)
+        assert inlined is (status not in self.LINKED_STATUSES)
 
     @pytest.mark.asyncio
     async def test_shown_image_without_a_file_record_is_inlined(self) -> None:

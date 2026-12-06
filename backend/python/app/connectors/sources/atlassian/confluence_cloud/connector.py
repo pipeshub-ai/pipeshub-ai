@@ -280,6 +280,24 @@ class ContentListing(NamedTuple):
 # Constant for pseudo-user group prefix
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
 
+# Whether a shown image's file record, by its indexing status, is linked instead of inlining the image.
+# Linked only when the record's content is indexed or on its way; any other status would leave the
+# image's content searchable nowhere, so the page inlines it. Every status is decided here.
+LINKS_RECORD_BY_STATUS: dict[str, bool] = {
+    ProgressStatus.COMPLETED.value: True,
+    ProgressStatus.NOT_STARTED.value: True,
+    ProgressStatus.QUEUED.value: True,
+    ProgressStatus.IN_PROGRESS.value: True,
+    ProgressStatus.PAUSED.value: False,
+    ProgressStatus.FAILED.value: False,
+    ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value: False,
+    ProgressStatus.AUTO_INDEX_OFF.value: False,
+    ProgressStatus.EMPTY.value: False,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: False,
+    ProgressStatus.SKIPPED.value: False,
+    ProgressStatus.PASSWORD_PROTECTED.value: False,
+}
+
 # Largest image inlined into a page's content (10 MiB, as fetch_authenticated_binary allows).
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 # Images inlined into one page in all; past it the rest stay attachment records.
@@ -7063,8 +7081,8 @@ class ConfluenceConnector(BaseConnector):
         content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
-        # An image whose file record is indexed is linked as a child, not inlined: one indexed copy each.
-        # One whose record is not indexed (AUTO_INDEX_OFF) stays inline, or its content would be in neither.
+        # An image whose file record is indexed (or on its way) is linked as a child, not inlined: one indexed
+        # copy each. Any other record status keeps the image inline (``LINKS_RECORD_BY_STATUS``).
         kept_as_records = frozenset(attachment_children_map or {}) if linked_ids is None else linked_ids
         media_fetcher = self._create_confluence_media_fetcher(
             page_id, content_type, attachments_data=attachments_data, kept_as_records=kept_as_records,
@@ -7447,7 +7465,7 @@ class ConfluenceConnector(BaseConnector):
         Read only: the sync owns attachment records (it applies the attachment indexing
         filters and leaves images shown in the page out), so streaming never creates one.
         An attachment added since the last sync is linked once the sync has stored it.
-        ``indexed_out`` collects the ids whose record is indexed (not AUTO_INDEX_OFF).
+        ``indexed_out`` collects the ids whose record is indexed or on its way (``LINKS_RECORD_BY_STATUS``).
         """
         attachment_children_map: dict[str, ChildRecord] = {}
         for attachment in attachments_data:
@@ -7464,7 +7482,7 @@ class ConfluenceConnector(BaseConnector):
                     child_id=existing_record.id,
                     child_name=existing_record.record_name,
                 )
-                if indexed_out is not None and existing_record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value:
+                if indexed_out is not None and LINKS_RECORD_BY_STATUS.get(existing_record.indexing_status, False):
                     indexed_out.add(str(attachment_id))
         return attachment_children_map
 
