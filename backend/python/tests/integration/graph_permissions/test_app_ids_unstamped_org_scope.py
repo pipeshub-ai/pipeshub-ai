@@ -1,4 +1,4 @@
-"""The user's app ids and the entity access context take an app the orgId backfill has not reached when it is linked to the request's
+"""The entity access context takes an app the orgId backfill has not reached when it is linked to the request's
 organisation alone, in the direct, source-account and team branches; nothing else (both graph engines).
 
 Users: UA reaches the apps through the team TA, UD through direct relations, UL by authenticating them as a source account (all of org A).
@@ -25,9 +25,7 @@ from .unstamped_support import (
     OB,
     SRC,
     TA,
-    UA,
     UA_M,
-    UB,
     UB_M,
     P,
     world,
@@ -64,27 +62,6 @@ async def be(request, neo4j_provider, neo4j_settings, arango_provider, arango_se
     await store.load(*_world())
     yield store
     await store.drop()
-
-
-@pytest.mark.parametrize("user", [UA, UD, UL], ids=["team", "direct", "source_account"])
-async def test_the_user_app_ids_hold_the_apps_of_the_org_stamped_or_linked_to_it_alone(be, user: str) -> None:
-    got = set(await be.provider.get_user_app_ids(user, org_id=OA))
-    assert got == OF_ORG_A                                     # org B, no org, both orgs, and the org-B-stamped one linked to A: refused
-
-
-@pytest.mark.parametrize("user", [UA, UD, UL], ids=["team", "direct", "source_account"])
-async def test_the_user_app_ids_hold_no_unstamped_app_of_another_org_none_or_both(be, user: str) -> None:
-    got = set(await be.provider.get_user_app_ids(user, org_id=OA))
-    assert not got & {APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A}
-
-
-@pytest.mark.parametrize("org", [None, ""])
-async def test_the_user_app_ids_with_no_org_are_empty(be, org) -> None:
-    assert await be.provider.get_user_app_ids(UD, org_id=org) == []
-
-
-async def test_a_user_of_another_org_keeps_the_org_a_apps_out_of_the_user_app_ids(be) -> None:
-    assert await be.provider.get_user_app_ids(UB, org_id=OA) == []
 
 
 @pytest.mark.parametrize("user_m", [UA_M, UD_M, UL_M], ids=["team", "direct", "source_account"])

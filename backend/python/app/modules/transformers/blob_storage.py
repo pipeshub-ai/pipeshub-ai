@@ -2910,6 +2910,10 @@ class BlobStorage(Transformer):
         # from where the delete is cleaning up.
         if holders is None or set(holders) != {record_id}:
             return current_path
+        if current_path == expected_path.strip():
+            # The document store trims documentPath, so a name cut at a space is stored without it. The
+            # copy is where the computed path says; a move from the trimmed path finds nothing and 404s.
+            return current_path
         if expected_path.startswith(current_path + "/"):
             # A record whose name used to clean to nothing was filed at its
             # parent's path; storage refuses to move a folder into itself, and

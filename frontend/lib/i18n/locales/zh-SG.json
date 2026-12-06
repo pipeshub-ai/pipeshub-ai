@@ -1746,6 +1746,9 @@
       "uploadFailedNamedRetry": "无法附加 {{name}}。请重试。",
       "unsupportedType": "不支持的文件类型：{{names}}。支持的类型：{{types}}。",
       "fileTooLarge": "文件过大：{{names}}。每个文件最大 {{maxMb}} MB。",
+      "filesTooLarge": "文件过大：{{groups}}。",
+      "filesTooLargeGroup": "{{names}}（最大 {{maxMb}} MB）",
+      "filesTooLargeSeparator": "；",
       "tooManyFiles": "每条消息最多 {{max}} 个附件。",
       "pasteTruncated": "\n\n[内容已截断：粘贴的文本超出了附件大小上限。]",
       "uploading": "上传中…",
@@ -2175,6 +2178,12 @@
         "done": "已完成",
         "error": "失败"
       }
+    },
+    "webSearchOff": {
+      "title": "网页搜索已关闭",
+      "adminBody": "管理员已为您的组织关闭网页搜索。请在 Workspace → 网页搜索中重新开启。",
+      "memberBody": "您的组织已关闭网页搜索，因此回答无法使用网络。",
+      "openSettings": "打开网页搜索设置"
     },
     "webSearchSetup": {
       "title": "网页搜索尚未设置",
@@ -4405,7 +4414,9 @@
           "queuedTooltip": "正在等待空闲的同步名额。名额空出后将自动开始。",
           "removing": "正在移除",
           "removingTooltip": "此实例正在被删除。"
-        }
+        },
+        "limited": "受限",
+        "limitedTooltip": "此连接器的访问受到限制。只有其限制允许的人员才能看到它或打开其内容。作为管理员，您可以在此处看到它以便进行管理。"
       },
       "localFsDesktop": {
         "offlineToast": "请在拥有此文件夹的电脑上打开 PipesHub 桌面应用以进行同步。",
@@ -5720,6 +5731,8 @@
       "verifyingConnection": "正在验证连接...",
       "sendImages": "向 LLM 发送图片",
       "sendImagesDescription": "控制在网络搜索期间是否向 LLM 发送图片",
+      "enabledTitle": "启用网页搜索",
+      "enabledDescription": "关闭网页搜索而不删除已配置的提供商。重新开启即可继续使用。",
       "imageSettingsTitle": "图片",
       "imageSettingsDescription": "助手读取网页时可看到的图片",
       "maxImages": "每页最多图片数",
@@ -5735,6 +5748,8 @@
         "saveSuccessDescription": "您的更改已成功应用。",
         "saveError": "保存网络搜索设置失败",
         "imagesEnabled": "图片将发送给 LLM",
+        "enabled": "网页搜索已启用",
+        "disabled": "网页搜索已停用",
         "imagesDisabled": "图片将不会发送给 LLM",
         "maxImagesUpdated": "每页最多发送 {{count}} 张图片",
         "updateError": "更新设置失败",
@@ -5773,6 +5788,10 @@
         "deleteConfiguration": "删除配置"
       },
       "duckduckgoWarning": "在共享服务器上可能被封锁或限速，不建议团队使用。",
+      "disabledNotice": {
+        "title": "网页搜索已关闭。",
+        "description": "您的提供商已保存但未被使用。开启“启用网页搜索”即可重新使用。"
+      },
       "notSetUp": {
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"
