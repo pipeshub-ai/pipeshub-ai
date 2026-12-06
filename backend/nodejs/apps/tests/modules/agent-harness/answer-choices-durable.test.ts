@@ -231,22 +231,14 @@ describe('answer choices kept with a durable run', () => {
         ...overrides,
       }) as unknown as HarnessRun;
 
-    const picks = (run: HarnessRun | null, opts: { active?: boolean } = {}) => {
-      let picked = false;
+    const picks = (run: HarnessRun | null, opts: { active?: boolean; picked?: boolean } = {}) => {
       const calls: string[] = [];
       const picker = new DurableAnswerChoices({
-        findAnswerChoices: async () => (run === null ? null : { run, picked }),
-        claimAnswerChoice: async () => {
-          calls.push('claim');
-          if (picked) return false;
-          picked = true;
-          return true;
+        findAnswerChoices: async () => (run === null ? null : { run, picked: opts.picked === true }),
+        getActive: async () => {
+          calls.push('active');
+          return opts.active === true ? completed() : null;
         },
-        releaseAnswerChoice: async () => {
-          calls.push('release');
-          picked = false;
-        },
-        getActive: async () => (opts.active === true ? completed() : null),
       } as never);
       return { picker, calls };
     };
@@ -290,23 +282,16 @@ describe('answer choices kept with a durable run', () => {
       expect((await agentRun.picker.resolve({ ...who, agentKey: 'agent-x' }, answers(['o1']))).kind).to.equal('chosen');
     });
 
-    it('runs a block once: the second pick is refused as already used, the first claim holds', async () => {
-      const { picker, calls } = picks(completed());
-      expect((await picker.resolve(who, answers(['o1']))).kind).to.equal('chosen');
-      expect((await picker.resolve(who, answers(['o2']))).kind).to.equal('already_chosen');
-      expect(calls.filter((c) => c === 'claim')).to.have.length(1);
-    });
-
-    it('lets two picks made at once run once', async () => {
-      const { picker } = picks(completed());
-      const results = await Promise.all([picker.resolve(who, answers(['o1'])), picker.resolve(who, answers(['o2']))]);
-      expect(results.map((r) => r.kind).sort()).to.deep.equal(['already_chosen', 'chosen']);
+    it('refuses a block already picked from before asking anything else; the admission of the turn marks it', async () => {
+      const { picker, calls } = picks(completed(), { picked: true });
+      expect((await picker.resolve(who, answers(['o1']))).kind).to.equal('already_chosen');
+      expect(calls).to.deep.equal([]);
     });
 
     it('does not pick while another task runs in the conversation', async () => {
       const { picker, calls } = picks(completed(), { active: true });
       expect((await picker.resolve(who, answers(['o1']))).kind).to.equal('busy');
-      expect(calls).to.deep.equal([]);
+      expect(calls).to.deep.equal(['active']);
     });
 
     it('refuses a pick whose question is not on record: erased, a regenerate, or a reply to a question card', async () => {
@@ -314,37 +299,6 @@ describe('answer choices kept with a durable run', () => {
         const { picker } = picks(completed({ input } as never));
         expect((await picker.resolve(who, answers(['o1']))).kind, JSON.stringify(input)).to.equal('refused');
       }
-    });
-
-    it('takes the pick back when the turn it was made for did not start', async () => {
-      const { picker } = picks(completed());
-      const first = await picker.resolve(who, answers(['o1']));
-      if (first.kind !== 'chosen') throw new Error('expected a pick');
-      await first.release();
-      expect((await picker.resolve(who, answers(['o1']))).kind).to.equal('chosen');
-    });
-
-    it('keeps the pick when the re-answer it was made for was admitted, even if the turn then failed', async () => {
-      let active: HarnessRun | null = null;
-      const calls: string[] = [];
-      const picker = new DurableAnswerChoices({
-        findAnswerChoices: async () => ({ run: completed(), picked: false }),
-        claimAnswerChoice: async () => true,
-        releaseAnswerChoice: async () => {
-          calls.push('release');
-        },
-        getActive: async () => active,
-      } as never);
-      const first = await picker.resolve(who, answers(['o1']));
-      if (first.kind !== 'chosen') throw new Error('expected a pick');
-      // Admission committed the re-answer; opening its stream failed afterwards.
-      active = completed({ runId: 'run2', status: 'queued', input: { query: 'q', answerChoice: first.choice } } as never);
-      await first.release();
-      expect(calls).to.deep.equal([]);
-      // Another task running in the conversation is not this pick's re-answer: the pick is taken back.
-      active = completed({ runId: 'run3', status: 'running', input: { query: 'other' } } as never);
-      await first.release();
-      expect(calls).to.deep.equal(['release']);
     });
   });
 

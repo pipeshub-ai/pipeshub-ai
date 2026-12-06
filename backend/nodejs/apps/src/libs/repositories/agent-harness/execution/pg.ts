@@ -81,7 +81,6 @@ import {
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
-  answerChoicesOf,
   Followup,
   FollowupsWrite,
   storedFollowups,
@@ -2184,48 +2183,6 @@ export class PgExecutionStore
       const run = toRun(doc);
       return { run, picked: run.answerChoicePicked === blockId };
     });
-  }
-
-  async claimAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<boolean> {
-    return inOrgRead(
-      orgId,
-      async (k) => {
-        const row = await lockRun(k, orgId, runId);
-        if (row === null) return false;
-        const doc = row.doc;
-        if (
-          doc['answerChoicePicked'] !== undefined ||
-          answerChoicesOf(doc['followups'] as Followup[] | undefined)?.id !==
-            blockId
-        ) {
-          return false;
-        }
-        await saveRun(k, { ...doc, answerChoicePicked: blockId });
-        return true;
-      },
-      true,
-    );
-  }
-
-  async releaseAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<void> {
-    await inOrgRead(
-      orgId,
-      async (k) => {
-        const row = await lockRun(k, orgId, runId);
-        if (row === null || row.doc['answerChoicePicked'] !== blockId) return;
-        const { answerChoicePicked: _picked, ...rest } = row.doc;
-        await saveRun(k, rest);
-      },
-      true,
-    );
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

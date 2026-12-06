@@ -1,5 +1,6 @@
 import { z } from 'zod/v3';
 import { RECORD_CHOICES_LABEL } from '../../../libs/utils/answer-choices';
+import { HarnessConflictError } from './errors';
 
 /** A suggested next question under a completed answer (UX5). */
 export interface TextFollowup {
@@ -147,6 +148,16 @@ export function answerChoicesOf(
 ): AnswerChoicesFollowup | undefined {
   return (followups ?? []).find(isChoices);
 }
+
+/**
+ * Why the admission of a turn that answers from a block was refused: the block was picked from already, or no completed
+ * run of the person in this conversation holds it. The mark is made in that admission, so a block runs once.
+ */
+export const answerChoiceUsed = (): HarnessConflictError =>
+  new HarnessConflictError(
+    'INTERACTION_NOT_OPEN',
+    'This choice was already used',
+  );
 
 /**
  * A run's items as one reader sees them. A reader who does not own the run sees no block; one who does sees each

@@ -92,6 +92,7 @@ import {
   heldByAnotherAttempt,
 } from '../domain/execution';
 import {
+  answerChoiceUsed,
   answerChoicesOf,
   Followup,
   FollowupsWrite,
@@ -480,6 +481,8 @@ export class InMemoryExecutionStore
         'Run ID is already in use',
       );
     }
+    // Checked after every other refusal and marked with the run, with no await in between: one admission per block.
+    const pickedFrom = this.pickedFrom(command, sessionId);
 
     const waiting =
       command.sessionId !== null
@@ -551,6 +554,9 @@ export class InMemoryExecutionStore
     for (const [key, window] of quotaWindows)
       this.quotaWindows.set(key, window);
     this.runs.set(runKey, run);
+    if (pickedFrom !== null) {
+      pickedFrom.answerChoicePicked = command.input.answerChoice?.blockId;
+    }
     if (command.agentDefinition !== undefined) {
       this.agentDefinitions.set(runKey, copy(command.agentDefinition));
     }
@@ -1699,30 +1705,25 @@ export class InMemoryExecutionStore
     return null;
   }
 
-  async claimAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<boolean> {
-    const run = this.runs.get(scope(orgId, runId));
-    if (
-      run === undefined ||
-      run.answerChoicePicked !== undefined ||
-      answerChoicesOf(run.followups)?.id !== blockId
-    ) {
-      return false;
+  /** The completed run of the person, in this session, whose block a pick answers from; refused once it was picked. */
+  private pickedFrom(
+    command: AdmitRunCommand,
+    sessionId: string,
+  ): HarnessRun | null {
+    const blockId = command.input.answerChoice?.blockId;
+    if (blockId === undefined) return null;
+    const run = [...this.runs.values()].find(
+      (candidate) =>
+        candidate.orgId === command.orgId &&
+        candidate.sessionId === sessionId &&
+        candidate.actorId === command.actorId &&
+        candidate.status === 'completed' &&
+        answerChoicesOf(candidate.followups)?.id === blockId,
+    );
+    if (run === undefined || run.answerChoicePicked !== undefined) {
+      throw answerChoiceUsed();
     }
-    run.answerChoicePicked = blockId;
-    return true;
-  }
-
-  async releaseAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<void> {
-    const run = this.runs.get(scope(orgId, runId));
-    if (run?.answerChoicePicked === blockId) delete run.answerChoicePicked;
+    return run;
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

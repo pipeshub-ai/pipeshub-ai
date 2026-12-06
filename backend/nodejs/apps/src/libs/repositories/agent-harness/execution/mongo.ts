@@ -2300,36 +2300,6 @@ export class MongoExecutionStore
     return { run, picked: run.answerChoicePicked === blockId };
   }
 
-  async claimAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<boolean> {
-    const written = await AgentRunModel.updateOne(
-      {
-        orgId,
-        runId,
-        answerChoicePicked: { $exists: false },
-        followups: { $elemMatch: { kind: 'answer_choices', id: blockId } },
-      },
-      { $set: { answerChoicePicked: blockId } },
-      MAJORITY_WRITE,
-    );
-    return written.modifiedCount === 1;
-  }
-
-  async releaseAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<void> {
-    await AgentRunModel.updateOne(
-      { orgId, runId, answerChoicePicked: blockId },
-      { $unset: { answerChoicePicked: '' } },
-      MAJORITY_WRITE,
-    );
-  }
-
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {
     const document = await AgentRunModel.findOne({
       orgId: eq(orgId),

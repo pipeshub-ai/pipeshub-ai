@@ -23,6 +23,7 @@ import {
   HarnessUnavailableError,
 } from '../domain/errors';
 import { RunInputSnapshot, RunReplyTarget } from '../domain/execution';
+import { answerChoiceUsed } from '../domain/followups';
 import {
   sessionRepositorySchema,
   type SessionRepository,
@@ -749,11 +750,11 @@ export function chatTurnMiddleware(
       sessionId === undefined && turn === 'send' ? sentEngine : undefined;
     const repository =
       sessionId === undefined && turn === 'send' ? sentRepository : undefined;
-    // A pick from a block of answer choices kept with an earlier run: checked against that run's record, and claimed
-    // so it runs once. A check that cannot be made refuses the turn (fail closed); it is never run unchecked.
+    // A pick from a block of answer choices kept with an earlier run: checked against that run's record; the turn's
+    // admission marks the block picked so it runs once. A check that cannot be made refuses the turn (fail closed).
     let key: ReturnType<typeof turnKey>;
     try {
-      // Checked before a pick is claimed, so a refused key never holds one.
+      // Checked before a pick is looked up: a refused key never reaches it.
       key = turnKey(req, body);
     } catch (error) {
       next(error);
@@ -790,7 +791,7 @@ export function chatTurnMiddleware(
         return;
       }
       if (pick.kind === 'already_chosen') {
-        next(new ConflictError('This choice was already used'));
+        next(transportError(answerChoiceUsed()));
         return;
       }
       if (pick.kind === 'busy') {
@@ -802,15 +803,6 @@ export function chatTurnMiddleware(
         return;
       }
     }
-    /** Takes the pick back when the turn it was made for did not start as a run. */
-    const releasePick = async (): Promise<void> => {
-      if (pick.kind !== 'chosen') return;
-      try {
-        await pick.release();
-      } catch {
-        // The run's record still names the block as picked: the person asks again, which is refused until it is read again.
-      }
-    };
     const pickedInput = inputWithPick(input, pick);
     let start;
     try {
@@ -842,7 +834,6 @@ export function chatTurnMiddleware(
         ...framesOf(req),
       });
     } catch (error) {
-      await releasePick();
       // Nothing was written: today's loop answers, as a client used to after a 503 (UX3 AR-2). Not a pin
       // that could not be made: that loop would run the turn on the live documents.
       if (
@@ -858,13 +849,11 @@ export function chatTurnMiddleware(
       return;
     }
     if (start.route === 'legacy') {
-      await releasePick();
       await legacy(start.resolved);
       return;
     }
     writeSseHead(res);
     if (start.route === 'queued') {
-      await releasePick();
       for (const frame of start.frames) res.write(formatSseFrame(frame));
       res.end();
       return;

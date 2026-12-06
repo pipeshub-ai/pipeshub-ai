@@ -2317,22 +2317,6 @@ export class ExecutionService {
       : { ...found, run: await this.inputs.open(found.run) };
   }
 
-  claimAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<boolean> {
-    return this.store.claimAnswerChoice(orgId, runId, blockId);
-  }
-
-  releaseAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<void> {
-    return this.store.releaseAnswerChoice(orgId, runId, blockId);
-  }
-
   /** A completed run's suggested next questions (UX5); the first write wins, a retry reads it back. */
   async storeFollowups(
     orgId: string,

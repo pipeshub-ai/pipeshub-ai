@@ -342,18 +342,6 @@ export interface ExecutionStore {
     sessionId: string,
     blockId: string,
   ): Promise<{ run: HarnessRun; picked: boolean } | null>;
-  /** Marks the block picked from. True for the one caller that did it; false when it was marked already (or is not there). */
-  claimAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<boolean>;
-  /** Takes the mark back when the turn it was made for was never started. */
-  releaseAnswerChoice(
-    orgId: string,
-    runId: string,
-    blockId: string,
-  ): Promise<void>;
   /**
    * Stores a completed run's suggested next questions (UX5) unless it has
    * some already: a retry reads back what the first write stored. Leaves

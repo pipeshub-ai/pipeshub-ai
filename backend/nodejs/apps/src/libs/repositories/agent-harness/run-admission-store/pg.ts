@@ -8,6 +8,7 @@ import {
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
 import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
+import { answerChoiceUsed } from '../../../../modules/agent-harness/domain/followups';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -443,6 +444,35 @@ export class PgRunAdmissionStore
         return result;
       }
       if (command.steerOnly === true) throw noRunToSteer();
+    }
+    const answerChoice = command.input.answerChoice;
+    if (answerChoice !== undefined) {
+      // Marked in this unit: a refusal below takes it back, and a retry under the same key replays above.
+      const [answered] = await runDocs(
+        k,
+        `/* pipeshub:harness.runs_answer_choice_mark */ SELECT doc FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND actor_id = $3 AND status = 'completed'
+            AND doc->'followups' @> $4::jsonb
+          ORDER BY updated_at DESC, run_id LIMIT 1 FOR UPDATE`,
+        [
+          command.orgId,
+          sessionId,
+          command.actorId,
+          JSON.stringify([
+            { kind: 'answer_choices', id: answerChoice.blockId },
+          ]),
+        ],
+      );
+      if (
+        answered === undefined ||
+        answered['answerChoicePicked'] !== undefined
+      ) {
+        throw answerChoiceUsed();
+      }
+      await saveRun(k, {
+        ...answered,
+        answerChoicePicked: answerChoice.blockId,
+      });
     }
     // A refusal throws and aborts the unit: nothing is written.
     await this.enforceQuotas(command, hold, now, k);

@@ -21,12 +21,8 @@ export type DurableAnswerChoiceResolution =
   | { kind: 'already_chosen' }
   /** Another task is running in this conversation: a re-answer is not queued behind it. */
   | { kind: 'busy' }
-  | {
-      kind: 'chosen';
-      choice: DurableAnswerChoice;
-      /** Takes the pick back when the turn it was made for did not start as a durable run. */
-      release: () => Promise<void>;
-    };
+  /** The pick to carry on the turn; the turn's admission marks the block picked, or refuses it. */
+  | { kind: 'chosen'; choice: DurableAnswerChoice };
 
 const CARD_REPLY_PREFIX = 'User selections:';
 
@@ -53,18 +49,16 @@ export interface PickCaller {
 
 /**
  * The picks from answer-choices blocks that a durable conversation keeps with its runs. The block is checked here, on
- * the run's own record: the ids named must be one of its options, one option exactly, and a block is picked from once
- * (the claim is one conditional write on the run, so two tabs run it once). Only the run's actor, in the same agent,
- * may pick, and not while another task runs in the conversation.
+ * the run's own record: the ids named must be one of its options, one option exactly. A block is picked from once: the
+ * admission of the turn marks it in the same write that admits the run, so two tabs run it once and a turn that was
+ * never admitted holds no mark. Only the run's actor, in the same agent, may pick, and not while another task runs in
+ * the conversation.
  */
 export class DurableAnswerChoices {
   constructor(
     private readonly executions: Pick<
       ExecutionService,
-      | 'findAnswerChoices'
-      | 'claimAnswerChoice'
-      | 'releaseAnswerChoice'
-      | 'getActive'
+      'findAnswerChoices' | 'getActive'
     >,
   ) {}
 
@@ -111,31 +105,6 @@ export class DurableAnswerChoices {
     if ((await this.executions.getActive(who.orgId, who.sessionId)) !== null) {
       return { kind: 'busy' };
     }
-    if (
-      !(await this.executions.claimAnswerChoice(
-        who.orgId,
-        found.run.runId,
-        block.id,
-      ))
-    ) {
-      return { kind: 'already_chosen' };
-    }
-    return {
-      kind: 'chosen',
-      choice: { blockId: block.id, options, question },
-      release: async () => {
-        // Admission may have committed the re-answer before the turn failed (its stream could not open): keep the pick.
-        const active = await this.executions.getActive(
-          who.orgId,
-          who.sessionId,
-        );
-        if (active?.input?.answerChoice?.blockId === block.id) return;
-        await this.executions.releaseAnswerChoice(
-          who.orgId,
-          found.run.runId,
-          block.id,
-        );
-      },
-    };
+    return { kind: 'chosen', choice: { blockId: block.id, options, question } };
   }
 }
