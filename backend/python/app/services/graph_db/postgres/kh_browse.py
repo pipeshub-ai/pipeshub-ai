@@ -115,7 +115,7 @@ class KhBrowseMixin(PgBase):
                 tops = await self._kh_root_tops(org, org_id, aid, top, groups, access, transaction, opened=opened)
             else:
                 mine = await top.ids(groups)
-                if at_app and direction == "next" and mine:
+                if at_app and direction == "next" and mine and by_class:      # in one snapshot: the grants' order is the one the children are read in
                     tops, reach, partial = await self._kh_root_tops_walked(org, org_id, aid, mine, access, transaction, sort_field, order, after, limit)
                 else:
                     by_groups = await self._kh_v3_chain_top_groups(aid, org, mine, None if at_app else start_id, transaction) if mine else []
@@ -404,7 +404,10 @@ class KhBrowseMixin(PgBase):
         grants are decided in the page's order a window at a time, until more than a page of chain-tops is found or BUDGET_S has passed: then the position of the last grant
         decided is handed back (None when every grant past the boundary is decided), and whether any grant was left out (before the boundary or past that position), when
         the page's total counts only the chain-tops it decided. The first window is always decided, so a request moves on."""
-        rows = list(await self._kq(lambda tx: tx.fetch(kgl.CHAIN_ORDER, org, sorted(set(granted_ids)), app_id), transaction))
+        async def read(tx: Tx) -> list[Any]:
+            app = await tx.fetchval(APP_DOC, org, app_id)      # an App that places no chain-top (``_kh_v3_chain_top_groups``): no grant to order
+            return [] if app is None or not chain_tops_apply(_doc(app)) else list(await tx.fetch(kgl.CHAIN_ORDER, org, sorted(set(granted_ids)), app_id))
+        rows = await self._kq(read, transaction)
         ordered = self._kh_order(rows, sort_field, order, after, "next")
         found: list[int] = []
         at, window, t0 = 0, _first_window(limit), time.monotonic()

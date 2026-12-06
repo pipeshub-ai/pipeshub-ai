@@ -1726,3 +1726,50 @@ async def test_a_browse_of_the_app_kg_does_not_serve_decides_its_chain_tops_a_wi
     assert asked == [kh_browse._first_window(3)] and first["totalCapped"] is True and first["hasMore"], (asked, first.get("total"))
     for size in (3, 7, 50):
         assert await pages(size) == expected, size
+
+
+async def test_a_browse_of_the_app_in_a_callers_transaction_lists_a_chain_top_that_moved_to_the_front_while_it_was_read(pg_db, monkeypatch) -> None:
+    """A caller's own transaction (read committed) reads each statement at a new commit. A chain-top past the first window whose position changes to the front between the
+    grants' order and the children's read would be in no window and before the page's resume position: there the root's chain-tops are walked whole, and the page lists it among its first rows."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+    whole = await browse_app(p, org, "app1", granted, limit=500, sort_field="updatedAt")
+    moved = [r["id"] for r in whole["rows"] if r["id"] != "mine"][-1]      # past the first window of the grants (100 of 161)
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+    done: list[bool] = []
+
+    async def move_first(self, *a) -> object:
+        if not done:      # after the grants' order is read, before the children are
+            done.append(True)
+            await _admin("UPDATE kg.records SET updated_ms = 1 WHERE org_id = $1 AND id = $2", org, moved)
+        return await real(self, *a)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", move_first)
+    with ctx(org):
+        tid = await p.begin_transaction([], [])
+        try:
+            page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=["u1"], gated_app_ids=["app1"], granted_ids=granted, limit=3, flatten=False,
+                                                               start_id="app1", start_type="app", include_scope=True, sort_field="updatedAt", transaction=tid)
+        finally:
+            await p.rollback_transaction(tid)
+    assert done and moved in [r["id"] for r in page["rows"]], [r["id"] for r in page["rows"]]
+
+
+async def test_a_browse_of_an_app_that_places_no_chain_tops_reads_no_grant_order_and_keeps_its_total_exact(pg_db, monkeypatch) -> None:
+    """In an App that opens everything (APP_LEVEL) no grant is a chain-top: the root's walk reads none of the grants' order, and a page past a boundary keeps its total exact
+    (no grant is left out of it)."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org, "permissionModel": "APP_LEVEL"}], "apps")
+    asked: list[int] = []
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+
+    async def counted(self, *a) -> object:
+        asked.append(1)
+        return await real(self, *a)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", counted)
+    whole = await browse_app(p, org, "app1", granted, limit=500)
+    edge = {k: whole["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+    later = await browse_app(p, org, "app1", granted, limit=3, after=edge)
+    assert whole["rows"] and not whole.get("totalCapped") and not asked, (len(whole["rows"]), asked)
+    assert later["rows"] == [] and not later.get("totalCapped") and later["total"] == whole["total"], (later["total"], later.get("totalCapped"), whole["total"])
