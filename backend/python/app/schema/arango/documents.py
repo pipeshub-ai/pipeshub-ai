@@ -289,6 +289,12 @@ app_schema = {
             "entityIndexExhausted": {"type": ["boolean", "null"]},
             "entityIndexTarget": {"type": ["string", "null"]},
             "entityIndexErrors": {"type": ["integer", "null"]},
+            # app.modules.indexing.entity_facets: the payload-only facet backfill
+            "entityFacetsState": {"type": ["string", "null"]},
+            "entityFacetsPhase": {"type": ["string", "null"]},
+            "entityFacetsAfterKey": {"type": ["string", "null"]},
+            "entityFacetsErrors": {"type": ["integer", "null"]},
+            "entityFacetsExhausted": {"type": ["boolean", "null"]},
             # app.modules.indexing.record_label_repair
             "recordLabelRepairState": {"type": ["string", "null"]},
             "recordLabelRepairAfterKey": {"type": ["string", "null"]},
@@ -362,7 +368,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 6
+APP_SCHEMA_GENERATION = 7
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -595,7 +601,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 11
+RECORD_SCHEMA_GENERATION = 12
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -861,6 +867,14 @@ ticket_record_schema = {
             },
             "reporter_source_id":{"type": ["string", "null"]},
             "is_email_hidden": {"type": "boolean", "default": False},
+            # app.models.work_state.StateCategory values; null when no rule maps the status.
+            "stateCategory": {"type": ["string", "null"]},
+            "fixVersions": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "components": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "iterations": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            # External record ids of the iterations' ITERATION records, in the order of iterations.
+            "iterationIds": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "storyPoints": {"type": ["number", "null"]},
         },
     },
 }
@@ -875,6 +889,12 @@ project_record_schema = {
             "leadId": {"type": ["string", "null"]},
             "leadName": {"type": ["string", "null"]},
             "leadEmail": {"type": ["string", "null"]},
+            "health": {"type": ["string", "null"]},
+            "progress": {"type": ["number", "null"]},
+            "startDateTimestamp": {"type": ["number", "null"]},
+            "targetDateTimestamp": {"type": ["number", "null"]},
+            "completedAtTimestamp": {"type": ["number", "null"]},
+            "stateCategory": {"type": ["string", "null"]},
         },
     },
 }
@@ -962,6 +982,8 @@ pull_request_record_schema = {
             "lastCommitSha": {"type": ["string", "null"]},
             "mergedAtTimestamp": {"type": ["number", "null"]},
             "closedAtTimestamp": {"type": ["number", "null"]},
+            # app.models.work_state.StateCategory values; null when nothing maps.
+            "stateCategory": {"type": ["string", "null"]},
         },
     },
 }

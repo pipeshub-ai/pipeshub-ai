@@ -808,3 +808,49 @@ async def test_a_connector_that_fails_to_keep_the_evidence_changes_nothing_the_u
 
     gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
     assert not _owed(gp)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["returns", "raises_incomplete"])
+async def test_a_failed_keep_of_stored_work_periods_blocks_the_unlink_whatever_the_connector_does(
+    then: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keep is the only thing that notes stored releases and iterations no listing wrote. A connector that logs
+    its failure and carries on, or that fails the run with IncompleteSyncError (after which the unlink still runs),
+    must not let the unlink take their container and inheritance edges."""
+    from app.connectors.core.work_periods import keep_stored_work_periods
+    from app.models.entities import RecordType
+
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    gp = _graph_provider()
+    connector = _connector(None)
+    processor = connector.data_entities_processor
+    processor.get_records_by_record_type = AsyncMock(side_effect=ConnectionError("graph unavailable"))
+
+    async def run_sync() -> None:
+        processor._note_full_sync_seen("c1", RECORDS, "r1")
+        with contextlib.suppress(ConnectionError):
+            await keep_stored_work_periods(
+                processor, None, None, connector_id="c1", group_external_id="10000", record_type=RecordType.ITERATION,
+            )
+        if then == "raises_incomplete":
+            raise IncompleteSyncError("1 project failed")
+
+    connector.run_sync = run_sync
+    if then == "returns":
+        await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+    else:
+        with pytest.raises(IncompleteSyncError):
+            await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    assert _owed(gp), "the full sync that keeps them is owed"
+
+
+def test_a_gap_noted_outside_a_full_sync_changes_nothing() -> None:
+    processor = DataSourceEntitiesProcessor(_LOG, MagicMock(), MagicMock())
+    processor.note_full_sync_gap("c1")
+    seen = processor.begin_full_sync_run("c1")
+    assert seen.has_gap is False
+    processor.note_full_sync_gap("c1")
+    assert seen.has_gap is True

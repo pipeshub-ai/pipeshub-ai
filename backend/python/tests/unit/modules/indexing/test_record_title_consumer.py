@@ -728,3 +728,45 @@ class TestFullBatchInsideAnOrgContext:
 def test_module_exposes_the_group_and_client_names() -> None:
     assert mod.CONSUMER_GROUP == "record_title_group"
     assert mod.CONSUMER_CLIENT == "record_title_client"
+
+
+class _GraphWithTickets(FakeGraph):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tickets: dict[str, dict[str, Any]] = {}
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any],
+        return_fields: list[str] | None = None, transaction: str | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        if collection == "tickets":
+            self.reads.append((collection, list(field_values)))
+            return [dict(self.tickets[v], id=v) for v in field_values if v in self.tickets]
+        return await super().get_nodes_by_field_in(
+            collection, field_name, field_values, return_fields, transaction, raise_on_error=raise_on_error,
+        )
+
+
+class TestFacets:
+    async def test_the_point_carries_the_stored_record_type_and_the_tickets_item_type(self) -> None:
+        graph, store = _GraphWithTickets(), FakeStore()
+        graph.records["p1"] = {**_record("Atlas"), "recordType": "PROJECT"}
+        graph.records["t1"] = {**_record("Atlas epic"), "recordType": "TICKET"}
+        graph.tickets["t1"] = {"type": "Epic"}
+
+        await _feed(_writer(graph, store), _msg("p1"), _msg("t1"))
+
+        facets = {e.entity_id: e.facets for e in store.written()}
+        assert facets == {"p1": {"recordType": "PROJECT"}, "t1": {"recordType": "TICKET", "itemType": "EPIC"}}
+        # Only tickets are looked up for an item type.
+        assert ("tickets", ["t1"]) in graph.reads
+
+    async def test_no_ticket_lookup_without_a_ticket(self) -> None:
+        graph, store = _GraphWithTickets(), FakeStore()
+        graph.records["f1"] = {**_record("Q3 plan"), "recordType": "FILE"}
+
+        await _feed(_writer(graph, store), _msg("f1"))
+
+        assert [c for c, _ in graph.reads] == ["records", "apps"]
+        assert store.written()[0].facets == {"recordType": "FILE"}
