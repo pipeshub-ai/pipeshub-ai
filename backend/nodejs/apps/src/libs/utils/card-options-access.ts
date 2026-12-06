@@ -437,8 +437,9 @@ const answerLine = (
 };
 
 /**
- * A reply's text after `rows` (the turn it answers) as it may be stored and read. After a card that asks a question
- * of records, a reply with option ids is rebuilt from them (`answerLine`), and a `User selections:` reply without ids
+ * A reply's text after `before` (the saved messages; the turn it follows is their last) as it may be stored and read.
+ * After a card that asks a question of records (the turn's, or an earlier card the reply's ids name), a reply with
+ * option ids is rebuilt from them (`answerLine`), and a `User selections:` reply without ids
  * says only that a choice was made: the words a client sent are never kept there. A card that cannot be read whole
  * may be of records, so a reply to it reads the same way. `idsFailed`: the client sent ids that did not check, so its
  * `User selections:` text cannot be read either. Any other reply, including words the person typed, is returned as it
@@ -447,16 +448,20 @@ const answerLine = (
 const replyText = (
   content: string,
   answers: readonly ReplyAnswer[],
-  rows: readonly CardMessage[],
+  before: readonly CardMessage[],
   ok: (recordId: string) => boolean,
   idsFailed: boolean,
 ): string => {
+  const { rows } = rowsBefore(before, before.length);
+  // A reply's ids may answer a card from an earlier turn: each is read against the question it names, wherever saved.
   const questions = new Map<string, Obj>();
-  for (const card of rows.flatMap(messageCards))
+  for (const card of before.flatMap(messageCards))
     for (const question of card.questions as unknown[])
       if (isObj(question) && typeof question.uuid === 'string')
         questions.set(question.uuid, question);
-  const ofRecords = [...questions.values()].some(isRecordQuestion);
+  const ofRecords =
+    rows.flatMap(messageCards).some(holdsRecordQuestion) ||
+    answers.some((a) => isRecordQuestion(questions.get(a.questionUuid)));
   const unread = rows.some(holdsUnreadCard);
   const unknown = answers.some((a) => !questions.has(a.questionUuid));
   if (answers.length > 0 && (ofRecords || (unread && unknown))) {
@@ -488,7 +493,7 @@ export const storedCardReply = (
   replyText(
     query,
     replyAnswers(kept),
-    rowsBefore(messages, messages.length).rows,
+    messages,
     failClosed(() => true),
     false,
   );
@@ -507,7 +512,7 @@ export const readableCardReply = <M extends CardMessage>(
   const content = replyText(
     message.content ?? '',
     replyAnswers(message.answers),
-    rowsBefore(messages, index).rows,
+    messages.slice(0, index),
     failClosed(readable),
     false,
   );
@@ -691,7 +696,7 @@ export const storedHistoryCardReply = (
   return replyText(
     query,
     replyAnswers(kept),
-    rowsBefore(messages, messages.length).rows,
+    messages,
     failClosed(() => true),
     (sent?.length ?? 0) > 0 && kept === undefined,
   );
