@@ -94,6 +94,7 @@ class TestMCPRegistry:
         assert "stripe" in type_ids
         assert "context7" in type_ids
         assert "huggingface" in type_ids
+        assert "square" in type_ids
         assert "vercel" in type_ids
         assert "zapier" in type_ids
         assert "docusign" in type_ids
@@ -118,6 +119,23 @@ class TestMCPRegistry:
         assert "apollo" in type_ids
         assert "zapmail" in type_ids
         assert "clay" in type_ids
+
+    def test_square_catalog_entry(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        square = registry.get_template("square")
+        assert square is not None
+        assert square.display_name == "Square"
+        assert square.transport == MCPTransport.STREAMABLE_HTTP
+        assert square.default_url == "https://mcp.squareup.com/mcp"
+        assert square.default_auth_mode == MCPAuthMode.OAUTH
+        assert square.supported_auth_modes == [MCPAuthMode.OAUTH]
+        assert square.authorization_url == "https://mcp.squareup.com/authorize"
+        assert square.token_url == "https://mcp.squareup.com/token"
+        assert square.supports_dcr is True
+        assert square.url_editable is False
+        assert square.documentation_url == "https://developer.squareup.com/docs/mcp"
+        assert square.icon == "/icons/connectors/square.svg"
 
     def test_apollo_catalog_entry(self) -> None:
         registry = MCPRegistry()
