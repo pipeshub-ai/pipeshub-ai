@@ -72,9 +72,10 @@ export const withoutRecordNames = (
   shown: AskUserQuestionPayload,
   live: AskUserQuestionPayload,
 ): AskUserQuestionPayload => {
+  // Options are not checked by `coerceAskUserQuestionEvent`: any item may be malformed.
   const neutral = new Map(
     live.questions.flatMap((q) =>
-      q.options.map((o) => [o.id, o.label] as const),
+      q.options.filter(isObj).map((o) => [o.id, o.label] as const),
     ),
   );
   return {
@@ -82,7 +83,7 @@ export const withoutRecordNames = (
     questions: shown.questions.map((q) => ({
       ...q,
       options: q.options.map((o, index) =>
-        o.recordId === undefined
+        !isObj(o) || o.recordId === undefined
           ? o
           : { ...o, label: neutral.get(o.id) ?? `Option ${String(index + 1)}` },
       ),
@@ -98,8 +99,12 @@ export const withoutRecordNames = (
 export interface CardTurn {
   /** The turn's stream callbacks, keeping the conversation the turn ends with. */
   wrap: (callbacks: SlackAGUICallbacks) => SlackAGUICallbacks;
-  /** A card frame: a card of records is held to the end of the turn, any other is shown now. */
-  frame: (payload: unknown) => void;
+  /**
+   * A card frame: a card of records is held to the end of the turn, any other is shown now. A frame read from the
+   * model's call (`fromToolCall`) has none of the ids the server's card saves, so it is shown, as questions only, at the
+   * end of the turn only when the server's card never came. The first card of the turn is the one shown.
+   */
+  frame: (payload: unknown, fromToolCall?: boolean) => void;
   /**
    * The turn ended, or its stream failed: the held card, if this reader's conversation holds it. Says whether a held
    * card was shown, or withheld (the turn then ends as one with no card), or there was none.
@@ -112,6 +117,8 @@ export const createCardTurn = (
   options: boolean,
 ): CardTurn => {
   let held: AskUserQuestionEvent | null = null;
+  let fromCall: AskUserQuestionEvent | null = null;
+  let carded = false;
   let conversation: unknown = null;
   const text = (card: AskUserQuestionEvent): string | null =>
     formatAskUserQuestionMrkdwn(card, { options });
@@ -123,9 +130,15 @@ export const createCardTurn = (
         callbacks.onComplete?.(completed);
       },
     }),
-    frame: (payload: unknown): void => {
+    frame: (payload: unknown, fromToolCall = false): void => {
       const live = coerceAskUserQuestionEvent(payload);
-      if (live === null) return;
+      if (live === null || carded) return;
+      if (fromToolCall) {
+        fromCall ??= live;
+        return;
+      }
+      carded = true;
+      fromCall = null;
       if (holdsRecordOptions(live)) {
         held = live;
         return;
@@ -135,7 +148,15 @@ export const createCardTurn = (
     },
     end: () => {
       const live = held;
+      const asked = fromCall;
       held = null;
+      fromCall = null;
+      const questions =
+        asked === null ? null : formatAskUserQuestionMrkdwn(asked);
+      if (questions !== null) {
+        show(questions, undefined);
+        return 'shown';
+      }
       if (live?.toolData === undefined) return 'none';
       const card = slackCard(live, conversation);
       const shown = card?.toolData === undefined ? null : text(card);

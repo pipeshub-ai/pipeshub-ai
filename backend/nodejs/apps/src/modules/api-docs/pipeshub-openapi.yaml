@@ -3552,7 +3552,7 @@ components:
             additionalProperties: false
             properties:
               id: { type: string, minLength: 1, maxLength: 128 }
-              recordId: { type: string, minLength: 1, maxLength: 128, description: The record this option names, when it names one. }
+              recordId: { type: string, minLength: 1, maxLength: 128, description: "The record this option names, when it names one." }
     AgentHarnessFollowups:
       type: object
       required: [followups]
@@ -15103,6 +15103,7 @@ components:
             sends a follow-up with `answers: [{questionUuid: <id>, optionIds:
             [<option id>]}]`.
           required: [id, label, options]
+          additionalProperties: false
           properties:
             id: { type: string, maxLength: 64 }
             label: { type: string, maxLength: 200 }
@@ -15113,6 +15114,7 @@ components:
               items:
                 type: object
                 required: [id]
+                additionalProperties: false
                 properties:
                   id: { type: string, maxLength: 128 }
                   recordId: { type: string, maxLength: 128 }
@@ -91845,8 +91847,12 @@ paths:
                 items:
                   type: array
                   minItems: 1
-                  maxItems: 3
-                  items: { $ref: '#/components/schemas/AgentHarnessFollowup' }
+                  maxItems: 4
+                  description: At most three suggested questions and at most one block of answer choices; the block only when the claim's nodeCapabilities list `followups_answer_choices`.
+                  items:
+                    oneOf:
+                      - $ref: '#/components/schemas/AgentHarnessFollowup'
+                      - $ref: '#/components/schemas/AgentHarnessAnswerChoices'
       responses:
         '200':
           description: What the run stores (the first write's items)

@@ -61,9 +61,12 @@ describe('a card reply with option ids, through the add-message routes', () => {
           run.ai.finish()
           await run.res.ended
           const reply = run.messages().find((m) => m.messageType === 'user_query' && m.content === TEXT)
-          expect(reply?.answers, 'stored').to.deep.equal(kept)
-          expect(run.ai.streamCalls[0]?.body.answers, 'sent to the AI service').to.deep.equal(kept)
-          expect(run.ai.streamCalls[0]?.body.query).to.equal(TEXT)
+          expect(reply, 'the reply is stored').to.exist
+          expect(reply!.answers, 'stored').to.deep.equal(kept)
+          const sentBody = run.ai.streamCalls[0]?.body
+          expect(sentBody, 'the AI service is called').to.exist
+          expect(sentBody!.answers, 'sent to the AI service').to.deep.equal(kept)
+          expect(sentBody!.query).to.equal(TEXT)
         })
       }
     })
@@ -96,7 +99,7 @@ describe('a card reply with option ids, through the add-message routes', () => {
       expect(next.called, String(next.firstCall?.args[0]?.message)).to.equal(false)
       return {
         stored: store.messagesOf(session._id).find((m) => m.messageType === 'user_query' && m.content === TEXT),
-        sent: ai.calls.find((c) => c.url.includes('/chat'))?.body.answers,
+        sent: ai.calls.find((c) => c.url.includes('/chat'))?.body,
       }
     }
 
@@ -104,8 +107,11 @@ describe('a card reply with option ids, through the add-message routes', () => {
       for (const [what, sent, kept] of cases) {
         it(`${name} ${kept === undefined ? 'drops' : 'keeps'} ${what}`, async () => {
           const out = await run(name, sent)
-          expect(out.stored?.answers, 'stored').to.deep.equal(kept)
-          expect(out.sent, 'sent to the AI service').to.deep.equal(kept)
+          expect(out.stored, 'the reply is stored').to.exist
+          expect(out.stored!.answers, 'stored').to.deep.equal(kept)
+          expect(out.sent, 'the AI service is called').to.exist
+          expect(out.sent!.answers, 'sent to the AI service').to.deep.equal(kept)
+          expect(out.sent!.query).to.equal(TEXT)
         })
       }
     }

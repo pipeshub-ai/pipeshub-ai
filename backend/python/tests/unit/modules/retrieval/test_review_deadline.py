@@ -6,8 +6,6 @@ by then, and never waits on a review past it.
 from __future__ import annotations
 
 import asyncio
-import threading
-import time
 from typing import Any
 
 import pytest
@@ -126,38 +124,51 @@ class TestAStalledCallerStillUsesAnAnswerGivenInTime:
         assert rr.review_failures() == {"timeout": 1}
 
     @staticmethod
-    def threaded_review(monkeypatch: pytest.MonkeyPatch, started: threading.Event) -> None:
+    def threaded_review(monkeypatch: pytest.MonkeyPatch, clock: ReviewClock, answered: asyncio.Event) -> None:
         def work() -> Any:  # noqa: ANN401
-            started.set()
-            time.sleep(0.010)
+            clock.now += 0.010  # its own work, on the clock both threads read
             return RetrievalReview(keep_vrids=frozenset({"v0"})), rr.review_clock()
 
         async def review(context: Any, call_id: str, results: Any, deadline: float) -> Any:  # noqa: ANN401
-            return await asyncio.get_running_loop().run_in_executor(None, work)
+            answer = await asyncio.get_running_loop().run_in_executor(None, work)
+            answered.set()
+            return answer
 
-        install(monkeypatch, review, budget=0.1)
+        install(monkeypatch, review, budget=0.05)
+
+    @staticmethod
+    def held_caller(monkeypatch: pytest.MonkeyPatch, answered: asyncio.Event) -> StalledCaller:
+        """A caller that wakes 200 ms late, and only once the review's thread has answered, however slow that thread is."""
+        clock = StalledCaller(lag=0.2)
+        stalled = clock.sleep
+
+        async def sleep(seconds: float) -> None:
+            if seconds > 0:
+                await settle(answered.wait())
+            await stalled(seconds)
+
+        clock.sleep = sleep  # type: ignore[method-assign]
+        return clock.install(monkeypatch)
 
     @pytest.mark.asyncio
-    async def test_on_the_real_clock_with_the_review_on_another_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        started = threading.Event()
-        self.threaded_review(monkeypatch, started)
-        task = asyncio.ensure_future(call({}))
-        await asyncio.to_thread(started.wait, 5)
-        time.sleep(0.3)  # the caller's loop is held: nothing on it runs
-        review = await task
+    async def test_with_the_review_on_another_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        answered = asyncio.Event()
+        clock = self.held_caller(monkeypatch, answered)
+        self.threaded_review(monkeypatch, clock, answered)
+        start = clock.now
+        review = await call({})
         assert review.keep == {"v0"} and rr.review_failures() == {}
+        assert clock.now - start >= 0.2, "the caller really woke late"
 
     @pytest.mark.asyncio
-    async def test_negative_control_on_the_real_clock_the_caller_clock_rule_drops_it(
+    async def test_negative_control_with_the_review_on_another_thread_the_caller_clock_rule_drops_it(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        started = threading.Event()
-        self.threaded_review(monkeypatch, started)
+        answered = asyncio.Event()
+        clock = self.held_caller(monkeypatch, answered)
+        self.threaded_review(monkeypatch, clock, answered)
         caller_clock_rule(monkeypatch)
-        task = asyncio.ensure_future(call({}))
-        await asyncio.to_thread(started.wait, 5)
-        time.sleep(0.3)
-        assert is_plain(await task)
+        assert is_plain(await call({}))
         assert rr.review_failures() == {"timeout": 1}
 
 
@@ -266,21 +277,24 @@ class TestCancellation:
     async def test_a_review_that_ignores_its_cancellation_cannot_hold_the_call(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        release = asyncio.Event()
         finished = asyncio.Event()
 
         async def stubborn(*_a: Any) -> None:  # noqa: ANN401
-            for _ in range(20):
+            while not release.is_set():
                 try:
-                    await asyncio.sleep(0.1)
+                    await release.wait()
                 except asyncio.CancelledError:
                     continue
             finished.set()
 
         install(monkeypatch, stubborn, budget=0.05)
         assert is_plain(await call({}))
-        # The call went on while the review was still ignoring its cancellation.
+        # The call went on while the review was still ignoring its cancellation: it ends only when released.
         assert not finished.is_set()
         assert rr.review_failures() == {"timeout": 1}
+        release.set()
+        await settle(finished.wait())
 
     @pytest.mark.asyncio
     async def test_a_cancelled_call_cancels_its_review_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:

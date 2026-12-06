@@ -12,9 +12,11 @@ import {
   closeOpenCard,
   openCardKey,
   readOpenCard,
+  reopenCardAfterFailedReply,
   resolveCardReply,
   saveOpenCard,
 } from '../../../src/integrations/slack-bot/src/utils/ask-user-reply';
+import { AxiosError } from 'axios';
 
 const DM = { options: true };
 
@@ -335,6 +337,53 @@ describe('Slack question cards: the saved card', () => {
     const event = coerceAskUserQuestionEvent({ status: 'success', toolData: { ...single(REGIONS), expiresAt: '2026-01-01T12:00:00Z' } });
     expect(event?.toolData?.expiresAt).to.equal('2026-01-01T12:00:00Z');
     expect(coerceAskUserQuestionEvent({ toolData: single(REGIONS) })?.toolData).not.to.have.property('expiresAt');
+  });
+
+  // The bot closes the card when it reads the reply, before the chat request is sent.
+  const failedReply = (error: unknown) => {
+    saveOpenCard(key, single(REGIONS));
+    const card = readOpenCard(key)!;
+    closeOpenCard(key);
+    reopenCardAfterFailedReply(key, card, error);
+    return readOpenCard(key);
+  };
+  const answered = (status: number) =>
+    new AxiosError('failed', status >= 500 ? 'ERR_BAD_RESPONSE' : 'ERR_BAD_REQUEST', undefined, undefined, {
+      status,
+    } as any);
+
+  it('is open again when the server did not take the reply, so a retry is read against it', () => {
+    for (const error of [
+      new AxiosError('connect ECONNREFUSED', 'ECONNREFUSED'),
+      new AxiosError('getaddrinfo ENOTFOUND', 'ENOTFOUND'),
+      new AxiosError('getaddrinfo EAI_AGAIN', 'EAI_AGAIN'),
+      answered(400),
+      answered(409),
+      answered(429),
+    ]) {
+      expect(failedReply(error)?.questions[0]?.uuid, String(error.code ?? error.response?.status)).to.equal('q-region');
+    }
+  });
+
+  it('stays closed when the server may have taken the reply, so nothing is sent against it again', () => {
+    for (const error of [
+      new AxiosError('socket hang up', 'ECONNRESET'),
+      new AxiosError('timeout of 1ms exceeded', 'ECONNABORTED'),
+      new AxiosError('connect ETIMEDOUT', 'ETIMEDOUT'),
+      answered(500),
+      answered(502),
+      new Error('stream failed'),
+      null,
+      undefined,
+    ]) {
+      expect(failedReply(error), String(error)).to.equal(null);
+    }
+  });
+
+  it('does not replace a card saved since the reply was read', () => {
+    saveOpenCard(key, { questions: [{ uuid: 'q-new', question: 'New?', options: [] }] });
+    reopenCardAfterFailedReply(key, single(REGIONS), new AxiosError('refused', 'ECONNREFUSED'));
+    expect(readOpenCard(key)?.questions[0]?.uuid).to.equal('q-new');
   });
 
   it('a newer card in the thread replaces the older one', () => {

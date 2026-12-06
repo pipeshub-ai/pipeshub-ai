@@ -226,7 +226,7 @@ describe('Slack shows a card of records from the conversation the turn ends with
       source.indexOf('const handleArtifact'),
     );
     expect(
-      handler.match(/^ *askUserCards\.frame\(payload\);$/gm),
+      handler.match(/^ *askUserCards\.frame\(payload, fromToolCall\);$/gm),
       'every card frame goes to the card turn, unconditionally',
     ).to.have.length(1);
     expect(count(/askUserCards\.frame\(/g), 'frame is called once').to.equal(1);

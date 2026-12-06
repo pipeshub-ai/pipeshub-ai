@@ -207,4 +207,88 @@ describe('a Slack bot turn with a question card', () => {
     expect(shown[0]!.atEnd).to.equal(false);
     expect(options(shown[0]!.text)).to.deep.equal(['1) Sales']);
   });
+
+  // The model's call arguments come first and hold neither the question's uuid nor any option id.
+  const askCall = [
+    {
+      event: 'TOOL_CALL_START',
+      data: {
+        type: 'TOOL_CALL_START',
+        toolCallId: 'call-1',
+        toolCallName: 'internaltools__ask_user_question',
+      },
+    },
+    {
+      event: 'TOOL_CALL_ARGS',
+      data: {
+        type: 'TOOL_CALL_ARGS',
+        toolCallId: 'call-1',
+        delta: JSON.stringify({
+          user_intent: 'Pick the report',
+          questions: [
+            { question: 'Which report?', options: [{ label: 'Sales' }, { label: 'Ops' }] },
+          ],
+        }),
+      },
+    },
+    {
+      event: 'TOOL_CALL_RESULT',
+      data: { type: 'TOOL_CALL_RESULT', toolCallId: 'call-1', content: '{"name": "ask_us' },
+    },
+  ];
+  const serverCard = {
+    name: 'ask_user_question',
+    questions: [
+      {
+        uuid: 'q-saved',
+        question: 'Which report?',
+        options: [
+          { id: 'opt_sales', label: 'Sales' },
+          { id: 'opt_ops', label: 'Ops' },
+        ],
+      },
+    ],
+  };
+
+  it("a model's question is posted from the server's card, with its saved ids, not from the call's arguments", () => {
+    const { shown, result } = turn([
+      ...askCall,
+      cardFrame(serverCard),
+      finished({ _id: 'c1', messages: [] }),
+    ]);
+    expect(shown).to.have.length(1);
+    expect(shown[0]!.atEnd).to.equal(false);
+    expect(options(shown[0]!.text)).to.deep.equal(['1) Sales', '2) Ops']);
+    expect(shown[0]!.kept!.questions[0]!.uuid).to.equal('q-saved');
+    expect(shown[0]!.kept!.questions[0]!.options.map((o) => o.id)).to.deep.equal(['opt_sales', 'opt_ops']);
+    expect(result).to.equal('none');
+  });
+
+  it("when the server's card never comes, the question alone is posted at the end and nothing is kept to read a number by", () => {
+    const { shown, result } = turn([...askCall, finished({ _id: 'c1', messages: [] })]);
+    expect(shown).to.have.length(1);
+    expect(shown[0]!.atEnd).to.equal(true);
+    expect(shown[0]!.text).to.contain('Which report?');
+    expect(options(shown[0]!.text)).to.deep.equal([]);
+    expect(shown[0]!.kept).to.equal(undefined);
+    expect(result).to.equal('shown');
+  });
+
+  it('a malformed option does not stop a card of records from being posted', () => {
+    const withNull = {
+      ...recordCard,
+      questions: [
+        {
+          ...(recordCard.questions as any[])[0],
+          options: [null, ...(recordCard.questions as any[])[0].options],
+        },
+      ],
+    };
+    const { shown, result } = turn([cardFrame(withNull)]);
+    expect(result).to.equal('shown');
+    expect(options(shown[0]!.text)).to.deep.equal(['1) Option 1', '2) Option 2']);
+    expect(
+      shown[0]!.kept!.questions[0]!.options.filter(Boolean).map((o) => o.id),
+    ).to.deep.equal(['o1', 'o2']);
+  });
 });

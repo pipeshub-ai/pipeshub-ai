@@ -46,6 +46,7 @@ import {
   closeOpenCard,
   openCardKey,
   readOpenCard,
+  reopenCardAfterFailedReply,
   cardReplyRequestFields,
   saveOpenCard,
   type CardAnswer,
@@ -644,7 +645,10 @@ async function processSlackMessage(
         responseType: "stream",
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },
-    );
+    ).catch((error: unknown) => {
+      if (openCard) reopenCardAfterFailedReply(cardKey, openCard, error);
+      throw error;
+    });
 
     const responseStream = response.data as NodeJS.ReadableStream;
     let sseBuffer = "";
@@ -939,17 +943,21 @@ async function processSlackMessage(
       await queuedStreamAppend;
     };
 
-    const handleAskUserQuestion = (payload: AskUserQuestionEvent): void => {
-      // TOOL_CALL_ARGS + CUSTOM + TOOL_CALL_RESULT may all try to surface this.
-      if (askUserShown) {
-        return;
-      }
+    const handleAskUserQuestion = (
+      payload: AskUserQuestionEvent,
+      fromToolCall: boolean,
+    ): void => {
       const questionText = askUserText(payload);
       if (!questionText) {
         console.error(
           "Slack ask-user payload had no questions:",
           JSON.stringify(payload).slice(0, 500),
         );
+        return;
+      }
+      // TOOL_CALL_ARGS, TOOL_CALL_RESULT and CUSTOM all carry the card; the card turn posts one, from the server's card.
+      askUserCards.frame(payload, fromToolCall);
+      if (askUserShown) {
         return;
       }
 
@@ -963,7 +971,6 @@ async function processSlackMessage(
         clearTimeout(activityFlushTimer);
         activityFlushTimer = null;
       }
-      askUserCards.frame(payload);
     };
 
     const handleArtifact = (artifact: {

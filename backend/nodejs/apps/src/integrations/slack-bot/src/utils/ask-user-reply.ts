@@ -291,6 +291,29 @@ export function closeOpenCard(key: string): void {
   savedCards.delete(key);
 }
 
+/** Failures that happen before a connection is made, so the server never saw the request. */
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+/**
+ * The chat request for a reply read against `card` failed. When the failure says the server did not take the reply (no
+ * connection was made, or it answered 4xx), the card is opened again, so the person's next reply is read against it.
+ * When the server may have taken it (a reset, a timeout, a 5xx) the card stays closed; nothing is ever sent again on
+ * the person's behalf. A card saved since is kept.
+ */
+export function reopenCardAfterFailedReply(
+  key: string,
+  card: AskUserQuestionPayload,
+  error: unknown,
+): void {
+  const failure = error as { code?: unknown; response?: { status?: unknown } } | null;
+  const status = failure?.response?.status;
+  const notTaken =
+    typeof status === 'number'
+      ? status >= 400 && status < 500
+      : typeof failure?.code === 'string' && NOT_CONNECTED.has(failure.code);
+  if (notTaken && !savedCards.has(key)) saveOpenCard(key, card);
+}
+
 /** For tests. */
 export function clearOpenCardsForTest(): void {
   savedCards.clear();
