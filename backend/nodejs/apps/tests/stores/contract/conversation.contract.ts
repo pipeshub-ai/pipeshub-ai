@@ -23,7 +23,7 @@ export interface ConversationFixture {
   aclVersions: boolean;
   newId(): string;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
-  stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number }>;
+  stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };

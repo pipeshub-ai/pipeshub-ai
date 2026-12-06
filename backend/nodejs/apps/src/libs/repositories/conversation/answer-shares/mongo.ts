@@ -198,7 +198,8 @@ export async function closeShareRequests(
   asks: OpenAsks & { state: ClosedShareRequestState; quiet?: boolean },
   tx?: Tx,
 ): Promise<string[]> {
-  // A quiet close takes no change stamp: the row and its chat read as before, so nobody's feed or socket hears of it.
+  // A quiet close takes no change stamp and keeps the row's time of change: the row and its chat read as before, so
+  // nobody's feed or socket hears of it.
   // The row's org is still held by `rowFilter`.
   const changeRev =
     asks.quiet === true ? undefined : await reserveChangeRev(row, tx);
@@ -216,6 +217,7 @@ export async function closeShareRequests(
       returnDocument: 'before',
       session: sessionOf(tx),
       runValidators: true,
+      timestamps: asks.quiet !== true,
     },
   )
     .select('+shareRequests')

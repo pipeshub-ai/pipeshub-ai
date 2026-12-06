@@ -79,7 +79,8 @@ async function lockAnswer(
 
 /**
  * Writes the fields given back to the locked row, still at version `labelVer`, with a fresh change stamp. Each field
- * left out keeps its value; `consent: null` ends the share. A quiet write takes no stamp and keeps the row's own.
+ * left out keeps its value; `consent: null` ends the share. A quiet write takes no stamp and keeps the row's own, and
+ * its time of change too.
  */
 async function writeAnswer(
   k: PgKernelTx,
@@ -109,7 +110,7 @@ async function writeAnswer(
         consent_to = COALESCE($7::jsonb, m.consent_to),
         share_requests = COALESCE($8::jsonb, m.share_requests),
         label_history = COALESCE($9::jsonb, m.label_history),
-        change_rev = COALESCE($10, m.change_rev), updated_at = $11
+        change_rev = COALESCE($10, m.change_rev), updated_at = COALESCE($11, m.updated_at)
       WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = $3::text AND m.label_ver IS NOT DISTINCT FROM $4::text`,
     [
       k.orgId,
@@ -122,7 +123,7 @@ async function writeAnswer(
       json(set.shareRequests),
       json(set.labelHistory),
       rev,
-      new Date(),
+      quiet ? null : new Date(),
     ],
   );
   return (rowCount ?? 0) > 0;
