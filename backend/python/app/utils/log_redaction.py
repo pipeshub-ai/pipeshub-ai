@@ -460,16 +460,22 @@ def _decoded_forms(value: str) -> set[str]:
     left that `%` raw or encoded it, or a server decoded the value first. Decoded one level (each
     `%XX` once), it is what the view of a text that encoded the whole value (`quote`) holds. Decoded
     until nothing changes, it is what a server that decoded it, then encoded each byte any number of
-    times, leaves in the view (`%9%61` decodes to `%9a`, then to one byte)."""
-    forms = {_url_decoded(value, plus_is_space=False, one_level=one_level).text for one_level in (False, True)}
-    fully = _url_decoded(value, plus_is_space=False).text
-    # Each pass makes the form shorter, and a few passes cover any value a server sends.
-    for _ in range(_MAX_DECODE_PASSES):
-        decoded = _TEXT_ESCAPE.sub(lambda escape: chr(int(escape.group()[-2:], 16)), fully)
-        if decoded == fully:
-            break
-        fully = decoded
-    return {*forms, fully}
+    times, leaves in the view (`%9%61` decodes to `%9a`, then to one byte). Each also as a form decodes
+    it, since a server can read a `+` of the value as a space."""
+    forms = set()
+    for plus_is_space in (False, True):
+        forms |= {
+            _url_decoded(value, plus_is_space=plus_is_space, one_level=one_level).text for one_level in (False, True)
+        }
+        fully = _url_decoded(value, plus_is_space=plus_is_space).text
+        # Each pass makes the form shorter, and a few passes cover any value a server sends.
+        for _ in range(_MAX_DECODE_PASSES):
+            decoded = _TEXT_ESCAPE.sub(lambda escape: chr(int(escape.group()[-2:], 16)), fully)
+            if decoded == fully:
+                break
+            fully = decoded
+        forms.add(fully)
+    return forms
 
 
 def _spans_in_view(form: str, view: _View, *, short: bool) -> list[tuple[int, int]]:

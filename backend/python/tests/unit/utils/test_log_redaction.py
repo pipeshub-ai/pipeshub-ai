@@ -969,6 +969,9 @@ class TestRedactValues:
         ("rejected q7Rz%252541%2541", "q7Rz%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%2541%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%2541%252541%25252541", "q7Rz%2541%2541%2541", "rejected [REDACTED]"),
+        # A `+` of the value read as a space by the server.
+        ("secret key", "secret+key", "[REDACTED]"),
+        ("secret%20key", "secret+key", "[REDACTED]"),
         # Decoded by the server, then each byte encoded a different number of times.
         ("rejected %3D%26%2525253F%252525259a2%255Ca%25255D", "=&?%9%612\\a]", "rejected [REDACTED]"),
         ("prefix t%61%62le", "a%62", "prefix t[REDACTED]le"),
@@ -1021,6 +1024,8 @@ class TestRedactValues:
             ),
             "decoded, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote(v), safe=""),
             "decoded": urllib.parse.unquote,
+            "decoded as a form": urllib.parse.unquote_plus,
+            "decoded as a form, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote_plus(v), safe=""),
             "each escape encoded 1 to 3 times": lambda v: re.sub(
                 "%", lambda _: "%" + "25" * rng.randint(0, 2), urllib.parse.quote(v, safe=""),
             ),
