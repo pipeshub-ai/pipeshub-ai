@@ -8807,6 +8807,36 @@ class TestParseConfluencePageToBlocks:
         assert sorted(self._content_children(container)) == ["doc.pdf", "photo.png"]
 
     @pytest.mark.asyncio
+    async def test_nameless_linked_image_in_a_comment_keeps_a_reference_and_its_comment(self) -> None:
+        """A comment showing only a recorded image with no alt or file name still gets a block and links the record."""
+        c = _mk_connector()
+        comment_adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file"}}]}
+        footer_comments = [{
+            "id": "fc1",
+            "version": {"authorId": "author-1", "createdAt": "2025-01-01T00:00:00.000Z"},
+            "body": {"atlas_doc_format": {"value": json.dumps(comment_adf)}},
+            "_links": {"webui": "/comments/fc1"},
+        }]
+        c._fetch_page_comments_recursive = AsyncMock(side_effect=[footer_comments, []])
+        c._batch_fetch_user_display_names = AsyncMock(return_value={"author-1": "Author One"})
+        c._get_fresh_datasource = AsyncMock(return_value=MagicMock())
+        children = {"img-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-img", child_name="photo.png")}
+        container = await c._parse_confluence_page_to_blocks(
+            page_data={"body": {"atlas_doc_format": {"value": json.dumps({"type": "doc", "content": []})}}},
+            page_id="page-5",
+            page_title="Comment image",
+            weburl="https://wiki.example.com/wiki/spaces/ENG/pages/5",
+            attachment_children_map=children,
+            attachment_mime_types={"img-1": "image/png"},
+            attachments_data=[{"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3}],
+            record_type=RecordType.CONFLUENCE_PAGE,
+        )
+        comment_groups = [bg for bg in container.block_groups if bg.sub_type == GroupSubType.COMMENT]
+        assert [cr.child_id for bg in comment_groups for cr in (bg.children_records or [])] == ["rec-img"]
+        assert any(b.type == BlockType.TEXT and "photo.png" in str(b.data) for b in container.blocks)
+        assert all(b.type != BlockType.IMAGE for b in container.blocks)
+
+    @pytest.mark.asyncio
     async def test_shown_image_without_a_file_record_is_inlined(self) -> None:
         children = {"pdf-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf")}
         container, ds = await self._parse_page_showing_an_image(children)

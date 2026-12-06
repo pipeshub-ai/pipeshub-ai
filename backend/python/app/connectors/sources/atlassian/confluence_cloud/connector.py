@@ -6562,6 +6562,32 @@ class ConfluenceConnector(BaseConnector):
 
         return None
 
+    @staticmethod
+    def _name_linked_media(adf: object, attachments: list[dict[str, Any]], kept_as_records: frozenset[str]) -> None:
+        """Give a linked (not inlined) image that the body shows without a name its attachment's title.
+
+        It is left out of the blocks, so its text reference is all the body keeps of it; a media node
+        with neither ``alt`` nor ``__fileName`` would otherwise leave nothing where it is shown.
+        """
+        if not kept_as_records or not isinstance(adf, dict):
+            return
+        titles = {
+            att.get("fileId"): att.get("title") for att in attachments
+            if att.get("fileId") and str(att.get("id")) in kept_as_records and att.get("title")
+        }
+        stack: list[Any] = [adf]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            attrs = node.get("attrs")
+            if (
+                node.get("type") == "media" and isinstance(attrs, dict)
+                and not (attrs.get("alt") or attrs.get("__fileName")) and attrs.get("id") in titles
+            ):
+                attrs["alt"] = titles[attrs["id"]]
+            stack.extend(node.get("content") or [])
+
     def _create_confluence_media_fetcher(
         self,
         page_id: str,
@@ -7032,13 +7058,14 @@ class ConfluenceConnector(BaseConnector):
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
         # An image that already has a file record is linked as a child, not inlined: one indexed copy each.
+        kept_as_records = frozenset(attachment_children_map or {})
         media_fetcher = self._create_confluence_media_fetcher(
-            page_id, content_type, attachments_data=attachments_data,
-            kept_as_records=frozenset(attachment_children_map or {}),
+            page_id, content_type, attachments_data=attachments_data, kept_as_records=kept_as_records,
         )
 
         # 1. Parse ADF content to blocks (title prepended inside parse_adf as block 0)
         page_title_str = str(page_title).strip() if page_title and str(page_title).strip() else None
+        self._name_linked_media(adf_dict, attachments_data or [], kept_as_records)
         blocks, block_groups = await parser.parse_adf(
             adf_content=adf_dict if adf_dict else {},
             media_fetcher=media_fetcher if adf_dict else None,
@@ -7167,6 +7194,7 @@ class ConfluenceConnector(BaseConnector):
                         continue
 
                     # Parse comment ADF directly to Blocks
+                    self._name_linked_media(comment_body_adf, attachments_data or [], kept_as_records)
                     comment_blocks, comment_block_groups = await parser.parse_adf(
                         adf_content=comment_body_adf,
                         media_fetcher=media_fetcher,
