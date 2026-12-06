@@ -437,7 +437,8 @@ const answerLine = (
 };
 
 /**
- * A reply's text after `before` (the saved messages; the turn it follows is their last) as it may be stored and read.
+ * A reply's text after `messages[0..end)` (the saved messages; the turn it follows is their last) as it may be stored
+ * and read.
  * After a card that asks a question of records (the turn's, or an earlier card the reply's ids name), a reply with
  * option ids is rebuilt from them (`answerLine`), and a `User selections:` reply without ids
  * says only that a choice was made: the words a client sent are never kept there. A card that cannot be read whole
@@ -448,14 +449,17 @@ const answerLine = (
 const replyText = (
   content: string,
   answers: readonly ReplyAnswer[],
-  before: readonly CardMessage[],
+  messages: readonly CardMessage[],
+  end: number,
   ok: (recordId: string) => boolean,
   idsFailed: boolean,
 ): string => {
-  const { rows } = rowsBefore(before, before.length);
+  const { rows } = rowsBefore(messages, end);
   // A reply's ids may answer a card from an earlier turn: each is read against the question it names, wherever saved.
+  // Only a reply with ids reads the earlier messages, so reading every reply of a chat stays linear in its length.
   const questions = new Map<string, Obj>();
-  for (const card of before.flatMap(messageCards))
+  const earlier = answers.length > 0 ? messages.slice(0, end) : [];
+  for (const card of earlier.flatMap(messageCards))
     for (const question of card.questions as unknown[])
       if (isObj(question) && typeof question.uuid === 'string')
         questions.set(question.uuid, question);
@@ -494,6 +498,7 @@ export const storedCardReply = (
     query,
     replyAnswers(kept),
     messages,
+    messages.length,
     failClosed(() => true),
     false,
   );
@@ -512,7 +517,8 @@ export const readableCardReply = <M extends CardMessage>(
   const content = replyText(
     message.content ?? '',
     replyAnswers(message.answers),
-    messages.slice(0, index),
+    messages,
+    index,
     failClosed(readable),
     false,
   );
@@ -697,6 +703,7 @@ export const storedHistoryCardReply = (
     query,
     replyAnswers(kept),
     messages,
+    messages.length,
     failClosed(() => true),
     (sent?.length ?? 0) > 0 && kept === undefined,
   );

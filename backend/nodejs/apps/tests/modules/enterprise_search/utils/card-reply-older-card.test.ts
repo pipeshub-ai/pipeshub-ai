@@ -65,3 +65,24 @@ describe('a reply to a card of records from an earlier turn', () => {
     expect(storedCardReply(saved, 'and tomorrow?', undefined)).to.equal('and tomorrow?')
   })
 })
+
+describe('reading every reply of a long chat', () => {
+  it('reads each saved message a bounded number of times, not once per later reply', () => {
+    const ROWS = 4_000
+    let reads = 0
+    const counted = (row: Record<string, unknown>) =>
+      Object.defineProperty({ ...row }, 'tools', {
+        get: () => {
+          reads += 1
+          return row.tools
+        },
+      })
+    const chat = Array.from({ length: ROWS }, (_, i) =>
+      counted(i % 2 === 0 ? { messageType: 'user_query', content: `question ${i}` } : { messageType: 'bot_response', content: 'answer' }),
+    )
+    // A card reply late in the chat still reads the whole chat once for the card it names.
+    chat.push(counted({ messageType: 'user_query', content: sent, answers }))
+    for (let i = 0; i < chat.length; i += 1) readableCardReply(chat, i, () => true)
+    expect(reads).to.be.below(10 * chat.length)
+  })
+})
