@@ -86,12 +86,14 @@ async def test_the_connector_lists_show_a_limited_connector_exactly_as_its_limit
             await layer.preload(chunk)
             for offset, world in enumerate(chunk):
                 ns, graph = await layer._ns(world), layer._compiled(world)
-                if apps := org_apps(graph, ns):
-                    await layer._provider.batch_create_edges(
-                        [{"from_id": ns.org_node, "from_collection": CollectionNames.ORGS.value, "to_id": a,
-                          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": TS} for a in apps],
-                        collection=CollectionNames.ORG_APP_RELATION.value)
-                bad = await list_findings(world, graph, ns, _listed(layer._provider, ns.org))
+                # The routes list connectors with the request's org bound; the provider refuses a read without one.
+                with world_org(ns):
+                    if apps := org_apps(graph, ns):
+                        await layer._provider.batch_create_edges(
+                            [{"from_id": ns.org_node, "from_collection": CollectionNames.ORGS.value, "to_id": a,
+                              "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": TS} for a in apps],
+                            collection=CollectionNames.ORG_APP_RELATION.value)
+                    bad = await list_findings(world, graph, ns, _listed(layer._provider, ns.org))
                 found += [f"{layer.name} {kind}-{start + offset}: {b}" for b in bad]
             await layer.release(chunk)
         assert not found, "\n".join(found[:40])

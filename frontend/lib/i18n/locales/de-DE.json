@@ -1617,6 +1617,9 @@
       "uploadFailedNamedRetry": "{{name}} konnte nicht angehängt werden. Bitte versuchen Sie es erneut.",
       "unsupportedType": "Nicht unterstützter Dateityp: {{names}}. Unterstützte Typen: {{types}}.",
       "fileTooLarge": "Datei zu groß: {{names}}. Die maximale Größe beträgt {{maxMb}} MB pro Datei.",
+      "filesTooLarge": "Dateien zu groß: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximal {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Höchstens {{max}} Anhänge pro Nachricht.",
       "pasteTruncated": "\n\n[Inhalt gekürzt: der eingefügte Text überschreitet die maximale Anhangsgröße.]",
       "uploading": "Wird hochgeladen…",
@@ -2097,6 +2100,12 @@
         "done": "Fertig",
         "error": "Fehlgeschlagen"
       }
+    },
+    "webSearchOff": {
+      "title": "Die Websuche ist ausgeschaltet",
+      "adminBody": "Ein Admin hat die Websuche für Ihre Organisation ausgeschaltet. Schalten Sie sie unter Workspace → Websuche wieder ein.",
+      "memberBody": "Die Websuche ist für Ihre Organisation ausgeschaltet, daher können Antworten das Web nicht nutzen.",
+      "openSettings": "Einstellungen der Websuche öffnen"
     },
     "webSearchSetup": {
       "title": "Die Websuche ist noch nicht eingerichtet",
@@ -5369,6 +5378,8 @@
       "verifyingConnection": "Verbindung wird überprüft...",
       "sendImages": "Bilder an LLM senden",
       "sendImagesDescription": "Steuern Sie, ob Bilder während der Websuche an das LLM gesendet werden",
+      "enabledTitle": "Websuche aktivieren",
+      "enabledDescription": "Schalten Sie die Websuche aus, ohne die konfigurierten Anbieter zu löschen. Schalten Sie sie wieder ein, um sie zu nutzen.",
       "imageSettingsTitle": "Bilder",
       "imageSettingsDescription": "Was ein Assistent von den Bildern auf gelesenen Webseiten sieht",
       "maxImages": "Höchstzahl Bilder pro Seite",
@@ -5384,6 +5395,8 @@
         "saveSuccessDescription": "Ihre Änderungen wurden erfolgreich übernommen.",
         "saveError": "Websuche-Einstellungen konnten nicht gespeichert werden",
         "imagesEnabled": "Bilder werden an das LLM gesendet",
+        "enabled": "Websuche aktiviert",
+        "disabled": "Websuche deaktiviert",
         "imagesDisabled": "Bilder werden nicht an das LLM gesendet",
         "maxImagesUpdated": "Bis zu {{count}} Bilder pro Seite werden gesendet",
         "updateError": "Einstellung konnte nicht aktualisiert werden",
@@ -5422,6 +5435,10 @@
         "deleteConfiguration": "Konfiguration löschen"
       },
       "duckduckgoWarning": "Kann auf gemeinsam genutzten Servern blockiert oder gedrosselt werden. Für Teams nicht empfohlen.",
+      "disabledNotice": {
+        "title": "Die Websuche ist aus.",
+        "description": "Ihre Anbieter sind gespeichert, werden aber nicht verwendet. Aktivieren Sie die Websuche, um sie wieder zu nutzen."
+      },
       "notSetUp": {
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."

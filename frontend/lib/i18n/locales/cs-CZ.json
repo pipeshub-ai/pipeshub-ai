@@ -1816,6 +1816,9 @@
       "uploadFailedNamedRetry": "Nepodařilo se přiložit {{name}}. Zkuste to prosím znovu.",
       "unsupportedType": "Nepodporovaný typ souboru: {{names}}. Podporované typy: {{types}}.",
       "fileTooLarge": "Soubor je příliš velký: {{names}}. Maximální velikost je {{maxMb}} MB na soubor.",
+      "filesTooLarge": "Soubory jsou příliš velké: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximálně {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Nejvýše {{max}} příloh na zprávu.",
       "pasteTruncated": "\n\n[Obsah byl zkrácen – vložený text překročil maximální velikost přílohy.]",
       "uploading": "Nahrávání…",
@@ -2277,6 +2280,12 @@
         "done": "Hotovo",
         "error": "Selhalo"
       }
+    },
+    "webSearchOff": {
+      "title": "Vyhledávání na webu je vypnuto",
+      "adminBody": "Správce vypnul vyhledávání na webu pro vaši organizaci. Znovu jej zapněte v Workspace → Vyhledávání na webu.",
+      "memberBody": "Vyhledávání na webu je pro vaši organizaci vypnuto, takže odpovědi nemohou používat web.",
+      "openSettings": "Otevřít nastavení vyhledávání na webu"
     },
     "webSearchSetup": {
       "title": "Vyhledávání na webu zatím není nastaveno",
@@ -5934,6 +5943,8 @@
       "verifyingConnection": "Ověřování připojení...",
       "sendImages": "Odesílat obrázky do LLM",
       "sendImagesDescription": "Určuje, zda se při vyhledávání na webu odesílají obrázky do LLM",
+      "enabledTitle": "Povolit vyhledávání na webu",
+      "enabledDescription": "Vypněte vyhledávání na webu bez smazání nastavených poskytovatelů. Znovu jej zapněte, abyste je mohli používat.",
       "imageSettingsTitle": "Obrázky",
       "imageSettingsDescription": "Co asistent uvidí z obrázků na webových stránkách, které čte",
       "maxImages": "Nejvýše obrázků na stránku",
@@ -5949,6 +5960,8 @@
         "saveSuccessDescription": "Vaše změny byly úspěšně použity.",
         "saveError": "Nepodařilo se uložit nastavení vyhledávání na webu",
         "imagesEnabled": "Obrázky budou odesílány do LLM",
+        "enabled": "Vyhledávání na webu povoleno",
+        "disabled": "Vyhledávání na webu zakázáno",
         "imagesDisabled": "Obrázky nebudou odesílány do LLM",
         "maxImagesUpdated": "Bude odesláno až {{count}} obrázků na stránku",
         "updateError": "Nepodařilo se aktualizovat nastavení",
@@ -5987,6 +6000,10 @@
         "deleteConfiguration": "Smazat konfiguraci"
       },
       "duckduckgoWarning": "Na sdílených serverech může být blokován nebo omezován. Pro týmy nedoporučujeme.",
+      "disabledNotice": {
+        "title": "Vyhledávání na webu je vypnuto.",
+        "description": "Vaši poskytovatelé jsou uloženi, ale nepoužívají se. Zapněte Povolit vyhledávání na webu, abyste je mohli znovu používat."
+      },
       "notSetUp": {
         "title": "Vyhledávání na webu zatím není nastaveno.",
         "description": "Vyberte níže poskytovatele a zapněte ho. Do té doby nikdo ve vaší organizaci nemůže v chatu vyhledávat na webu."
