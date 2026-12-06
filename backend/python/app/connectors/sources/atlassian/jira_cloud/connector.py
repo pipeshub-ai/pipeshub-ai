@@ -3044,12 +3044,19 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
         """Take the connector away from stored users whose account Jira reports deactivated or
-        without product access, unless another account with their email was kept this run."""
+        without product access, unless another account with their email was kept this run. Then the user
+        stays linked through that account, but loses what the old one was granted."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
-        gone = [
-            u for u in self._stored_app_users
-            if u.source_user_id in ineligible_ids and (u.email or "").lower() not in kept_emails
-        ]
+        ineligible = [u for u in self._stored_app_users if u.source_user_id in ineligible_ids]
+        gone = [u for u in ineligible if (u.email or "").lower() not in kept_emails]
+        # An address given to a new account (an account can be deleted and its email reassigned,
+        # https://support.atlassian.com/user-management/docs/delete-a-managed-account/): the user's own grants were
+        # written for the old account, and an issue naming it is not read again when nothing on it changes. They go
+        # now; groups, roles and projects are written again this sync, and issues naming the new account are read
+        # again because it is newly listed (``_note_newly_listed``).
+        for u in ineligible:
+            if u not in gone:
+                await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, u.email)
         # A row that shows the account deactivated, or without product access, is evidence whatever the count; an
         # account missing from the list is held when many are, until later complete reads agree.
         absent = [u for u in gone if u.source_user_id not in self._seen_account_ids]
