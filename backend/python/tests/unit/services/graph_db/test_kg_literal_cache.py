@@ -63,8 +63,10 @@ async def test_concurrent_units_of_one_epoch_read_a_literal_once(monkeypatch) ->
     assert not kg_read._READING
 
 
-async def test_a_failed_read_leaves_its_waiters_to_read_themselves(monkeypatch) -> None:
+async def test_a_failed_read_leaves_its_waiters_one_read_of_their_own(monkeypatch) -> None:
+    """The read three units waited for fails: they read the literals again once, not once each (the first to wake reads, the others wait for it)."""
     monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
     reads: list[list[int]] = []
-    failed, got = await asyncio.gather(kg_read.literals(_Tx(reads, fail=True), "o1", [1, 2]), kg_read.literals(_Tx(reads, delay=0), "o1", [1, 2]), return_exceptions=True)
-    assert isinstance(failed, RuntimeError) and got == {1: ("n1", False), 2: ("n2", False)} and reads == [[1, 2]] and not kg_read._READING
+    failed, *got = await asyncio.gather(kg_read.literals(_Tx(reads, fail=True), "o1", [1, 2]), *(kg_read.literals(_Tx(reads), "o1", [1, 2]) for _ in range(3)),
+                                        return_exceptions=True)
+    assert isinstance(failed, RuntimeError) and got == [{1: ("n1", False), 2: ("n2", False)}] * 3 and reads == [[1, 2]] and not kg_read._READING

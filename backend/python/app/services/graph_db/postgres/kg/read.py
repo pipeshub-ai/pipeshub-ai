@@ -144,12 +144,12 @@ async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bo
     out = {sk: kept[sk] for sk in lits if sk in kept}
     need = [sk for sk in lits if sk not in kept]
     hit = len(out)
-    for sks, done in list(_READING.get(key, ())):
-        if need and not sks.isdisjoint(need):
-            await done.wait()
-            kept = LITERALS_KEPT.at(org, epoch)
-            out.update({sk: kept[sk] for sk in need if sk in kept})
-            need = [sk for sk in need if sk not in kept]
+    # looked up again after each wait: a waiter woken by a read that kept nothing it needs finds the read another waiter started meanwhile
+    while need and (flight := next((done for sks, done in _READING.get(key, ()) if not sks.isdisjoint(need)), None)) is not None:
+        await flight.wait()
+        kept = LITERALS_KEPT.at(org, epoch)
+        out.update({sk: kept[sk] for sk in need if sk in kept})
+        need = [sk for sk in need if sk not in kept]
     LITERAL_CACHE.inc("hit", value=hit)
     LITERAL_CACHE.inc("shared", value=len(out) - hit)
     LITERAL_CACHE.inc("miss", value=len(need))
