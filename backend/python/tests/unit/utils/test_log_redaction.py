@@ -970,6 +970,8 @@ class TestRedactValues:
         ("rejected q7Rz%2541%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%2541%252541%25252541", "q7Rz%2541%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%252541%2542%43%44%45", "q7Rz%2541%42%43%44%45", "rejected [REDACTED]"),
+        # The characters of an escape encoded themselves: `%25%32%35%34%31` is `%2541`.
+        ("rejected q7Rz%25%32%35%34%31%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%252541mXv9L%3FKsN3bY", "q7Rz%2541mXv9L?KsN3bY", "rejected [REDACTED]"),
         # A `+` of the value read as a space by the server.
         ("secret key", "secret+key", "[REDACTED]"),
@@ -1019,6 +1021,9 @@ class TestRedactValues:
 
         from app.utils.log_redaction import redact_values
 
+        def some_characters(text: str) -> str:
+            return "".join(urllib.parse.quote(c, safe="") if rng.random() < 0.5 else c for c in text)
+
         def mixed_hex(text: str) -> str:
             return re.sub(r"%[0-9A-F]{2}", lambda m: m.group() if rng.random() < 0.5 else m.group().lower(), text)
 
@@ -1034,6 +1039,9 @@ class TestRedactValues:
             "decoded, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote(v), safe=""),
             "decoded": urllib.parse.unquote,
             "decoded as a form": urllib.parse.unquote_plus,
+            "some characters, two or three times": lambda v: some_characters(some_characters(
+                some_characters(v) if rng.random() < 0.5 else v,
+            )),
             "decoded as a form, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote_plus(v), safe=""),
             "each escape encoded 1 to 3 times": lambda v: re.sub(
                 "%", lambda _: "%" + "25" * rng.randint(0, 2), urllib.parse.quote(v, safe=""),

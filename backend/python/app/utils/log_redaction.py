@@ -16,7 +16,7 @@ absent is skipped, so an ordinary line costs a few substring checks.
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from itertools import accumulate
 from typing import Any, NamedTuple
 
@@ -442,6 +442,50 @@ def _decodings(text: str) -> list[dict[str, bool]]:
     ]
 
 
+def _fully_decoded(view: _View) -> _View | None:
+    """``view`` decoded again until nothing changes, mapped to the text it came from, or None if it
+    has no escape left. A server can encode the characters of an escape themselves: `%25%32%35%34%31`
+    decodes to `%2541`, and that to `A`."""
+    text, starts, ends = view.text, view.starts, view.ends
+    escaped = [after - before for before, after in zip(view.escapes_before, view.escapes_before[1:])]
+    changed = False
+    for _ in range(_MAX_DECODE_PASSES):
+        chars: list[str] = []
+        new_starts: list[int] = []
+        new_ends: list[int] = []
+        new_escaped: list[int] = []
+        copied_to = 0
+        for escape in _TEXT_ESCAPE.finditer(text):
+            start, end = escape.span()
+            chars.append(text[copied_to:start])
+            new_starts += starts[copied_to:start]
+            new_ends += ends[copied_to:start]
+            new_escaped += escaped[copied_to:start]
+            chars.append(chr(int(escape.group()[-2:], 16)))
+            new_starts.append(starts[start])
+            new_ends.append(ends[end - 1])
+            new_escaped.append(1)
+            copied_to = end
+        if not copied_to:
+            break
+        chars.append(text[copied_to:])
+        text = "".join(chars)
+        starts = new_starts + starts[copied_to:]
+        ends = new_ends + ends[copied_to:]
+        escaped = new_escaped + escaped[copied_to:]
+        changed = True
+    return _View(text, starts, ends, [0, *accumulate(escaped)]) if changed else None
+
+
+def _views(text: str) -> Iterator[_View]:
+    """``text`` as each of `_decodings` decodes it, and each of those decoded until nothing changes."""
+    for decoding in _decodings(text):
+        view = _url_decoded(text, **decoding)
+        yield view
+        if "%" in view.text and (fully := _fully_decoded(view)):
+            yield fully
+
+
 def _as_bytes(value: str) -> str:
     return value.encode("utf-8", "surrogatepass").decode("latin-1")
 
@@ -542,8 +586,7 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
         },
         text,
     )
-    for decoding in _decodings(text):
-        view = _url_decoded(text, **decoding)
+    for view in _views(text):
         for v in values:
             for form in _decoded_forms(v):
                 spans += _spans_in_view(form, view, short=_is_short(v), plain_alone=True)
@@ -555,8 +598,7 @@ def _withholds(masked: str, short_secrets: list[str]) -> bool:
     unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
     if any(form in unmasked for v in short_secrets for form in {v, _as_bytes(v)}):
         return True
-    for decoding in _decodings(unmasked):
-        view = _url_decoded(unmasked, **decoding)
+    for view in _views(unmasked):
         if any(_spans_in_view(form, view, short=False) for v in short_secrets for form in _decoded_forms(v)):
             return True
     return False
