@@ -371,14 +371,19 @@ class TestCreateConnector:
 # A linked Drive file the mailbox owner cannot open
 # ===========================================================================
 
-def _drive_http_error(status, reason):
+def _drive_http_error(status: int, reason: str | None, details_reason: str | None = None) -> Exception:
     import json
 
     import httplib2
     from googleapiclient.errors import HttpError
 
-    body = {"error": {"code": status, "message": "m", "errors": [{"reason": reason, "domain": "global"}]}}
-    return HttpError(httplib2.Response({"status": status}), json.dumps(body).encode(), uri="https://www.googleapis.com/drive/v3/files/f")
+    error: dict = {"code": status, "message": "m"}
+    if reason is not None:
+        error["errors"] = [{"reason": reason, "domain": "global"}]
+    if details_reason is not None:
+        error["details"] = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": details_reason}]
+    return HttpError(httplib2.Response({"status": status}), json.dumps({"error": error}).encode(),
+                     uri="https://www.googleapis.com/drive/v3/files/f")
 
 
 _DRIVE_LINK = {
@@ -395,7 +400,8 @@ _DRIVE_LINK = {
 
 class TestUnreadableDriveLink:
     @staticmethod
-    def _drive_answering(mock_gc, *, error=None, metadata=None):
+    def _drive_answering(mock_gc: MagicMock, *, error: Exception | None = None,
+                         metadata: dict | None = None) -> MagicMock:
         mock_drive_client = MagicMock()
         mock_service = MagicMock()
         execute = mock_service.files.return_value.get.return_value.execute
@@ -405,42 +411,71 @@ class TestUnreadableDriveLink:
             execute.return_value = metadata
         mock_drive_client.get_client.return_value = mock_service
         mock_gc.build_from_services = AsyncMock(return_value=mock_drive_client)
-        return execute
+        return mock_service
 
-    @pytest.mark.parametrize("status,reason", [(404, "notFound"), (403, "forbidden"), (403, "appNotAuthorizedToFile")])
+    @pytest.mark.parametrize("status,reason", [
+        (404, "notFound"), (403, "insufficientFilePermissions"), (403, "appNotAuthorizedToFile"),
+    ])
     @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
-    async def test_file_the_owner_cannot_open_gets_no_record(self, mock_gc, connector, status, reason):
+    async def test_file_the_owner_cannot_open_gets_no_record(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture, status: int, reason: str,
+    ) -> None:
         self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
         connector._get_existing_record = AsyncMock(return_value=None)
-        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is None
         connector._get_existing_record.assert_not_awaited()
+        assert f"HTTP {status}, {reason}" in caplog.text
 
     @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
-    async def test_missing_drive_scope_gets_no_record(self, mock_gc, connector):
+    async def test_missing_drive_scope_gets_no_record(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture,
+    ) -> None:
         self._drive_answering(mock_gc, error=_drive_http_error(403, "insufficientPermissions"))
         connector._get_existing_record = AsyncMock(return_value=None)
-        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is None
+        assert "HTTP 403, insufficientPermissions" in caplog.text
 
-    @pytest.mark.parametrize("status,reason", [(500, "backendError"), (429, "rateLimitExceeded"), (403, "userRateLimitExceeded")])
+    @pytest.mark.parametrize("status,reason,details_reason", [
+        (403, "forbidden", None),
+        (403, "domainPolicy", None),
+        (403, "sharingRateLimitExceeded", None),
+        (403, "rateLimitExceeded", "RESOURCE_EXHAUSTED"),
+        (403, "insufficientFilePermissions", "RESOURCE_EXHAUSTED"),
+        (403, None, None),
+        (500, "backendError", None),
+        (429, "rateLimitExceeded", None),
+    ])
     @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
-    async def test_passing_failure_keeps_the_attachment(self, mock_gc, connector, status, reason):
-        # A server or quota error says nothing about whether the owner can open the file.
-        self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
+    async def test_a_refusal_that_is_not_about_the_file_keeps_the_attachment(
+        self, mock_gc: MagicMock, connector: MagicMock, status: int, reason: str | None, details_reason: str | None,
+    ) -> None:
+        # Only a 404, or a 403 whose every reason refuses this file, says the owner cannot open it. A quota, a
+        # domain policy, a directory refusal, a 403 with no reason or a server error says nothing about the file.
+        self._drive_answering(mock_gc, error=_drive_http_error(status, reason, details_reason))
         connector._get_existing_record = AsyncMock(return_value=None)
-        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        result = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is not None
 
     @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
-    async def test_metadata_read_is_retried_by_the_client(self, mock_gc, connector):
+    async def test_metadata_read_covers_shared_drives_and_is_retried(self, mock_gc: MagicMock,
+                                                                    connector: MagicMock) -> None:
         from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES
 
-        execute = self._drive_answering(
+        service = self._drive_answering(
             mock_gc, metadata={"name": "plan.pdf", "mimeType": "application/pdf", "size": "10"},
         )
         connector._get_existing_record = AsyncMock(return_value=None)
-        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        result = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is not None
         assert result.record.record_name == "plan.pdf"
-        execute.assert_called_once_with(num_retries=GOOGLE_HTTP_NUM_RETRIES)
+        # Without supportsAllDrives, Drive answers 404 for a file on a shared drive the owner can open.
+        assert service.files.return_value.get.call_args.kwargs["supportsAllDrives"] is True
+        service.files.return_value.get.return_value.execute.assert_called_once_with(num_retries=GOOGLE_HTTP_NUM_RETRIES)

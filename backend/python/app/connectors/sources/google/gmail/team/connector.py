@@ -78,7 +78,6 @@ from app.connectors.sources.google.common.access_problems import (
 from app.connectors.sources.google.common.apps import GmailTeamApp
 from app.connectors.sources.google.common.connector_google_exceptions import (
     is_missing_scope_error,
-    is_unreadable_file_error,
 )
 from app.connectors.sources.google.common.directory_listing import partial_directory_reason
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
@@ -101,6 +100,10 @@ from app.connectors.sources.google.common.impersonation import (
     resolve_explicit_user,
 )
 from app.connectors.sources.google.common.scopes import GMAIL_WORKSPACE_DELEGATED_SCOPES
+from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+    http_error_summary,
+    sharing_refused,
+)
 from app.connectors.sources.google.gmail.talon_utils import quotations
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import (
@@ -874,6 +877,7 @@ class GoogleGmailTeamConnector(BaseConnector):
                 return None
 
             # For Drive files, always fetch metadata from Drive API
+            drive_file_unopenable = False
             if is_drive_file and drive_file_id:
                 try:
                     # Create Drive client for the user (same pattern as _create_user_gmail_datasource)
@@ -896,7 +900,8 @@ class GoogleGmailTeamConnector(BaseConnector):
                     # call, so run it off the event loop to avoid blocking other work.
                     metadata_request = drive_service.files().get(
                         fileId=drive_file_id,
-                        fields="id,name,mimeType,size"
+                        fields="id,name,mimeType,size",
+                        supportsAllDrives=True,
                     )
                     drive_data_source = GoogleDriveDataSource(
                         drive_service,
@@ -921,25 +926,31 @@ class GoogleGmailTeamConnector(BaseConnector):
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "
-                            "is still indexed."
+                            f"is still indexed. ({http_error_summary(e)})"
                         )
-                        return None
-                    if is_unreadable_file_error(e):
-                        # Drive answers 403 or 404 when this mailbox's owner cannot open the file, so it
-                        # could never be downloaded or indexed.
+                        drive_file_unopenable = True
+                    elif sharing_refused(e):
+                        # A 404, or a 403 whose every reason is a permission refusal of this file: the
+                        # mailbox owner cannot open it, so it could never be downloaded or indexed. Any
+                        # other refusal (a quota, domainPolicy, no reason) keeps the record below.
                         self.logger.info(
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: the mailbox owner cannot open it. The email itself is "
-                            "still indexed."
+                            f"still indexed. ({http_error_summary(e)})"
                         )
-                        return None
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch Drive file metadata for {drive_file_id}: {str(e)}"
-                    )
-                    # Continue with existing values from attachment_info
+                        drive_file_unopenable = True
+                    else:
+                        self.logger.warning(
+                            f"⚠️ Failed to fetch Drive file metadata for {drive_file_id}: {str(e)}"
+                        )
+                        # Continue with existing values from attachment_info
 
+            # Before a skip too: a record under an older id keeps the content and access it had
+            # when the file could still be opened.
             if is_drive_file and drive_file_id and stable_attachment_id != drive_file_id:
                 await self._delete_stale_drive_attachment(drive_file_id, user_email, stable_attachment_id)
+            if drive_file_unopenable:
+                return None
 
             # Check for existing record
             existing_record = await self._get_existing_record(stable_attachment_id)
@@ -2045,7 +2056,7 @@ class GoogleGmailTeamConnector(BaseConnector):
                     # Download from Drive to temp file
                     with open(temp_file_path, "wb") as f:
                         request = drive_service.files().get_media(
-                            fileId=drive_file_id
+                            fileId=drive_file_id, supportsAllDrives=True
                         )
                         downloader = MediaIoBaseDownload(f, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
 
@@ -2079,7 +2090,7 @@ class GoogleGmailTeamConnector(BaseConnector):
                 total_bytes = 0
                 try:
                     request = drive_service.files().get_media(
-                        fileId=drive_file_id
+                        fileId=drive_file_id, supportsAllDrives=True
                     )
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False

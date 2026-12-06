@@ -73,7 +73,6 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleAuthError,
     GoogleMailError,
     is_missing_scope_error,
-    is_unreadable_file_error,
 )
 from app.connectors.sources.google.common.datasource_refresh import (
     refresh_google_datasource_credentials,
@@ -91,6 +90,10 @@ from app.connectors.sources.google.common.gmail_notices import GmailNotices
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncHealth
 from app.connectors.sources.google.common.gmail_received_date_query import (
     build_gmail_received_date_threads_query,
+)
+from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+    http_error_summary,
+    sharing_refused,
 )
 from app.connectors.sources.google.gmail.talon_utils import quotations
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
@@ -854,7 +857,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     # call, so run it off the event loop to avoid blocking other work.
                     metadata_request = drive_service.files().get(
                         fileId=drive_file_id,
-                        fields="id,name,mimeType,size"
+                        fields="id,name,mimeType,size",
+                        supportsAllDrives=True,
                     )
                     drive_data_source = GoogleDriveDataSource(
                         drive_service,
@@ -879,16 +883,17 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "
-                            "is still indexed."
+                            f"is still indexed. ({http_error_summary(e)})"
                         )
                         return None
-                    if is_unreadable_file_error(e):
-                        # Drive answers 403 or 404 when this mailbox's owner cannot open the file, so it
-                        # could never be downloaded or indexed.
+                    if sharing_refused(e):
+                        # A 404, or a 403 whose every reason is a permission refusal of this file: the
+                        # mailbox owner cannot open it, so it could never be downloaded or indexed. Any
+                        # other refusal (a quota, domainPolicy, no reason) keeps the record below.
                         self.logger.info(
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: the mailbox owner cannot open it. The email itself is "
-                            "still indexed."
+                            f"still indexed. ({http_error_summary(e)})"
                         )
                         return None
                     self.logger.warning(
@@ -1189,7 +1194,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     # Download from Drive to temp file
                     with open(temp_file_path, "wb") as f:
                         request = drive_service.files().get_media(
-                            fileId=drive_file_id
+                            fileId=drive_file_id, supportsAllDrives=True
                         )
                         downloader = MediaIoBaseDownload(f, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
 
@@ -1223,7 +1228,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 total_bytes = 0
                 try:
                     request = drive_service.files().get_media(
-                        fileId=drive_file_id
+                        fileId=drive_file_id, supportsAllDrives=True
                     )
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False

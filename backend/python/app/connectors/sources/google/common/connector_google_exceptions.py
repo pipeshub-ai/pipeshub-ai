@@ -6,10 +6,6 @@ from googleapiclient.errors import HttpError
 # Google's reasons for a 403 caused by the token lacking a scope, as opposed to the user
 # lacking access to the item.
 _MISSING_SCOPE_REASONS = frozenset({"insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"})
-# Reasons for a 403 that is a quota or rate limit: the call may succeed later.
-_QUOTA_REASONS = frozenset({
-    "rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded", "RATE_LIMIT_EXCEEDED",
-})
 
 
 def is_missing_scope_error(error: BaseException) -> bool:
@@ -20,21 +16,6 @@ def is_missing_scope_error(error: BaseException) -> bool:
     if not isinstance(details, list):
         return False
     return any(isinstance(d, dict) and d.get("reason") in _MISSING_SCOPE_REASONS for d in details)
-
-
-def is_unreadable_file_error(error: BaseException) -> bool:
-    """Whether Drive refused a file because this user cannot open it (no access, or no such file), as opposed
-    to a missing scope, a quota or a server problem, which say nothing about the file."""
-    if not isinstance(error, HttpError):
-        return False
-    status = error.resp.status
-    if status == HTTPStatus.NOT_FOUND:
-        return True
-    if status != HTTPStatus.FORBIDDEN or is_missing_scope_error(error):
-        return False
-    details = getattr(error, "error_details", None)
-    reasons = {d.get("reason") for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
-    return not reasons & _QUOTA_REASONS
 
 
 class GoogleConnectorError(Exception):
