@@ -1504,7 +1504,7 @@ class TestFetchUsersPhases:
         calls = MagicMock()
         calls.attach_mock(AsyncMock(return_value=3), "remove")
         calls.attach_mock(AsyncMock(), "link")
-        connector.data_entities_processor.withdraw_user_from_connector = calls.remove
+        connector.data_entities_processor.remove_user_node_access_to_connector = calls.remove
         connector.data_entities_processor.on_new_app_users = calls.link
         connector._stored_app_users = stored
         return connector, calls
@@ -1608,7 +1608,7 @@ class TestFetchUsersPhases:
         calls = MagicMock()
         calls.attach_mock(AsyncMock(return_value=2), "remove")
         calls.attach_mock(AsyncMock(), "link")
-        connector.data_entities_processor.withdraw_user_from_connector = calls.remove
+        connector.data_entities_processor.remove_user_node_access_to_connector = calls.remove
         connector.data_entities_processor.on_new_app_users = calls.link
         return connector, calls
 

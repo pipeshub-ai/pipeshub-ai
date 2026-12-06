@@ -3047,9 +3047,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         it names an account no longer listed with it, was given to a new account (an account can be deleted and its
         email reassigned, https://support.atlassian.com/user-management/docs/delete-a-managed-account/). The user of
         that link had grants written for the old account, and an issue naming it is not read again when nothing on it
-        changes, so that user's grants and link go first, by the user's node. A failed removal raises before anything
-        is linked, and the next pass finds the old link and tries again. Links of accounts still listed are never
-        touched, so two accounts listed with one address change nothing. Groups, roles and projects are written again
+        changes, so that user's grants go first, by the user's node; the link is left for ``on_new_app_users`` to write
+        as it always does. A failed removal raises before anything is linked, and the next pass finds the old link and
+        tries again. Users of accounts still listed are never touched, so two accounts listed with one address change
+        nothing. Groups, roles and projects are written again
         after this, and issues naming the new account are read again because it is newly listed
         (``_note_newly_listed``)."""
         listed: dict[str, set[str]] = defaultdict(set)
@@ -3065,7 +3066,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if ids - {u.source_user_id for u in links}:
                 for old in links:
                     if old.source_user_id not in ids:
-                        await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, old.id)
+                        await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:

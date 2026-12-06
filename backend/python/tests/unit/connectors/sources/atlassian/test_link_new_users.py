@@ -166,7 +166,7 @@ async def test_jira_cloud_pass_takes_the_old_accounts_grants_before_linking_a_ne
     order = MagicMock()
     order.attach_mock(AsyncMock(), "remove")
     order.attach_mock(AsyncMock(), "link")
-    c.data_entities_processor.withdraw_user_from_connector = order.remove
+    c.data_entities_processor.remove_user_node_access_to_connector = order.remove
     c.data_entities_processor.on_new_app_users = order.link
     c._link_app_users = partial(JiraConnector._link_app_users, c)
 
