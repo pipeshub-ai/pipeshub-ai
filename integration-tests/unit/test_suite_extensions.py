@@ -8,8 +8,11 @@ rows land, and that one cannot replace or loosen what is already there.
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 import textwrap
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -90,6 +93,35 @@ def test_an_extension_group_with_new_keys_is_added(tmp_path: Path) -> None:
     assert suite_extensions.add_groups({"identity": ("org",)}, "GROUPS", found) == {
         "identity": ("org",), "more": ("extra_key",),
     }
+
+
+def _admin_table_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str) -> ModuleType:
+    """``helper/admin_route_table.py`` loaded afresh, with one extension holding ``body``."""
+    _extension(tmp_path, "extra", {"admin_route_table.py": body})
+    real = suite_extensions.modules
+    monkeypatch.setattr(suite_extensions, "modules", lambda name: real(name, tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "admin_route_table_under_test", Path(suite_extensions.__file__).with_name("admin_route_table.py"))
+    assert spec is not None and spec.loader is not None
+    table = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, table)  # its dataclasses look their module up there
+    spec.loader.exec_module(table)
+    return table
+
+
+def test_an_extension_adds_python_handlers_behind_node_admin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    table = _admin_table_with(
+        monkeypatch, tmp_path, 'PYTHON_BEHIND_NODE_ADMIN = frozenset({"extra/routes.py::handler"})\n')
+    assert "extra/routes.py::handler" in table.PYTHON_BEHIND_NODE_ADMIN
+    assert "connectors_main.py::vector_db_memory_check" in table.PYTHON_BEHIND_NODE_ADMIN
+
+
+def test_an_extension_cannot_list_a_handler_behind_node_admin_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="already there"):
+        _admin_table_with(
+            monkeypatch, tmp_path, 'PYTHON_BEHIND_NODE_ADMIN = frozenset({"connectors_main.py::vector_db_memory_check"})\n')
 
 
 _BASE_EDGE = """

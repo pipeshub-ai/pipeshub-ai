@@ -44,18 +44,18 @@ info:
     name: API Support
     email: support@pipeshub.com
 servers:
-  - url: "{instance_url}/api/v1"
+  - url: "https://{instance_url}/api/v1"
     description: Base API URL
     variables:
       instance_url:
         default: app.pipeshub.com
-        description: Host name, with an optional port, of a PipesHub instance served over HTTPS. For a plain-HTTP instance, such as a local one, set the full server URL instead.
-  - url: "{instance_url}"
+        description: "Host name, with an optional port, of a PipesHub instance served over HTTPS, without a scheme. For a plain-HTTP instance, such as a local one, replace the whole server URL (for example http://localhost:3000/api/v1) instead of setting this variable."
+  - url: "https://{instance_url}"
     description: Root URL (used for MCP endpoints mounted at /mcp)
     variables:
       instance_url:
         default: app.pipeshub.com
-        description: Host name, with an optional port, of a PipesHub instance served over HTTPS. For a plain-HTTP instance, such as a local one, set the full server URL instead.
+        description: "Host name, with an optional port, of a PipesHub instance served over HTTPS, without a scheme. For a plain-HTTP instance, such as a local one, replace the whole server URL (for example http://localhost:3000) instead of setting this variable."
 tags:
   - name: User Account
     description: User authentication including multi-step MFA, password reset, OTP login, and token management
@@ -937,6 +937,7 @@ components:
             code:read: Read indexed code repositories and their code graph
             code:write: Push local repositories to be indexed into the code graph
             config:read: Read system configuration
+            data_explorer:read: Read the organization's raw stored data in the data explorer
             crawl:read: Read crawling jobs
             crawl:write: Create and manage crawling jobs
             crawl:delete: Delete crawling jobs
@@ -991,6 +992,7 @@ components:
             code:read: Read indexed code repositories and their code graph
             code:write: Push local repositories to be indexed into the code graph
             config:read: Read system configuration
+            data_explorer:read: Read the organization's raw stored data in the data explorer
             crawl:read: Read crawling jobs
             crawl:write: Create and manage crawling jobs
             skill:read: Read custom agent skills
@@ -6150,6 +6152,19 @@ components:
             toolsError:
               type: string
               nullable: true
+              description: |
+                Why the server's tools could not be listed, or null. The server's own error text can
+                name its address, so on an org server only administrators get it. The owner of a
+                personal server gets it too. Anyone else gets a short text without the address: it
+                keeps the HTTP status when the server answered with one, and is otherwise a general
+                "couldn't be reached" text.
+
+                Some failures have a text of their own for everyone. A URL the address guard refused
+                keeps the guard's text; for members, a host name the proxy refused gets the general
+                text instead. An OAuth sign-in without enough scope lists the scopes the server asked
+                for, and a scope can itself be a URL. A server set to No authentication that asks for
+                a sign-in (HTTP 401, or 403 `insufficient_scope`) says so without the status.
+                Timeouts and sign-ins that need renewing have fixed texts.
             toolsTimedOut:
               type: boolean
               description: |
@@ -6851,8 +6866,9 @@ components:
           type: string
           minLength: 1
           description: |
-            Client ID. Required unless `token` is an agent identity assertion or an access token
-            issued under an agent registration, which are their own credential.
+            Client ID. Required, here or in the `Authorization: Basic` header, unless `token` is an agent
+            identity assertion or an access token issued under an agent registration, which are their own
+            credential.
         client_secret:
           type: string
           description: |
@@ -6878,16 +6894,15 @@ components:
         client_id:
           type: string
           minLength: 1
-          description: Client ID
+          description: |
+            Client ID. Required here or in the `Authorization: Basic` header (missing in both - `401 invalid_client`).
         client_secret:
           type: string
           description: |
-            Client secret. Not checked by the validator, but client authentication cannot succeed
-            without it: when it is missing the route answers `{active: false}` even for a live token, for public and confidential clients
-            alike. A wrong secret is `401 invalid_client`.
+            Client secret, here or in the `Authorization: Basic` header. Introspection needs it for public and
+            confidential clients alike: missing or wrong - `401 invalid_client`.
       required:
         - token
-        - client_id
     OAuthIntrospectResponse:
       type: object
       description: |
@@ -7037,6 +7052,8 @@ components:
         - response_types_supported
         - grant_types_supported
         - token_endpoint_auth_methods_supported
+        - revocation_endpoint_auth_methods_supported
+        - introspection_endpoint_auth_methods_supported
         - subject_types_supported
         - id_token_signing_alg_values_supported
         - claims_supported
@@ -7143,6 +7160,18 @@ components:
             type: string
           description: Algorithms a `private_key_jwt` `client_assertion` may be signed with. Omitted when `PIPESHUB_ENABLE_CIMD=false`.
           example: ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"]
+        revocation_endpoint_auth_methods_supported:
+          type: array
+          items:
+            type: string
+          description: Client authentication methods the revocation endpoint accepts. `none` is a public client that sends only `client_id`.
+          example: ["none", "client_secret_basic", "client_secret_post"]
+        introspection_endpoint_auth_methods_supported:
+          type: array
+          items:
+            type: string
+          description: Client authentication methods the introspection endpoint accepts.
+          example: ["client_secret_basic", "client_secret_post"]
         subject_types_supported:
           type: array
           items:
@@ -12253,6 +12282,7 @@ components:
         - recordGroupType
         - indexingStatus
         - reason
+        - uploadedBy
         - embedDone
         - embedTotal
         - createdAt
@@ -12336,6 +12366,10 @@ components:
           type: string
           nullable: true
           description: Failure or status reason when set; otherwise `null`.
+        uploadedBy:
+          type: string
+          nullable: true
+          description: User id of the person who added a collection item; `null` when the item records none (connector items, apps).
         embedDone:
           type: integer
           nullable: true
@@ -13342,7 +13376,7 @@ components:
         parseMode:
           type: string
           minLength: 1
-          description: Backend-reported parsing mode used for the attachment (e.g. `pdfplumber`, `docling`, `csv_lightweight`).
+          description: Backend-reported parsing mode used for the attachment (e.g. `pdfplumber`, `docling`, `csv_lightweight`, `presentation` for a .pptx or .ppt).
         ocrMode:
           type: string
           minLength: 1
@@ -18642,13 +18676,15 @@ components:
             additionalProperties: false
             required:
               - id
-              - name
               - nodeType
             properties:
               id:
                 type: string
               name:
                 type: string
+                description: |
+                  Left out on GET when the source's access limit refuses a viewer who
+                  is not an admin. On update, the stored title is kept for such an editor.
               nodeType:
                 type: string
                 description: "`recordGroup`, `folder` or `record`."
@@ -18787,6 +18823,15 @@ components:
           type: string
         displayName:
           type: string
+        accessLimit:
+          type: string
+          nullable: true
+          enum: [CREATOR, ORG, null]
+          readOnly: true
+          description: |
+            The connector's access limit. When it refuses a viewer who is not an
+            admin, `name` and `displayName` are the connector id and the saved
+            node titles in `filters` and `filtersParsed` are left out.
         filters:
           $ref: '#/components/schemas/AgentFilters'
         filtersParsed:
@@ -21946,6 +21991,14 @@ components:
         isLocked:
           type: boolean
           description: A sync or deletion holds the connector
+        accessLimit:
+          type: string
+          nullable: true
+          enum: [CREATOR, ORG, null]
+          description: |
+            Set when only some people may open the connector: CREATOR its creator,
+            ORG the members of its organization. A member is never listed a limited
+            connector its limit refuses; an admin sees every one with this field.
         status:
           type: string
           description: Lifecycle status, for example SYNCING or DELETING
@@ -22762,6 +22815,11 @@ components:
           maximum: 1073741824
           description: Maximum file upload size in bytes. Default is 30MB (31457280 bytes). Maximum allowed is 1GB.
           example: 31457280
+        responseLanguage:
+          type: string
+          maxLength: 64
+          description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Empty leaves each agent to its own prompt and the language of the question.
+          example: Hindi
         featureFlags:
           type: object
           additionalProperties:
@@ -22844,7 +22902,7 @@ components:
             large a share of the connector's records would go
           properties:
             enabled: { type: boolean, default: true }
-            dryRun: { type: boolean, default: true, description: Log and count what would be deleted, and delete nothing }
+            dryRun: { type: boolean, default: true, description: "Log and count what would be deleted, and delete nothing" }
             maxDeleteFraction: { type: number, minimum: 0, maximum: 1, default: 0.5, description: Largest share of the connector's live records one full sync may delete }
             minDeletesForValve: { type: integer, minimum: 0, maximum: 1000000, default: 10, description: Below this many deletes the share is not checked }
             maxDeleteFractionAfterScopeChange: { type: number, minimum: 0, maximum: 1, default: 0.9, description: The share of records allowed on the first full sync that reaches a decision after a filter save changed the sync scope }
@@ -22878,8 +22936,8 @@ components:
             additionalProperties: false
             properties:
               enabled: { type: boolean, description: Whether the task runs }
-              dryRun: { type: boolean, description: Count and log what the task would delete, and delete nothing }
-              includePreexisting: { type: boolean, description: For a purge task, also purge items deleted before the task first ran }
+              dryRun: { type: boolean, description: "Count and log what the task would delete, and delete nothing" }
+              includePreexisting: { type: boolean, description: "For a purge task, also purge items deleted before the task first ran" }
               legacyStubUsers: { type: boolean, description: "orphanGraphNodes only: also remove stub users written before stubs were marked" }
       example:
         userActivitiesDays: 200
@@ -22902,8 +22960,8 @@ components:
               service: { type: string, enum: [python, node], description: The service that runs the task }
               enabled: { type: boolean }
               dryRun: { type: boolean, description: Whether the last run only counted what it would delete }
-              lastRunAt: { type: integer, nullable: true, description: Start of the last run, ms since the epoch }
-              lastFinishedAt: { type: integer, nullable: true, description: End of the last run that finished, ms since the epoch }
+              lastRunAt: { type: integer, nullable: true, description: "Start of the last run, ms since the epoch" }
+              lastFinishedAt: { type: integer, nullable: true, description: "End of the last run that finished, ms since the epoch" }
               lastOutcome:
                 type: string
                 enum: [finished, paused, running, disabled, failed, lost_lease, settings_unreadable, '']
@@ -22917,7 +22975,7 @@ components:
                 additionalProperties: false
                 properties:
                   processed: { type: integer }
-                  deleted: { type: integer, description: Deleted, or would-delete in dry-run }
+                  deleted: { type: integer, description: "Deleted, or would-delete in dry-run" }
                   skipped: { type: integer }
                   failed: { type: integer }
               consecutiveFailures: { type: integer }
@@ -23498,9 +23556,9 @@ components:
         apiKey (keyless public endpoint) and uses the keyed endpoint when one is set.
     WebSearchSettingsUpdate:
       type: object
-      description: Web search global settings
-      required:
-        - includeImages
+      description: >-
+        Web search global settings. Send `includeImages`, `enabled`, or both; a field left out keeps its
+        stored value.
       properties:
         includeImages:
           type: boolean
@@ -23515,11 +23573,20 @@ components:
             Most images sent from each page read; at most 50 are read from a page, so a larger
             value acts as 50. Required when `includeImages` is `true`; when
             left out otherwise, the stored value is kept.
-      anyOf:
-        - properties:
-            includeImages:
-              enum: [false]
-        - required: [maxImages]
+        enabled:
+          type: boolean
+          description: >-
+            Switches web search on or off without deleting the stored providers. When left out, the
+            stored value is kept (on if never set).
+      allOf:
+        - anyOf:
+            - required: [includeImages]
+            - required: [enabled]
+        - anyOf:
+            - properties:
+                includeImages:
+                  enum: [false]
+            - required: [maxImages]
     AddWebSearchProviderRequest:
       type: object
       description: Request to add a new web search provider
@@ -23617,7 +23684,10 @@ components:
             $ref: '#/components/schemas/WebSearchProviderItem'
         configured:
           type: boolean
-          description: Whether a provider that can search is the default, so web search can run
+          description: Whether web search is enabled and a provider that can search is the default, so web search can run
+        enabled:
+          type: boolean
+          description: False when an admin switched web search off; the providers stay stored
         settings:
           $ref: '#/components/schemas/WebSearchSettings'
         message:
@@ -34405,7 +34475,8 @@ paths:
           description: |
             The grant is refused with the flat OAuth body `{ error, error_description }`:
             - `invalid_request` - the body fails validation (`unsupported_grant_type` instead when
-              `grant_type` is a non-empty string the schema does not accept)
+              `grant_type` is a non-empty string the schema does not accept), or `client_id` or
+              `client_secret` in the body differs from the `Authorization: Basic` header
             - `invalid_grant` - `code`, `redirect_uri`, `refresh_token` or `device_code` missing,
               or an unknown, expired or already used authorization code. Also an authorization code
               or approved device code whose `knowledgeLimit` the app's current limit no longer
@@ -34520,6 +34591,12 @@ paths:
         `client_id`: revoking it also revokes the agent registration behind it, so the agent can
         no longer get new access tokens.
 
+        **Client Authentication:** `Authorization: Basic base64(client_id:client_secret)`
+        (client_secret_basic), or `client_id` and `client_secret` in the body (client_secret_post).
+        Credentials in both the header and the body must match, or the request is refused
+        with `400 invalid_request`. An agent credential is revoked before any client
+        authentication, so this check does not apply to it.
+
         **Note:** Returns 200 OK even if token was already revoked or invalid
         (per RFC 7009, to prevent token enumeration).
       operationId: oauthRevoke
@@ -34542,7 +34619,8 @@ paths:
             Never answered when PipesHub failed to revoke it (that is a `503`).
         '400':
           description: |
-            The body fails schema validation: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
+            The body fails schema validation, or `client_id` or `client_secret` in the body differs from the
+            `Authorization: Basic` header (not checked for an agent credential): the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -34593,6 +34671,11 @@ paths:
         - Active token: Returns `active: true` with token metadata
         - Invalid/expired/revoked token: Returns only `active: false`
         - PipesHub could not read the token: `503 temporarily_unavailable`; keep the token and retry
+
+        **Client Authentication:** `Authorization: Basic base64(client_id:client_secret)`
+        (client_secret_basic), or `client_id` and `client_secret` in the body (client_secret_post).
+        Credentials in both the header and the body must match, or the request is refused
+        with `400 invalid_request`.
       operationId: oauthIntrospect
       x-pipeshub-sdk: true
       security: []
@@ -34635,7 +34718,8 @@ paths:
                     active: false
         '400':
           description: |
-            The body fails schema validation: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
+            The body fails schema validation, or `client_id` or `client_secret` in the body differs from the
+            `Authorization: Basic` header: the flat OAuth body `{ "error": "invalid_request", "error_description": ... }`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -34810,6 +34894,8 @@ paths:
                 response_types_supported: ["code"]
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/oauth-authorization-server:
     get:
@@ -34852,6 +34938,8 @@ paths:
                 response_types_supported: ["code"]
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/jwks.json:
     get:
@@ -46624,7 +46712,7 @@ paths:
                     type: string
                     pattern: '^[A-Za-z0-9_-]{1,128}$'
                     not:
-                      const: org
+                      enum: [org]
       responses:
         '200':
           description: One result per requested record, in request order. The call is 200 even when some records failed.
@@ -49824,6 +49912,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.` or `..` (surrounding whitespace ignored) or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only whitespace.`)
             - The parent is already 20 levels deep
               (`Folders can be nested at most 20 levels deep. ...`)
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
@@ -50016,6 +50105,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.` or `..` (surrounding whitespace ignored) or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only whitespace.`)
             - The parent is already 20 levels deep
               (`Folders can be nested at most 20 levels deep. ...`)
             - `kbId` or `folderId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
@@ -50167,6 +50257,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.` or `..` (surrounding whitespace ignored) or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only whitespace.`)
             - `kbId` or `folderId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -50364,6 +50455,9 @@ paths:
 
         Use `files_metadata` to provide additional info like file paths and last modified timestamps.
         A path with folders (`docs/2026/a.txt`) creates those folders, as a folder upload does.
+        A path with a folder that is `.`, `..` or blank (`../a.txt`, `docs/ /a.txt`), or with an empty
+        segment (`docs//a.txt`, `/a.txt`), creates nothing: every file in the request is reported as
+        `file:failed`.
 
         **Rejected files**
 
@@ -53323,10 +53417,17 @@ paths:
       summary: Upload chat attachments (assistant)
       description: |
         Multipart upload of files for the assistant chat UI: PDF, JPEG, PNG, plain text,
-        Markdown/MDX, DOCX, XLSX, CSV or TSV (the MIME types listed on `files`).
+        Markdown/MDX, DOCX, XLSX, PowerPoint (PPTX, PPT), CSV or TSV (the MIME types listed on `files`).
         The gateway checks each file's declared MIME type, then forwards a JSON payload to the
-        query service at `POST /api/v1/chat/attachments/upload`. **Multer** enforces at most **10**
-        files and **5 MiB** per file (oversized requests fail before the handler runs).
+        query service at `POST /api/v1/chat/attachments/upload`. At most **10** files; a
+        presentation may be up to **25 MiB** and any other file up to **5 MiB**, and one upload
+        carries at most **50 MiB** of files in all. A body over 51 MiB (the files plus 1 MiB for the
+        form fields), a file over 25 MiB or an eleventh file is refused while the body is read; the
+        handler refuses the rest (see `413`) before anything is forwarded. If the client disconnects
+        while the upload is still running, the upload is cancelled and what it stored is removed. An
+        upload that had already finished keeps its attachments, though the client never receives them.
+
+        A refusal from the query service is answered in the `ErrorResponse` envelope, as Node's own are.
 
         Form fields: required file part(s) named **`files`**; optional text field **`conversationId`**
         (existing thread id, or omit / leave empty for uploads not yet tied to a conversation).
@@ -53362,7 +53463,15 @@ paths:
                     `text/plain`, `text/markdown`, `text/mdx`,
                     `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
                     `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
-                    `text/csv`, `text/tab-separated-values`. Max 5 MiB each.
+                    `application/vnd.openxmlformats-officedocument.presentationml.presentation`,
+                    `application/vnd.ms-powerpoint` (also sent as `application/x-mspowerpoint`,
+                    `application/powerpoint` or `application/x-ppt`, stored as `application/vnd.ms-powerpoint`),
+                    `text/csv`, `text/tab-separated-values`. A presentation may be up to 25 MiB; any other
+                    file up to 5 MiB. A generic type (`application/octet-stream`) is read by the extension.
+                    A file sent as a presentation type must be named `.ppt` or `.pptx`, or have no extension
+                    (a `deck.bin`, a show `.pps` or a template `.pot` is refused with `400`); under a generic
+                    type it must be named `.ppt` or `.pptx`. Which of the two it is read as is decided by its
+                    bytes, not its name or type.
                   items:
                     type: string
                     format: binary
@@ -53382,25 +53491,68 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A presentation is judged by its bytes rather than its name. Before it is stored, one that is
+            not a PowerPoint file is refused, as is one whose password shows in its directory (an
+            `EncryptedPackage` stream, which every password-protected `.pptx` has, or a `.ppt`'s
+            `EncryptedSummary` stream), a `.pptx` with more than 200 slides, or a damaged package. A
+            `.ppt` is otherwise checked there from its directory only: it is converted by LibreOffice after
+            it is stored, and refused then where LibreOffice is not installed (with advice to save it as
+            `.pptx`), where LibreOffice cannot load it (damaged, or protected by a password its directory
+            does not show), or when the converted deck has more than 200 slides. A `.pptx` with a part
+            that turns out to be damaged when read is refused at that point too. Either way the upload's
+            stored bytes are removed and nothing is attached. A Word document that is password-protected
+            or not a `.docx` is refused before it is stored, and one that turns out to be damaged when
+            read is not attached. The `error.message` says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
-          $ref: '#/components/responses/UploadTooLarge'
-        '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
-            whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). A body over 51 MiB (50 MiB of files plus
+            1 MiB for the form fields), a file over 25 MiB, or more than 10 files, is refused while the body is
+            read. The handler then refuses, before anything is forwarded, a file over its type's cap (25 MiB
+            for a presentation, 5 MiB otherwise: `<name> is larger than the <n> MB a file attached to a
+            message can be. ...`) and files over 50 MiB in all (`These attachments are too large to upload
+            together. ...`).
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Presentations are being read for other uploads and this one could not start in time
+            (`<name> wasn't attached because other presentations are being read right now. Try again
+            in a minute.`), or this server cannot read presentations right now: no worker can read the deck,
+            or LibreOffice failed while converting a `.ppt` (`<name> wasn't attached because presentations
+            can't be read on this server right now. Try again later, or attach it as a PDF.`). Word documents
+            answer the same way when they are being read for other uploads and this one could not start in
+            time, or this server cannot read them right now (`<name> wasn't attached because ...`). Nothing
+            is kept (`HTTP_SERVICE_UNAVAILABLE`). Any other 503 from the query service is answered with a fixed
+            sentence and a retry hint, and its `Retry-After` is relayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            A PDF, Word document or presentation that could not be read within the upload's 50-second
+            budget, or whose parse ran out of memory, is not attached (`<name> is too large or complex to
+            read right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while handling the upload (`HTTP_BAD_GATEWAY`). Its own words stay in its
+            log; the reader gets a fixed sentence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -53457,7 +53609,9 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: One or more files; part name must be `files`. Max 5 MiB each.
+                  description: |
+                    One or more files; part name must be `files`. A presentation may be up to 25 MiB and
+                    any other file up to 5 MiB, with at most 50 MiB in all.
                   items:
                     type: string
                     format: binary
@@ -62105,8 +62259,11 @@ paths:
       summary: Upload agent chat attachments
       description: |
         Multipart upload of chat attachment files (the MIME types listed on `files`) for
-        agent chat: up to 10 files, 5 MiB each. Proxies to the AI backend. Optional
-        `conversationId` associates uploads with an existing agent thread.
+        agent chat: up to 10 files, 5 MiB each (25 MiB for a presentation, 50 MiB per upload in all).
+        Proxies to the AI backend, and answers its refusals in the `ErrorResponse` envelope. A client
+        that disconnects while the upload is still running cancels it, and what it stored is removed; an
+        upload that had already finished keeps its attachments, though the client never receives them.
+        Optional `conversationId` associates uploads with an existing agent thread.
       operationId: uploadAgentConversationChatAttachments
       x-pipeshub-sdk: true
       security:
@@ -62145,7 +62302,15 @@ paths:
                     `text/plain`, `text/markdown`, `text/mdx`,
                     `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
                     `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
-                    `text/csv`, `text/tab-separated-values`. Max 5 MiB each.
+                    `application/vnd.openxmlformats-officedocument.presentationml.presentation`,
+                    `application/vnd.ms-powerpoint` (also sent as `application/x-mspowerpoint`,
+                    `application/powerpoint` or `application/x-ppt`, stored as `application/vnd.ms-powerpoint`),
+                    `text/csv`, `text/tab-separated-values`. A presentation may be up to 25 MiB; any other
+                    file up to 5 MiB. A generic type (`application/octet-stream`) is read by the extension.
+                    A file sent as a presentation type must be named `.ppt` or `.pptx`, or have no extension
+                    (a `deck.bin`, a show `.pps` or a template `.pot` is refused with `400`); under a generic
+                    type it must be named `.ppt` or `.pptx`. Which of the two it is read as is decided by its
+                    bytes, not its name or type.
                   items:
                     type: string
                     format: binary
@@ -62166,25 +62331,68 @@ paths:
             An image that is not a valid JPEG, PNG or WebP (`<name> is not a valid JPEG, PNG or WebP
             image`), or one over 50 megapixels (`<name> is too large to attach: images can be at most 50
             megapixels`), is refused too (`HTTP_BAD_REQUEST`).
+
+            A presentation is judged by its bytes rather than its name. Before it is stored, one that is
+            not a PowerPoint file is refused, as is one whose password shows in its directory (an
+            `EncryptedPackage` stream, which every password-protected `.pptx` has, or a `.ppt`'s
+            `EncryptedSummary` stream), a `.pptx` with more than 200 slides, or a damaged package. A
+            `.ppt` is otherwise checked there from its directory only: it is converted by LibreOffice after
+            it is stored, and refused then where LibreOffice is not installed (with advice to save it as
+            `.pptx`), where LibreOffice cannot load it (damaged, or protected by a password its directory
+            does not show), or when the converted deck has more than 200 slides. A `.pptx` with a part
+            that turns out to be damaged when read is refused at that point too. Either way the upload's
+            stored bytes are removed and nothing is attached. A Word document that is password-protected
+            or not a `.docx` is refused before it is stored, and one that turns out to be damaged when
+            read is not attached. The `error.message` says which.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
-          $ref: '#/components/responses/UploadTooLarge'
-        '422':
           description: |
-            A PDF that could not be read within the upload's 50-second budget, or
-            whose parse ran out of memory, is not attached (`<name> is too large or complex to read
-            right now, so it wasn't attached. ...`). Only that upload fails.
+            The upload is past a limit (`HTTP_PAYLOAD_TOO_LARGE`). A body over 51 MiB (50 MiB of files plus
+            1 MiB for the form fields), a file over 25 MiB, or more than 10 files, is refused while the body is
+            read. The handler then refuses, before anything is forwarded, a file over its type's cap (25 MiB
+            for a presentation, 5 MiB otherwise: `<name> is larger than the <n> MB a file attached to a
+            message can be. ...`) and files over 50 MiB in all (`These attachments are too large to upload
+            together. ...`).
           content:
             application/json:
               schema:
-                type: object
-                required: [detail]
-                properties:
-                  detail:
-                    type: string
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Presentations are being read for other uploads and this one could not start in time
+            (`<name> wasn't attached because other presentations are being read right now. Try again
+            in a minute.`), or this server cannot read presentations right now: no worker can read the deck,
+            or LibreOffice failed while converting a `.ppt` (`<name> wasn't attached because presentations
+            can't be read on this server right now. Try again later, or attach it as a PDF.`). Word documents
+            answer the same way when they are being read for other uploads and this one could not start in
+            time, or this server cannot read them right now (`<name> wasn't attached because ...`). Nothing
+            is kept (`HTTP_SERVICE_UNAVAILABLE`). Any other 503 from the query service is answered with a fixed
+            sentence and a retry hint, and its `Retry-After` is relayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            A PDF, Word document or presentation that could not be read within the upload's 50-second
+            budget, or whose parse ran out of memory, is not attached (`<name> is too large or complex to
+            read right now, so it wasn't attached. ...`, or `<name> took too long to read ...`). Only that
+            upload fails.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while handling the upload (`HTTP_BAD_GATEWAY`). Its own words stay in its
+            log; the reader gets a fixed sentence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -62249,7 +62457,9 @@ paths:
                   type: array
                   minItems: 1
                   maxItems: 10
-                  description: One or more files; part name must be `files`. Max 5 MiB each.
+                  description: |
+                    One or more files; part name must be `files`. A presentation may be up to 25 MiB and
+                    any other file up to 5 MiB, with at most 50 MiB in all.
                   items:
                     type: string
                     format: binary
@@ -77489,10 +77699,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
-        '503':
-          $ref: '#/components/responses/StoreUnavailable'
-
-  # -------------------- Skills --------------------
           content:
             application/json:
               schema:
@@ -77501,6 +77707,10 @@ paths:
           $ref: '#/components/responses/InsufficientScope'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+
+  # -------------------- Skills --------------------
   # -------------------- Prompt Library --------------------
   /prompt-library:
     get:
@@ -83671,8 +83881,8 @@ paths:
                       omits it, the previously stored value (default 3) is kept.
         '400':
           description: |
-            `VALIDATION_ERROR`: `includeImages` is missing or not a boolean, `maxImages` is not a
-            whole number from 1 to 500, or `includeImages` is `true` without `maxImages`.
+            `VALIDATION_ERROR`: neither `includeImages` nor `enabled` is sent, either is not a boolean,
+            `maxImages` is not a whole number from 1 to 500, or `includeImages` is `true` without `maxImages`.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -84678,6 +84888,11 @@ paths:
                   maximum: 1073741824
                   description: Maximum file upload size in bytes. A whole number; 1073741824 (1 GB) is accepted.
                   example: 31457280
+                responseLanguage:
+                  type: string
+                  maxLength: 64
+                  description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Left out keeps the stored language; an empty string clears it, so each agent follows its own prompt and the language of the question.
+                  example: Hindi
                 featureFlags:
                   type: object
                   additionalProperties:
@@ -95924,7 +96139,7 @@ paths:
         `Content-Type` must be `application/json`.
       operationId: handleMCPRequest
       servers:
-        - url: "{instance_url}"
+        - url: "https://{instance_url}"
           variables:
             instance_url:
               default: app.pipeshub.com
@@ -96139,7 +96354,7 @@ paths:
         message with `POST /mcp`.
       operationId: handleMCPStreamingRequest
       servers:
-        - url: "{instance_url}"
+        - url: "https://{instance_url}"
           variables:
             instance_url:
               default: app.pipeshub.com
