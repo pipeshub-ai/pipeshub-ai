@@ -35,7 +35,7 @@ const CARD_PARTS = [
 ]
 
 /** The asker's question and the service agent's answer that holds a card; its label names the agent and no record. */
-const chat = (opts: { fileOnQuestion?: boolean; named?: boolean } = {}) => {
+const chat = (opts: { fileOnQuestion?: boolean; named?: boolean; namedBeforeTheFlag?: boolean } = {}) => {
   const store = new InMemoryChatStore()
   store.install()
   const ai = new FakeAIBackend()
@@ -46,7 +46,12 @@ const chat = (opts: { fileOnQuestion?: boolean; named?: boolean } = {}) => {
     content: 'create the issue',
     authorUserId: ASKER,
     // A record named with @ joins the agent's knowledge in the question's filters, marked as the asker's.
-    appliedFilters: opts.named ? { ...AGENT_FILTERS, records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] } : AGENT_FILTERS,
+    appliedFilters: opts.named
+      ? { ...AGENT_FILTERS, records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] }
+      : // A question saved before `mentioned` was stored: no node says either way, and its records are the ones named.
+        opts.namedBeforeTheFlag
+        ? { ...AGENT_FILTERS, records: [{ id: NAMED, name: 'Named', nodeType: 'record' }] }
+        : AGENT_FILTERS,
     ...(opts.fileOnQuestion && { attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }),
   })
   const labelVer = new Types.ObjectId().toHexString()
@@ -154,6 +159,26 @@ describe("a service agent's answer the history filter emptied", () => {
 
     expect(card.answerHidden).to.not.equal(undefined)
     expect(card).to.not.have.property('_ref')
+  })
+
+  it('stays emptied when a question saved before the @ flag names a record the asker can no longer open', async () => {
+    const w = chat({ namedBeforeTheFlag: true })
+    recordCheck(w.ai)
+
+    const card = await cardAsSent(w)
+
+    expect(card.answerHidden).to.not.equal(undefined)
+    expect(card.content).to.equal('')
+    expect(card).to.not.have.property('_ref')
+  })
+
+  it('goes when a question saved before the @ flag names a record the asker can open', async () => {
+    const w = chat({ namedBeforeTheFlag: true })
+    recordCheck(w.ai, [NAMED])
+
+    const card = await cardAsSent(w)
+
+    expect(card).to.include({ content: CARD, _ref: String(w.card._id) })
   })
 
   it('stays emptied when the version read is not the one the store holds now, which the label check judged', async () => {
