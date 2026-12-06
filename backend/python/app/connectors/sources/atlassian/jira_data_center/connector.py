@@ -2381,10 +2381,16 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 stored[user.email.lower()].append(user)
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
-        replaced = [
-            stored[email][0] for email, users in listed.items()
+        changes = [
+            (stored[email][0], users[0]) for email, users in listed.items()
             if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
         ]
+        replaced = [old for old, _new in changes]
+        # A new holder already linked at another address is not newly listed, yet its issues granted that address:
+        # queued for reread before anything is removed, so a pass that fails midway still reads them.
+        linked = {u.source_user_id for u in self._stored_app_users}
+        if again := {new.source_user_id for _old, new in changes} & linked:
+            self._newly_listed_user_keys = await self._note_people_to_reread(again)
         for old in replaced:
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
         self._stored_app_users = [u for u in self._stored_app_users if u not in replaced]

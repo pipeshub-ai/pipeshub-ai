@@ -520,6 +520,71 @@ class TestAnAddressGivenToANewAccount:
         calls.remove.assert_not_awaited()
         assert calls.link.await_count == 3
 
+    @staticmethod
+    def _queue(c: JiraDataCenterConnector, calls: MagicMock, saved: dict | None = None) -> None:
+        calls.attach_mock(AsyncMock(return_value=saved or {}), "read")
+        calls.attach_mock(AsyncMock(), "save")
+        c.issues_sync_point = MagicMock(read_sync_point=calls.read, update_sync_point=calls.save)
+
+    async def test_a_new_holder_already_linked_elsewhere_is_queued_for_reread_before_the_strip(self) -> None:
+        """B, linked at another address, now holds A's address: B is not newly listed, yet issues naming B granted the
+        old address. B is queued for reread, saved before any grant is removed, and the queue already pending stays."""
+        a, b_before = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y")
+        b_now = _linked("B", "x@x.com")
+        c, calls = self._linking([a, b_before])
+        self._queue(c, calls, {"accounts": json.dumps(["N"]), "generation": 4, "base": 0})
+
+        await c._link_app_users([b_now])
+
+        names = [m[0] for m in calls.mock_calls]
+        assert names.index("save") < names.index("remove") < names.index("link")
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B", "N"]), "generation": 5, "base": 0})
+        assert c._newly_listed_user_keys == {"B", "N"}
+        calls.remove.assert_awaited_once_with("c", "node-x")
+
+    async def test_a_failed_strip_leaves_the_new_holder_queued(self) -> None:
+        a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
+        c, calls = self._linking([a, b_before])
+        self._queue(c, calls)
+        calls.remove.side_effect = GraphQueryError("graph down")
+
+        with pytest.raises(GraphQueryError):
+            await c._link_app_users([b_now])
+
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+        calls.link.assert_not_awaited()
+
+    async def test_a_new_account_is_not_queued_twice(self) -> None:
+        """A new holder never linked is queued by ``_note_newly_listed`` already: no second admission."""
+        c, calls = self._linking([_linked("A", "x@x.com", "node-x")])
+        self._queue(c, calls)
+
+        await c._link_app_users([_linked("B", "x@x.com")])
+
+        calls.save.assert_not_awaited()
+        calls.remove.assert_awaited_once_with("c", "node-x")
+
+    async def test_the_link_pass_queues_a_new_holder_already_linked_elsewhere(self) -> None:
+        a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
+        c, calls = self._linking([])
+        self._queue(c, calls)
+        c.data_source = MagicMock()
+        c._read_server_version = AsyncMock()
+
+        async def fetch() -> list[AppUser]:
+            c._stored_app_users = [a, b_before]
+            return [b_now]
+
+        c._fetch_users = fetch
+        c._eligible_users = AsyncMock(side_effect=lambda users: users)
+        c._note_newly_listed = AsyncMock(return_value=set())  # B is linked already: not newly listed
+        c._sync_user_groups = AsyncMock()
+
+        await c._link_users_and_groups()
+
+        assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
         old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
         c, calls = self._linking([old])
