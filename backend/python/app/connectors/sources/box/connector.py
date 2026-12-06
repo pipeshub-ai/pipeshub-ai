@@ -2516,7 +2516,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         view = ds if reader == user.source_user_id else self.data_source.for_user(reader)
         listing = None
         if owner and owner != reader:
-            listing = Listing(None, (), await self._read_entry_acl(entry, ds=view))
+            # Held for a group whose members were not read (unlicensed): its stored place, and what it inherits
+            # there, stay until a licensed run reads them, as for an event's grantee read.
+            parent = KEEP_PARENT if sweep is not None and item_id in sweep.held else None
+            listing = Listing(parent, (), await self._read_entry_acl(entry, ds=view))
         update = await self._process_box_entry(
             entry=entry, user_id=reader, user_email=reader_user.email, record_group_id=reader, ds=view, listing=listing,
         )
@@ -2836,8 +2839,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
         await self._apply_sweep(sweep)
         await self._delete_trashed_after_a_gap(sweep)
-        spare = sweep.failed - {u.record.external_record_id for u in sweep.writes}
         held = sweep.held - sweep.shown
+        # A held record is kept whatever its asks did: not counted against the cap or towards the unlink.
+        spare = sweep.failed - {u.record.external_record_id for u in sweep.writes} - held
         self._asks_answered |= set(sweep.kinds) - spare - held
         if spare:
             self._unvouched |= spare

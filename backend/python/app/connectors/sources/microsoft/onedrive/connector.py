@@ -1752,8 +1752,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 for user, result in zip(batch, results):
                     if not isinstance(result, BaseException):
                         continue
-                    if isinstance(result, LicenceGateUnreadable):
-                        gate_failure = result
+                    # Also when it held its page (a DrivePageIncompleteError raised from it): the page stays held.
+                    cause = result if isinstance(result, LicenceGateUnreadable) else result.__cause__
+                    if isinstance(cause, LicenceGateUnreadable):
+                        gate_failure = cause
                     drive_id = self._user_drive_ids.get(user.source_user_id)
                     if drive_id:
                         await self._keep_stored_drive(drive_id)

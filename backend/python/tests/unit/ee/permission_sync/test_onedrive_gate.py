@@ -133,8 +133,10 @@ async def test_an_unreadable_access_limit_does_not_drop_the_item(hold: bool, rai
     connector.data_entities_processor.skips_permission_writes = AsyncMock(side_effect=RuntimeError("limit not set"))
 
     # Neither returned as nothing (the page would be saved past it) nor swallowed.
-    with pytest.raises(raised):
+    with pytest.raises(raised) as caught:
         await connector._process_delta_item(item, hold_page_on_incomplete_walk=hold)
+    if hold:
+        assert isinstance(caught.value.__cause__, LicenceGateUnreadable), "what the batch caller fails the run on"
 
 
 @pytest.mark.asyncio
@@ -149,14 +151,27 @@ async def test_an_unreadable_access_limit_in_a_folder_walk_is_not_taken_as_one_u
         await connector._update_folder_children_permissions("drive-1", "folder-1")
 
 
+def _page_held_for_the_gate() -> DrivePageIncompleteError:
+    """As ``_process_delta_item`` raises it while the page can still be held."""
+    try:
+        try:
+            raise LicenceGateUnreadable("limit not set")
+        except LicenceGateUnreadable as e:
+            raise DrivePageIncompleteError("access limit unreadable for item item-1") from e
+    except DrivePageIncompleteError as held:
+        return held
+
+
 @pytest.mark.asyncio
-async def test_an_unreadable_access_limit_fails_the_run_and_keeps_the_drive() -> None:
+@pytest.mark.parametrize("failure", [LicenceGateUnreadable("limit not set"), _page_held_for_the_gate()],
+                         ids=["page not held", "page held"])
+async def test_an_unreadable_access_limit_fails_the_run_and_keeps_the_drive(failure: Exception) -> None:
     connector = _connector(gated=False)
     user = MagicMock(email="a@x.test", source_user_id="user-1")
     connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[user])
     connector._user_has_onedrive = AsyncMock(return_value=OneDriveUserStatus.AVAILABLE)
     connector._notify_onedrive_user_failures = AsyncMock()
-    connector._run_sync_with_yield = AsyncMock(side_effect=LicenceGateUnreadable("limit not set"))
+    connector._run_sync_with_yield = AsyncMock(side_effect=failure)
     connector._user_drive_ids = {"user-1": "drive-1"}
     connector._keep_stored_drive = AsyncMock()
 

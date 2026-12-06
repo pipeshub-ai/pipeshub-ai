@@ -138,9 +138,11 @@ class Mark:
         self.name = later.name or self.name
         self.moved = self.moved or later.moved
         self.regroup = self.regroup or later.regroup
-        # A later grant to a user ends the removal still owed for them: retried, it would take access Box now gives.
-        # A group's is kept: a mark does not say whether a later group event granted or named only (fails closed).
-        kept = [r for r in self.revocations if not (r[0] == 'USER' and r[1] in later.shared_with)]
+        # A later live accept by a user ends the removal still owed for them: retried, it would take access Box now
+        # gives. An invite is not access until accepted, a replayed accept is not ordered against a live removal, and a
+        # mark does not say whether a later group event granted or named only, so those keep it (fails closed).
+        regranted = later.shared_with if later.event_type == 'COLLABORATION_ACCEPT' and not later.replay else []
+        kept = [r for r in self.revocations if not (r[0] == 'USER' and r[1] in regranted)]
         self.revocations = kept + [r for r in later.revocations if r not in kept]
         # A newer event is read again however often the older one failed.
         self.attempts = 0
