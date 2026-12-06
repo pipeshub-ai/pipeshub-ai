@@ -66,6 +66,7 @@ if [[ $EUID -ne 0 ]] && \
     _keep=""
     for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
+              PIPESHUB_EXTRA_PROFILES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
               COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
@@ -146,6 +147,19 @@ case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be o
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
 SAVED_COMPOSE_PATH_SEPARATOR="$(_unquote "$(_saved_env_val COMPOSE_PATH_SEPARATOR)")"
+# PIPESHUB_EXTRA_PROFILES: compose profiles to switch on besides the ones the
+# selections bring (comma-separated), for services an override file adds. Saved
+# in .env as well; set but empty clears the saved value. Kept in EXTRA_PROFILES,
+# a name .env does not hold, so sourcing .env later cannot put the old value back.
+# SAVED_EXTRA_PROFILES is the value as this run found it, read before anything rewrites .env.
+SAVED_EXTRA_PROFILES="$(_unquote "$(_saved_env_val PIPESHUB_EXTRA_PROFILES)")"
+SAVED_EXTRA_PROFILES="${SAVED_EXTRA_PROFILES//[[:space:]]/}"
+EXTRA_PROFILES="${PIPESHUB_EXTRA_PROFILES-$SAVED_EXTRA_PROFILES}"
+EXTRA_PROFILES="${EXTRA_PROFILES//[[:space:]]/}"
+# Every profile the installer itself switches on, from the selections and the PostgreSQL settings. --stop and
+# --uninstall name them all; PIPESHUB_EXTRA_PROFILES cannot switch on any of them but the PostgreSQL ones (opt_in_profiles).
+INSTALLER_PROFILES=(graph-arango graph-neo4j kv-etcd broker-kafka sandbox sandbox-broker postgres postgres-migrate postgres-metrics)
+is_installer_profile() { local IFS=' '; [[ " ${INSTALLER_PROFILES[*]} " == *" $1 "* ]]; }
 
 # Every compose call reads docker-compose.yml plus the files listed in
 # PIPESHUB_COMPOSE_OVERRIDES (colon-separated; relative paths start here). Every later
@@ -282,6 +296,8 @@ Environment overrides (bypass prompts in CI):
                          a prebuilt install writes it to .env as SANDBOX_DOCKER_IMAGE)
   PIPESHUB_COMPOSE_OVERRIDES  extra compose files, colon-separated, layered over docker-compose.yml
                          (relative paths start in this directory; saved in .env with PIPESHUB_IMAGE)
+  PIPESHUB_EXTRA_PROFILES  extra compose profiles, comma-separated, for services those files add
+                         (saved in .env; set it empty to clear the saved value)
   PIPESHUB_ENV_EXTRA     file whose lines are appended to a newly written .env (no keys the
                          installer writes itself; relative paths start in this directory)
   PIPESHUB_PUBLIC_URL    public HTTPS URL (e.g. https://pipeshub.yourdomain.com)
@@ -335,6 +351,26 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+# PIPESHUB_EXTRA_PROFILES goes into .env, which this script sources: profile names and nothing else. A bad saved value
+# must not keep --stop or --uninstall from running, so those leave the extra profiles out instead.
+_profile_list='^([A-Za-z0-9][A-Za-z0-9_.-]*(,[A-Za-z0-9][A-Za-z0-9_.-]*)*)?$'
+if [[ ! "$EXTRA_PROFILES" =~ $_profile_list ]]; then
+  $FLAG_STOP || $FLAG_UNINSTALL \
+    || die "PIPESHUB_EXTRA_PROFILES: expected compose profile names separated by commas, got '${EXTRA_PROFILES}'"
+  warn "PIPESHUB_EXTRA_PROFILES ('${EXTRA_PROFILES}') is not a list of compose profile names; leaving it out."
+  EXTRA_PROFILES=""
+fi
+# A name given twice is saved once, as it is switched on once.
+if [[ -n "$EXTRA_PROFILES" ]]; then
+  _extra_once=""
+  _extra_ifs="$IFS"; IFS=','
+  for _extra_name in $EXTRA_PROFILES; do
+    [[ ",${_extra_once}," == *",${_extra_name},"* ]] || _extra_once+="${_extra_once:+,}${_extra_name}"
+  done
+  IFS="$_extra_ifs"
+  EXTRA_PROFILES="$_extra_once"
+fi
 
 if [[ -n "$OFFLINE_BUNDLE" ]]; then
   $FLAG_BUILD && die "--offline-bundle loads release images; it cannot be combined with --build."
@@ -728,19 +764,34 @@ optional_env_line() {
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
+# A PostgreSQL profile named in PIPESHUB_EXTRA_PROFILES counts as already set. One it named until this run, and names no longer,
+# counts as not set: without this the "already set" rule would keep it for good. The overrides still bring their own.
+# The other PIPESHUB_EXTRA_PROFILES come last, less the installer's own profiles: the selections stay the one place that turns those on.
 opt_in_profiles() {
-  local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)"
+  local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)" was=",${SAVED_EXTRA_PROFILES:-}," now=",${EXTRA_PROFILES:-},"
+  for o in postgres postgres-migrate postgres-metrics; do
+    if [[ "$now" == *",${o},"* ]]; then have+=",${o}"
+    # postgres-metrics comes with postgres, so it goes when postgres leaves the setting too.
+    elif [[ "$was" == *",${o},"* || ( "$o" == postgres-metrics && "$was" == *",postgres,"* ) ]]; then
+      have=",${have},"; have="${have//",${o},"/,}"; have="${have//",${o},"/,}"
+    fi
+  done
   for o in postgres postgres-migrate; do
     if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
       echo "$o"
     fi
   done
-  [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
-  if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
-     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
-     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
+  if [[ "${PG_METRICS_CHOICE:-}" != off ]] \
+     && [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
+        || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
+        || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
     echo postgres-metrics
   fi
+  local IFS=',' seen=","
+  for o in ${EXTRA_PROFILES:-}; do
+    is_installer_profile "$o" || [[ "$seen" == *",${o},"* ]] || echo "$o"
+    seen+="${o},"
+  done
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -2440,8 +2491,10 @@ if $FLAG_STOP; then
   # .env currently selects. Otherwise a container started under a different
   # profile stays attached to the network and blocks its removal
   # ("Resource is still in use"). --remove-orphans clears containers left by a
-  # previously-active profile too.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  # previously-active profile too. PIPESHUB_EXTRA_PROFILES are named as well:
+  # a service of an inactive profile is not an orphan, so `down` would leave it.
+  COMPOSE_PROFILES="$(IFS=,; echo "${INSTALLER_PROFILES[*]}")${EXTRA_PROFILES:+,${EXTRA_PROFILES}}"
+  export COMPOSE_PROFILES
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
   success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
   info "To start again: ./install.sh"
@@ -2463,8 +2516,9 @@ if $FLAG_UNINSTALL; then
   # volume (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which
   # profile was active for this deployment.  Without this, volumes from a
   # previously-used profile (e.g. arango_data after switching to neo4j) would
-  # be silently left behind.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  # be silently left behind. The same goes for PIPESHUB_EXTRA_PROFILES.
+  COMPOSE_PROFILES="$(IFS=,; echo "${INSTALLER_PROFILES[*]}")${EXTRA_PROFILES:+,${EXTRA_PROFILES}}"
+  export COMPOSE_PROFILES
   # `down -v` with the postgres profile would delete the database with everything else: keep it unless asked.
   _keep_pg=false
   _pg_vol=""
@@ -3643,6 +3697,9 @@ ENVFILE
   if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
     printf 'PIPESHUB_COMPOSE_OVERRIDES=%s\n' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"
   fi
+  if [[ -n "$EXTRA_PROFILES" ]]; then
+    printf 'PIPESHUB_EXTRA_PROFILES=%s\n' "$EXTRA_PROFILES" >> "$ENV_FILE"
+  fi
   if [[ -n "${PIPESHUB_ENV_EXTRA:-}" ]]; then
     [[ -f "$PIPESHUB_ENV_EXTRA" ]] || die "PIPESHUB_ENV_EXTRA: $PIPESHUB_ENV_EXTRA not found"
     # A key the installer already wrote would appear twice and be read back wrong.
@@ -3909,13 +3966,38 @@ fi
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
+#
+# A PIPESHUB_EXTRA_PROFILES given for this run changes the list without the
+# warning, which is for a list that went stale. It is saved only after the list:
+# a run stopped in between still finds the old value, so a cleared PostgreSQL
+# profile is taken off on the next run rather than kept for good.
+_extra_profiles_changed=false
+if [[ "$EXTRA_PROFILES" != "$SAVED_EXTRA_PROFILES" ]]; then
+  info "Extra compose profiles: ${EXTRA_PROFILES:-(none)}"
+  _extra_profiles_changed=true
+fi
+# A name no service carries switches nothing on; most likely a typo. Checked only where Compose can read the files.
+if [[ -n "$EXTRA_PROFILES" ]] && command -v docker >/dev/null 2>&1 \
+   && _known_profiles="$(docker compose "${COMPOSE_FILES[@]}" config --profiles 2>/dev/null)"; then
+  _extra_ifs="$IFS"; IFS=','
+  for _extra_name in $EXTRA_PROFILES; do
+    printf '%s\n' "$_known_profiles" | grep -qxF -- "$_extra_name" \
+      || warn "PIPESHUB_EXTRA_PROFILES: no service in ${COMPOSE_FILES_SHOWN} has the profile '${_extra_name}'; it starts nothing."
+  done
+  IFS="$_extra_ifs"
+fi
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
-  warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
-  warn "  (DATA_STORE=${DATA_STORE:-unset}, MESSAGE_BROKER=${MESSAGE_BROKER:-unset}, KV_STORE_TYPE=${KV_STORE_TYPE:-unset})."
-  warn "Repairing to '${_EXPECTED_PROFILES:-(none)}' so the required containers start."
+  if ! $_extra_profiles_changed; then
+    warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
+    warn "  (DATA_STORE=${DATA_STORE:-unset}, MESSAGE_BROKER=${MESSAGE_BROKER:-unset}, KV_STORE_TYPE=${KV_STORE_TYPE:-unset})."
+    warn "Repairing to '${_EXPECTED_PROFILES:-(none)}' so the required containers start."
+  fi
   COMPOSE_PROFILES="$_EXPECTED_PROFILES"
   persist_env_var "COMPOSE_PROFILES" "$COMPOSE_PROFILES"
+fi
+if [[ "$EXTRA_PROFILES" != "$(_unquote "$(_saved_env_val PIPESHUB_EXTRA_PROFILES)")" ]]; then
+  persist_env_var "PIPESHUB_EXTRA_PROFILES" "$EXTRA_PROFILES"
 fi
 
 # The exporters are on by default now, so a host port another program (or a second copy of PipesHub) holds must not stop the start:

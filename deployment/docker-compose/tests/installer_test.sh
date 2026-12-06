@@ -582,7 +582,7 @@ eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
 stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
-check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"'
+check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="$(IFS=,; echo "${INSTALLER_PROFILES[*]}")'
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
 check "stop uses COMPOSE_PROJECT_NAME from .env" "$stop_block" 'PROJECT_NAME="$(resolve_project_name)"'
 check "stop validates project name from .env" "$stop_block" 'require_valid_project_name "$PROJECT_NAME"'
@@ -658,6 +658,7 @@ echo "== In-tree installer: COMPOSE_PROFILES derivation (real functions) =="
 # isolation. Both are defined at top level with the closing brace in column 0.
 eval "$(extract_fn derive_compose_profiles "$INNER_INSTALLER")"
 eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
+eval "$(grep -E '^(INSTALLER_PROFILES=|is_installer_profile\(\))' "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 
@@ -702,7 +703,7 @@ check_exact "does not match a longer profile name" "$(COMPOSE_PROFILES=postgres-
 check_exact "keeps exactly the two opt-in profiles, plus metrics" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
 # the exact check does fail on a wrongly appended profile (the substring check did not)
 [[ "graph-neo4j,sandbox,postgres" != "graph-neo4j,sandbox" ]] && pass "an appended postgres is caught by the exact comparison" || fail "an appended postgres is caught by the exact comparison"
-check "uninstall also covers the postgres profiles" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" 'sandbox,postgres,postgres-migrate,postgres-metrics"'
+check "uninstall also covers every profile the installer uses" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" 'COMPOSE_PROFILES="$(IFS=,; echo "${INSTALLER_PROFILES[*]}")'
 check_exact "keeps the metrics profile when it is set" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
 # Monitoring is on by default wherever PostgreSQL runs; PIPESHUB_PG_METRICS=off is the opt-out.
 check_exact "the document-store override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
@@ -1452,6 +1453,208 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   run_installer "an ArangoDB install ignores the Neo4j heap settings" \
     PIPESHUB_GRAPH_DB=arango PATH="$nodocker:$PATH" -- --reconfigure --yes
   check "the ArangoDB install was chosen" "$(cat "$work/.env")" $'\nDATA_STORE=arangodb\n'
+)
+
+echo
+echo "== In-tree installer: PIPESHUB_EXTRA_PROFILES =="
+# Profiles of the operator's own, for services an override file adds, ride on top of the derived ones.
+check_exact "an extra profile follows the derived ones" "$(EXTRA_PROFILES=my-proxy dp neo4j redis redis docker)" "graph-neo4j,sandbox,my-proxy"
+check_exact "several extras keep their order" "$(EXTRA_PROFILES=my-proxy,my-cron dp neo4j redis redis docker)" "graph-neo4j,sandbox,my-proxy,my-cron"
+check_exact "a repeated extra is on once" "$(EXTRA_PROFILES=my-proxy,my-proxy dp neo4j redis redis docker)" "graph-neo4j,sandbox,my-proxy"
+check_exact "an extra does not turn on what the selections turn off" "$(DEPLOY_TYPE=eval EXTRA_PROFILES=sandbox,broker-kafka,graph-arango,my-proxy dp neo4j redis redis '')" "graph-neo4j,my-proxy"
+check_exact "nor the broker's profile" "$(EXTRA_PROFILES=sandbox-broker,my-proxy dp neo4j redis redis docker)" "graph-neo4j,sandbox,my-proxy"
+check_exact "postgres named in both places is on once" "$(COMPOSE_PROFILES=postgres EXTRA_PROFILES=postgres dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "no extras leaves the derived list alone" "$(EXTRA_PROFILES= dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+# A PostgreSQL profile the setting turned on goes off when the setting stops naming it; one set any other way stays.
+check_exact "postgres from the setting goes when the setting is cleared" "$(COMPOSE_PROFILES=graph-neo4j,sandbox,postgres,postgres-migrate SAVED_EXTRA_PROFILES=postgres,postgres-migrate EXTRA_PROFILES= dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+check_exact "only the profile taken out of the setting goes" "$(COMPOSE_PROFILES=graph-neo4j,sandbox,postgres,postgres-migrate SAVED_EXTRA_PROFILES=postgres,postgres-migrate EXTRA_PROFILES=postgres dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "postgres still named in the setting stays" "$(COMPOSE_PROFILES=graph-neo4j,sandbox,postgres SAVED_EXTRA_PROFILES=postgres EXTRA_PROFILES=postgres dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "postgres set outside the setting stays" "$(COMPOSE_PROFILES=graph-neo4j,sandbox,postgres SAVED_EXTRA_PROFILES=my-proxy EXTRA_PROFILES= dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "the document-store override keeps both whatever the setting says" "$(COMPOSE_PROFILES=postgres PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml SAVED_EXTRA_PROFILES=postgres EXTRA_PROFILES= dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
+# One list of the installer's own profiles: every profile the installer derives is in it, so --stop and --uninstall name it.
+_emitted="$(grep -oE '(p|PROFILES)\+=\("[a-z0-9-]+"\)' "$INNER_INSTALLER" | sed -E 's/.*\("(.*)"\)/\1/' | sort -u)"
+_missing=""; for _p in $_emitted postgres postgres-migrate postgres-metrics; do is_installer_profile "$_p" || _missing+=" $_p"; done
+[[ -n "$_emitted" && -z "$_missing" ]] && pass "INSTALLER_PROFILES holds every profile the installer switches on" || fail "INSTALLER_PROFILES holds every profile the installer switches on (missing:${_missing:-?})"
+(
+  work="$TMP_ROOT/extra-profiles"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
+  # seed <COMPOSE_PROFILES> [more .env lines]
+  seed() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nAPP_PORT=3000\nPROJECT_NAME=testproj\nCOMPOSE_PROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=%s\n%b' "$1" "${2:-}" >"$work/.env"; }
+  saved() { grep "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  # run [VAR=val ...]: an existing install, resolved and saved without starting anything
+  run() { out="$(cd "$work" && env "$@" bash ./install.sh --upgrade --print-env-only 2>&1)"; }
+
+  seed "graph-neo4j,sandbox"
+  run PIPESHUB_EXTRA_PROFILES=my-proxy && pass "an extra profile on an existing install exits 0" || fail "an extra profile on an existing install exits 0"
+  check_exact "the extra profile joins COMPOSE_PROFILES" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy"
+  check_exact "the setting is saved" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy"
+  check "the change is reported" "$out" "Extra compose profiles: my-proxy"
+  [[ "$out" != *"does not match the configured services"* ]] && pass "a chosen extra profile is not reported as a stale list" || fail "a chosen extra profile is not reported as a stale list"
+
+  run PIPESHUB_UNRELATED=1
+  check_exact "a later run without the variable keeps the profile" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy"
+  check_exact "a later run without the variable keeps the setting" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy"
+  [[ "$out" != *"does not match the configured services"* && "$out" != *"Extra compose profiles:"* ]] && pass "an unchanged setting says nothing" || fail "an unchanged setting says nothing"
+
+  # A profile typed into COMPOSE_PROFILES alone is still repaired away: the setting is the way to keep one.
+  seed "graph-neo4j,sandbox,stray" 'PIPESHUB_EXTRA_PROFILES=my-proxy\n'
+  run PIPESHUB_UNRELATED=1
+  check_exact "a profile outside the setting is still removed" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy"
+  check "the stale list is still reported" "$out" "does not match the configured services"
+
+  run PIPESHUB_EXTRA_PROFILES=
+  check_exact "an empty value removes the profile" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox"
+  check_exact "an empty value clears the saved setting" "$(saved PIPESHUB_EXTRA_PROFILES)" ""
+  [[ "$(grep -c '^PIPESHUB_EXTRA_PROFILES=' "$work/.env")" == "1" ]] && pass "the setting is saved on one line" || fail "the setting is saved on one line"
+
+  # The same through the installer: PostgreSQL switched on by the setting, then the setting cleared.
+  seed "graph-neo4j,sandbox"
+  run PIPESHUB_EXTRA_PROFILES=postgres,postgres-migrate
+  check_exact "the setting can switch the PostgreSQL profiles on" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
+  run PIPESHUB_UNRELATED=1
+  check_exact "they stay on while the setting names them" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
+  run PIPESHUB_EXTRA_PROFILES=
+  check_exact "clearing the setting switches them off" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox"
+  run PIPESHUB_UNRELATED=1
+  check_exact "and they stay off on the next run" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox"
+  seed "graph-neo4j,sandbox,postgres"
+  run PIPESHUB_EXTRA_PROFILES=
+  check_exact "a PostgreSQL profile set by hand is not touched by an empty setting" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+
+  seed "graph-neo4j,sandbox"
+  run "PIPESHUB_EXTRA_PROFILES= my-proxy , my-cron " && pass "spaces around the names are accepted" || fail "spaces around the names are accepted"
+  check_exact "spaces around the names are dropped" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy,my-cron"
+  seed "graph-neo4j,sandbox"
+  run "PIPESHUB_EXTRA_PROFILES= my-proxy , my-cron , my-proxy "
+  check_exact "a name given twice is saved once" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy,my-cron"
+  check_exact "and is on once" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy,my-cron"
+  run PIPESHUB_UNRELATED=1
+  check_exact "a later run leaves the saved list as it is" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy,my-cron"
+
+  # The value is written to .env, which the installer sources: anything but profile names is refused before that.
+  seed "graph-neo4j,sandbox"
+  before="$(cat "$work/.env")"
+  status=0; run 'PIPESHUB_EXTRA_PROFILES=my-proxy;touch${IFS}pwned' || status=$?
+  [[ $status -ne 0 ]] && pass "a value that is not a profile list is refused" || fail "a value that is not a profile list is refused"
+  check "the refusal names the setting" "$out" "PIPESHUB_EXTRA_PROFILES: expected compose profile names"
+  check_exact "a refused value leaves .env alone" "$(cat "$work/.env")" "$before"
+  [[ ! -e "$work/pwned" ]] && pass "a refused value runs nothing" || fail "a refused value runs nothing"
+
+  # The wizard's .env carries the setting too.
+  rm -f "$work/.env"
+  (cd "$work" && PIPESHUB_EXTRA_PROFILES=my-proxy bash ./install.sh --yes --print-env-only >/dev/null 2>&1) && pass "a new install with an extra profile exits 0" || fail "a new install with an extra profile exits 0"
+  check "a new .env lists the extra profile" ",$(saved COMPOSE_PROFILES)," ",my-proxy,"
+  check_exact "a new .env saves the setting" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy"
+  (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+  check "--reconfigure keeps the extra profile" ",$(saved COMPOSE_PROFILES)," ",my-proxy,"
+  check_exact "--reconfigure keeps the setting" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy"
+
+  # A value written in quotes by hand reads as the names inside them.
+  seed "graph-neo4j,sandbox" 'PIPESHUB_EXTRA_PROFILES="my-proxy,my-cron"\n'
+  run PIPESHUB_UNRELATED=1 && pass "a quoted setting in .env exits 0" || fail "a quoted setting in .env exits 0"
+  check_exact "a quoted setting switches its profiles on" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy,my-cron"
+  [[ "$out" != *"Extra compose profiles:"* ]] && pass "a quoted setting is not read as a change" || fail "a quoted setting is not read as a change"
+
+  # The installer's own profiles are not the setting's to switch on.
+  seed "graph-neo4j,sandbox"
+  run PIPESHUB_EXTRA_PROFILES=sandbox-broker,my-proxy
+  check_exact "the setting does not switch the sandbox broker on" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy"
+
+  # A name no service carries is reported, when Compose can list the profiles; without docker the check is skipped.
+  printf '#!/bin/sh\ncase "$*" in *"config --profiles"*) printf "graph-neo4j\\nsandbox\\nmy-proxy\\n" ;; esac\nexit 0\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  seed "graph-neo4j,sandbox"
+  run PATH="$work/bin:$PATH" PIPESHUB_EXTRA_PROFILES=my-proxy,my-typo
+  check "an unknown profile name is reported" "$out" "has the profile 'my-typo'; it starts nothing"
+  [[ "$out" != *"profile 'my-proxy'"* ]] && pass "a known profile name is not reported" || fail "a known profile name is not reported"
+  check_exact "an unknown name is still saved" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy,my-typo"
+  mkdir -p "$work/bin-fail"; printf '#!/bin/sh\ncase "$*" in *config*) exit 1 ;; esac\nexit 0\n' >"$work/bin-fail/docker"; chmod +x "$work/bin-fail/docker"
+  seed "graph-neo4j,sandbox"
+  run PIPESHUB_EXTRA_PROFILES=my-typo PATH="$work/bin-fail:$PATH"
+  [[ "$out" != *"it starts nothing"* ]] && pass "where Compose cannot list the profiles nothing is reported" || fail "where Compose cannot list the profiles nothing is reported"
+  check_exact "and the setting is saved" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-typo"
+
+  # The setting is saved after COMPOSE_PROFILES: a run stopped between the two writes still finds the PostgreSQL profile named.
+  _repair="$(grep -n 'persist_env_var "COMPOSE_PROFILES" "\$COMPOSE_PROFILES"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
+  _save="$(grep -n 'persist_env_var "PIPESHUB_EXTRA_PROFILES"' "$INNER_INSTALLER" | cut -d: -f1)"
+  [[ -n "$_repair" && -n "$_save" && "$_save" -gt "$_repair" ]] && pass "the setting is saved after the repaired list" || fail "the setting is saved after the repaired list ($_repair, $_save)"
+
+  # --stop and --uninstall name the extra profiles, or `down` leaves their containers (checked with a recording docker).
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $* [profiles=${COMPOSE_PROFILES:-}]" >>"$DOCKER_LOG"
+exit 0
+STUB
+  chmod +x "$work/bin/docker"
+  seed "graph-neo4j,sandbox,my-proxy" 'PIPESHUB_EXTRA_PROFILES=my-proxy\n'
+  : >"$work/docker.log"
+  (cd "$work" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh --stop >/dev/null 2>&1)
+  check "--stop names the installer's own profiles" "$(grep ' down ' "$work/docker.log")" "down --remove-orphans [profiles=graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,"
+  check "--stop takes the extra profile's containers down" "$(grep ' down ' "$work/docker.log")" ",my-proxy]"
+  : >"$work/docker.log"
+  (cd "$work" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh --uninstall --yes >/dev/null 2>&1)
+  check "--uninstall names the installer's own profiles" "$(grep ' down ' "$work/docker.log")" "down -v --remove-orphans [profiles=graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,"
+  check "--uninstall takes the extra profile's containers and volumes down" "$(grep ' down ' "$work/docker.log")" ",my-proxy]"
+  seed "graph-neo4j,sandbox,my-proxy" 'PIPESHUB_EXTRA_PROFILES="my-proxy"\n'
+  : >"$work/docker.log"
+  (cd "$work" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh --stop >/dev/null 2>&1) && pass "--stop runs with a quoted setting" || fail "--stop runs with a quoted setting"
+  check "and takes its profile down" "$(grep ' down ' "$work/docker.log")" ",my-proxy]"
+  seed "graph-neo4j,sandbox" 'PIPESHUB_EXTRA_PROFILES=my-proxy/bad\n'
+  : >"$work/docker.log"
+  (cd "$work" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh --stop >/dev/null 2>&1) && pass "--stop runs with a setting that is not a profile list" || fail "--stop runs with a setting that is not a profile list"
+  check "and still takes the stack down" "$(cat "$work/docker.log")" " down --remove-orphans"
+  seed "graph-neo4j,sandbox"
+  : >"$work/docker.log"
+  (cd "$work" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh --stop >/dev/null 2>&1)
+  [[ "$(grep ' down ' "$work/docker.log")" == *"[profiles=graph-arango,"* && "$(grep ' down ' "$work/docker.log")" != *my-proxy* ]] && pass "--stop without extras names the installer's own profiles only" || fail "--stop without extras names the installer's own profiles only"
+
+  # A user outside the docker group: the installer re-runs itself under sudo, and sudo starts from a clean
+  # environment. The setting crosses through --preserve-env. Here docker refuses `info` until that re-run, and sudo is
+  # `env -i`. The re-run needs a non-root user and the Docker socket, so the checks are skipped without them.
+  if [[ $EUID -ne 0 && -S /var/run/docker.sock ]]; then
+    real_docker="$(command -v docker)"
+    mkdir -p "$work/sudobin"
+    cat >"$work/sudobin/docker" <<STUB
+#!/usr/bin/env bash
+# "info" is answered here, so the re-run happens once whoever runs the tests: refused before sudo, fine after it.
+if [[ "\${1:-}" == info ]]; then [[ -n "\${SUDO_USER:-}" ]]; exit; fi
+exec "$real_docker" "\$@"
+STUB
+    # sudo with a clean environment, keeping only what --preserve-env names, as the real one does.
+    cat >"$work/sudobin/sudo" <<STUB
+#!/usr/bin/env bash
+echo "\$1" >>"$work/sudo.log"
+keep=()
+case "\$1" in --preserve-env=*)
+  IFS=, read -r -a names <<<"\${1#--preserve-env=}"
+  for n in "\${names[@]}"; do [[ -n "\${!n+x}" ]] && keep+=("\$n=\${!n}"); done
+  shift ;;
+esac
+exec /usr/bin/env -i SUDO_USER=me HOME="$HOME" PATH="$work/sudobin:$PATH" "\${keep[@]}" "\$@"
+STUB
+    chmod +x "$work/sudobin/docker" "$work/sudobin/sudo"
+    sudo_run() { run PATH="$work/sudobin:$PATH" "$@"; }
+
+    seed "graph-neo4j,sandbox"; : >"$work/sudo.log"
+    sudo_run PIPESHUB_EXTRA_PROFILES=my-proxy && pass "an extra profile through the sudo re-run exits 0" || fail "an extra profile through the sudo re-run exits 0"
+    [[ -s "$work/sudo.log" ]] && pass "the installer re-ran itself under sudo" || fail "the installer re-ran itself under sudo"
+    check "the setting is kept through --preserve-env" "$(cat "$work/sudo.log")" "PIPESHUB_EXTRA_PROFILES"
+    check_exact "the setting crosses the sudo re-run" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy"
+    check_exact "the profile is on after the sudo re-run" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox,my-proxy"
+
+    seed "graph-neo4j,sandbox"
+    sudo_run "PIPESHUB_EXTRA_PROFILES=my-proxy, my-cron" && pass "a list with spaces through the sudo re-run exits 0" || fail "a list with spaces through the sudo re-run exits 0"
+    check_exact "a list with spaces crosses the sudo re-run as one value" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy,my-cron"
+
+    seed "graph-neo4j,sandbox,my-proxy" 'PIPESHUB_EXTRA_PROFILES=my-proxy\n'
+    sudo_run PIPESHUB_UNRELATED=1
+    check_exact "without the variable the sudo re-run keeps the saved setting" "$(saved PIPESHUB_EXTRA_PROFILES)" "my-proxy"
+    sudo_run PIPESHUB_EXTRA_PROFILES=
+    check_exact "an empty value clears the saved setting through the sudo re-run" "$(saved PIPESHUB_EXTRA_PROFILES)" ""
+    check_exact "and takes the profile off" "$(saved COMPOSE_PROFILES)" "graph-neo4j,sandbox"
+  else
+    echo "  skip - PIPESHUB_EXTRA_PROFILES through the sudo re-run (needs a non-root user and /var/run/docker.sock)"
+  fi
 )
 
 echo "== SEC-D-08: the app port's bind address (real functions) =="
