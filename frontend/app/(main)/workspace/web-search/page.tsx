@@ -2,9 +2,9 @@
 
 import { WebSearchSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import { useTranslation } from 'react-i18next';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Box, Callout, Flex, Text, Heading, Button, IconButton } from '@radix-ui/themes';
+import { Box, Callout, Flex, Text, Heading, Button, IconButton, Switch } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
@@ -61,6 +61,10 @@ export default function WebSearchPage() {
   const [configuredProviders, setConfiguredProviders] = useState<ConfiguredWebSearchProvider[]>([]);
   const [inherited, setInherited] = useState(false);
   const [isSetUp, setIsSetUp] = useState<boolean | undefined>(undefined);
+  const [enabled, setEnabled] = useState(true);
+  const [isTogglingEnabled, setIsTogglingEnabled] = useState(false);
+  // Moves when the switch is changed and again when that settles: a read begun before it holds the old value.
+  const enabledRevision = useRef(0);
 
   const [isLoading, setIsLoading] = useState(true);
   // Only a failed first read (or retry): a failed background reload keeps the rows already shown.
@@ -114,12 +118,16 @@ export default function WebSearchPage() {
     async (showLoading = true) => {
       if (showLoading) setIsLoading(true);
       const loadStartedAt = beginLoad();
+      const enabledAt = enabledRevision.current;
       try {
         const config = await WebSearchApi.getConfig();
         setLoadFailed(false);
         setConfiguredProviders(config.providers);
         setInherited(config?.inherited ?? false);
-        setIsSetUp(config.configured);
+        if (enabledRevision.current === enabledAt) {
+          setIsSetUp(config.configured);
+          setEnabled(config.enabled !== false);
+        }
         applyLoaded(config.settings, loadStartedAt);
         // Chat reads the same setting to decide whether its web search switch can be turned on.
         revalidateSwrNamespace(SWR_NS.webSearchConfig);
@@ -127,11 +135,37 @@ export default function WebSearchPage() {
       } catch {
         // The API client's toast already gives the reason.
         if (showLoading) setLoadFailed(true);
+        // Whether it is set up is unknown now: do not keep the answer read while web search was off.
+        setIsSetUp(undefined);
       } finally {
         if (showLoading) setIsLoading(false);
       }
     },
     [beginLoad, applyLoaded],
+  );
+
+  const handleEnabledToggle = useCallback(
+    async (next: boolean) => {
+      setIsTogglingEnabled(true);
+      enabledRevision.current += 1;
+      try {
+        await WebSearchApi.setEnabled(next);
+        setEnabled(next);
+        // `configured` (chat's switch, the "not set up" notice) depends on the flag, so read it again.
+        await loadData(false);
+        addToast({
+          variant: 'success',
+          title: t(next ? 'workspace.webSearch.toasts.enabled' : 'workspace.webSearch.toasts.disabled'),
+          duration: 3000,
+        });
+      } catch (error) {
+        onImageSettingsFailed(error);
+      } finally {
+        enabledRevision.current += 1;
+        setIsTogglingEnabled(false);
+      }
+    },
+    [loadData, addToast, t, onImageSettingsFailed],
   );
 
   // ── Handlers: images on fetched pages ─────────────────────
@@ -335,7 +369,51 @@ export default function WebSearchPage() {
           </Button>
         </Flex>
 
-        {isSetUp === false && (
+        {/* ── Enable toggle: off keeps every configured provider ── */}
+        <Flex
+          align="center"
+          gap="3"
+          style={{
+            border: '1px solid var(--olive-3)',
+            borderRadius: 'var(--radius-1)',
+            background: 'var(--olive-2)',
+            padding: '14px 16px',
+            marginBottom: 'var(--space-4)',
+          }}
+        >
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Text as="label" htmlFor="web-search-enabled" size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+              {t('workspace.webSearch.enabledTitle')}
+            </Text>
+            <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+              {t('workspace.webSearch.enabledDescription')}
+            </Text>
+          </Box>
+          <Flex align="center" style={{ flexShrink: 0, minHeight: 44 }}>
+            <Switch
+              id="web-search-enabled"
+              color="jade"
+              size="2"
+              checked={enabled}
+              disabled={isTogglingEnabled || inherited || !imageSettings.hasLoaded}
+              onCheckedChange={handleEnabledToggle}
+            />
+          </Flex>
+        </Flex>
+
+        {!enabled && (
+          <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
+            <Callout.Icon>
+              <MaterialIcon name="info" size={16} color="var(--amber-11)" />
+            </Callout.Icon>
+            <Callout.Text>
+              <Text weight="medium">{t('workspace.webSearch.disabledNotice.title')}</Text>{' '}
+              {t('workspace.webSearch.disabledNotice.description')}
+            </Callout.Text>
+          </Callout.Root>
+        )}
+
+        {enabled && isSetUp === false && (
           <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
             <Callout.Icon>
               <MaterialIcon name="info" size={16} color="var(--amber-11)" />
@@ -355,6 +433,8 @@ export default function WebSearchPage() {
             borderRadius: 'var(--radius-1)',
             background: 'var(--olive-2)',
             marginBottom: 'var(--space-5)',
+            // Off keeps the providers but they are not used: show them as inactive.
+            opacity: enabled ? 1 : 0.55,
           }}
         >
           <Flex

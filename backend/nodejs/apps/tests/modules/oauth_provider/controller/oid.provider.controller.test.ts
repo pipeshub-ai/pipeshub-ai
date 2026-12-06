@@ -76,6 +76,15 @@ describe('OIDCProviderController', () => {
         '/device_authorization',
       )
       expect(config.token_endpoint_auth_methods_supported).to.include('none')
+      expect(config.revocation_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ])
+      expect(config.introspection_endpoint_auth_methods_supported).to.deep.equal([
+        'client_secret_basic',
+        'client_secret_post',
+      ])
     })
 
     it('does not advertise delegation where the edition does not offer it', async () => {

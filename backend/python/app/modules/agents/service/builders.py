@@ -264,6 +264,15 @@ def _parse_knowledge_sources(raw_knowledge: list[Any]) -> dict[str, dict[str, An
             filters = json.loads(filters) if filters.strip() else {}
         if not isinstance(filters, dict):
             filters = {}
+        nodes = filters.get("nodes")
+        if nodes is not None and not (
+            isinstance(nodes, list)
+            and all(isinstance(n, dict) and isinstance(n.get("id", ""), str) for n in nodes)
+        ):
+            raise InvalidRequestError(
+                f"The filters of knowledge source '{connector_id}' cannot be read. "
+                "Give nodes as a list of objects whose id is a string."
+            )
 
         knowledge_sources[connector_id] = {
             "connectorId": connector_id,
