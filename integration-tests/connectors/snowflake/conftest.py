@@ -151,3 +151,10 @@ async def snowflake_connector(
         finally:
             await snowflake_source.drop_schema(HIDDEN_SCHEMA)
             await snowflake_source.drop_schema()
+
+
+from connectors.snowflake.sim_world import (  # noqa: E402, F401 - fixtures of the snowflake_sim suite
+    snowflake_sim,
+    snowflake_world,
+    sql_sim_people,
+)

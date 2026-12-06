@@ -1,0 +1,49 @@
+# Snowflake simulator for the snowflake_sim suite (integration-tests/connectors/snowflake/snowflake_sim_test.py).
+# An override, used after the stack's own file:
+#
+#   SIM_TLS_HOSTS=simorg-simacct.snowflakecomputing.com \
+#     deployment/docker-compose/integration/sharepoint-sim/make-certs.sh "$SNOWFLAKE_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.snowflake-sim.yml up -d
+#
+# The connector's host is fixed (https://<account>.snowflakecomputing.com), so snowflake-tls takes the simulated
+# account's name as a network alias and answers it with a certificate from a CA made for the run, which pipeshub-ai
+# trusts through SSL_CERT_FILE. Do not combine with another override that sets SSL_CERT_FILE. The test process drives
+# the control API on the published port (integration-tests/connectors/snowflake_sim.env).
+services:
+  snowflake-sim:
+    image: ${SNOWFLAKE_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["snowflake"]
+    environment:
+      CONNSIM_SOURCES: snowflake
+      # Stage files are read through presigned URLs of the simulator itself.
+      CONNSIM_SNOWFLAKE_PRESIGN_BASE: http://snowflake-sim
+      CONNSIM_WORKERS: "1"
+    ports:
+      - "127.0.0.1:8142:80"
+    mem_limit: 1g
+
+  snowflake-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      snowflake-sim:
+        condition: service_healthy
+    volumes:
+      - ./snowflake-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${SNOWFLAKE_SIM_TLS_DIR:?run sharepoint-sim/make-certs.sh and set SNOWFLAKE_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${SNOWFLAKE_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    networks:
+      default:
+        aliases:
+          - simorg-simacct.snowflakecomputing.com
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/ca-bundle.pem
+    volumes:
+      - ${SNOWFLAKE_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/ca-bundle.pem:ro
+    depends_on:
+      snowflake-tls:
+        condition: service_started

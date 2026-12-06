@@ -1,0 +1,38 @@
+# PostgreSQL simulator for the postgres_sim suite (integration-tests/connectors/postgres/postgres_sim_test.py).
+# An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.postgres-sim.yml up -d
+#
+# PostgreSQL is not faked: postgres-sim fills and changes a real server (postgres-sim-db) from its model and answers
+# what each role's sync must hold. The connector connects to postgres-sim-db:5432 (a private address, which PipesHub
+# accepts for a team connector unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on); the test process drives the
+# simulator's control API on the published port (integration-tests/connectors/postgres_sim.env). A load drops the
+# databases and roles it made before: use this server for nothing else.
+services:
+  postgres-sim-db:
+    image: postgres:17
+    restart: always
+    command: ["postgres", "-c", "max_locks_per_transaction=256", "-c", "autovacuum=off"]
+    environment:
+      POSTGRES_PASSWORD: connsim-super-pw
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 1g
+
+  postgres-sim:
+    image: ${POSTGRES_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["postgres"]
+    depends_on:
+      postgres-sim-db:
+        condition: service_healthy
+    environment:
+      CONNSIM_SOURCES: postgres
+      CONNSIM_POSTGRES_DSN: postgresql://postgres:connsim-super-pw@postgres-sim-db:5432/postgres?sslmode=disable
+      CONNSIM_WORKERS: "1"
+    ports:
+      - "127.0.0.1:8140:80"
+    mem_limit: 512m

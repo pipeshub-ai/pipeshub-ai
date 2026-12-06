@@ -19,6 +19,8 @@ base=${2:-/etc/ssl/certs/ca-certificates.crt}
 # simcorp: the Microsoft Graph simulator's organisation (docker-compose.integration.graph-sim.yml).
 hosts=(graph.microsoft.com login.microsoftonline.com contoso.sharepoint.com contoso-my.sharepoint.com
        simcorp.sharepoint.com simcorp-my.sharepoint.com)
+# SIM_TLS_HOSTS (space separated) names the hosts of another simulator's front.
+read -r -a hosts <<< "${SIM_TLS_HOSTS:-graph.microsoft.com login.microsoftonline.com contoso.sharepoint.com contoso-my.sharepoint.com}"
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

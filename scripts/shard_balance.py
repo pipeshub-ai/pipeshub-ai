@@ -55,6 +55,9 @@ HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "s3_sim"})
 # does not hold, so both stay out of nightly shards and core. The object storage
 # simulator suites fit no shard and run on dispatch only.
 HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "gcs_sim", "azure_blob_sim", "azure_files_sim"})
+# does not hold, so both stay out of nightly shards and core.
+# The database simulator suites (marker database_sim) fit no shard and run on dispatch only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "database_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job

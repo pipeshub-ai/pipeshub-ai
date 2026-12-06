@@ -122,3 +122,10 @@ async def postgres_connector(
         connector_type="PostgreSQL",
     )
     postgres_source.drop_schema()
+
+
+from connectors.postgres.sim_world import (  # noqa: E402, F401 - fixtures of the postgres_sim suite
+    postgres_sim,
+    postgres_world,
+    sql_sim_people,
+)
