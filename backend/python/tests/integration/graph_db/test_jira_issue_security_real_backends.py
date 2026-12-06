@@ -728,6 +728,43 @@ async def test_a_withdrawn_reporter_reads_nothing_of_theirs_through_the_org_team
     assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
 
 
+async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(world: dict[str, Any]) -> None:
+    """dave reads PROJ-1 only as its reporter. His Jira account is deleted and his address given to a new account,
+    named on no issue: the same PipesHub user stays linked through it, but PROJ-1 (not read again, nothing on it
+    changed) is no longer his. An issue that names the new account, when read, is his again."""
+    await _sync_project(world)
+    processor, connector_id = world["processor"], world["connector_id"]
+    connector = world["connector"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+    by_key = await _ticket_ids(world)
+    readers = {issue["key"]: set(who) for issue, who in ISSUES.values()}
+    await _write(world, [_edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})])
+    assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
+                       org_id=world["org_id"], email=_email("dave", world["run"]), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
+    await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
+    assert not await _mismatches(world, readers, by_key)
+    linked = {u.email for u in await processor.get_all_app_users(connector_id)}
+    assert _email("dave", world["run"]) in linked, "the user stays linked through the new account"
+
+    await _write(world, [_edited("plain task", "2024-06-17T10:00:00.000+0000", reporter={"accountId": "acc-dave-new"})],
+                 users=listed)
+    assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+    # Later syncs: Jira still lists the deleted account (inactive), but the stored link names the new one now, so
+    # nothing is taken from the new account's own grants.
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        assert {u.source_user_id for u in connector._stored_app_users if u.email == new_dave.email} == {"acc-dave-new"}
+        await connector._link_app_users(listed)
+        await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
+        assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])
 async def test_a_reindex_does_not_grant_a_withdrawn_reporter_whose_email_is_in_the_payload(
     world: dict[str, Any], read_in_full: bool,
