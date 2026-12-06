@@ -85,6 +85,9 @@ def _real_write(proc: DataSourceEntitiesProcessor, monkeypatch: pytest.MonkeyPat
 def _config(value: object) -> MagicMock:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=value)
+    # the processor keeps a connector's source-account state in the store by compare-and-set
+    config.compare_and_set_config = AsyncMock(return_value=True)
+    config.set_config = AsyncMock(return_value=True)
     return config
 
 

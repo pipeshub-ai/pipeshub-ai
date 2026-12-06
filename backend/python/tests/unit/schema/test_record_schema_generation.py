@@ -52,6 +52,7 @@ APPS_PINNED = {
     # a database such a build stamped still takes the merged rule.
     4: "aae66c4a49f862874e1563356442719835fc6c4acb8ac8b905da50ade1c81939",
     5: "ce687bad959023f9cf0cca71f20e3358a9f226b87fdf88aaa6e083e7699a54c2",  # 3 + roleCarriers, roleCarriersVersion, roleCarriersComplete, roleCarriersAfter, roleCarriersScan, roleCarriersClaim, roleCarriersClaimUntil
+    6: "8f6a9593c93b34cbc36b048b7728ed7bd36b5c195472baee0f979858aa14409c",  # 5 + propSweepEpoch, propSweep
 }
 
 
