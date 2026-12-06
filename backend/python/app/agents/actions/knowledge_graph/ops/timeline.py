@@ -639,6 +639,21 @@ async def _review_timeline(
         )
         for bucket in buckets
     ]
+    # Copies of a record can carry different dates: a hit whose cited copy is dated outside its period is filed again.
+    moved_hits: list[dict[str, Any]] = []
+    moved_records: dict[str, Any] = {}
+    for bucket in kept:
+        for vrid, doc in review.cite_docs.items():
+            if vrid not in bucket.records:
+                continue
+            date, period = record_date_ms(doc, date_field), bucket.period
+            if (date is None and period is None) or (
+                date is not None and period is not None and period.start_ms <= date <= period.end_ms
+            ):
+                continue
+            moved_records[vrid] = bucket.records.pop(vrid)
+            moved_hits += [hit for hit in bucket.results if _hit_key(hit)[0] == vrid]
+            bucket.results = [hit for hit in bucket.results if _hit_key(hit)[0] != vrid]
     kept = [bucket for bucket in kept if bucket.period is not None or bucket.results]
     picked = [
         dataclasses.replace(o, record=review.cite_docs[o.virtual_record_id], record_id=record_id_of(review.cite_docs[o.virtual_record_id]) or o.record_id)
@@ -646,13 +661,15 @@ async def _review_timeline(
         for o in keep_items(review, picked, key=lambda o: o.virtual_record_id)
     ]
     again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
-    if again.hits:
+    if again.hits or moved_hits:
         periodic = [b for b in kept if b.period is not None]
         undated = next((b for b in kept if b.period is None), None) or _PeriodHits(None, [], {})
         weights = {id(b): b.weight for b in kept}
         had_undated = any(b is undated for b in kept)
         _add_whole_span_hits(
-            periodic, undated, {"searchResults": again.hits, "virtual_to_record_map": again.records}, date_field,
+            periodic, undated,
+            {"searchResults": [*moved_hits, *again.hits], "virtual_to_record_map": {**again.records, **moved_records}},
+            date_field,
         )
         for bucket in (*periodic, undated):
             bucket.weight += weights.get(id(bucket), 0)

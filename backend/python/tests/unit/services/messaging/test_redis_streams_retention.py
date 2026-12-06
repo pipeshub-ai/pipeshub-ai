@@ -210,6 +210,19 @@ def test_every_pipeline_stage_stream_is_in_the_trimmer_list() -> None:
     assert produced <= set(retained_streams())
 
 
+def test_an_added_pipeline_stages_stream_is_trimmed_too(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import retained_streams
+
+    monkeypatch.setattr(edition_services, "extra_pipeline_stages", lambda: ())
+    before = set(retained_streams())
+    added = SimpleNamespace(stage=SimpleNamespace(name="added"))
+    monkeypatch.setattr(edition_services, "extra_pipeline_stages", lambda: (added,))
+    assert set(retained_streams()) - before == {"pipeline.added"}
+
+
 def test_the_editions_own_streams_are_trimmed_too(monkeypatch) -> None:
     import app.edition_services as edition_services
     from app.services.messaging.redis_streams.retention import retained_streams

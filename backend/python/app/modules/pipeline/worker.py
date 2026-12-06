@@ -712,6 +712,9 @@ class StageJobHandler:
                 return True
             if other.status is not ProgressStatus.FAILED:
                 return True
+            if not self._stage_enabled(other.stage, other.org_id):
+                # The sweep never selects FAILED, so the owed entry is the only way back once the stage is on again.
+                return False
             # Still owed means the redrive has not gone out (a refused publish, or a crash after the reset), so it is
             # sent even when this episode's reset was already done. A run that has since reached its cap on its own is
             # refused by the pre-run check before it sends, so a redrive here never buys it more sends.
