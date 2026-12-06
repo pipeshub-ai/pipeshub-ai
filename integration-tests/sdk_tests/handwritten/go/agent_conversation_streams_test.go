@@ -13,7 +13,7 @@ import (
 
 func TestHandwritten_AgentConversationStreams(t *testing.T) {
 	ctx := context.Background()
-	s := newClient()
+	s := newSessionClient()
 
 	created, err := s.Agents.CreateAgent(ctx, components.AgentCreateRequest{Name: "sdk-test-agent-streams"})
 	require.NoError(t, err)
@@ -27,7 +27,7 @@ func TestHandwritten_AgentConversationStreams(t *testing.T) {
 	chat, err := s.Agents.StreamAgentConversation(ctx, agentKey, components.AgentStreamCreateConversationRequest{
 		Query:    "Reply with the single word OK.",
 		ChatMode: components.AgentStreamCreateConversationRequestChatModeQuick,
-	})
+	}, nil)
 	require.NoError(t, err)
 	events := readAll(t, chat.AgentStreamSSEEvent)
 	requireFinishedRun(t, events)
@@ -36,7 +36,7 @@ func TestHandwritten_AgentConversationStreams(t *testing.T) {
 	followUp, err := s.Agents.StreamAgentConversationMessage(ctx, agentKey, conversationID, components.AgentAddMessageStreamRequest{
 		Query:    "Reply with the single word YES.",
 		ChatMode: components.AgentAddMessageStreamRequestChatModeQuick,
-	})
+	}, nil)
 	require.NoError(t, err)
 	requireFinishedRun(t, readAll(t, followUp.AgentMessageStreamSSEEvent))
 
@@ -47,8 +47,13 @@ func TestHandwritten_AgentConversationStreams(t *testing.T) {
 	require.NoError(t, err)
 	answerID := lastAnswerID(t, detail.AgentConversationDetailResponse.Conversation.Messages)
 
-	regenerated, err := s.Agents.RegenerateAgentConversationMessage(ctx, agentKey, conversationID, answerID, components.AgentRegenerateRequest{
-		ChatMode: components.AgentRegenerateRequestChatModeQuick,
+	regenerated, err := s.Agents.RegenerateAgentConversationMessage(ctx, operations.RegenerateAgentConversationMessageRequest{
+		AgentKey:       agentKey,
+		ConversationID: conversationID,
+		MessageID:      answerID,
+		Body: components.AgentRegenerateRequest{
+			ChatMode: components.AgentRegenerateRequestChatModeQuick,
+		},
 	})
 	require.NoError(t, err)
 	requireFinishedRun(t, readAll(t, regenerated.AgentRegenerateSSEEvent))

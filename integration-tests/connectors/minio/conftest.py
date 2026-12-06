@@ -18,7 +18,7 @@ from connectors.minio.minio_storage_helper import MinioStorageHelper
 from helper.graph_provider import GraphProviderProtocol
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
-# Defaults match deployment/docker-compose/docker-compose.integration.*.yml, so
+# Defaults match deployment/docker-compose/integration/docker-compose.integration.*.yml, so
 # the suite runs against a locally started stack with nothing exported.
 DEFAULT_ENDPOINT = "http://localhost:9000"
 DEFAULT_ACCESS_KEY = "pipeshubtest"

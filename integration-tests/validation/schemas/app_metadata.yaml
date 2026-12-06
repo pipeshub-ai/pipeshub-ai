@@ -1,6 +1,12 @@
 name: app_metadata
 description: App / connector metadata (matches AppMetadata.model_dump mode=json).
 fields:
+  access_limit:
+    required: false
+    type: string
+    enum:
+      - CREATOR
+      - ORG
   app_group:
     required: true
     type: string

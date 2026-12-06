@@ -14,6 +14,7 @@ import {
   type AgentRegistrationDto,
 } from '../../../libs/repositories/oauth-token';
 import { hashOpaqueToken } from '../../../libs/repositories/oauth-token/token-hash';
+import { getIdentityLookup } from '../../../libs/repositories/identity-lookup';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { emailCheck } from '../../../libs/utils/zod-formats';
@@ -186,7 +187,13 @@ export class AgentRegistrationService {
 
   // ---- POST /agent/identity/claim ----------------------------------------------------------------------------------
 
-  async startClaim(
+  startClaim(claimToken: string, email: string): Promise<AgentClaimResponse> {
+    return this.inClaimOrg(claimToken, () =>
+      this.startClaimInOrg(claimToken, email),
+    );
+  }
+
+  private async startClaimInOrg(
     claimToken: string,
     email: string,
   ): Promise<AgentClaimResponse> {
@@ -270,6 +277,7 @@ export class AgentRegistrationService {
     userCode: string | undefined,
     action: 'approve' | 'deny',
     user: SessionUser,
+    shownScopes?: string[],
   ): Promise<'claimed' | 'revoked'> {
     const reg = await this.pendingAttempt(attemptToken, user);
     const repo = getOAuthTokenRepository();
@@ -301,12 +309,26 @@ export class AgentRegistrationService {
         'service_auth registration is not enabled',
       );
     }
-    // The person and org come from the session, never from the request. The scopes are the list the claim page showed.
+    // The scopes are the list the claim page showed. What the app grants now may differ (MCP_SCOPES changed and the server
+    // restarted while the page was open): the person must see the new list before approving it, so the approval is refused.
+    const scopes = this.scopesOf(app);
+    const shown = new Set(shownScopes ?? []);
+    if (
+      !shownScopes ||
+      shown.size !== scopes.length ||
+      !scopes.every((s) => shown.has(s))
+    ) {
+      throw fail(
+        'invalid_request',
+        'the access this agent would get has changed since the page was shown; reload the page',
+      );
+    }
+    // The person and org come from the session, never from the request.
     const decided = await repo.decideAgentRegistration(reg._id, {
       status: AgentRegistrationStatus.CLAIMED,
       userId: user.userId,
       orgId: user.orgId,
-      scopes: this.scopesOf(app),
+      scopes,
     });
     if (!decided) {
       throw fail('invalid_request', 'this claim link is no longer valid');
@@ -321,7 +343,13 @@ export class AgentRegistrationService {
 
   // ---- token endpoint ----------------------------------------------------------------------------------------------
 
-  async claimGrant(claimToken: string): Promise<AgentTokenResponse> {
+  claimGrant(claimToken: string): Promise<AgentTokenResponse> {
+    return this.inClaimOrg(claimToken, () => this.claimGrantInOrg(claimToken));
+  }
+
+  private async claimGrantInOrg(
+    claimToken: string,
+  ): Promise<AgentTokenResponse> {
     const repo = getOAuthTokenRepository();
     const reg = await repo.findAgentRegistrationByClaimHash(
       hashOpaqueToken(claimToken),
@@ -366,8 +394,11 @@ export class AgentRegistrationService {
     }
     const registrationId = REGISTRATION_ID_PREFIX + taken._id;
     const tokens = await this.issue(taken, 'access_denied');
-    const { assertion, expiresAt } =
-      this.oauthTokenService.signAgentAssertion(registrationId);
+    const { assertion, expiresAt } = this.oauthTokenService.signAgentAssertion(
+      registrationId,
+      // issue() has refused a registration that names no org
+      taken.claimedOrgId ?? '',
+    );
     this.logger.info('token.issued', {
       registration_id: registrationId,
       grant: 'claim',
@@ -380,10 +411,13 @@ export class AgentRegistrationService {
   }
 
   async jwtBearerGrant(assertion: string): Promise<TokenResponse> {
-    const registrationId =
+    const { registrationId, orgId } =
       this.oauthTokenService.verifyAgentAssertion(assertion);
-    const reg = await getOAuthTokenRepository().findAgentRegistrationById(
-      registrationId.slice(REGISTRATION_ID_PREFIX.length),
+    // No session: read as the org the signed assertion names.
+    const reg = await this.oauthTokenService.inCredentialOrg(orgId, () =>
+      getOAuthTokenRepository().findAgentRegistrationById(
+        registrationId.slice(REGISTRATION_ID_PREFIX.length),
+      ),
     );
     if (!reg || reg.status !== AgentRegistrationStatus.CONSUMED) {
       throw new InvalidGrantError(
@@ -444,10 +478,14 @@ export class AgentRegistrationService {
     return this.oauthAppService.getAppByClientId(FIRST_PARTY_DEVICE_CLIENT_ID);
   }
 
-  /** What a device sign-in by the agent app grants, less offline_access: these grants never issue a refresh token. */
+  /**
+   * What a device sign-in by the agent app grants under the current MCP_SCOPES (`capScopes`), less offline_access: these
+   * grants never issue a refresh token.
+   */
   private scopesOf(app: OAuthAppDto): string[] {
+    const allowed = this.firstPartyDeviceAppService.capScopes(app);
     return this.scopeValidatorService
-      .resolveGrantedScopes(app.allowedScopes, app.allowedScopes)
+      .resolveGrantedScopes(allowed, allowed)
       .granted.filter((scope) => scope !== 'offline_access');
   }
 
@@ -505,11 +543,21 @@ export class AgentRegistrationService {
     });
   }
 
+  /** Runs `fn` as the org that holds the registration of this claim token (PostgreSQL, no session); otherwise as it is. */
+  private inClaimOrg<T>(claimToken: string, fn: () => Promise<T>): Promise<T> {
+    return this.oauthTokenService.inCredentialOrg(
+      () => getIdentityLookup().resolveAgentClaimOrg(claimToken),
+      fn,
+    );
+  }
+
   /** The registration this link names, when it can still be claimed by this signed-in person. */
   private async pendingAttempt(
     attemptToken: string,
     user: SessionUser,
   ): Promise<AgentRegistrationDto> {
+    // Runs in the signed-in person's org: a registration stored in another org is brought into it first.
+    await getIdentityLookup().adoptAgentClaim(attemptToken, user.email);
     const reg =
       await getOAuthTokenRepository().findAgentRegistrationByAttemptHash(
         hashOpaqueToken(attemptToken),

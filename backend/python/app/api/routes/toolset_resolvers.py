@@ -12,6 +12,7 @@ from app.agents.toolset_store import (
     assert_public_addresses,
     find_personal_instance,
 )
+from app.api.middlewares.auth import confirmed_role
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
@@ -20,6 +21,7 @@ from app.config.redaction import (
     REDACTED_PLACEHOLDER,
     hide_secrets_by_default,
 )
+from app.utils.user_lookup import raise_if_unavailable
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +180,8 @@ async def check_user_is_admin(
     config_service: ConfigurationService,
 ) -> bool:
     """Whether the caller is an org admin, from the live role Node reports for the
-    caller's own token.
+    caller's own token. When Node gives no answer this raises the sign-in 503: "not an
+    administrator" would be wrong for an administrator during a Node blip.
 
     ``user_id``/``org_id`` stay for the edition seam's signature; the token identifies
     the user, so no other user's status can be checked instead.
@@ -186,7 +189,7 @@ async def check_user_is_admin(
     del user_id, org_id
     if request is None:
         return False
-    return (await fetch_caller_role(request, config_service)).is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 async def resolve_inherited_from_org_id(
@@ -238,6 +241,7 @@ async def load_instances_for_mutation(
     except HTTPException:
         raise
     except Exception as e:
+        raise_if_unavailable(e)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to access toolset instances. Please try again or contact support."

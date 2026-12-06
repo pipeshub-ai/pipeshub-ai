@@ -22,8 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
-from app.sources.external.github.github_async import GhObject
-
 from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.record_links import mentions_in
@@ -37,7 +35,6 @@ from app.models.blocks import (
     GroupType,
     wire_block_group_parent_children,
 )
-from app.utils.time_conversion import datetime_to_epoch_ms
 from app.models.entities import (
     PullRequestRecord,
     Record,
@@ -45,13 +42,15 @@ from app.models.entities import (
     RecordType,
     Status,
 )
+from app.sources.external.github.github_async import GhObject
+from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
     listing_payload,
-    milestone_title,
     listing_since,
+    milestone_title,
     relative_window,
     resume_fields_to_clear,
     resume_point,
@@ -152,16 +151,19 @@ class PullRequestsSync:
                              "sync stopped", repo.full_name, page)
         resumed_page = page if resume is not None else None
 
+        saved_place: dict[str, Any] = {}  # the place this run stored, cleared with the old one
+
         async def save_place() -> None:
             # Never behind the stored place: a failure while re-reading the page before it
             # would otherwise step the next sync back a page each time, towards page 1.
             if (place := max(page, stored_page)) > 1:
-                await c.issues._write_checkpoint(group_id, {
+                saved_place.update({
                     GitHubLiterals.RESUME_PAGE.value: place,
                     GitHubLiterals.RESUME_SINCE.value: since_ms,
                     GitHubLiterals.RESUME_WATERMARK.value: watermark or None,
                     GitHubLiterals.RESUME_WINDOW.value: rolling,
                 })
+                await c.issues._write_checkpoint(group_id, dict(saved_place))
 
         while True:
             res = await c.runtime.ds_call(
@@ -178,7 +180,7 @@ class PullRequestsSync:
                 if page == resumed_page and res.status_code in STALE_RESUME_STATUSES:
                     self.logger.warning("GitHub no longer reads the saved place in the pull requests of "
                                         "%s; the next sync lists them from the start.", repo.full_name)
-                    await c.issues._write_checkpoint(group_id, resume_fields_to_clear(saved))
+                    await c.issues._write_checkpoint(group_id, resume_fields_to_clear({**saved, **saved_place}))
                 else:
                     await save_place()
                 return False
@@ -207,6 +209,9 @@ class PullRequestsSync:
             if len(fresh) < len(prs) or len(prs) < PR_PAGE_SIZE:
                 break
             page += 1
+            # Kept per page, so a sync stopped by anything (a restart while it waits out a
+            # rate limit) reads on from here rather than from page 1.
+            await save_place()
 
         if processed:
             self.logger.info(
@@ -216,7 +221,7 @@ class PullRequestsSync:
             # Also when the pages read since a saved place held nothing new:
             # the watermark then comes from the pages read before it.
             await c.issues._update_sync_checkpoint(group_id, watermark)
-        if cleared := resume_fields_to_clear(saved):
+        if cleared := resume_fields_to_clear({**saved, **saved_place}):
             await c.issues._write_checkpoint(group_id, cleared)
         return True
 

@@ -38,6 +38,7 @@ import {
 } from '../../crawling_manager/services/connector_schedule_orchestrator';
 import { ConnectorSyncBlock } from '../../crawling_manager/utils/schedule_config_mapper';
 import { RecordRelationService } from '../../knowledge_base/services/kb.relation.service';
+import { auditSettingsChange } from '../../configuration_manager/utils/config-audit';
 
 const logger = Logger.getInstance({
   service: 'Connector Controller',
@@ -81,6 +82,7 @@ export const buildProxyHeaders = (
  * @param validatePayload - Function to validate the request payload
  * @param createPayload - Function to create the payload from request body
  * @param operationName - Human-readable operation name for logging
+ * @param auditReason - The `reason` of the `config.connector.update` audit line written once the service saved
  * @returns Express route handler function
  */
 const createConnectorConfigUpdateHandler = (
@@ -89,6 +91,7 @@ const createConnectorConfigUpdateHandler = (
   validatePayload: (body: any) => void,
   createPayload: (body: any) => any,
   operationName: string,
+  auditReason: string,
   onSuccess?: (req: AuthenticatedUserRequest, body: any) => void,
 ) => {
   return async (
@@ -142,6 +145,10 @@ const createConnectorConfigUpdateHandler = (
         operationName,
         'Connector instance not found',
       );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        reason: auditReason,
+      });
     } catch (error: any) {
       const handledError = handleBackendError(error, operationName.toLowerCase());
       next(handledError);
@@ -270,15 +277,17 @@ const fireConnectorScheduleReconcile = (
   setImmediate(async () => {
     // A later save may mark the connector pending while this one runs; only older marks are cleared.
     const startedAt = Date.now();
-    const markPending = (): Promise<void> =>
-      scheduler
-        .markReconcilePending(connectorId, String(orgId))
-        .catch((err: unknown) => {
-          logger.error(
-            'Could not record a schedule change for the hourly repair',
-            { error: err },
-          );
-        });
+    // Never throws: it runs in the catch below, and anything thrown there would reject this detached callback.
+    const markPending = async (): Promise<void> => {
+      try {
+        await scheduler.markReconcilePending(connectorId, String(orgId));
+      } catch (err: unknown) {
+        logger.error(
+          'Could not record a schedule change for the hourly repair',
+          { error: err },
+        );
+      }
+    };
     // Set when the orchestrator threw: it has already written its own line for that failure.
     let reported = false;
     try {
@@ -630,7 +639,9 @@ export const createConnectorInstance =
 
       const headers = buildProxyHeaders(req);
 
-      const connectorResponse = await executeConnectorCommand(
+      const connectorResponse = await executeConnectorCommand<{
+        connector?: { connectorId?: string };
+      }>(
         `${appConfig.connectorBackend}/api/v1/connectors/`,
         HttpMethod.POST,
         headers,
@@ -643,6 +654,9 @@ export const createConnectorInstance =
         'Creating connector instance',
         'Connector config not found'
       );
+      auditSettingsChange('connector', 'create', {
+        target: connectorResponse.data?.connector?.connectorId,
+      });
     } catch (error: any) {
       const handledError = handleBackendError(
         error,
@@ -781,6 +795,10 @@ export const updateConnectorInstanceConfig =
         'Updating connector instance config',
         'Connector instance not found',
       );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        reason: 'settings',
+      });
     } catch (error: any) {
       const handledError = handleBackendError(
         error,
@@ -808,6 +826,7 @@ export const updateConnectorInstanceAuthConfig = (appConfig: AppConfig) =>
       baseUrl: body.baseUrl,
     }),
     'Updating connector instance auth config',
+    'auth',
   );
 
 /**
@@ -832,6 +851,7 @@ export const updateConnectorInstanceFiltersSyncConfig = (
       baseUrl: body.baseUrl,
     }),
     'Updating connector instance filters-sync config',
+    'filters_sync',
     (req, body) => {
       if (body?.sync === undefined) return;
       const { connectorId } = req.params;
@@ -881,6 +901,14 @@ export const deleteConnectorInstance =
             logger.error('Failed to remove sync schedule after connector deletion', {
               error: err,
             });
+            // The repair pass removes the schedules of a pending connector that is gone.
+            await scheduler
+              .markReconcilePending(connectorId, String(orgId))
+              .catch((markErr: unknown) => {
+                logger.error('Could not mark the schedule removal for retry', {
+                  error: markErr,
+                });
+              });
           }
         });
       }
@@ -891,6 +919,7 @@ export const deleteConnectorInstance =
         'Deleting connector instance',
         'Connector instance not found'
       );
+      auditSettingsChange('connector', 'delete', { target: connectorId });
     } catch (error: any) {
       const handledError = handleBackendError(
         error,
@@ -936,6 +965,10 @@ export const updateConnectorInstanceName =
         'Updating connector instance name',
         'Connector instance not found'
       );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        reason: 'rename',
+      });
     } catch (error: any) {
       const handledError = handleBackendError(
         error,
@@ -1137,7 +1170,7 @@ export const getFilterFieldOptions =
   ): Promise<void> => {
     try {
       const { connectorId, filterKey } = req.params;
-      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath } = req.query;
+      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath, ids } = req.query;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -1172,6 +1205,9 @@ export const getFilterFieldOptions =
         excludeContextGroupPath.trim()
       ) {
         queryParams.append('excludeContextGroupPath', excludeContextGroupPath.trim());
+      }
+      for (const id of Array.isArray(ids) ? ids : [ids]) {
+        if (typeof id === 'string' && id.trim()) queryParams.append('ids', id);
       }
       const queryString = queryParams.toString() ? `?${queryParams.toString()}` : '';
 
@@ -1236,6 +1272,10 @@ export const saveConnectorInstanceFilterOptions =
         'Saving connector instance filter options',
         'Connector instance filter options not found'
       );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        reason: 'filters_sync',
+      });
     } catch (error: any) {
       const handledError = handleBackendError(
         error,
@@ -1283,6 +1323,10 @@ export const toggleConnectorInstance =
           headers,
           { timeoutMs: CONNECTOR_TOGGLE_READ_TIMEOUT_MS },
         );
+        // Only a delete refuses here: turning a running sync off must still work.
+        if ((instance.status ?? '').toUpperCase() === 'DELETING') {
+          throw new ConflictError(DELETING_MESSAGE);
+        }
         ownerDeviceName = instance.ownerDeviceName;
         // An off connector asked to stay off is left alone by the service, so
         // only a real enable needs a device that can serve the pull.
@@ -1358,6 +1402,14 @@ export const toggleConnectorInstance =
         'Toggling connector instance',
         'Connector instance not found'
       );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        // Without `enabled` the service flipped the current state, which Node does not know.
+        reason:
+          typeof enabled === 'boolean'
+            ? `${type}_${enabled ? 'enable' : 'disable'}`
+            : 'toggle',
+      });
     } catch (error: any) {
       const handledError = handleBackendError(
         error,
@@ -1562,6 +1614,31 @@ export const getPermissionStatus =
     }
   };
 
+/** How far a connector's removal has got. The connector service applies the delete's gate (an admin or the creator). */
+export const getConnectorDeletionStatus =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const response = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(req.params.connectorId as string)}/deletion`,
+        HttpMethod.GET,
+        buildProxyHeaders(req),
+      );
+      handleConnectorResponse(
+        response,
+        res,
+        'Getting connector deletion status',
+        'Connector not found',
+      );
+    } catch (error) {
+      next(handleBackendError(error, 'get connector deletion status'));
+    }
+  };
+
 /** Admin only, decided by the connector service as for the status: it writes the connector's own permission filter mode and answers with the status. */
 export const setPermissionFilter =
   (appConfig: AppConfig) =>
@@ -1594,6 +1671,10 @@ export const setPermissionFilter =
         'Setting the permission filter',
         'Connector not found',
       );
+      auditSettingsChange('connector', 'update', {
+        target: req.params.connectorId as string,
+        reason: 'permission_filter',
+      });
     } catch (error) {
       next(handleBackendError(error, 'set permission filter'));
     }
@@ -2040,7 +2121,7 @@ const validateActiveConnector = async (
   );
 
   if (!isAllowed) {
-    throw new BadRequestError(`Connector ${connectorId} not allowed`);
+    throw new BadRequestError('Connector not allowed');
   }
 
   logger.debug('Connector validation successful', {
@@ -2048,11 +2129,13 @@ const validateActiveConnector = async (
   });
 };
 
+const DELETING_MESSAGE = 'This connector is being deleted.';
+
 const LOCK_MESSAGES: Record<string, string> = {
   FULL_SYNCING: 'A full sync is in progress. Please wait and try again.',
   SYNCING: 'A sync is already in progress. Please wait and try again.',
   QUEUED: 'A sync is already queued for this connector and will start shortly.',
-  DELETING: 'This connector is being deleted.',
+  DELETING: DELETING_MESSAGE,
 };
 
 const assertConnectorNotLocked = (

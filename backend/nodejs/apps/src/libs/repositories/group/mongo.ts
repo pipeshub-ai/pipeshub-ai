@@ -1,11 +1,12 @@
-import mongoose from 'mongoose';
+import mongoose, { type QueryFilter, type UpdateQuery } from 'mongoose';
 import {
   UserGroup,
   UserGroups,
 } from '../../../modules/user_management/schema/userGroup.schema';
 import { asQueryFilter } from '../../utils/mongo-filter';
 import { escapeRegExp } from '../../../utils/escape-regexp';
-import { mapMongoError } from '../mongo';
+import { mapMongoError, sessionOf } from '../mongo';
+import type { Tx } from '../uow';
 import { toPlain } from '../plain';
 import type {
   GroupDto,
@@ -15,8 +16,44 @@ import type {
   GroupSummaryDto,
   GroupType,
 } from './types';
+import { PURGEABLE_GROUP_TYPES } from './types';
 
 const dto = (row: unknown): GroupDto => toPlain<GroupDto>(row);
+
+/**
+ * A membership write that also reaches deleted groups. A deleted group keeps its `updatedAt`, the purge's clock for a
+ * group deleted before `deletedAt` was written (`listPurgeDue`), so a later write cannot restart its window.
+ */
+const everyState = async (
+  filter: Record<string, unknown>,
+  update: UpdateQuery<UserGroup>,
+): Promise<void> => {
+  await UserGroups.updateMany(
+    asQueryFilter<UserGroup>({ ...filter, isDeleted: { $ne: true } }),
+    update,
+  );
+  await UserGroups.updateMany(
+    asQueryFilter<UserGroup>({ ...filter, isDeleted: true }),
+    update,
+    { timestamps: false },
+  );
+};
+
+const purgeDueFilter = (
+  orgId: string,
+  cutoff: Date,
+  id?: string,
+): QueryFilter<UserGroup> =>
+  asQueryFilter<UserGroup>({
+    ...(id === undefined ? {} : { _id: id }),
+    orgId,
+    isDeleted: true,
+    type: { $in: [...PURGEABLE_GROUP_TYPES] },
+    $or: [
+      { deletedAt: { $lte: cutoff.getTime() } },
+      { deletedAt: { $exists: false }, updatedAt: { $lte: cutoff } },
+    ],
+  });
 
 export class MongoGroupRepository implements GroupRepository {
   async list(
@@ -62,6 +99,26 @@ export class MongoGroupRepository implements GroupRepository {
       .lean()
       .exec();
     return row ? dto(row) : null;
+  }
+
+  async listLiveByIds(
+    orgId: string,
+    ids: readonly string[],
+  ): Promise<GroupSummaryDto[]> {
+    const valid = [...new Set(ids)].filter((id) =>
+      mongoose.isValidObjectId(id),
+    );
+    if (valid.length === 0 || !mongoose.isValidObjectId(orgId)) return [];
+    const rows = await UserGroups.find({
+      _id: { $in: valid },
+      orgId,
+      isDeleted: false,
+    })
+      .select('_id name type')
+      .sort({ _id: 1 })
+      .lean()
+      .exec();
+    return rows.map((r) => toPlain<GroupSummaryDto>(r));
   }
 
   async nameTaken(
@@ -128,8 +185,38 @@ export class MongoGroupRepository implements GroupRepository {
     if (!group) return null;
     group.isDeleted = true;
     group.deletedBy = deletedBy as unknown as mongoose.Types.ObjectId;
+    group.deletedAt = Date.now();
     await group.save();
     return dto(group);
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: string,
+  ): Promise<GroupDto[]> {
+    if (after !== undefined && !mongoose.Types.ObjectId.isValid(after))
+      return [];
+    const rows = await UserGroups.find(
+      asQueryFilter<UserGroup>({
+        ...purgeDueFilter(orgId, cutoff),
+        ...(after === undefined ? {} : { _id: { $gt: after } }),
+      }),
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map(dto);
+  }
+
+  async purgeDeleted(
+    orgId: string,
+    id: string,
+    cutoff: Date,
+  ): Promise<boolean> {
+    const res = await UserGroups.deleteOne(purgeDueFilter(orgId, cutoff, id));
+    return res.deletedCount > 0;
   }
 
   async addMembers(
@@ -161,7 +248,7 @@ export class MongoGroupRepository implements GroupRepository {
     groupIds: string[],
     userId: string,
   ): Promise<void> {
-    await UserGroups.updateMany(
+    await everyState(
       { _id: { $in: groupIds }, orgId },
       { $addToSet: { users: userId } },
     );
@@ -190,10 +277,32 @@ export class MongoGroupRepository implements GroupRepository {
     userId: string,
     opts?: { everyGroup?: boolean },
   ): Promise<void> {
-    await UserGroups.updateMany(
+    await everyState(
       { orgId, ...(opts?.everyGroup ? {} : { users: userId }) },
       { $pull: { users: userId } },
     );
+  }
+
+  async holdLiveMembership(
+    orgId: string,
+    groupIds: readonly string[],
+    userId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const groups = groupIds.filter((id) => mongoose.isValidObjectId(id));
+    if (
+      groups.length === 0 ||
+      !mongoose.isValidObjectId(orgId) ||
+      !mongoose.isValidObjectId(userId)
+    )
+      return false;
+    // A write in the transaction: a concurrent removal from the same group document conflicts with it.
+    const fenced = await UserGroups.updateOne(
+      { _id: { $in: groups }, orgId, isDeleted: { $ne: true }, users: userId },
+      { $inc: { approvalDecisionFence: 1 } },
+      { session: sessionOf(tx), strict: false },
+    ).exec();
+    return fenced.matchedCount > 0;
   }
 
   async groupsOfUser(

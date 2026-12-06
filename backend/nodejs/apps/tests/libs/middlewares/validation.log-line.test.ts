@@ -13,7 +13,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware'
 import { smtpConfigSchema } from '../../../src/modules/configuration_manager/validator/validators'
 import { createPatTokenSchema } from '../../../src/modules/oauth_provider/validators/pat.validators'
 import { tokenSchema } from '../../../src/modules/oauth_provider/validators/oauth.validators'
-import { oauthTokenValidationErrorHandler } from '../../../src/modules/oauth_provider/middlewares/oauth.token-validation-error.middleware'
+import { oauthValidationErrorHandler } from '../../../src/modules/oauth_provider/middlewares/oauth.token-validation-error.middleware'
 import { LogRecord, captureLogRecords, newRequestId, recordsOf } from '../../helpers/log-capture'
 
 // N5k: a request the schema refuses is the caller's mistake. The error middleware already writes its one
@@ -44,7 +44,7 @@ describe('ValidationMiddleware: a refused request is logged once, at WARNING, wi
       res.json({})
     }
     // The oauth.provider.routes.ts order: the schema, the endpoint, then the handler that answers a refusal.
-    app.post('/api/v1/oauth2/token', ValidationMiddleware.validate(tokenSchema), done, oauthTokenValidationErrorHandler)
+    app.post('/api/v1/oauth2/token', ValidationMiddleware.validate(tokenSchema), done, oauthValidationErrorHandler('token'))
     app.get(
       '/api/v1/things/:thingId',
       ValidationMiddleware.validate(z.object({ params: z.object({ thingId: z.string().regex(/^[0-9a-f]{24}$/) }) })),
@@ -268,9 +268,8 @@ describe('ValidationMiddleware: a refused request is logged once, at WARNING, wi
     ])
   })
 
-  // A refused route param: no ERROR line any more, so its value is no longer in a raw `path`. It is still in
-  // `params` on http.request.error, as for every failed request (pinned; changing that is a separate decision).
-  it('a refused route param writes no ERROR line; its value is only in params on the failure line', async () => {
+  // A refused route param: no ERROR line, and `params` on http.request.error names it without its value (N5n).
+  it('a refused route param writes no ERROR line and its value is on no line', async () => {
     const r = await get(`/api/v1/things/${encodeURIComponent(PARAM)}`)
 
     expect(r.status).to.equal(400)
@@ -281,7 +280,7 @@ describe('ValidationMiddleware: a refused request is logged once, at WARNING, wi
     ])
     const [failure, end] = r.lines
     expect(failure.route).to.equal('/api/v1/things/:thingId')
-    expect(failure.metadata.params).to.deep.equal({ thingId: PARAM })
+    expect(failure.metadata.params).to.deep.equal({ thingId: '[not an id]' })
     expect(JSON.stringify(failure.metadata.error)).to.not.include('n5k-fake-param')
     expect(JSON.stringify(end)).to.not.include('n5k-fake-param')
   })

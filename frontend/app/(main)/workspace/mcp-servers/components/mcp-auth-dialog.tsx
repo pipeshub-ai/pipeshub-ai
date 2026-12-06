@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { FormField } from '../../components';
 import { McpServersApi } from '../api';
@@ -79,8 +79,7 @@ export function McpAuthDialog({ instance, template, open, onOpenChange, onAuthen
       onOpenChange(false);
       onAuthenticated();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.authenticateError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.authenticateError'));
     } finally {
       setIsSaving(false);
     }
@@ -146,7 +145,7 @@ export function McpAuthDialog({ instance, template, open, onOpenChange, onAuthen
                 autoFocus
               />
               {authHint?.helpText && (
-                <Text size="1" style={{ color: 'var(--gray-10)' }}>
+                <Text size="1" style={{ color: 'var(--gray-11)' }}>
                   {authHint.helpText}
                 </Text>
               )}

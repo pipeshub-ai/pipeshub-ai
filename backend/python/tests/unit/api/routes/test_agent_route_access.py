@@ -28,6 +28,9 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.edition import (
+    org_wide_service_account_agents,  # noqa: F401 - fixture
+)
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -40,6 +43,7 @@ def graph() -> InMemoryGraph:
     g = InMemoryGraph()
     g.add_agent("private", "alice", description="alice only")
     g.add_agent("shared", "alice", share_with_org=True)
+    g.add_apps("c1", "conn-1", "conn-2", "conn-owner-only")
     return g
 
 
@@ -178,6 +182,7 @@ class TestReadAgent:
         assert agent["models"][1]["provider"] == "unknown"
 
 
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestUpdateAgent:
     def test_owner_can_rename(self, client, graph) -> None:
         response = client.put(
@@ -768,14 +773,14 @@ class TestUpdateAttachments:
     def test_skills_link_only_to_the_callers_own_or_builtin_active_skills(self, client, graph) -> None:
         skills = [
             {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice")},
-            {"_key": "org-1_builtin", "orgId": "org-1", "source": "builtin"},
+            {"_key": "org-1_builtin", "orgId": "org-1", "source": "builtin", "createdBy": "system:builtin-seeder"},
             {"_key": "org-1_bobs", "orgId": "org-1", "createdBy": user_key("bob")},
             {"_key": "org-1_old", "orgId": "org-1", "createdBy": user_key("alice"), "status": "deprecated"},
         ]
         for s in skills:
             graph.add_node("agentSkills", s)
         # Another org's skill stored under a key that looks like ours.
-        graph.add_node("agentSkills", {"_key": "org-1_foreign", "orgId": "org-2", "source": "builtin"})
+        graph.add_node("agentSkills", {"_key": "org-1_foreign", "orgId": "org-2", "source": "builtin", "createdBy": "system:builtin-seeder"})
         response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={
             "skills": [{"name": "mine"}, "builtin", "bobs", "old", "foreign", "missing", "mine", 7],
         })
@@ -906,6 +911,37 @@ class TestListAgents:
 
 
 class TestUsageLookups:
+    """The pre-delete lookups list every agent in the org, private ones included, so only admins may call them."""
+
+    @pytest.fixture(autouse=True)
+    def _admin(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        asked: list[str] = []
+
+        async def is_admin(user_id, org_id, request, config_service) -> bool:
+            asked.append(user_id)
+            return self.caller_is_admin
+
+        self.caller_is_admin = True
+        monkeypatch.setattr("app.edition_config.check_user_is_admin", is_admin)
+        return asked
+
+    @pytest.mark.parametrize("path", ["/api/v1/agent/model-usage/m1", "/api/v1/agent/web-search-usage/serper"])
+    def test_a_member_cannot_list_the_orgs_agents(self, graph, path) -> None:
+        graph.nodes[AGENTS]["private"]["models"] = ["m1"]
+        graph.nodes[AGENTS]["private"]["webSearch"] = "serper"
+        self.caller_is_admin = False
+        c, _ = make_client(graph)
+        response = c.get(path, headers=as_user("bob"))
+        assert response.status_code == 403
+        assert "private" not in response.text and "alice" not in response.text
+        assert not graph.calls_to("get_agents_by_model_key")
+        assert not graph.calls_to("get_agents_by_web_search_provider")
+
+    def test_the_role_is_checked_for_the_caller_not_an_id_in_the_request(self, graph, _admin) -> None:
+        c, _ = make_client(graph)
+        c.get("/api/v1/agent/model-usage/m1?userId=u-mallory", headers=as_user("alice"))
+        assert _admin == ["u-alice"]
+
     def test_model_usage_is_scoped_to_the_callers_org(self, graph) -> None:
         graph.nodes[AGENTS]["private"]["models"] = ["m1"]
         graph.add_agent("theirs", "mallory", models=["m1"])
@@ -933,27 +969,7 @@ class TestUsageLookups:
         assert c.get("/api/v1/agent/web-search-usage/bing", headers=as_user("alice")).json()["agents"] == []
 
 
-class TestServiceAccountInternalRoute:
-    def test_service_account_agent_in_callers_org(self, graph) -> None:
-        graph.nodes[AGENTS]["shared"]["isServiceAccount"] = True
-        c, _ = make_client(graph)
-        response = c.get("/api/v1/agent/shared/internal/service-account", headers=as_user("bob"))
-        assert response.status_code == 200
-        assert response.json()["isServiceAccount"] is True
-
-    def test_regular_agent_is_refused(self, client) -> None:
-        response = client.get("/api/v1/agent/shared/internal/service-account", headers=as_user("bob"))
-        assert response.status_code == 403
-
-    def test_other_org_gets_the_same_answer_as_a_missing_agent(self, graph) -> None:
-        graph.nodes[AGENTS]["shared"]["isServiceAccount"] = True
-        c, _ = make_client(graph)
-        other_org = c.get("/api/v1/agent/shared/internal/service-account", headers=as_user("mallory"))
-        missing = c.get("/api/v1/agent/nope/internal/service-account", headers=as_user("mallory"))
-        assert other_org.status_code == missing.status_code == 404
-        assert other_org.json() == missing.json()
-
-
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestCreateAgent:
     def test_creator_and_org_come_from_the_caller(self, client, graph) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={

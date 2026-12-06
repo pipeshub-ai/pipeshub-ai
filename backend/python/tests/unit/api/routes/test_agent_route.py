@@ -11,6 +11,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.agent_versions import versions_beside
+
+
+@pytest.fixture(autouse=True)
+def _agent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes' agent versions (OWD-14) beside this file's mocked graph."""
+    versions_beside(monkeypatch, "app.api.routes.agent")
+
 # =============================================================================
 # Exception classes
 # =============================================================================
@@ -52,7 +60,7 @@ class TestExceptionClasses:
         from app.api.routes.agent import AgentTemplateNotFoundError
         err = AgentTemplateNotFoundError("tmpl-456")
         assert err.status_code == 404
-        assert "tmpl-456" in err.detail
+        assert "tmpl-456" not in err.detail
 
     def test_permission_denied(self) -> None:
         from app.api.routes.agent import PermissionDeniedError
@@ -66,14 +74,10 @@ class TestExceptionClasses:
         assert err.status_code == 400
         assert "field missing" in err.detail
 
-    def test_llm_initialization_error(self) -> None:
-        from app.api.routes.agent import LLMInitializationError
+    def test_the_missing_model_message_names_the_page(self) -> None:
         from app.utils.llm import LLM_MISSING_FOR_CHAT
-        err = LLMInitializationError()
-        assert err.status_code == 500
         # The person reads this, so it names the page and the next step, not "LLM".
-        assert err.detail == LLM_MISSING_FOR_CHAT
-        assert "AI Models" in err.detail
+        assert "AI Models" in LLM_MISSING_FOR_CHAT
 
 
 # =============================================================================
@@ -802,6 +806,7 @@ class TestChatStreamWithPlaceholder:
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "my-agent",
             "knowledge": [],
             "toolsets": [],
@@ -844,6 +849,7 @@ class TestChatStreamWithPlaceholder:
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "my-agent",
             "knowledge": [],
             "toolsets": [],
@@ -884,6 +890,7 @@ class TestChatStreamWithPlaceholder:
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "my-agent",
             "knowledge": [],
             "toolsets": [],
@@ -1038,6 +1045,7 @@ class TestReasoningModelValidation:
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "A1",
             "knowledge": [],
             "toolsets": [],
@@ -1087,6 +1095,7 @@ class TestKBFilterHandling:
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "A1",
             "knowledge": [],
             "toolsets": [],

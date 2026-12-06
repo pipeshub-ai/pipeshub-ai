@@ -1,13 +1,15 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useRef } from 'react';
 import { Flex, Box, Text, Button, TextField, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { AxiosError } from 'axios';
+import { isAxiosError } from 'axios';
 import { InfoBanner } from './info-banner';
 import { useOnboardingStore } from '../store';
 import { getStorageConfig, saveStorageConfig } from '../api';
-import { extractApiErrorMessage } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { extractStorageSaveErrorMessage } from '../utils/storage-save-error';
 import { resolveS3Credentials } from '../utils/s3-credentials';
 import { toast } from '@/lib/store/toast-store';
@@ -105,14 +107,12 @@ export function StepStorage({
     } catch (err) {
       setSubmitStatus('error');
       unmarkStepCompleted('storage');
-      const apiErr =
-        err instanceof AxiosError
-          ? extractStorageSaveErrorMessage(err.response?.data) ??
-            extractApiErrorMessage(err.response?.data)
-          : null;
-      const message = apiErr ?? t('onboarding.stepStorage.saveErrorFallback');
-      setSaveError(message);
-      toast.error(message);
+      // apiClient rejects with a ProcessedError; the body (with the S3 checks that failed) is on its axios error.
+      const body = isProcessedError(err) && isAxiosError(err.originalError) ? err.originalError.response?.data : undefined;
+      const detailed = extractStorageSaveErrorMessage(body);
+      const fallback = t('onboarding.stepStorage.saveErrorFallback');
+      setSaveError(getUserFacingErrorMessage(detailed ? { message: detailed } : err, fallback));
+      toastApiFailure(err, fallback);
     } finally {
       setSubmitting(false);
     }
@@ -185,7 +185,7 @@ export function StepStorage({
         <Text
           as="div"
           size="1"
-          style={{ color: 'var(--gray-9)', marginBottom: '4px', letterSpacing: '0.02em' }}
+          style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
         >
           {t('onboarding.systemConfig')}
         </Text>
@@ -251,15 +251,7 @@ export function StepStorage({
                   disabled={submitting}
                 >
                   <TextField.Slot side="right">
-                    <button
-                      type="button"
-                      onClick={() => setShowSecret((v) => !v)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center' }}
-                    >
-                      <span className="material-icons-outlined" style={{ fontSize: '14px', color: 'var(--gray-9)' }}>
-                        {showSecret ? 'visibility_off' : 'visibility'}
-                      </span>
-                    </button>
+                    <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
                   </TextField.Slot>
                 </SecretTextField>
               </Flex>
@@ -267,7 +259,7 @@ export function StepStorage({
             <Text
               size="1"
               style={{
-                color: s3Credentials.kind === 'partial' ? 'var(--red-11)' : 'var(--gray-9)',
+                color: s3Credentials.kind === 'partial' ? 'var(--red-11)' : 'var(--gray-11)',
                 marginTop: '-16px',
               }}
             >
@@ -336,15 +328,7 @@ export function StepStorage({
                 disabled={submitting}
               >
                 <TextField.Slot side="right">
-                  <button
-                    type="button"
-                    onClick={() => setShowAccountKey((v) => !v)}
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center' }}
-                  >
-                    <span className="material-icons-outlined" style={{ fontSize: '14px', color: 'var(--gray-9)' }}>
-                      {showAccountKey ? 'visibility_off' : 'visibility'}
-                    </span>
-                  </button>
+                  <PasswordRevealButton shown={showAccountKey} onToggle={() => setShowAccountKey((v) => !v)} />
                 </TextField.Slot>
               </SecretTextField>
             </Flex>
@@ -395,7 +379,7 @@ export function StepStorage({
           style={{
             width: '100%',
             backgroundColor: submitting || !isFormValid ? 'var(--gray-4)' : 'var(--accent-9)',
-            color: submitting || !isFormValid ? 'var(--gray-9)' : 'white',
+            color: submitting || !isFormValid ? 'var(--gray-11)' : 'white',
             cursor: submitting || !isFormValid ? 'not-allowed' : 'pointer',
             height: '40px',
             opacity: 1,

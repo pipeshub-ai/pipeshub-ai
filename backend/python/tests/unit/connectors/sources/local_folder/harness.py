@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import types
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 # --- Import shims (must run before ``from app.connectors...connector import``) ---
@@ -75,11 +76,16 @@ class Graph:
         self.perms = []
         self.deleted = []
         self.new_calls = []
+        self.kept = []
+        self.stored_groups = {}      # the groups an earlier sync wrote, by external group id
 
     async def on_new_records(self, batch):
         self.new_calls.append([r.external_record_id for r, _ in batch])
         for rec, _ in batch:
             self.records[rec.external_record_id] = rec
+
+    def note_kept_records(self, connector_id, record_ids):
+        self.kept.extend(record_ids)
 
     async def get_record_by_external_id(self, connector_id, ext):
         return self.records.get(ext)
@@ -97,6 +103,25 @@ class Graph:
     async def on_new_record_groups(self, groups):
         self.groups += [g for g, _ in groups]
         self.perms += [p for _, ps in groups for p in ps]
+
+
+class _Tx:
+    def __init__(self, graph):
+        self.graph = graph
+
+    async def get_record_group_by_external_id(self, connector_id, external_id):
+        return self.graph.stored_groups.get(external_id)
+
+
+class _Store:
+    """The data store the connector reads the groups it already wrote from."""
+
+    def __init__(self, graph):
+        self.graph = graph
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield _Tx(self.graph)
 
 
 class FakeSyncPoint:
@@ -135,6 +160,40 @@ def make_connector(root, sync=None):
     sync = {"root": str(root)} if sync is None else sync
     cfg = MagicMock()
     cfg.get_config = AsyncMock(side_effect=lambda path: {"sync": sync})
-    c = RootedConnector(MagicMock(), graph, MagicMock(), cfg, "c1", "personal", "u1")
+    c = RootedConnector(MagicMock(), graph, _Store(graph), cfg, "c1", "personal", "u1")
     c.record_sync_point = FakeSyncPoint()
     return c, graph, sync
+
+
+async def full_sync_unlinks(c, graph) -> set[str]:
+    """Run ``c`` as a full sync and return the external ids the sync runner unlinks after it.
+
+    As in production: the sync points are deleted first (``event_service``), the processor notes each record the run writes or keeps
+    (``on_new_records``, ``note_kept_records``), and once the run returns every stored record it did not note loses its links, unless
+    ``full_sync_coverage()`` says the run did not read everything. Records the connector deleted itself are not counted.
+    """
+    c.record_sync_point.doc = {}
+    before = set(graph.records)
+    seen: set[str] = set()
+    write = graph.on_new_records
+
+    async def on_new_records(batch):
+        seen.update(r.external_record_id for r, _ in batch)
+        await write(batch)
+
+    def note_kept_records(connector_id, record_ids):
+        graph.kept.extend(record_ids)
+        by_id = {r.id: ext for ext, r in graph.records.items()}
+        seen.update(by_id[i] for i in record_ids if i in by_id)
+
+    graph.on_new_records = on_new_records
+    graph.note_kept_records = note_kept_records
+    try:
+        await c.run_sync()
+    finally:
+        graph.on_new_records = write
+        del graph.note_kept_records
+    coverage = c.full_sync_coverage()
+    if not coverage.complete or not coverage.lists_everything:
+        return set()
+    return {ext for ext in before if ext in graph.records and ext not in seen}

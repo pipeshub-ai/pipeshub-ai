@@ -40,6 +40,8 @@ from app.connectors.core.registry.connector_registry import (
 def _make_container():
     container = MagicMock()
     container.logger.return_value = MagicMock()
+    # No licence key in the config store, which counts as licensed.
+    container.config_service.return_value.get_config = AsyncMock(return_value=None)
     return container
 
 
@@ -231,12 +233,12 @@ class TestGetConnectorInstanceFromDb:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_data_store_that_cannot_be_built_is_raised(self):
         registry, container = _make_registry()
         container.data_store = AsyncMock(side_effect=Exception("db error"))
 
-        result = await registry._get_connector_instance_from_db("conn1")
-        assert result is None
+        with pytest.raises(Exception, match="db error"):
+            await registry._get_connector_instance_from_db("conn1")
 
 
 # ===========================================================================

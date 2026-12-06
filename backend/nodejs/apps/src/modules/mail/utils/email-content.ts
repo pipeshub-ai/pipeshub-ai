@@ -18,9 +18,26 @@ import {
   resetPassword,
   sandboxCapacityAlert,
   sandboxCapacityAlertText,
+  scheduledRunEnded,
   supportRequest,
   suspiciousLoginAttempt,
 } from './emailTemplates';
+
+/** Renders one template's data; throws when the data has the wrong shape. */
+export type EmailTemplateRenderer = (
+  templateData: Record<string, unknown>,
+) => string;
+
+const extraTemplates = new Map<string, EmailTemplateRenderer>();
+
+/** Adds template types `getEmailContent` renders besides its own. */
+export function useEmailTemplates(
+  renderers: Readonly<Record<string, EmailTemplateRenderer>>,
+): void {
+  for (const [type, render] of Object.entries(renderers)) {
+    extraTemplates.set(type, render);
+  }
+}
 
 /** Renders a template by type. Throws for an unknown type — a caller bug. */
 export function getEmailContent(
@@ -68,6 +85,9 @@ export function getEmailContent(
     case EmailTemplateType.JoinRequestDecision:
       return joinRequestDecision(templateData);
 
+    case EmailTemplateType.ScheduledRunEnded as string:
+      return scheduledRunEnded(templateData);
+
     case EmailTemplateType.SandboxCapacityAlert as string:
       if (!isSandboxCapacityAlertData(templateData)) {
         throw new BadRequestError(
@@ -88,8 +108,13 @@ export function getEmailContent(
     case EmailTemplateType.FeedbackCopy as string:
       return feedbackCopy(templateData);
 
-    default:
+    default: {
+      const render = extraTemplates.get(emailTemplateType);
+      if (typeof render === 'function') {
+        return render(templateData);
+      }
       throw 'Unknown Template';
+    }
   }
 }
 

@@ -1,10 +1,19 @@
 import { Address } from '../../../libs/utils/address.utils';
+import { attachOrgRemovalHooks } from '../../../libs/utils/session-end-hooks';
 import { generateUniqueSlug } from '../../../libs/repositories/slug/mongo';
 import mongoose, { Document, Schema, Model } from 'mongoose';
 
 // Define the interface for Org Document
 
 export type AccountType = 'individual' | 'business';
+
+export interface OrgEraseProgress {
+  deactivatedAt?: Date;
+  requestedAt?: Date;
+  attempts?: number;
+  zeroCheck?: { at: Date; ok: boolean; residual: Record<string, number> };
+  erasedAt?: Date;
+}
 export interface IOrg extends Document {
   slug: string;
   registeredName: string;
@@ -15,7 +24,13 @@ export interface IOrg extends Document {
   phoneNumber?: string;
   permanentAddress?: Address;
   isDeleted: boolean;
+  /** Set while createWithAdmin writes the organisation (it is also `isDeleted`); a row that keeps it is a create that failed. */
+  pendingCreate?: boolean;
   deletedByUser?: string;
+  /** When the org was deleted; its data is erased once the grace window (`softDeleteGraceDays`) has passed. */
+  deletedAt?: Date;
+  /** Progress of the erase after delete; `erasedAt` set means only this tombstone is left. */
+  erase?: OrgEraseProgress;
   onBoardingStatus : string;
   /** Where the signup came from: a `ref` tag, or `direct`. */
   signupChannel?: string;
@@ -25,6 +40,10 @@ export interface IOrg extends Document {
   adminRoleGuardAt?: Date;
   /** Held by one admin-role change at a time on a standalone MongoDB (no transactions to serialise them). */
   adminRoleLease?: { holder: string; until: Date };
+  /** The default chat's coding engine for the org (ENGPICK); absent: none. */
+  defaultCodingEngine?: string;
+  /** DEEPROUTE: false when the org turned off handing long work to the coding engine on its own; absent: on. */
+  codingEngineAutoRoute?: boolean;
 }
 
 const orgSchema = new Schema<IOrg>(
@@ -76,12 +95,26 @@ const orgSchema = new Schema<IOrg>(
     signupChannel: { type: String },
     signupReferrerDomain: { type: String },
     isDeleted: { type: Boolean, default: false },
+    pendingCreate: { type: Boolean },
     deletedByUser: { type: String },
+    deletedAt: { type: Date },
+    erase: {
+      type: {
+        deactivatedAt: { type: Date },
+        requestedAt: { type: Date },
+        attempts: { type: Number },
+        zeroCheck: { type: Schema.Types.Mixed },
+        erasedAt: { type: Date },
+      },
+      default: undefined,
+    },
     adminRoleGuardAt: { type: Date },
     adminRoleLease: {
       type: { holder: { type: String }, until: { type: Date } },
       default: undefined,
     },
+    defaultCodingEngine: { type: String, maxlength: 64 },
+    codingEngineAutoRoute: { type: Boolean },
   },
   { timestamps: true },
 );
@@ -92,6 +125,8 @@ orgSchema.pre<IOrg>('save', async function () {
     this.slug = await generateUniqueSlug('Org');
   }
 });
+
+attachOrgRemovalHooks(orgSchema);
 
 export const Org: Model<IOrg> =
   (mongoose.models['org'] as Model<IOrg>) ||

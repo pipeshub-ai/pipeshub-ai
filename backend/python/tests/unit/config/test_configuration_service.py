@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from tests.support.log_capture import assert_text_free
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -499,6 +501,41 @@ class TestSetConfig:
         result = await svc.set_config("/k", "v")
 
         assert result is False
+
+    @pytest.mark.asyncio
+    async def test_without_asking_a_store_failure_is_false_and_logged_once(self, caplog) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(side_effect=ConnectionError("kv down"))
+        svc = _build_service(store)
+
+        with caplog.at_level(logging.DEBUG, logger="test-config"):
+            assert await svc.set_config("/k", "v") is False
+
+        assert [r.levelno for r in caplog.records if getattr(r, "event_name", None) == "config.set.failed"] == [logging.ERROR]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [ConnectionError("kv down"), TimeoutError()], ids=["connection", "timeout"])
+    async def test_a_caller_that_asks_gets_the_store_failure_unlogged(self, caplog, failure) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(side_effect=failure)
+        svc = _build_service(store)
+
+        with caplog.at_level(logging.DEBUG, logger="test-config"), pytest.raises(type(failure)) as raised:
+            await svc.set_config("/k", "v", raise_on_error=True)
+
+        assert raised.value is failure
+        assert "/k" not in svc.cache
+        assert not [r for r in caplog.records if r.getMessage() == "config.set.failed" or r.levelno >= logging.WARNING]
+        assert_text_free(caplog.records, "kv down")
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_answers_false_is_false_even_when_asked(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=False)
+        svc = _build_service(store)
+
+        assert await svc.set_config("/k", "v", raise_on_error=True) is False
+        assert "/k" not in svc.cache
 
 
 # =========================================================================
@@ -1469,3 +1506,21 @@ class TestWatchWorkerMigrationFlag:
 
         underlying.get_key.assert_awaited_once_with("/migrations/etcd_to_redis")
         assert svc.clear_cache.call_count == 1
+
+
+class TestComponentSubscription:
+    """R38IDENT-FU-9: on the sandbox plane the change subscription names the component's own keys, which is all its
+    etcd role (and its Redis ACL user) may read."""
+
+    def test_a_component_subscribes_to_its_own_document_only(self) -> None:
+        store = AsyncMock()
+        store.store = None
+        store.subscribe_changes = AsyncMock(return_value="handle-1")
+        svc = _build_service(store, kv_store_type="etcd")
+        svc._component_keys = frozenset({"/services/agentHarness/components/sandboxBroker"})
+        svc.clear_cache = MagicMock()
+        svc._start_watch()
+        svc.watch_thread.join(timeout=10)
+        store.subscribe_changes.assert_awaited_once_with(
+            svc._invalidation_callback, keys=frozenset({"/services/agentHarness/components/sandboxBroker"})
+        )

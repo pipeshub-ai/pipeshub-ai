@@ -1,14 +1,12 @@
-import querystring from 'querystring'
 import { expect } from 'chai'
 import {
   REDACTED,
   isSensitiveQueryKey,
-  redactHeadersForLog,
   redactLogMetadata,
-  redactQueryForLog,
   redactSecretsInText,
   redactSensitiveQueryParams,
 } from '../../../src/libs/utils/log-redaction.utils'
+import { threadCpuMs } from '../../support/cpu-budget'
 
 const FAKE_CODE = '4/0FAKE-auth-code-not-real'
 const FAKE_STATE = 'ZmFrZS1zdGF0ZQ'
@@ -219,31 +217,36 @@ describe('log-redaction.utils', () => {
       })
     }
 
-    it('does not let a re-split separator carry a secret out of a parsed query', () => {
-      for (const raw of [
-        'page%3D1%2526code%3DSECRETTOKEN',
-        `returnTo=${encodeURIComponent('https://user:hunter2%40host%3Fcode%3DSECRETTOKEN')}`,
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog(querystring.parse(raw)))
-        expect(decodeURIComponent(decodeURIComponent(logged))).to.not.contain('SECRETTOKEN')
-        expect(logged).to.not.contain('hunter2')
-      }
-    })
-
     it('keeps a nested code with an encoded `&` whole inside an encoded name', () => {
       const url = '/login?returnTo%3D%2Fcb%3Fcode%3D4%252F0Aea%2526CODEWITHAMP'
       const out = redactSensitiveQueryParams(url)
       expect(out).to.not.contain('CODEWITHAMP')
       expect(decodeURIComponent(decodeURIComponent(out))).to.not.contain('CODEWITHAMP')
-      const logged = JSON.stringify(
-        redactQueryForLog(querystring.parse('returnTo%3D%2Fcb%3Fcode%3D4%252F0Aea%2526CODEWITHAMP')),
-      )
-      expect(logged).to.not.contain('CODEWITHAMP')
     })
 
+    it('keeps three nested levels readable', () => {
+      // Three levels is the nesting depth shared with the Python redactor.
+      const inner = `/cb?code=${FAKE_CODE}&page=1`
+      const lvl2 = `/login?returnTo=${encodeURIComponent(inner)}&page=2`
+      const lvl3 = `/outer?next=${encodeURIComponent(lvl2)}&page=3`
+      const out = redactSensitiveQueryParams(`/top?go=${encodeURIComponent(lvl3)}&page=4`)
+      expect(out).to.not.contain('FAKE-auth-code')
+      expect(out.startsWith('/top?go=%2Fouter%3Fnext%3D')).to.equal(true)
+      expect(out.endsWith('&page=4')).to.equal(true)
+    })
+
+    // The `@` is encoded, so the user info reads as a host and a port that is
+    // not a number: the readings disagree, and none of the URL is shown.
     for (const url of [
       'https://user:hunter2%40host/x?page=1',
       'https://user:hunter2%40host/x?code=FAKE-auth-code',
+    ]) {
+      it(`redacts the whole URL when its password's \`@\` is encoded: ${url}`, () => {
+        expect(redactSensitiveQueryParams(url)).to.equal('<redacted-url>')
+      })
+    }
+
+    for (const url of [
       'https://user%3Ahunter2@host/x?page=1',
     ]) {
       it(`redacts a password whose \`@\` or \`:\` is encoded, with a query: ${url}`, () => {
@@ -298,7 +301,6 @@ describe('log-redaction.utils', () => {
     for (const url of [
       'https://user:hunter2@db.example.com/x',
       'mongodb://root:hunter2@mongo:27017/db',
-      'mongodb://root:hunter2@mongo1:27017,mongo2:27017/db?replicaSet=rs0',
       'redis://:hunter2@redis:6379/0',
       'amqp://guest:hunter2@rabbit:5672/vhost',
       'postgres://app:p@ss:hunter2@pg/db',
@@ -309,6 +311,14 @@ describe('log-redaction.utils', () => {
         expect(out).to.contain('REDACTED')
       })
     }
+
+    it('redacts a multi-host connection string whole: its host list is not a host and port', () => {
+      expect(
+        redactSensitiveQueryParams(
+          'mongodb://root:hunter2@mongo1:27017,mongo2:27017/db?replicaSet=rs0',
+        ),
+      ).to.equal('<redacted-url>')
+    })
 
     it('redacts the password of a percent-encoded userinfo URL with no query', () => {
       const url = 'https://alice:hunter2@db.example.com'
@@ -374,13 +384,16 @@ describe('log-redaction.utils', () => {
       expect(decodeAll(out)).to.not.contain('hunter2')
     })
 
-    for (const [url, password, expected] of [
-      ['postgres://app:sec/ret@pg/db', 'sec/ret', 'postgres://app:REDACTED@pg/db'],
-      ['mongodb://root:ab/cd==@mongo:27017/db', 'ab/cd', 'mongodb://root:REDACTED@mongo:27017/db'],
-      ['redis://:p/ass@redis:6379/0', 'p/ass', 'redis://:REDACTED@redis:6379/0'],
+    // A `/` in the password ends the authority for a browser and not for a
+    // lenient parser, so the readings disagree about the host: nothing of the
+    // URL is shown.
+    for (const [url, password] of [
+      ['postgres://app:sec/ret@pg/db', 'sec/ret'],
+      ['mongodb://root:ab/cd==@mongo:27017/db', 'ab/cd'],
+      ['redis://:p/ass@redis:6379/0', 'p/ass'],
     ]) {
-      it(`redacts a password holding a \`/\`: ${url.split(':')[0]}`, () => {
-        expect(redactSensitiveQueryParams(url)).to.equal(expected)
+      it(`redacts a password holding a \`/\`: ${url!.split(':')[0]}`, () => {
+        expect(redactSensitiveQueryParams(url)).to.equal('<redacted-url>')
         for (const logged of [
           `/debug?db=${url}`,
           `/debug?db=${encodeURIComponent(url)}`,
@@ -390,7 +403,7 @@ describe('log-redaction.utils', () => {
         ]) {
           const out = decodeAll(redactSensitiveQueryParams(logged))
           expect(out, logged).to.not.contain(password)
-          expect(out, logged).to.not.contain(`${password.split('/')[0]}/`)
+          expect(out, logged).to.not.contain(`${password!.split('/')[0]}/`)
           expect(out, logged).to.not.contain('FAKE-auth-code')
         }
       })
@@ -513,8 +526,8 @@ describe('log-redaction.utils', () => {
       "http://localhost:3001?q=a+b&email=a@b.com",
       "http://localhost:3001?page=1;email=a@b.com",
     ]) {
-      it(`still reads a port with an \`@\` in a query pair as a port: ${url}`, () => {
-        expect(redactSensitiveQueryParams(url)).to.equal(url)
+      it(`redacts a port followed by an \`@\` in a query pair, which may end the user info: ${url}`, () => {
+        expect(redactSensitiveQueryParams(url)).to.equal('<redacted-url>')
       })
     }
 
@@ -663,123 +676,6 @@ describe('log-redaction.utils', () => {
     })
   })
 
-  describe('redactHeadersForLog', () => {
-    it('masks credential headers and redacts URL-valued ones', () => {
-      const out = redactHeadersForLog({
-        authorization: 'Bearer fake-bearer',
-        cookie: 'session=fake-cookie',
-        'x-session-token': 'fake-session-token',
-        'x-access-token': 'fake-access-token',
-        'x-api-key': 'fake-api-key',
-        referer: `https://app.example.com/cb?code=${FAKE_CODE}`,
-        location: `https://app.example.com/cb#access_token=fake-loc`,
-        'user-agent': 'mocha',
-      })
-      const logged = JSON.stringify(out)
-      for (const secret of [
-        'fake-bearer',
-        'fake-cookie',
-        'fake-session-token',
-        'fake-access-token',
-        'fake-api-key',
-        'FAKE-auth-code',
-        'fake-loc',
-      ]) {
-        expect(logged).to.not.contain(secret)
-      }
-      expect(out.authorization).to.equal(REDACTED)
-      expect(out['user-agent']).to.equal('mocha')
-      expect(out.referer).to.contain('https://app.example.com/cb')
-    })
-
-    it('tolerates missing headers', () => {
-      expect(redactHeadersForLog(undefined)).to.deep.equal({})
-    })
-  })
-
-  describe('redactQueryForLog', () => {
-    it('masks sensitive keys and URLs nested in values', () => {
-      const out = redactQueryForLog({
-        code: FAKE_CODE,
-        state: FAKE_STATE,
-        page: '2',
-        returnTo: `/cb?code=${FAKE_CODE}`,
-        filter: { token: 'nested-token' },
-        ids: ['a', 'b'],
-      }) as Record<string, unknown>
-      const logged = JSON.stringify(out)
-      expect(logged).to.not.contain('FAKE-auth-code')
-      expect(logged).to.not.contain(FAKE_STATE)
-      expect(logged).to.not.contain('nested-token')
-      expect(out.page).to.equal('2')
-      expect(out.ids).to.deep.equal(['a', 'b'])
-    })
-
-    it('redacts a secret in a later pair of a parameter name', () => {
-      for (const raw of [
-        `page%3D1%26code%3D${FAKE_CODE}`,
-        `scope%3Dopenid%26code%3D${FAKE_CODE}%26state%3D${FAKE_STATE}`,
-        `foo%26code%3D${FAKE_CODE}&page=2`,
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog(querystring.parse(raw)))
-        expect(logged).to.not.contain('FAKE-auth-code')
-        expect(logged).to.not.contain(FAKE_STATE)
-      }
-    })
-
-    it('keeps a secret holding an encoded `&` whole inside a parameter name', () => {
-      const logged = JSON.stringify(
-        redactQueryForLog(querystring.parse('page%3D1%26code%3D4%252F0Aea%2526restOfCode123')),
-      )
-      expect(logged).to.not.contain('restOfCode123')
-    })
-
-    it('redacts a password or a code that only a looser reading shows', () => {
-      for (const [raw, secret] of [
-        ['code%FF%3DSECRETTOKEN', 'SECRETTOKEN'],
-        ['code%20%3DSECRETTOKEN', 'SECRETTOKEN'],
-        [`db=${encodeURIComponent('//user:hunter2@host/db')}`, 'hunter2'],
-        ['X-Amz-Signature%253DSECRETSIG%26X-Amz-Date=1', 'SECRETSIG'],
-        [`db=${encodeURIComponent('mongodb://alice@example.com:hunter2@mongo:27017/db')}`, 'hunter2'],
-        [`db=${encodeURIComponent('postgres://app:1234?xsecret@pg/db')}`, 'xsecret'],
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog(querystring.parse(raw)))
-        expect(decodeAll(logged), logged).to.not.contain(secret)
-      }
-    })
-
-    it('redacts a port-like password in a parsed query value', () => {
-      for (const [db, secret] of [
-        ['postgres://app:1234?xsecret@pg/db', 'xsecret'],
-        ['https://alice bob:hunter2@host/db', 'hunter2'],
-        ['https://user:8080?page=1&hunter2@host/db', 'hunter2'],
-      ]) {
-        const logged = JSON.stringify(redactQueryForLog({ db }))
-        expect(decodeAll(logged), logged).to.not.contain(secret)
-      }
-    })
-
-    it('keeps an ordinary parameter name as it was', () => {
-      expect(redactQueryForLog(querystring.parse('a%3Db=1&page=2'))).to.deep.equal({
-        'a=b': '1',
-        page: '2',
-      })
-    })
-
-    it('drops the secret from a parameter name that holds it (code%3D<code>)', () => {
-      // Express parses `?code%3D<code>&page=1` as a parameter named "code=<code>".
-      for (const query of [
-        querystring.parse(`code%3D${FAKE_CODE}&page=1`),
-        querystring.parse(`code%253D${FAKE_CODE}&page=1`),
-      ]) {
-        const out = redactQueryForLog(query) as Record<string, unknown>
-        expect(JSON.stringify(out)).to.not.contain('FAKE-auth-code')
-        expect(out.code).to.equal(REDACTED)
-        expect(out.page).to.equal('1')
-      }
-    })
-  })
-
   describe('redactLogMetadata', () => {
     it('redacts URL-valued fields and secret headers at any depth', () => {
       const out = redactLogMetadata({
@@ -800,6 +696,36 @@ describe('log-redaction.utils', () => {
       expect(logged).to.not.contain(FAKE_STATE)
       expect(logged).to.not.contain('fake-bearer')
       expect(logged).to.contain('/api/v1/connectors/oauth/callback')
+    })
+
+    it('masks credential headers and redacts URL-valued ones', () => {
+      const out = redactLogMetadata({
+        headers: {
+          authorization: 'Bearer fake-bearer',
+          cookie: 'session=fake-cookie',
+          'x-session-token': 'fake-session-token',
+          'x-access-token': 'fake-access-token',
+          'x-api-key': 'fake-api-key',
+          referer: `https://app.example.com/cb?code=${FAKE_CODE}`,
+          location: `https://app.example.com/cb#access_token=fake-loc`,
+          'user-agent': 'mocha',
+        },
+      }) as { headers: Record<string, unknown> }
+      const logged = JSON.stringify(out)
+      for (const secret of [
+        'fake-bearer',
+        'fake-cookie',
+        'fake-session-token',
+        'fake-access-token',
+        'fake-api-key',
+        'FAKE-auth-code',
+        'fake-loc',
+      ]) {
+        expect(logged).to.not.contain(secret)
+      }
+      expect(out.headers.authorization).to.equal(REDACTED)
+      expect(out.headers['user-agent']).to.equal('mocha')
+      expect(out.headers.referer).to.contain('https://app.example.com/cb')
     })
 
     it('returns the same object when there is nothing to redact', () => {
@@ -892,9 +818,8 @@ describe('redactSecretsInText', () => {
 
   it('stays linear on a long run of eyJ- (a JWT match can only start where no token character precedes)', () => {
     const text = 'eyJ-'.repeat(25_000) + 'x';
-    const started = process.hrtime.bigint();
     expect(redactSecretsInText(text)).to.equal(text);
-    expect(Number(process.hrtime.bigint() - started) / 1e6).to.be.below(200);
+    expect(threadCpuMs(() => redactSecretsInText(text))).to.be.below(200);
   });
 
   it('redacts a secret in free text and keeps the rest readable', () => {
@@ -936,11 +861,8 @@ describe('redactSecretsInText', () => {
   });
 
   it('stays linear on a long run with no separator', () => {
-    const started = Date.now();
-
-    redactSecretsInText('!'.repeat(200_000));
-
-    expect(Date.now() - started).to.be.below(1000);
+    // Linear takes under 1 ms of CPU; quadratic on 200 000 characters takes minutes.
+    expect(threadCpuMs(() => redactSecretsInText('!'.repeat(200_000)))).to.be.below(1000);
   });
 });
 
@@ -1056,23 +978,13 @@ describe('redactSecretsInText on a JSON.parse error (V8 quotes the text it could
 });
 
 describe('redaction on adversarial input', () => {
-  // Each of these took 300ms or more before (ReDoS); linear code takes about
-  // 13ms, and up to 100ms under c8 with four mocha workers on a CI runner.
-  // CPU time leaves out waiting for a core, and the fastest of three runs
-  // leaves out a one-off GC or JIT pause; a single wall-clock run hit 200.8ms.
+  // Each of these took 300ms or more before (ReDoS); linear code takes at most
+  // about 20ms of this thread's CPU. The whole process's CPU, used before,
+  // also counted GC and coverage threads and reached 100ms under c8.
   const BOUND_MS = 200
   const RUNS = 3
   const N = 50_000
-  const elapsedMs = (run: () => unknown): number => {
-    let fastest = Infinity
-    for (let i = 0; i < RUNS; i++) {
-      const started = process.cpuUsage()
-      run()
-      const used = process.cpuUsage(started)
-      fastest = Math.min(fastest, (used.user + used.system) / 1000)
-    }
-    return fastest
-  }
+  const elapsedMs = (run: () => unknown): number => threadCpuMs(run, RUNS)
 
   // `/^[^a-z0-9]+|[^a-z0-9]+$/gi` in isSensitiveQueryKey.
   const trimShape = `a${'/'.repeat(N)}a`
@@ -1087,13 +999,10 @@ describe('redaction on adversarial input', () => {
   const cases: [string, () => unknown][] = [
     ['isSensitiveQueryKey, trim shape', () => isSensitiveQueryKey(trimShape)],
     ['redactSensitiveQueryParams, trim shape', () => redactSensitiveQueryParams(`/x?${trimShape}=1`)],
-    ['redactQueryForLog, trim shape', () => redactQueryForLog({ [trimShape]: '1' })],
     ['redactSecretsInText, trim shape', () => redactSecretsInText(`/x?${trimShape}=1`)],
     ['redactSensitiveQueryParams, trailing = shape', () => redactSensitiveQueryParams(`/x?${equalsShape}`)],
     ['redactSensitiveQueryParams, trailing = shape as a Referer', () => redactSensitiveQueryParams(`https://h.example/x?${equalsShape}`)],
-    ['redactQueryForLog, trailing = shape', () => redactQueryForLog(equalsShape)],
     ['redactSecretsInText, trailing = shape', () => redactSecretsInText(equalsShape)],
-    ['redactQueryForLog, password-URL shape', () => redactQueryForLog({ q: manyPasswordShapes })],
     ['redactSecretsInText, password-URL shape', () => redactSecretsInText(manyPasswordShapes.join(' '))],
     ['redactLogMetadata, password-URL shape', () => redactLogMetadata({ urls: manyPasswordShapes.map((p) => `/x?a=${p}`) })],
     ['redactSecretsInText, unterminated quoted JSON value', () => redactSecretsInText(`"access_token":"${'\\"'.repeat(N)}`)],
@@ -1164,20 +1073,5 @@ describe('logging cap', () => {
   it('caps each word of free text', () => {
     const out = redactSecretsInText(`failed: /x?q=${'a'.repeat(CAP)} at foo`)
     expect(out).to.equal(`failed: /x?q=${TRUNCATED} at foo`)
-  })
-
-  it('caps a query string value, and logs no part of an oversized name', () => {
-    const out = redactQueryForLog({
-      q: `page=1&q=${'a'.repeat(CAP)}`,
-      [`x${'a'.repeat(CAP)}`]: FAKE_CODE,
-    }) as Record<string, unknown>
-    expect(out.q).to.equal(`page=1&q=${TRUNCATED}`)
-    expect(out[TRUNCATED]).to.equal(REDACTED)
-    expect(JSON.stringify(out)).to.not.contain('FAKE-auth-code')
-  })
-
-  it('still redacts an oversized sensitive name by its whole text', () => {
-    const out = redactQueryForLog({ [`code${'%00'.repeat(CAP)}`]: FAKE_CODE }) as Record<string, unknown>
-    expect(out).to.deep.equal({ code: REDACTED })
   })
 })

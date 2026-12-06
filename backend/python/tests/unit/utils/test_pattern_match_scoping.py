@@ -473,6 +473,8 @@ class TestMergeAdjudication:
         from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
             app_ids_trusted=frozenset(trusted_apps),
             record_group_ids_trusted=frozenset(trusted_groups),
@@ -509,6 +511,8 @@ class TestMergeAdjudication:
             filters={"apps": [], "kb": [], "records": ["folder-1"], "allowedApps": ["app-1"]},
         )
 
+        # A person in two orgs has a user in each; the scope is built from this org's.
+        assert graph.get_user_by_user_id.await_args.kwargs.get("org_id") == "o"
         call = graph.filter_accessible_virtual_record_ids.await_args.kwargs
         assert call["scope_connector_ids"] == frozenset({"app-1"})
         selection, allowed = call["scopes"]
@@ -526,6 +530,33 @@ class TestMergeAdjudication:
             graph, [{"virtual_record_id": "v1"}], filters={"records": ["folder-1"]},
         ) == []
         graph.filter_accessible_virtual_record_ids.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_strict_turn_with_only_a_selection_cites_what_the_selection_holds(self) -> None:
+        """No app named, but a folder selected: the folder's scope stands in for the apps."""
+        from app.modules.retrieval import selection_scope
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
+        selection_scope._memo.clear()
+        graph = self._graph()
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        graph.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"folder-1"})))
+        graph.get_selection_nodes = AsyncMock(return_value={
+            "groups": [], "records": [{"id": "r1", "vrid": "v1", "connectorId": "app-1"}],
+        })
+        graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
+
+        results = await self._merge(
+            graph, [{"virtual_record_id": "v1"}],
+            filters={"apps": [], "kb": [], "records": ["folder-1"], "strictScope": True},
+        )
+
+        assert [r["virtual_record_id"] for r in results] == ["v1"]
+        call = graph.filter_accessible_virtual_record_ids.await_args.kwargs
+        assert call["scope_connector_ids"] == frozenset({"app-1"})
+        (selection,) = call["scopes"]
+        assert not selection.admits({"id": "r2", "connectorId": "app-1"})
+        selection_scope._memo.clear()
 
     @pytest.mark.asyncio
     async def test_uses_trusted_containers_and_request_scope(self):
@@ -669,6 +700,8 @@ class TestMergeMatchesFetchRules:
     @staticmethod
     def _graph(records):
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             return_value={"v-ok": "r-ok", "v-demo": "r-demo", "v-new": "r-new"},
@@ -737,6 +770,8 @@ class TestOneGrepForAllConnectors:
             (base / cid / "doc").mkdir(parents=True)
             (base / cid / "doc" / f"record_{vrid}.json").write_text(_record_json(cid, "pipeshub valuation"))
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             side_effect=lambda vrids, *_a, **_k: {v: f"rec-{v}" for v in vrids}

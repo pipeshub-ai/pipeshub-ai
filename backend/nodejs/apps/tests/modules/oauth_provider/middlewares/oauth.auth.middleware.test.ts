@@ -11,6 +11,7 @@ import {
   InvalidTokenError,
   ExpiredTokenError,
 } from '../../../../src/libs/errors/oauth.errors'
+import { setOrgRepository } from '../../../../src/libs/repositories/org'
 import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 import { RequestContextStore, getRequestContext, runWithRequestContext } from '../../../../src/libs/context/request-context'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -81,6 +82,40 @@ describe('OAuthAuthMiddleware', () => {
       expect(mockNext.calledOnce).to.be.true
       expect(req.oauth.clientId).to.equal('cid')
       expect(req.oauth.scopes).to.deep.equal(['org:read', 'org:write'])
+    })
+
+    // The profile endpoint and everything else behind this middleware: a removed organisation's tokens stop with it.
+    it('answers 401 invalid_token for a token whose organisation was removed, and runs nothing after it', async () => {
+      setOrgRepository({ isActive: async () => false } as never)
+      try {
+        mockOAuthTokenService.verifyAccessToken.resolves({ client_id: 'cid', userId: 'user-1', orgId: 'org-1', scope: 'openid' })
+        const req = { headers: { authorization: 'Bearer valid-token' } } as any
+
+        await middleware.authenticate(req, mockRes, mockNext)
+
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+          error: 'invalid_token',
+          error_description: 'Organization not found or has been removed',
+        })
+        expect(mockNext.called).to.be.false
+        expect(req.oauth).to.equal(undefined)
+      } finally {
+        setOrgRepository()
+      }
+    })
+
+    it('asks about the organisation the token names, as that organisation', async () => {
+      const asked: Array<string | undefined> = []
+      setOrgRepository({ isActive: async (id: string) => { asked.push(id, getCurrentOrgId()); return true } } as never)
+      try {
+        mockOAuthTokenService.verifyAccessToken.resolves({ client_id: 'cid', userId: 'user-1', orgId: 'org-1', scope: 'openid' })
+        await middleware.authenticate({ headers: { authorization: 'Bearer valid-token' } } as any, mockRes, mockNext)
+        expect(asked).to.deep.equal(['org-1', 'org-1'])
+        expect(mockNext.calledOnce).to.be.true
+      } finally {
+        setOrgRepository()
+      }
     })
 
     it('runs the handlers after it in the token organisation', async () => {

@@ -150,22 +150,43 @@ def build_soft_delete_events(
     ]
 
 
-def build_stored_document_cleanup_events(
-    *, org_id: str, document_ids: Sequence[str] | None, connector_id: str
-) -> list[dict[str, Any]]:
-    """``deleteStoredDocuments`` events for the uploaded files of a knowledge base being deleted.
+STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED = "uploadAbandoned"
+STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD = "abandonedUpload"
+STORED_DOCUMENTS_RECHECK_ANY_LINK = "anyLink"
 
-    Published before the graph delete, so an event is never lost after the only
-    other handle on the files is gone. ``connectorId`` lets the consumer skip
-    (and retry) any file a record of that knowledge base still lists.
+
+def build_stored_document_cleanup_events(
+    *,
+    org_id: str,
+    document_ids: Sequence[str] | None,
+    connector_id: str | None,
+    reason: str | None = None,
+    recheck: str | None = None,
+) -> list[dict[str, Any]]:
+    """``deleteStoredDocuments`` events for uploaded files that should go.
+
+    For a knowledge base being deleted they are published before the graph
+    delete, so an event is never lost after the only other handle on the files
+    is gone. ``connectorId`` lets the consumer skip (and retry) any file a
+    record of that knowledge base still lists. ``reason="uploadAbandoned"``
+    makes the consumer keep, without retrying, a file any record or link names;
+    ``recheck="anyLink"`` makes it keep a file that any record or other link
+    references, whatever its connector.
     """
     ids = _unique_non_empty(document_ids)
+    extra: dict[str, Any] = {}
+    if connector_id:
+        extra["connectorId"] = connector_id
+    if reason:
+        extra["reason"] = reason
+    if recheck:
+        extra["recheck"] = recheck
     return [
         _event(
             EventTypes.DELETE_STORED_DOCUMENTS.value,
             {
                 "orgId": org_id,
-                "connectorId": connector_id,
+                **extra,
                 "documentIds": chunk,
                 # When the retries for files a record still lists run out.
                 "scheduledAt": get_epoch_timestamp_in_ms(),
@@ -209,6 +230,20 @@ def build_connector_cleanup_events(
         },
     ))
     return events
+
+
+def build_gone_connector_cleanup_events(
+    *, org_id: str, connector_id: str, connector_name: str | None,
+) -> list[dict[str, Any]]:
+    """What a delete owes when its cascade's answer was lost (or a rival delete took the connector first) and the
+    connector reads as gone. The answer's ids went with it, and the connector-scoped events need none of them: the
+    purge finds the points by their own ``connectorIds`` and the entity store recovers the groups from its points.
+    Points that carry no membership arrays (a KB migrated from the legacy layout, or any connector, whose backfill
+    has not finished or gave up) are not reached; their ids were in the lost answer."""
+    return build_connector_cleanup_events(
+        org_id=org_id, connector_id=connector_id, vector_membership_backfilled=True,
+        connector_name=connector_name, record_group_ids=None,
+    )
 
 
 def _event(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:

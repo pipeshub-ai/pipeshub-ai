@@ -5,8 +5,10 @@ import AmazonS3Adapter from '../../../../src/modules/storage/providers/s3.provid
 // The health check reads createS3Service off this exports object at call time.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const s3Provider = require('../../../../src/modules/storage/providers/s3.provider') as typeof import('../../../../src/modules/storage/providers/s3.provider')
-import { StorageUploadError } from '../../../../src/libs/errors/storage.errors'
-import { captureLogRecords } from '../../../helpers/log-capture'
+import { PresignedUrlError, StorageDownloadError, StorageUploadError } from '../../../../src/libs/errors/storage.errors'
+// The adapter builds its client through this module's export, so a test can make the constructor throw.
+const s3Client = require('../../../../src/modules/storage/providers/s3-client') as typeof import('../../../../src/modules/storage/providers/s3-client')
+import { captureLogRecords, inRequestContext, LogRecord, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import {
   buildS3HealthCheckErrorMessage,
   validateS3Capabilities,
@@ -136,8 +138,8 @@ describe('s3-health-check.util', () => {
 
       expect(result.success).to.be.false
       expect(result.checks).to.have.lengthOf(1)
-      expect(result.checks[0].capability).to.equal('bucketAccess')
-      expect(result.checks[0].passed).to.be.false
+      expect(result.checks[0]!.capability).to.equal('bucketAccess')
+      expect(result.checks[0]!.passed).to.be.false
     })
 
     it('should return bucketAccess failure when region fails format validation', async () => {
@@ -149,8 +151,8 @@ describe('s3-health-check.util', () => {
       })
 
       expect(result.success).to.be.false
-      expect(result.checks[0].capability).to.equal('bucketAccess')
-      expect(result.checks[0].passed).to.be.false
+      expect(result.checks[0]!.capability).to.equal('bucketAccess')
+      expect(result.checks[0]!.passed).to.be.false
     })
   })
 
@@ -621,18 +623,25 @@ describe('s3-health-check.util', () => {
   // Log lines: a failed check is the admin's settings (WARN), a passed one DEBUG
   // -------------------------------------------------------------------------
   describe('validateS3Capabilities — log lines', () => {
-    const levels = (records: Record<string, any>[]) =>
-      records.filter((r) => r.service === 'S3HealthCheck').map((r) => [r.level === 'warning' ? 'warn' : r.level, r.message])
+    let records: LogRecord[]
+    let requestId: string
+    beforeEach(() => {
+      records = captureLogRecords()
+      requestId = newRequestId('s3-check')
+    })
+    // The check runs as this test's request, and every assertion reads only that request's lines.
+    const runCheck = (creds: typeof VALID_CREDS) => inRequestContext(requestId, () => validateS3Capabilities(creds))
+    const checkLines = () => recordsOf(records, requestId).filter((r) => r.service === 'S3HealthCheck')
+    const levels = () => checkLines().map((r) => [r.level === 'warning' ? 'warn' : r.level, r.message])
 
     it('writes the passed checks and the start at DEBUG, the result at INFO, and no uploaded object URL', async () => {
       stubCleanupClient(buildFakeS3DeleteStub())
       stubAllAdapterMethodsPassing()
       stubFetchSuccess()
-      const records = captureLogRecords()
 
-      await validateS3Capabilities(VALID_CREDS)
+      await runCheck(VALID_CREDS)
 
-      expect(levels(records)).to.deep.equal([
+      expect(levels()).to.deep.equal([
         ['debug', 'Starting S3 health check'],
         ['debug', 'S3 upload check passed'],
         ['debug', 'S3 read check passed'],
@@ -641,7 +650,7 @@ describe('s3-health-check.util', () => {
         ['debug', 'S3 signedUrlPut check passed'],
         ['info', 'S3 health check completed'],
       ])
-      expect(JSON.stringify(records)).to.not.contain(FAKE_URL)
+      expect(JSON.stringify(recordsOf(records, requestId))).to.not.contain(FAKE_URL)
     })
 
     it('writes each failed check at WARN, never ERROR', async () => {
@@ -651,12 +660,11 @@ describe('s3-health-check.util', () => {
       sinon.stub(AmazonS3Adapter.prototype, 'getSignedUrl').resolves({ statusCode: 200, data: 'https://signed-get-url' })
       sinon.stub(AmazonS3Adapter.prototype, 'generatePresignedUrlForDirectUpload').rejects(new Error('denied'))
       stubFetchFailure(403)
-      const records = captureLogRecords()
 
-      const result = await validateS3Capabilities(VALID_CREDS)
+      const result = await runCheck(VALID_CREDS)
 
       expect(result.success).to.be.false
-      expect(levels(records).filter(([level]) => level !== 'debug')).to.deep.equal([
+      expect(levels().filter(([level]) => level !== 'debug')).to.deep.equal([
         ['warn', 'S3 read check failed'],
         ['warn', 'S3 getContent check failed'],
         ['warn', 'S3 signedUrlPut check failed'],
@@ -665,23 +673,143 @@ describe('s3-health-check.util', () => {
     })
 
     it('writes an adapter that cannot start (the admin\'s settings) at WARN, never ERROR', async () => {
-      const records = captureLogRecords()
-
-      const result = await validateS3Capabilities({ ...VALID_CREDS, bucketName: '' })
+      const result = await runCheck({ ...VALID_CREDS, bucketName: '' })
 
       expect(result.success).to.be.false
-      expect(levels(records).filter(([level]) => level !== 'debug')).to.deep.equal([['warn', 'S3 adapter initialization failed']])
+      expect(levels().filter(([level]) => level !== 'debug')).to.deep.equal([['warn', 'S3 adapter initialization failed']])
     })
 
     it('writes an upload refusal at WARN', async () => {
       stubCleanupClient(buildFakeS3DeleteStub())
       sinon.stub(AmazonS3Adapter.prototype, 'uploadDocumentToStorageService').rejects(new StorageUploadError('Failed', { originalError: 'AccessDenied' }))
       sinon.stub(AmazonS3Adapter.prototype, 'generatePresignedUrlForDirectUpload').resolves({ statusCode: 200, data: { url: 'https://signed-put-url' } })
-      const records = captureLogRecords()
 
-      await validateS3Capabilities(VALID_CREDS)
+      await runCheck(VALID_CREDS)
 
-      expect(levels(records).filter(([level]) => level === 'warn' || level === 'error')).to.deep.equal([['warn', 'S3 upload check failed']])
+      expect(levels().filter(([level]) => level === 'warn' || level === 'error')).to.deep.equal([['warn', 'S3 upload check failed']])
+    })
+
+    // The admin's dialog quotes the vendor (IAM principal, account, bucket, object path); no line may.
+    const PRINCIPAL = 'arn:aws:iam::123456789012:user/am24-admin'
+    const OBJECT_PATH = '.pipeshub-health-check/am24-probe'
+    const vendorText = (action: string) =>
+      `User: ${PRINCIPAL} is not authorized to perform: ${action} on resource: "arn:aws:s3:::my-bucket/${OBJECT_PATH}"`
+    const NO_BUCKET_TEXT = `NoSuchBucket: The specified bucket does not exist: my-bucket (request for ${OBJECT_PATH})`
+    const refusal = (action: string) => ({ originalError: vendorText(action), statusCode: 403, code: 'AccessDenied' })
+    const warnLines = () => checkLines().filter((r) => r.level === 'warn' || r.level === 'warning')
+    // A line's fields as the call site passed them: `status` is lifted to the record, the rest stays `metadata`.
+    const fieldsOf = (r: Record<string, any>) => ({
+      ...(r.metadata ?? {}),
+      ...(r.status !== undefined && { status: r.status }),
+      ...(r.code !== undefined && { code: r.code }),
+    })
+
+    type Step = 'upload' | 'read' | 'signedGet' | 'signedPut'
+    function stubAdapter(failures: Partial<Record<Step, unknown>>) {
+      const stub = (method: keyof AmazonS3Adapter, failure: unknown, value: unknown) =>
+        failure === undefined
+          ? sinon.stub(AmazonS3Adapter.prototype, method).resolves(value as never)
+          : sinon.stub(AmazonS3Adapter.prototype, method).callsFake(async () => {
+              // eslint-disable-next-line @typescript-eslint/only-throw-error -- a case below throws a non-Error on purpose
+              throw failure
+            })
+      stub('uploadDocumentToStorageService', failures.upload, { statusCode: 200, data: FAKE_URL })
+      stub('getBufferFromStorageService', failures.read, { statusCode: 200, data: Buffer.from(HEALTH_CHECK_CONTENT) })
+      stub('getSignedUrl', failures.signedGet, { statusCode: 200, data: 'https://signed-get-url' })
+      stub('generatePresignedUrlForDirectUpload', failures.signedPut, { statusCode: 200, data: { url: 'https://signed-put-url' } })
+    }
+
+    const vendorCases: Array<{ name: string; failures: Partial<Record<Step, unknown>>; capability: string; warn: string; fields: object; text: string }> = [
+      { name: 'an upload the bucket refuses', failures: { upload: new StorageUploadError('Failed to upload document to S3', refusal('s3:PutObject')) }, capability: 'upload', warn: 'S3 upload check failed', fields: { capability: 'upload', status: 403, code: 'AccessDenied' }, text: vendorText('s3:PutObject') },
+      { name: 'a bucket that does not exist', failures: { upload: new StorageUploadError('Failed to upload document to S3', { originalError: NO_BUCKET_TEXT, statusCode: 404, code: 'NoSuchBucket' }) }, capability: 'bucketAccess', warn: 'S3 upload check failed', fields: { capability: 'bucketAccess', status: 404, code: 'NoSuchBucket' }, text: NO_BUCKET_TEXT },
+      { name: 'a read the bucket refuses', failures: { read: new StorageDownloadError('Failed to get document from S3', refusal('s3:GetObject')) }, capability: 'read', warn: 'S3 read check failed', fields: { status: 403, code: 'AccessDenied' }, text: vendorText('s3:GetObject') },
+      { name: 'a signed GET URL that cannot be made', failures: { signedGet: new PresignedUrlError('Failed to generate signed URL', refusal('s3:GetObject')) }, capability: 'signedUrlGet', warn: 'S3 signedUrlGet check failed', fields: { status: 403, code: 'AccessDenied' }, text: vendorText('s3:GetObject') },
+      { name: 'a signed PUT URL that cannot be made', failures: { signedPut: new PresignedUrlError('Failed to generate presigned URL', refusal('s3:PutObject')) }, capability: 'signedUrlPut', warn: 'S3 signedUrlPut check failed', fields: { status: 403, code: 'AccessDenied' }, text: vendorText('s3:PutObject') },
+    ]
+    for (const c of vendorCases) {
+      it(`${c.name}: the check's error keeps the vendor text for the admin; the WARN has only its status and code`, async () => {
+        stubCleanupClient(buildFakeS3DeleteStub())
+        stubAdapter(c.failures)
+        stubFetchSuccess()
+
+        const result = await runCheck(VALID_CREDS)
+
+        const check = result.checks.find((x) => x.capability === c.capability)
+        expect(check?.passed).to.equal(false)
+        expect(check?.error).to.include(c.text)
+        const warns = warnLines()
+        expect(warns.map((r) => r.message)).to.deep.equal([c.warn])
+        expect(fieldsOf(warns[0]!)).to.deep.equal(c.fields)
+        const written = JSON.stringify(checkLines())
+        for (const marker of [c.text, PRINCIPAL, OBJECT_PATH]) expect(written, marker).to.not.contain(marker)
+      })
+    }
+
+    it('an adapter that cannot start: the admin sees why, the WARN has no text', async () => {
+      const text = `Invalid region for bucket my-bucket: ${PRINCIPAL}`
+      stubCleanupClient(buildFakeS3DeleteStub())
+      sinon.stub(s3Client, 'createS3Service').throws(new Error(text))
+
+      const result = await runCheck(VALID_CREDS)
+
+      expect(result.checks.map((x) => [x.capability, x.passed])).to.deep.equal([['bucketAccess', false]])
+      expect(result.checks[0]!.error).to.equal(`Failed to initialize S3 adapter: ${text}`)
+      const warns = warnLines()
+      expect(warns.map((r) => r.message)).to.deep.equal(['S3 adapter initialization failed'])
+      expect(fieldsOf(warns[0]!)).to.deep.equal({ code: 'Error' })
+      expect(JSON.stringify(checkLines())).to.not.contain(PRINCIPAL)
+    })
+
+    it('a signed GET the bucket answers 403: the WARN has the HTTP status, the admin the region hint', async () => {
+      stubCleanupClient(buildFakeS3DeleteStub())
+      stubAdapter({})
+      stubFetchFailure(403)
+
+      const result = await runCheck(VALID_CREDS)
+
+      expect(result.checks.find((x) => x.capability === 'getContent')?.error).to.include('Signed URL returned HTTP 403')
+      const warns = warnLines()
+      expect(warns.map((r) => r.message)).to.deep.equal(['S3 getContent check failed'])
+      expect(fieldsOf(warns[0]!)).to.deep.equal({ status: 403, code: 'Error' })
+    })
+
+    it('the INFO summary names each check and whether it passed, never its error', async () => {
+      stubCleanupClient(buildFakeS3DeleteStub())
+      stubAdapter({ upload: new StorageUploadError('Failed to upload document to S3', refusal('s3:PutObject')) })
+
+      await runCheck(VALID_CREDS)
+
+      const completed = checkLines().filter((r) => r.message === 'S3 health check completed')
+      expect(completed.map((r) => r.metadata)).to.deep.equal([
+        {
+          success: false,
+          checks: [
+            { capability: 'bucketAccess', passed: true },
+            { capability: 'upload', passed: false },
+            { capability: 'read', passed: false },
+            { capability: 'getContent', passed: false },
+            { capability: 'signedUrlGet', passed: false },
+            { capability: 'signedUrlPut', passed: true },
+          ],
+        },
+      ])
+    })
+
+    it('a failure with no status or code (a thrown string, a wrap without a vendor status) still logs its WARN', async () => {
+      stubCleanupClient(buildFakeS3DeleteStub())
+      stubAdapter({ read: 'n5a1-plain-string', signedPut: new StorageUploadError('Failed', { originalError: 'n5a1-text-only' }) })
+      stubFetchSuccess()
+
+      const result = await runCheck(VALID_CREDS)
+
+      expect(result.checks.find((x) => x.capability === 'read')?.error).to.equal('n5a1-plain-string')
+      expect(result.checks.find((x) => x.capability === 'signedUrlPut')?.error).to.equal('Failed: n5a1-text-only')
+      const warns = warnLines()
+      expect(warns.map((r) => [r.message, fieldsOf(r)])).to.deep.equal([
+        ['S3 read check failed', {}],
+        ['S3 signedUrlPut check failed', {}],
+      ])
+      expect(JSON.stringify(checkLines())).to.not.contain('n5a1-')
     })
   })
 })
