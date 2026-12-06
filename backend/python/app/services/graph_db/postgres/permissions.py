@@ -107,10 +107,11 @@ ORDER BY kind, n""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).
 # where the rows are: every column of every row, in a total order (a grant's group sorted by connector, its keys sorted by array_agg DISTINCT). Equal fingerprints in two
 # snapshots are equal rows, so a page of a listing can take its probe's read of them without decoding them again; ``n`` (the source accounts' edge order) can only make
 # two equal states differ, which sends the page to its own read.
-_VIEWER_PRINT = ("/* pipeshub:kg.viewer_print */ SELECT (SELECT md5(coalesce(string_agg(format('%L,%L,%L,%L,%L,%s', g.kind, g.coll, g.id, g.cid, g.via, g.n), ';' "
-                 "ORDER BY g.kind, g.n, g.coll, g.id, g.cid, g.via), '')) FROM (" + _GATE_SQL.split("*/", 1)[1] + ") g) AS gate, "
-                 "(SELECT md5(coalesce(string_agg(v.app_sk::text || ':' || v.sks::text, ';' ORDER BY v.app_sk), '')) FROM ("
-                 + VIEWER_GRANTS.split("*/", 1)[1].replace("$3::bigint[]", "$5::bigint[]").replace("$4::text[]", "$6::text[]") + ") v) AS grants")
+_VIEWER_PRINT = """/* pipeshub:kg.viewer_print */ SELECT (SELECT md5(coalesce(string_agg(format('%L,%L,%L,%L,%L,%s', g.kind, g.coll, g.id, g.cid, g.via, g.n), ';'
+        ORDER BY g.kind, g.n, g.coll, g.id, g.cid, g.via), '')) FROM (__GATE__) g) AS gate,
+    (SELECT md5(coalesce(string_agg(v.app_sk::text || ':' || v.sks::text, ';' ORDER BY v.app_sk), '')) FROM (__GRANTS__) v) AS grants""".replace(
+    "__GATE__", _GATE_SQL.split("*/", 1)[1]).replace(
+    "__GRANTS__", VIEWER_GRANTS.split("*/", 1)[1].replace("$3::bigint[]", "$5::bigint[]").replace("$4::text[]", "$6::text[]"))
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``
 # on Neo4j: without it the user is no grantee, holds no link and gates nothing, so ``_gate_rows`` answers None. A limited app (accessLimit set)
 # ignores the edges and links above and is gated for whom the limit admits, when it is this org's (access_sql.app_of_org: its orgId, or none
