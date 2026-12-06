@@ -927,7 +927,7 @@ class TestAuditLogRestrictionChanges:
         atlassian_api.on("GET", f"{API}/content/p1", {**content("p1"), "type": "page"})
         restricted = {"n": 0}
 
-        def p1_restrictions(_request: Any) -> Any:
+        def p1_restrictions(_request: httpx.Request) -> httpx.Response:
             restricted["n"] += 1  # the content sync's read sees it open; the audit pass's read sees it restricted
             return json_response(
                 restricted_to(users=[{"userKey": "alice"}]) if restricted["n"] > 1 else {"viewContentRestrictions": {"results": []}}
