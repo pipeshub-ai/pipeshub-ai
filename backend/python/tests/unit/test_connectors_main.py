@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import contextvars
+import gc
 import json
 import logging
 import types
@@ -20,6 +21,14 @@ from tests.support.host_header import POISONED_HOSTS, request_with_host
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _gc_threshold_left_as_found() -> Iterator[None]:
+    """The lifespan sets the collector's thresholds, which are the process's: a test worker keeps its own."""
+    was = gc.get_threshold()
+    yield
+    gc.set_threshold(*was)
 
 
 
