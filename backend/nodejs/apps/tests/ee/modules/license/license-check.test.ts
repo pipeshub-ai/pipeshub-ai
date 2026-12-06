@@ -220,6 +220,36 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
+    it('denies sync once the license in force stops verifying, though a renewal dated ahead still does', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(store.answer()).to.deep.include({ allowed: true });
+      const otherAddress = 'https://other.license.test';
+      process.env[PUBLIC_URL_ENV] = otherAddress;
+      try {
+        // The renewal names the new address, so the license in force no longer verifies here.
+        await installLicense(
+          store,
+          signed(
+            payload({
+              licenseId: 'lic_renewal',
+              url: otherAddress,
+              startDate: at(NOW, DAY_MS).toISOString(),
+              endDate: at(NOW, 40 * DAY_MS).toISOString(),
+            }),
+          ),
+          NOW,
+        );
+        expect((await licenseStatus(store, NOW)).status).to.equal('pending');
+        expect(await publishAt(NOW)).to.deep.equal({
+          allowed: false,
+          until: null,
+          status: 'pending',
+        });
+      } finally {
+        process.env[PUBLIC_URL_ENV] = ADDRESS;
+      }
+    });
+
     it('allows sync with a valid key, through grace, and stops at the end of grace', async () => {
       const result = await installLicense(store, signed(payload()), NOW);
       expect(result).to.deep.include({

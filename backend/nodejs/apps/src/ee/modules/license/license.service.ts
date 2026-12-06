@@ -98,14 +98,19 @@ const evaluate = (valid: VerifiedLicense[], now: Date): LicenseEvaluation =>
 /**
  * The answer for the connectors, or null to write nothing. Until the release
  * that turns the check on, an install where no license has ever started (none
- * installed, or only one dated ahead) keeps its key missing, which the
- * connectors read as licensed. Once one has started, the license decides.
+ * installed, or only valid ones dated ahead) keeps its key missing, which the
+ * connectors read as licensed. Once one has started, the license decides: a
+ * pending evaluation with an installed file that no longer verifies is a
+ * license that stopped counting while its renewal waits, so sync is denied
+ * rather than left on the answer that license wrote.
  */
 export function permissionSyncAnswer(
   evaluation: LicenseEvaluation,
   installed: number,
+  valid: number,
 ): PermissionSyncAnswer | null {
-  if (installed === 0 || evaluation.status === 'pending') return null;
+  if (installed === 0) return null;
+  if (evaluation.status === 'pending' && valid === installed) return null;
   const license = evaluation.effective;
   if (!license || !licenseGrants(license.payload, PERMISSION_SYNC_FEATURE)) {
     return { allowed: false, until: null, status: evaluation.status };
@@ -140,7 +145,11 @@ export async function licenseStatus(
     status: evaluation.status,
     license: viewOf(evaluation.effective ?? evaluation.latest),
     upcoming: viewOf(evaluation.upcoming),
-    permissionSync: permissionSyncAnswer(evaluation, files.length),
+    permissionSync: permissionSyncAnswer(
+      evaluation,
+      files.length,
+      valid.length,
+    ),
     ignored: files.length - valid.length,
   };
 }
@@ -162,7 +171,11 @@ export function publishPermissionSync(
   const pass = publishing.then(async () => {
     const at = now();
     const { files, valid } = await loadLicenses(store, at);
-    const answer = permissionSyncAnswer(evaluate(valid, at), files.length);
+    const answer = permissionSyncAnswer(
+      evaluate(valid, at),
+      files.length,
+      valid.length,
+    );
     if (
       answer &&
       !sameAnswer(await store.read(PERMISSION_SYNC_LICENCE_KEY), answer)
@@ -230,7 +243,8 @@ async function installOne(
     checkLicense(input, at);
     if (neverInForce(candidate, others, at))
       throw new LicenseError('NEVER_IN_FORCE');
-    // shortcut: serialized in this process only; two processes installing at the same moment can still lose one.
+    // shortcut: serialized in this process only, so two processes installing at the same moment can still lose
+    // one; installs are rare admin actions. Move to a compare-and-set on the store if they become frequent.
     await store.write(LICENSE_FILES_KEY, {
       licenses: [...files.filter((file) => file !== existing), candidate.file],
     });
