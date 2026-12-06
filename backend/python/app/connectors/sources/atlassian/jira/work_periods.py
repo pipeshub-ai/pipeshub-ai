@@ -155,43 +155,58 @@ async def save_project_work_periods(
 ) -> None:
     """Save a project's versions and sprints. ``versions`` None means the read failed,
     so they stay as stored. A failure here is logged, never raised: the issue sync
-    of the project has already run and must not be failed by them."""
+    of the project has already run and must not be failed by them. A keep that
+    fails marks the full sync incomplete (``keep_stored_work_periods``), so its
+    unlink leaves the project's periods alone."""
     common = {
         "connector_name": connector_name, "connector_id": connector_id, "group_external_id": project_id,
         "group_type": RecordGroupType.PROJECT,
     }
-    try:
-        if sprints:
+    if sprints:
+        try:
             stats = await save_work_periods(processor, sprints, **common)
             logger.debug("Sprints of %s: %d new, %d updated, %d unchanged",
                          project_key, stats.new, stats.updated, stats.unchanged)
-        # No issue read this run may name an older sprint; it stays with its project.
-        await keep_stored_work_periods(
-            processor, None, None, connector_id=connector_id, group_external_id=project_id,
-            record_type=RecordType.ITERATION,
-        )
-    except Exception as e:
-        logger.warning("Could not save the sprints of project %s: %s", project_key, e)
-    if versions is None:
-        try:
-            await keep_stored_work_periods(
-                processor, sync_point, versions_sync_point_key(project_id), connector_id=connector_id,
-                group_external_id=project_id, record_type=RecordType.RELEASE,
-            )
         except Exception as e:
-            logger.warning("Could not keep the stored versions of project %s: %s", project_key, e)
-        return
-    try:
-        stats = await save_work_periods(processor, versions, **common)
-        removed = await withdraw_unlisted_work_periods(
-            processor, sync_point, versions_sync_point_key(project_id),
-            [p.external_id for p in versions], connector_id=connector_id,
-        )
-        logger.debug("Versions of %s: %d new, %d updated, %d unchanged, %d removed",
-                     project_key, stats.new, stats.updated, stats.unchanged, removed)
-    except Exception as e:
-        logger.warning("Could not save the versions of project %s: %s", project_key, e)
+            logger.warning("Could not save the sprints of project %s (%s)", project_key, type(e).__name__)
+    # Even after a failed save: no issue read this run may name an older sprint, and it stays with its project.
+    await _keep(processor, None, None, logger, connector_id, project_id, project_key, RecordType.ITERATION)
+    if versions is not None:
+        try:
+            stats = await save_work_periods(processor, versions, **common)
+            removed = await withdraw_unlisted_work_periods(
+                processor, sync_point, versions_sync_point_key(project_id),
+                [p.external_id for p in versions], connector_id=connector_id,
+            )
+            logger.debug("Versions of %s: %d new, %d updated, %d unchanged, %d removed",
+                         project_key, stats.new, stats.updated, stats.unchanged, removed)
+            return
+        except Exception as e:
+            logger.warning("Could not save the versions of project %s (%s)", project_key, type(e).__name__)
+    await _keep(
+        processor, sync_point, versions_sync_point_key(project_id), logger, connector_id, project_id, project_key,
+        RecordType.RELEASE,
+    )
 
+
+async def _keep(
+    processor: DataSourceEntitiesProcessor,
+    sync_point: SyncPoint | None,
+    key: str | None,
+    logger: Logger,
+    connector_id: str,
+    project_id: str,
+    project_key: str,
+    record_type: RecordType,
+) -> None:
+    try:
+        await keep_stored_work_periods(
+            processor, sync_point, key, connector_id=connector_id, group_external_id=project_id,
+            record_type=record_type,
+        )
+    except Exception as e:
+        kind = "sprints" if record_type is RecordType.ITERATION else "versions"
+        logger.warning("Could not keep the stored %s of project %s (%s)", kind, project_key, type(e).__name__)
 
 __all__ = [
     "SprintsSeen",

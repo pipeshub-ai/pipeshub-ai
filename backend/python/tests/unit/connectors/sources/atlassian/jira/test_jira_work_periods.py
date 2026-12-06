@@ -93,6 +93,7 @@ class Store:
         self.deleted: list[str] = []
         self.kept: list[str] = []
         self.full_sync = False
+        self.note_full_sync_gap = MagicMock()
         self.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: self.records.get(ext))
         self.get_records_by_external_ids = AsyncMock(
             side_effect=lambda _c, ids: {ext: self.records[ext] for ext in ids if ext in self.records},
@@ -386,6 +387,51 @@ class TestConnectorWritesPeriods:
         assert sprint_ids <= set(store.kept), "a sprint goes with its project, not with the issues read this run"
         assert store.deleted == []
 
+    async def test_a_failed_sprint_save_still_keeps_the_stored_sprints(self, flavour: str) -> None:
+        store = Store()
+        connector, _ = _build(flavour, store)
+        sprints = CLOUD_SPRINTS if flavour == "cloud" else DC_SPRINTS
+        await _read_issues(connector, sprints)
+        await connector._sync_project_work_periods(_project())
+        sprint_ids = {r.id for r in store.periods().values() if r.record_type is RecordType.ITERATION}
+        assert sprint_ids
+        store.full_sync = True
+        store.get_records_by_external_ids.side_effect = ConnectionError("graph unavailable")
+
+        await _read_issues(connector, sprints)
+        await connector._sync_project_work_periods(_project())
+
+        assert sprint_ids <= set(store.kept), "a failed save must not leave the stored sprints to the unlink"
+        store.note_full_sync_gap.assert_not_called()
+
+    async def test_a_failed_versions_save_keeps_the_stored_versions(self, flavour: str) -> None:
+        store = Store()
+        connector, _ = _build(flavour, store)
+        await connector._sync_project_work_periods(_project())
+        version_ids = {r.id for r in store.periods().values() if r.record_type is RecordType.RELEASE}
+        store.full_sync = True
+        store.get_records_by_external_ids.side_effect = ConnectionError("graph unavailable")
+
+        await connector._sync_project_work_periods(_project())
+
+        assert version_ids and version_ids <= set(store.kept)
+
+    async def test_a_failed_keep_marks_the_full_sync_incomplete_and_names_no_error_text(
+        self, flavour: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        store = Store()
+        connector, read_versions = _build(flavour, store)
+        await connector._sync_project_work_periods(_project())
+        read_versions.return_value = _resp(500, {"errorMessages": ["try later"]})
+        store.full_sync = True
+        store.get_records_by_record_type.side_effect = ConnectionError("secret-bearing detail")
+
+        with caplog.at_level(logging.WARNING):
+            await connector._sync_project_work_periods(_project())
+
+        assert store.note_full_sync_gap.call_count == 2, "the sprints' keep and the versions' keep"
+        assert "secret-bearing detail" not in caplog.text
+
     async def test_a_failed_versions_read_does_not_fail_the_issue_sync(self, flavour: str) -> None:
         store = Store()
         connector, read_versions = _build(flavour, store)
@@ -456,3 +502,51 @@ async def test_cloud_removing_a_project_forgets_its_versions_listing() -> None:
     assert await connector._delete_project(PROJECT_ID, PROJECT_KEY) is True
 
     assert versions_sync_point_key(PROJECT_ID) not in connector.issues_sync_point.data
+
+
+@pytest.mark.parametrize("then", ["returns", "raises_incomplete"])
+async def test_a_full_sync_whose_versions_read_failed_and_whose_keep_failed_unlinks_nothing(
+    flavour: str, then: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the sync runner and the real processor: the versions read answers no list, so the stored versions
+    are to be kept, and reading them from the graph fails. Jira's own coverage still says complete, and the runner
+    unlinks even after IncompleteSyncError; the gap the keep noted is what leaves the periods' edges in place."""
+    from app.config.constants.arangodb import AppStatus
+    from app.connectors.core.base.connector.connector_service import IncompleteSyncError
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+    from app.connectors.core.sync import sync_runner
+    from app.connectors.core.sync.sync_runner import run_sync_task
+
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    log = logging.getLogger("test.jira.periods.runner")
+    processor = DataSourceEntitiesProcessor(log, MagicMock(), MagicMock())
+    processor.get_records_by_record_type = AsyncMock(side_effect=ConnectionError("graph unavailable"))
+    jira, read_versions = _build(flavour, Store())
+    jira.data_entities_processor = processor
+    read_versions.return_value = _resp(200, None)
+    gp = AsyncMock()
+    gp.get_document = AsyncMock(return_value={"id": "conn-1", "status": AppStatus.FULL_SYNCING.value})
+    gp.unlink_nodes_missed_by_full_sync = AsyncMock(return_value=(4, True))
+
+    async def run_sync() -> None:
+        processor._note_full_sync_seen("conn-1", "records", "issue-record")
+        await jira._sync_project_work_periods(_project())
+        if then == "raises_incomplete":
+            raise IncompleteSyncError("1 project failed")
+
+    connector = MagicMock()
+    connector.data_entities_processor = processor
+    connector.run_sync = run_sync
+    connector.full_sync_coverage = jira.full_sync_coverage
+    assert jira.full_sync_coverage().complete, "Jira alone would let the unlink run"
+
+    if then == "returns":
+        await run_sync_task(connector, "conn-1", gp, log, start_status=AppStatus.FULL_SYNCING.value)
+    else:
+        with pytest.raises(IncompleteSyncError):
+            await run_sync_task(connector, "conn-1", gp, log, start_status=AppStatus.FULL_SYNCING.value)
+
+    assert processor.get_records_by_record_type.await_count >= 1
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()

@@ -3945,7 +3945,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 ctx=f"reading the versions of {project.short_name}",
             )
         except Exception as e:
-            self.logger.warning("Could not read the versions of project %s: %s", project.short_name, e)
+            self.logger.warning("Could not read the versions of project %s (%s)", project.short_name, type(e).__name__)
             return None
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(

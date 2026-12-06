@@ -2691,7 +2691,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 _read, logger=self.logger, label=f"versions of {project.short_name}", max_attempts=3,
             )
         except Exception as e:
-            self.logger.warning("Could not read the versions of project %s: %s", project.short_name, e)
+            self.logger.warning("Could not read the versions of project %s (%s)", project.short_name, type(e).__name__)
             return None
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(
