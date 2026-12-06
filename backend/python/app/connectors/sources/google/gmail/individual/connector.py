@@ -73,6 +73,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleAuthError,
     GoogleMailError,
     is_missing_scope_error,
+    is_unreadable_file_error,
 )
 from app.connectors.sources.google.common.datasource_refresh import (
     refresh_google_datasource_credentials,
@@ -860,7 +861,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                         executor=self._gmail_executor,
                     )
                     file_metadata = await drive_data_source.execute(
-                        metadata_request.execute
+                        functools.partial(metadata_request.execute, num_retries=GOOGLE_HTTP_NUM_RETRIES)
                     )
 
                     if file_metadata:
@@ -879,6 +880,15 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "
                             "is still indexed."
+                        )
+                        return None
+                    if is_unreadable_file_error(e):
+                        # Drive answers 403 or 404 when this mailbox's owner cannot open the file, so it
+                        # could never be downloaded or indexed.
+                        self.logger.info(
+                            f"Skipping the Google Drive file {drive_file_id} linked from message "
+                            f"{message_id}: the mailbox owner cannot open it. The email itself is "
+                            "still indexed."
                         )
                         return None
                     self.logger.warning(

@@ -1084,3 +1084,82 @@ class TestCreateConnector:
             data_entities_processor=processor,
         )
         assert result is not None
+
+
+# ===========================================================================
+# A linked Drive file the mailbox owner cannot open
+# ===========================================================================
+
+def _drive_http_error(status, reason):
+    import json
+
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    body = {"error": {"code": status, "message": "m", "errors": [{"reason": reason, "domain": "global"}]}}
+    return HttpError(httplib2.Response({"status": status}), json.dumps(body).encode(), uri="https://www.googleapis.com/drive/v3/files/f")
+
+
+_DRIVE_LINK = {
+    "attachmentId": None,
+    "driveFileId": "drive-123",
+    "stableAttachmentId": "drive-123",
+    "partId": "2",
+    "filename": None,
+    "mimeType": "application/vnd.google-apps.file",
+    "size": 0,
+    "isDriveFile": True,
+}
+
+
+class TestUnreadableDriveLink:
+    @staticmethod
+    def _drive_answering(mock_gc, *, error=None, metadata=None):
+        mock_drive_client = MagicMock()
+        mock_service = MagicMock()
+        execute = mock_service.files.return_value.get.return_value.execute
+        if error is not None:
+            execute.side_effect = error
+        else:
+            execute.return_value = metadata
+        mock_drive_client.get_client.return_value = mock_service
+        mock_gc.build_from_services = AsyncMock(return_value=mock_drive_client)
+        return execute
+
+    @pytest.mark.parametrize("status,reason", [(404, "notFound"), (403, "forbidden"), (403, "appNotAuthorizedToFile")])
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_file_the_owner_cannot_open_gets_no_record(self, mock_gc, connector, status, reason):
+        self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is None
+        connector._get_existing_record.assert_not_awaited()
+
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_missing_drive_scope_gets_no_record(self, mock_gc, connector):
+        self._drive_answering(mock_gc, error=_drive_http_error(403, "insufficientPermissions"))
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is None
+
+    @pytest.mark.parametrize("status,reason", [(500, "backendError"), (429, "rateLimitExceeded"), (403, "userRateLimitExceeded")])
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_passing_failure_keeps_the_attachment(self, mock_gc, connector, status, reason):
+        # A server or quota error says nothing about whether the owner can open the file.
+        self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is not None
+
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_metadata_read_is_retried_by_the_client(self, mock_gc, connector):
+        from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES
+
+        execute = self._drive_answering(
+            mock_gc, metadata={"name": "plan.pdf", "mimeType": "application/pdf", "size": "10"},
+        )
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment("user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is not None
+        assert result.record.record_name == "plan.pdf"
+        execute.assert_called_once_with(num_retries=GOOGLE_HTTP_NUM_RETRIES)
