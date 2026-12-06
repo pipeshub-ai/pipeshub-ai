@@ -389,9 +389,23 @@ def _module_binding(path: Path | None, name: str) -> tuple[bool, ast.AST | None]
     return False, None
 
 
+# What the analysis asks of a whole module, worked out once per tree: its source text (``ast.unparse`` of a 30,000-line provider is seconds) and the
+# names some function declares ``global``. Asked again for every constant and class attribute a statement names, these were the scan's whole cost. The
+# tree is kept beside its facts, so its id cannot be taken by another tree.
+_MODULE_FACTS: dict[int, tuple[ast.Module, str, frozenset[str]]] = {}
+
+
+def _module_facts(tree: ast.Module) -> tuple[str, frozenset[str]]:
+    hit = _MODULE_FACTS.get(id(tree))
+    if hit is None or hit[0] is not tree:
+        globals_ = frozenset(name for n in ast.walk(tree) if isinstance(n, ast.Global) for name in n.names)
+        hit = _MODULE_FACTS[id(tree)] = (tree, ast.unparse(tree), globals_)
+    return hit[1], hit[2]
+
+
 def _declared_global(tree: ast.Module, name: str) -> bool:
     """Whether some function declares ``global NAME`` (so it can rebind the module-level name)."""
-    return any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(tree))
+    return name in _module_facts(tree)[1]
 
 
 def _targets_of_stmt(n: ast.AST) -> set[str]:
@@ -409,7 +423,7 @@ def _closed_class_constant(attr: str, scope: _Scope, seen: frozenset[Any], depth
     """``self.ATTR``: assigned exactly once in a class body of this file, to a closed expression, and never reassigned through an instance or the class."""
     classes = [c for c in ast.walk(scope.tree) if isinstance(c, ast.ClassDef)]
     found = [n for c in classes for n in c.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and attr in _targets_of_stmt(n)]
-    src = ast.unparse(scope.tree)
+    src = _module_facts(scope.tree)[0]
     rebound = bool(re.search(rf"\b(?:self|cls|\w+)\.{re.escape(attr)}\s*(?:[+\-|]?=(?!=)|\.(?:append|extend|update|add|pop|clear)\()", src))
     if not found and not rebound:
         # defined on a base class in another file: exactly one class-body definition in the whole application
@@ -440,7 +454,7 @@ def _closed_constant(name: str, scope: _Scope, seen: frozenset[Any], depth: int)
 def _module_binding_in(scope: _Scope, name: str) -> tuple[bool, ast.AST | None]:
     local = [n for n in scope.tree.body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and name in _targets_of_stmt(n)]
     if local:  # defined in this very file: its text is not necessarily an application file (a probe's source), so check it directly
-        src = ast.unparse(scope.tree)
+        src = _module_facts(scope.tree)[0]
         mutated = bool(re.search(_MUTATION.pattern.replace("{name}", re.escape(name)), src)) or _declared_global(scope.tree, name)
         once = len(local) == 1 and isinstance(local[0], (ast.Assign, ast.AnnAssign)) and not mutated
         return once, (local[0].value if isinstance(local[0], (ast.Assign, ast.AnnAssign)) else None)
