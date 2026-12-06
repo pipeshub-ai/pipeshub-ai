@@ -61,7 +61,8 @@ async def test_an_unreadable_breaker_redis_pauses_without_calling() -> None:
     finally:
         bind_fleet_redis(None)
         await client.aclose()
-    assert calls == [] and err.value.sent is False and took < 3.0, (calls, err.value.sent, took)
+    # admit() reads twice before pausing, each read bounded by the 2 s op timeout
+    assert calls == [] and err.value.sent is False and took < 5.0, (calls, err.value.sent, took)
 
 
 async def test_the_charging_rate_is_kept_per_size_class(fleet, sim_clock) -> None:

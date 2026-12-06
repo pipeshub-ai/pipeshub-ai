@@ -50,8 +50,6 @@ HOLD_WINDOW_MS = 2 * 3600 * 1000
 HOLD_JOBS = 3
 HOLD_COOLDOWN_MS = 600_000
 REDIS_OP_TIMEOUT_S = 2.0
-# A healthy Redis answers the re-read in milliseconds once the loop runs again; a dead one still pauses the call fast.
-ADMIT_RETRY_TIMEOUT_S = 0.5
 
 ALLOW, REFUSE, TRIAL = 0, 1, 2
 
@@ -266,27 +264,28 @@ class FleetBreaker:
     def ledger_key(self, scope: str) -> str:
         return self._fleet.key(f"sg:hold:ledger:{{{scope}}}")
 
-    async def _run(
-        self, script: str, keys: list[str], *args: object, timeout_s: float = REDIS_OP_TIMEOUT_S
-    ) -> Any:  # noqa: ANN401
+    async def _run(self, script: str, keys: list[str], *args: object) -> Any:  # noqa: ANN401
         try:
-            return await asyncio.wait_for(self._fleet.client().eval(script, len(keys), *keys, *args), timeout_s)
+            return await asyncio.wait_for(self._fleet.client().eval(script, len(keys), *keys, *args), REDIS_OP_TIMEOUT_S)
         except Exception as exc:
             raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
     async def admit(self, pk: str, cls: str, job: str = "") -> Admission:
         """May a call go out? ``job`` is the waiting job's stage-state key ('' for a caller with none).
 
-        A failed read is tried once more, with a short timeout, before ``FleetBreakerUnavailable`` reaches the caller: a
-        worker loop held up by CPU-bound work times the read out while Redis is healthy. Admitting twice is safe: a closed breaker writes nothing,
-        the waiting set is a set, and a trial granted to a lost first reply is held by its lease, so the retry is refused."""
+        A failed read is tried once more before ``FleetBreakerUnavailable`` reaches the caller: a worker loop held up by
+        CPU-bound work times the read out while Redis is healthy. Admitting twice is safe: a closed breaker writes nothing,
+        the waiting set is a set, and a trial granted to a lost first reply is held by its lease, so the retry is refused.
+        The re-read keeps the full op timeout: a shorter one would cancel redis-py mid-read and drop the connection. A
+        trial granted to a lost re-read reply has no owner to settle it; its lease lapses after ``TRIAL_LEASE_MS``, the
+        same bound as a lost first reply. An unreachable Redis now pauses the call after two op timeouts, not one."""
         token = uuid.uuid4().hex
         keys = [self._key(pk, cls, "br"), self._key(pk, cls, "waiting"), self._key(pk, cls, "trials")]
         args = (job, self._now(), BASE_COOLDOWN_MS, TRIAL_LEASE_MS, STALE_WAITING_MS, UNCLAIMED_TRIAL_MS, token)
         try:
             code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args)
         except FleetBreakerUnavailable:
-            code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args, timeout_s=ADMIT_RETRY_TIMEOUT_S)
+            code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args)
         return Admission(int(code), int(retry_ms) / 1000.0, _s(granted))
 
     async def settle(self, pk: str, cls: str, outcome: str, *, token: str = "", was_closed: bool = True) -> Settlement:
