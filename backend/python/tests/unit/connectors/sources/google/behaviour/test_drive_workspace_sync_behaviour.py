@@ -5587,6 +5587,20 @@ async def test_a_member_a_domain_share_reaches_from_another_domain_keeps_their_g
     assert LABS in domain_members(ws, "example.com")
 
 
+async def test_without_a_licence_key_a_due_reach_answer_is_not_asked_and_waits(ws: Workspace) -> None:
+    two_domains(ws, reach_all=True)
+    await settle(ws)
+    age(ws)  # due to be asked again
+    before = json.dumps(_reach_state(ws, "example.com"), sort_keys=True)
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+    since = len(ws.http.requests)
+
+    await ws.sync()
+
+    assert not [r.path for r in ws.http.requests[since:] if r.path.endswith("/permissions")], "no sharing read"
+    assert json.dumps(_reach_state(ws, "example.com"), sort_keys=True) == before, "kept for a licensed run"
+
+
 async def test_google_answers_that_a_share_with_a_domain_reaches_its_own_people_only(ws: Workspace) -> None:
     two_domains(ws, reach_all=False)
     await settle(ws)

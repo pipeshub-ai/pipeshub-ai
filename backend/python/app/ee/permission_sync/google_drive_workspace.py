@@ -350,8 +350,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         own people only. A check that learns nothing (an error, or no file or person to ask) leaves the stored answer
         as it is and asks again next run, but a yes not answered again within DOMAIN_REACH_KEEP_MAX_MS is dropped.
         """
-        if len(domains) < 2:
-            return {}
+        if len(domains) < 2 or await self._copies_no_source_access():
+            return {}  # unlicensed: no file's sharing is read; stored candidates and answers wait for a licensed run
         now = get_epoch_timestamp_in_ms()
         # Stamped with the run's start, so "from an earlier run" is exact: two runs never start in the same millisecond,
         # but one may start in the millisecond the last one wrote its answers.
