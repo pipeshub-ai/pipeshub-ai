@@ -1178,7 +1178,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Their issues were written without their own grants (or lost them when withdrawn).
             self._newly_listed_account_ids = await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
                 self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
             # An account missing from the list is gone only after a complete read; one it shows deactivated or
             # without product access is ineligible whatever the read.
@@ -2464,7 +2464,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
             groups_members_map = await self._sync_user_groups(jira_users)
             # Only keys and leads are needed: skip the permission scheme read of every project.
             raw_projects = await self._list_projects_with_filter(*self._project_keys_filter())
@@ -3042,21 +3042,30 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             licensed.update(members)
         return licensed
 
+    async def _link_app_users(self, jira_users: list[AppUser]) -> None:
+        """Link the listed accounts. An address whose stored link names another account was given to a new one (an
+        account can be deleted and its email reassigned, https://support.atlassian.com/user-management/docs/
+        delete-a-managed-account/): the user's own grants were written for the old account, and an issue naming it is
+        not read again when nothing on it changes, so they go first. Removed before the link is rewritten: a failed
+        removal raises with the old account still stored, and the next pass tries again. Groups, roles and projects
+        are written again after this, and issues naming the new account are read again because it is newly listed
+        (``_note_newly_listed``)."""
+        stored = {u.email.lower(): u for u in self._stored_app_users if u.email and u.source_user_id}
+        for user in jira_users:
+            old = stored.get((user.email or "").lower())
+            if old and user.source_user_id and old.source_user_id != user.source_user_id:
+                await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, old.email)
+        await self.data_entities_processor.on_new_app_users(jira_users)
+
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
         """Take the connector away from stored users whose account Jira reports deactivated or
-        without product access, unless another account with their email was kept this run. Then the user
-        stays linked through that account, but loses what the old one was granted."""
+        without product access, unless another account with their email was kept this run (``_link_app_users``
+        took the old account's grants when it linked that one)."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
-        ineligible = [u for u in self._stored_app_users if u.source_user_id in ineligible_ids]
-        gone = [u for u in ineligible if (u.email or "").lower() not in kept_emails]
-        # An address given to a new account (an account can be deleted and its email reassigned,
-        # https://support.atlassian.com/user-management/docs/delete-a-managed-account/): the user's own grants were
-        # written for the old account, and an issue naming it is not read again when nothing on it changes. They go
-        # now; groups, roles and projects are written again this sync, and issues naming the new account are read
-        # again because it is newly listed (``_note_newly_listed``).
-        for u in ineligible:
-            if u not in gone:
-                await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, u.email)
+        gone = [
+            u for u in self._stored_app_users
+            if u.source_user_id in ineligible_ids and (u.email or "").lower() not in kept_emails
+        ]
         # A row that shows the account deactivated, or without product access, is evidence whatever the count; an
         # account missing from the list is held when many are, until later complete reads agree.
         absent = [u for u in gone if u.source_user_id not in self._seen_account_ids]

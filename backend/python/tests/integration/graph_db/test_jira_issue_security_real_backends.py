@@ -745,7 +745,7 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
     new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
                        org_id=world["org_id"], email=_email("dave", world["run"]), full_name="dave", is_active=True)
     listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
-    await processor.on_new_app_users(listed)  # as run_sync does, before the withdrawal
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
     await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
     assert not await _mismatches(world, readers, by_key)
     linked = {u.email for u in await processor.get_all_app_users(connector_id)}
@@ -760,7 +760,7 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
     for _ in range(2):
         connector._stored_app_users = await processor.get_all_app_users(connector_id)
         assert {u.source_user_id for u in connector._stored_app_users if u.email == new_dave.email} == {"acc-dave-new"}
-        await processor.on_new_app_users(listed)
+        await connector._link_app_users(listed)
         await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
         assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
 

@@ -57,6 +57,7 @@ from app.connectors.sources.atlassian.jira_cloud.connector import (
 from app.ee.permission_sync.jira_cloud import (
     GROUP_PAGE_SIZE,
 )
+from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import (
     AppRole,
     AppUser,
@@ -1481,7 +1482,6 @@ class TestFetchUsersPhases:
     async def test_withdraws_stored_users_jira_reports_ineligible(self) -> None:
         connector = _make_connector()
         connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
-        connector.data_entities_processor.remove_user_access_to_connector = AsyncMock()
         stored = [
             AppUser(id=f"node-{i}", app_name=Connectors.JIRA, connector_id="c", source_user_id=i, email=e, full_name=i)
             for i, e in (("dead", "a@x.com"), ("unlic", "b@x.com"), ("ok", "c@x.com"), ("old", "d@x.com"))
@@ -1498,54 +1498,58 @@ class TestFetchUsersPhases:
         )
         assert connector._stored_app_users == stored[2:], "the withdrawn no longer count as linked this sync"
 
-    @pytest.mark.asyncio
-    async def test_an_address_given_to_a_new_account_drops_the_old_accounts_grants_and_keeps_the_link(self) -> None:
-        """A deleted account's address given to a new account: the PipesHub user stays linked through the new one,
-        but what the old one was granted (as an issue's reporter, say) goes, since an unchanged issue is not read again."""
+    @staticmethod
+    def _linking_connector(stored: list[AppUser]) -> tuple[JiraConnector, MagicMock]:
         connector = _make_connector()
-        connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
-        connector.data_entities_processor.remove_user_access_to_connector = AsyncMock(return_value=3)
-        old = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="D@x.com", full_name="d")
-        ok = AppUser(id="node-c", app_name=Connectors.JIRA, connector_id="c", source_user_id="ok", email="c@x.com", full_name="c")
-        # Same domain, a longer address, the same local part elsewhere: unrelated people, each with their own account.
-        near = [AppUser(id=f"node-{e}", app_name=Connectors.JIRA, connector_id="c", source_user_id=e, email=e, full_name=e)
-                for e in ("dd@x.com", "d@x.co", "d@y.com")]
-        gone = AppUser(id="node-g", app_name=Connectors.JIRA, connector_id="c", source_user_id="gone", email="g@x.com", full_name="g")
-        connector._stored_app_users = [old, ok, *near, gone]
+        calls = MagicMock()
+        calls.attach_mock(AsyncMock(return_value=3), "remove")
+        calls.attach_mock(AsyncMock(), "link")
+        connector.data_entities_processor.remove_user_access_to_connector = calls.remove
+        connector.data_entities_processor.on_new_app_users = calls.link
+        connector._stored_app_users = stored
+        return connector, calls
+
+    @pytest.mark.asyncio
+    async def test_an_address_given_to_a_new_account_loses_the_old_accounts_grants_before_it_is_linked(self) -> None:
+        """A deleted account's address given to a new account: the user's grants written for the old account go
+        before the link names the new one; unrelated people, similar addresses included, keep theirs."""
+        def user(sid: str, email: str) -> AppUser:
+            return AppUser(id=f"node-{sid}", app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email=email, full_name=sid)
+        near = [user(e, e) for e in ("dd@x.com", "d@x.co", "d@y.com")]
+        connector, calls = self._linking_connector([user("old", "D@x.com"), *near])
+        listed = [user("new", "d@x.com"), *near]
+
+        await connector._link_app_users(listed)
+
+        assert calls.mock_calls == [call.remove("conn-jira-cov", "D@x.com"), call.link(listed)]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
+        old = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
         new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
+        connector, calls = self._linking_connector([old])
+        calls.remove.side_effect = GraphQueryError("graph down")
 
-        await connector._withdraw_ineligible_app_users([ok, *near, new], {"old", "gone"})
+        with pytest.raises(GraphQueryError):
+            await connector._link_app_users([new])
+        calls.link.assert_not_awaited()  # the stored link still names the old account
 
-        connector.data_entities_processor.remove_user_access_to_connector.assert_awaited_once_with("conn-jira-cov", "D@x.com")
-        # An ineligible account whose address nobody took is withdrawn as before, link and grants.
-        connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with(
-            "conn-jira-cov", [gone], drop_grants=True)
+        calls.remove.side_effect = None
+        await connector._link_app_users([new])
+        calls.remove.assert_awaited_with("conn-jira-cov", "d@x.com")
+        calls.link.assert_awaited_once_with([new])
 
     @pytest.mark.asyncio
-    async def test_a_later_sync_takes_nothing_once_the_link_names_the_new_account(self) -> None:
-        """Jira keeps listing the deleted account, but the stored link now names the new one: nothing is removed."""
-        connector = _make_connector()
-        connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
-        connector.data_entities_processor.remove_user_access_to_connector = AsyncMock()
+    async def test_a_later_pass_takes_nothing_once_the_link_names_the_new_account(self) -> None:
+        """Jira keeps listing the deleted account, but the stored link names the new one: nothing is removed."""
         new = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
-        connector._stored_app_users = [new]
+        connector, calls = self._linking_connector([new])
+        connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
 
+        await connector._link_app_users([new])
         await connector._withdraw_ineligible_app_users([new], {"old"})
 
-        connector.data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
-        connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_an_eligible_account_keeps_its_grants(self) -> None:
-        connector = _make_connector()
-        connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
-        connector.data_entities_processor.remove_user_access_to_connector = AsyncMock()
-        ok = AppUser(id="node-c", app_name=Connectors.JIRA, connector_id="c", source_user_id="ok", email="c@x.com", full_name="c")
-        connector._stored_app_users = [ok]
-
-        await connector._withdraw_ineligible_app_users([ok], set())
-
-        connector.data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
+        calls.remove.assert_not_awaited()
         connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
 
     @pytest.mark.asyncio
