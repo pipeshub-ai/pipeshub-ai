@@ -1206,13 +1206,26 @@ async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_wha
         return got
     monkeypatch.setattr(kh_listing, "indexed_fetch", fetch)
 
+    hits: list[object] = []          # what each page's index lookup answered (None: it walks)
+    real = kh_listing.KhListingMixin._kh_name_hits
+
+    async def spy(self, *a, **kw) -> object:
+        got = await real(self, *a, **kw)
+        hits.append(got)
+        return got
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", spy)
+
     async def walked(self, *a, **kw) -> None:
         return None
 
-    async def both(q: str, sort_dir: str) -> tuple[list[str], dict, list[str], dict]:
+    async def both(q: str, sort_dir: str, by_index: bool) -> tuple[list[str], dict, list[str], dict]:
         kw = {"granted_ids": readable, "sort_dir": sort_dir, "filters": {"search_query": q}}
         proofs.clear()
-        got, _, first = await walk(p, org, 2, **kw)
+        hits.clear()
+        with monkeypatch.context() as m:
+            if not by_index:      # a proved search never runs the trigram read, on any page
+                m.setattr(kgl, "NAME_NODES", "/* pipeshub:test.name_nodes_never */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::text IS NOT NULL AND $3::int IS NOT NULL")
+            got, _, first = await walk(p, org, 2, **kw)
         with monkeypatch.context() as m:
             m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
             want, _, old = await walk(p, org, 2, **kw)
@@ -1220,17 +1233,19 @@ async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_wha
     # 24 of 30 keep "item" (6 "rare"): proved past 5 within the first rows read, never past 30 (the read stops at what the sample says it needs, here all 31 rows).
     for hits_max, q, by_index, sort_dir in ((10, "rare", True, "ASC"), (5, "item", False, "ASC"), (5, "item", False, "DESC"), (30, "item", True, "ASC")):
         monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", hits_max)
-        got, first, want, old = await both(q, sort_dir)
+        got, first, want, old = await both(q, sort_dir, by_index)
         assert got == want and first["total"] == old["total"], (q, got, want)
         assert (not proofs or proofs[0] <= hits_max) == by_index, (hits_max, q, sort_dir, proofs)
+        assert hits and all((h is not None) == by_index for h in hits), (hits_max, q, sort_dir, hits)      # read by the index (a list), or walked
     # A connector whose keys hold a wide gap before one row (keys are shared by every node of the org): the probes that fall in the gap all land on that row, so it is
     # one row, not most of the sample, and a search that only it keeps still reads by the index (no proof: the sample already refused).
     await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9000000000, 3, 'far', 3, k.sk, 'zebra', 'zebra', "
                  "decode(regexp_replace(encode(convert_to('zebra', 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
     monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
     proofs.clear()
+    hits.clear()
     await walk(p, org, 2, granted_ids=readable, filters={"search_query": "zebra"})
-    assert proofs == [], proofs
+    assert proofs == [] and hits and hits[0] is not None, (proofs, hits)
 
 
 async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:
