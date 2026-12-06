@@ -36,3 +36,13 @@ def generate(kind: str, seed: int, count: int, *, access_limits: bool = True) ->
     pins one world of a seed for its shape."""
     rng = random.Random(seed)
     return [GENERATORS[kind](rng, access_limits=access_limits) for _ in range(count)]
+
+
+def linked(count: int) -> list[tuple[str, World]]:
+    """Up to ``count`` generated worlds of each generator (first seed) that link a user to a source account, named ``<kind>-<seed>-<index>``."""
+    seed = seeds()[0]
+    out: list[tuple[str, World]] = []
+    for kind in sorted(GENERATORS):
+        found = [(f"{kind}-{seed}-{i}", w) for i, w in enumerate(generate(kind, seed, world_count())) if w.links]
+        out += found[:count]
+    return out
