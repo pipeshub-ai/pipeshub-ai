@@ -1522,6 +1522,20 @@ class TestFetchUsersPhases:
             "conn-jira-cov", [gone], drop_grants=True)
 
     @pytest.mark.asyncio
+    async def test_a_later_sync_takes_nothing_once_the_link_names_the_new_account(self) -> None:
+        """Jira keeps listing the deleted account, but the stored link now names the new one: nothing is removed."""
+        connector = _make_connector()
+        connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
+        connector.data_entities_processor.remove_user_access_to_connector = AsyncMock()
+        new = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
+        connector._stored_app_users = [new]
+
+        await connector._withdraw_ineligible_app_users([new], {"old"})
+
+        connector.data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
+        connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_an_eligible_account_keeps_its_grants(self) -> None:
         connector = _make_connector()
         connector.data_entities_processor.withdraw_app_user_access = AsyncMock()

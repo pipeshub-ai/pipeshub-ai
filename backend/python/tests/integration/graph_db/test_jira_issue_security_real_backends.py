@@ -755,6 +755,15 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
                  users=listed)
     assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
 
+    # Later syncs: Jira still lists the deleted account (inactive), but the stored link names the new one now, so
+    # nothing is taken from the new account's own grants.
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        assert {u.source_user_id for u in connector._stored_app_users if u.email == new_dave.email} == {"acc-dave-new"}
+        await processor.on_new_app_users(listed)
+        await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
+        assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
 
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])
 async def test_a_reindex_does_not_grant_a_withdrawn_reporter_whose_email_is_in_the_payload(
