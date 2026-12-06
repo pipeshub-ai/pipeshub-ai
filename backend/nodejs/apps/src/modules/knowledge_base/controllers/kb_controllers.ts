@@ -71,7 +71,11 @@ const kbBeingDeleted = (): HttpError =>
 
 /** Fields of the record detail response read before a file replace. */
 interface RecordDetailData {
-  record?: { externalRecordId?: string; externalRevisionId?: string };
+  record?: {
+    externalRecordId?: string;
+    externalRevisionId?: string;
+    mimeType?: string;
+  };
   knowledgeBase?: { id?: string };
 }
 import {
@@ -79,6 +83,11 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import {
+  CONTENT_MISMATCH_MESSAGE,
+  contentMatchesType,
+  hasContentSignature,
+} from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
 import { createUploadCleanup } from '../utils/upload-cleanup';
@@ -1382,6 +1391,17 @@ export const updateRecord =
           );
         }
 
+        // The record keeps its type, and the stream serves the new bytes under it.
+        const recordMimeType = recordDetail.record?.mimeType;
+        if (
+          !contentMatchesType(
+            hasFileBuffer as Buffer, // the uploaded bytes (see hasFileBuffer above)
+            recordMimeType,
+          )
+        ) {
+          throw new BadRequestError(CONTENT_MISMATCH_MESSAGE);
+        }
+
         storageDocumentId = recordDetail?.record?.externalRecordId;
 
         if (!storageDocumentId) {
@@ -1399,7 +1419,11 @@ export const updateRecord =
         });
 
         try {
-          const fileBuffer = req.body.fileBuffer;
+          const fileBuffer = req.body.fileBuffer as FileBufferInfo;
+          // Store the checked bytes under the type they were checked against, not the client's.
+          if (hasContentSignature(recordMimeType)) {
+            fileBuffer.mimetype = recordMimeType;
+          }
           const storageToken = scopedStorageServiceJwtGenerator(
             orgId,
             appConfig.scopedJwtSecret,

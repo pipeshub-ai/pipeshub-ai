@@ -11888,7 +11888,14 @@ components:
 
         - `EXCEEDS_SIZE_LIMIT` / `UNSUPPORTED_TYPE` / `EMPTY_FILE` — rejected up
           front by the file processor. Programs and libraries (`.exe`, `.dll`,
-          `.so`, `.dylib`) are `UNSUPPORTED_TYPE`; a file with no bytes is `EMPTY_FILE`.
+          `.so`, `.dylib`) are `UNSUPPORTED_TYPE`, as is a file whose leading
+          bytes do not match the type it is stored as or the type of its file
+          name. The stored type comes from the extension of its
+          `files_metadata` `file_path` (else the file name), or from its MIME
+          type when that path has no known extension. Only PNG, JPEG, GIF,
+          WebP, PDF, DOC, XLS, PPT, DOCX, XLSX and PPTX are checked, by their
+          leading bytes (a ZIP or OLE header for Office files); a file with no
+          bytes is `EMPTY_FILE`.
         - `DUPLICATE_NAME` — skipped because a record with the same name already
           exists in the target KB/folder (or collided with another file in the
           same upload). The file was not added.
@@ -15058,6 +15065,16 @@ components:
         userCanConnect:
           type: boolean
           description: The requester can connect it themselves.
+        scope:
+          type: string
+          enum: [org, personal, unknown]
+          description: |
+            An action's instance: the organization's (`org`), or one person's
+            own (`personal`, only they can connect it); `userCanConnect` says
+            whether the requester can.
+            `unknown` when its owner could not be read: nobody is offered
+            Connect. MCP servers always read `org`. An answer saved before
+            scopes has none.
         needed:
           type: boolean
           description: |
@@ -49213,6 +49230,14 @@ paths:
         is named after the file (without its extension). When storage refuses the new file,
         the record is left as it was. A file within this route's limit but over storage's own is
         answered `413` by storage after the handler runs, with storage's sentence.
+
+        A file whose leading bytes do not match its own type, or the type the record is
+        served as, is answered `400` before anything is stored. Only PNG, JPEG, GIF, WebP, PDF,
+        DOC, XLS, PPT, DOCX, XLSX and PPTX are checked; other types, including macro-enabled
+        and template Office files, are not. Office files are checked by their container header
+        only (ZIP for DOCX, XLSX and PPTX; OLE for DOC, XLS and PPT), not by their format or
+        contents. When the record's own type is one of the checked types, the new file is
+        stored under that type instead of the MIME type the client sent.
 
         **Side effects:**
 

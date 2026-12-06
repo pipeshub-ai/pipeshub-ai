@@ -2040,6 +2040,8 @@
       "kindAction": "動作",
       "showMore": "顯示另外 {{count}} 個",
       "askAdmin": "請管理員連接",
+      "askOwner": "個人動作。請讓代理的擁有者進行切換。",
+      "ownerUnchecked": "無法確認誰可以連接它。請稍後再試。",
       "serviceAccount": "此代理使用自己的連線。請管理員在 Agent Builder 中連接 {{tools}}。",
       "toolsetUnavailable": "無法在此處開始登入。請在 Workspace → 動作 中連接。",
       "connectedAskAgain": "已連接。再問一次即可使用。",
