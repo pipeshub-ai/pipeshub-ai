@@ -69,3 +69,10 @@ sync that read nothing as succeeded; they pass with the audit's connector fixes.
 Notifications (no notification reader in this suite), the 10,000-ticket search window and dense windows (the harness
 runs them; too slow for CI), changes landing mid-listing (deferred ops), the knowledge-base reader token, and a 6.4
 Zammad that lists groups once a day (the stack lists every sync).
+
+## Gap-fill cases (`zammad_sim_gaps_test.py`)
+
+PAR-001 twenty-two people; ACL-007 deleted agent; ACL-008 changed e-mail; ACL-009 role removed and group deleted;
+SYNC-007 deleted article and renamed group; SYNC-008 full sync keeps ids; FILT-001 group "not in"; FILT-002/003 created
+and modified date filters; IDX-001 manual indexing and on demand; IDX-002 each indexing toggle; FAIL-007 user and
+role listings failing on a full sync.

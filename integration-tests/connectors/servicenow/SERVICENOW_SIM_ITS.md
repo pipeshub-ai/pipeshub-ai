@@ -69,3 +69,17 @@ and any request the simulator does not model, fail the test. A fault that never 
 OAuth sign-in and token refresh, the connection test's refusals, streaming article bodies and inline images, and
 notices other than the two above: the live suite and the simulator's in-process harness
 (`harness/servicenow_connector_in_process.py`) cover them.
+
+## Gap-fill cases (`servicenow_sim_gaps_test.py`)
+
+| Id | What it checks |
+| --- | --- |
+| PAR-001 | Every user with an e-mail (deactivated ones too) plus an unknown account; the creator opens what the sync account reads |
+| ACC-004 | A deleted user loses access on the next sync (strict xfail: only reconciled every 24 h, `_sync_users`) |
+| ACC-005 | The same on a full sync |
+| ACC-006 | A changed e-mail address |
+| ACC-007 | A revoked role, a deactivated group, a cleared company or location |
+| SYNC-007 | A retired article leaves and returns when published again |
+| FILT-001..004 | Knowledge base "not in", categories in/not in, modified and created date filters |
+| IDX-001/002 | Manual indexing and on demand; articles and attachments toggles |
+| FAIL-005/006 | Membership listing or article listing failing on a full sync |
