@@ -4086,6 +4086,28 @@ class TestWorkStatusFields:
         assert saved.story_points == 3.5
         assert saved.labels == ["triaged"], "fields the search returned are still saved"
 
+    async def test_a_stored_ticket_the_typed_read_cannot_build_is_not_overwritten(self, jira, db, store, search) -> None:
+        """Neo4j and ArangoDB answer None for a stored ticket they cannot build: the update would clear its sprints."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/field", dc_field_list("customfield_10101", "customfield_10106"))
+        search.add("ENG", 0, [dc_wont_do_issue("1001", "ENG-1", ts(3), "customfield_10101", "customfield_10106")])
+        first, _ = await make_connector(db, store)
+        await first.run_sync()
+
+        jira.on("GET", f"{API}/field", json_response({"errorMessages": ["Internal server error"]}, status=500))
+        edited = dc_plain_issue("1001", "ENG-1", ts(5), "customfield_10101", "customfield_10106")
+        edited["fields"]["labels"] = ["triaged"]
+        search.pages.clear()
+        search.add("ENG", 0, [edited])
+        db.typed_unbuildable.add("1001")
+        second, _ = await make_connector(db, store)
+        await second.run_sync()
+
+        saved = tickets(db)["1001"]
+        assert saved.iterations == ["ENG Sprint 22", "ENG Sprint 21, hardening"]
+        assert saved.story_points == 3.5
+        assert saved.labels != ["triaged"], "the write waits until the stored ticket can be read"
+
     async def test_a_field_created_between_runs_is_read_by_the_next_run(self, jira, db, store, search) -> None:
         stub_site(jira, search)
         full = json.loads(dc_field_list("customfield_10101", "customfield_10106").content)

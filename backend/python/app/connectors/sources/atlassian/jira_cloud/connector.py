@@ -152,10 +152,10 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
+    stored_work_ticket,
     with_stored_work_fields,
     work_field_ids,
     work_fields_of,
-    work_fields_unread,
 )
 from app.connectors.sources.atlassian.jira.work_periods import (
     SprintsSeen,
@@ -5446,12 +5446,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         parent_record_id = parent_external_id
         parent_record_type = RecordType.TICKET if parent_external_id else None
 
-        stored_ticket = existing_record
-        if existing_record is not None and work_fields_unread(issue_data["work_fields"]):
-            # Raises rather than answering None: a failed read taken for "nothing stored" would clear the stored sprints and story points.
-            stored_ticket = await self.data_entities_processor.get_typed_record_by_external_id(
-                self.connector_id, issue_id, raise_on_error=True,
-            )
+        stored_ticket = await stored_work_ticket(
+            self.data_entities_processor, self.connector_id, existing_record, issue_data["work_fields"],
+        )
 
         # Every ticket is a root node
         issue_record = TicketRecord(

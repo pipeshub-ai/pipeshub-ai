@@ -11,13 +11,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     custom_field_ids_by_key,
 )
 from app.models.entities import Record, TicketRecord
 from app.models.work_state import StateCategory
+
+if TYPE_CHECKING:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
 
 # Keys of field_registry.CUSTOM_FIELD_SCHEMAS, so the live enrichment and the sync
 # read the same fields.
@@ -244,9 +249,36 @@ def with_stored_work_fields(work: dict[str, Any], stored: Record | None) -> dict
     return kept
 
 
+class StoredTicketUnreadError(RuntimeError):
+    """A stored ticket whose sprints or story points must be kept could not be read as a ticket."""
+
+
+async def stored_work_ticket(
+    processor: DataSourceEntitiesProcessor, connector_id: str, existing: Record | None, work: dict[str, Any],
+) -> Record | None:
+    """The stored record ``with_stored_work_fields`` keeps sprints and story points from.
+
+    The ticket itself is read only when a work field was not read. A failed read
+    raises, and so does a stored ticket the store cannot build (both graph stores
+    answer None for it): taken for "nothing stored", the write would clear its
+    sprints and points, so the issue fails to build and is read again later. A
+    placeholder is a base Record with no ticket behind it, so nothing is stored
+    to keep and its promotion goes ahead.
+    """
+    if existing is None or not work_fields_unread(work):
+        return existing
+    typed = await processor.get_typed_record_by_external_id(
+        connector_id, existing.external_record_id, raise_on_error=True,
+    )
+    if typed is None and not existing.is_placeholder:
+        raise StoredTicketUnreadError(f"the stored ticket {existing.external_record_id} could not be read")
+    return typed
+
+
 __all__ = [
     "CANCELLED_RESOLUTIONS",
     "WORK_SYSTEM_FIELDS",
+    "StoredTicketUnreadError",
     "WorkFieldIds",
     "jira_state_category",
     "sprint_external_id",
@@ -254,6 +286,7 @@ __all__ = [
     "sprint_record_ids",
     "sprints_of",
     "story_points_of",
+    "stored_work_ticket",
     "with_stored_work_fields",
     "work_field_ids",
     "work_fields_unread",

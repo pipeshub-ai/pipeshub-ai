@@ -1,11 +1,15 @@
 """Reading where a Jira issue stands from the fields the issue search returns."""
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
 from app.connectors.sources.atlassian.jira.work_fields import (
+    StoredTicketUnreadError,
     WorkFieldIds,
     jira_state_category,
     sprint_names,
+    stored_work_ticket,
     story_points_of,
     with_stored_work_fields,
     work_field_ids,
@@ -267,3 +271,54 @@ class TestSprintIds:
 
         assert doc["iterationIds"] == ["jira-sprint-10000-41", "jira-sprint-10000-7"]
         assert TicketRecord.from_arango_record(doc, ticket.to_arango_base_record()).iteration_ids == doc["iterationIds"]
+
+
+class TestStoredWorkTicket:
+    """The stored ticket whose sprints and points an issue with unread work fields keeps."""
+
+    IDS = WorkFieldIds(sprint=("customfield_10020",), story_points=("customfield_10016",))
+
+    @staticmethod
+    def _processor(answer: Record | None) -> MagicMock:
+        processor = MagicMock()
+        processor.get_typed_record_by_external_id = AsyncMock(return_value=answer)
+        return processor
+
+    @staticmethod
+    def _existing(*, placeholder: bool = False) -> Record:
+        return Record(
+            id="rec-1", org_id="o", record_name="r", record_type=RecordType.TICKET, external_record_id="1",
+            version=0, origin="CONNECTOR", connector_name="JIRA", connector_id="c", is_placeholder=placeholder,
+        )
+
+    async def test_a_stored_ticket_the_store_cannot_build_raises(self) -> None:
+        processor = self._processor(None)
+
+        with pytest.raises(StoredTicketUnreadError):
+            await stored_work_ticket(processor, "c", self._existing(), work_fields_of({}, None))
+
+        processor.get_typed_record_by_external_id.assert_awaited_once_with("c", "1", raise_on_error=True)
+
+    async def test_a_placeholder_with_no_ticket_behind_it_is_promoted(self) -> None:
+        assert await stored_work_ticket(
+            self._processor(None), "c", self._existing(placeholder=True), work_fields_of({}, None),
+        ) is None
+
+    async def test_the_typed_ticket_is_returned_when_it_reads(self) -> None:
+        ticket = _stored_ticket()
+        assert await stored_work_ticket(
+            self._processor(ticket), "c", self._existing(), work_fields_of({}, None),
+        ) is ticket
+
+    async def test_work_fields_all_read_need_no_typed_read(self) -> None:
+        processor = self._processor(None)
+        existing = self._existing()
+        work = work_fields_of({"customfield_10020": None, "customfield_10016": 3}, self.IDS)
+
+        assert await stored_work_ticket(processor, "c", existing, work) is existing
+        processor.get_typed_record_by_external_id.assert_not_awaited()
+
+    async def test_a_new_issue_needs_no_typed_read(self) -> None:
+        processor = self._processor(None)
+        assert await stored_work_ticket(processor, "c", None, work_fields_of({}, None)) is None
+        processor.get_typed_record_by_external_id.assert_not_awaited()

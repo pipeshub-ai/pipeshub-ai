@@ -3725,6 +3725,34 @@ class TestWorkStatusFields:
         assert db.records["1"].story_points == 5.0
         assert db.records["1"].labels == ["triaged"], "fields the search returned are still saved"
 
+    async def test_a_stored_ticket_the_typed_read_cannot_build_is_not_overwritten(
+        self, api, db, checkpoints, search,
+    ) -> None:
+        """The sprint field is unread, so the stored ticket must supply the sprints and points; the store answers None
+        for a ticket it cannot build. Written anyway, the update would clear them: the issue waits for a later read."""
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        edited = plain_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")
+        edited["fields"]["labels"] = ["triaged"]
+        search.add("ENG", None, [
+            {"issues": [wont_do_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [edited]},
+        ])
+        first, _ = await ready_connector(db, checkpoints)
+        await first._discover_work_field_ids()
+        await first._sync_all_project_issues([project("ENG", "10000")], [], None)
+        db.typed_unbuildable.add("1")
+
+        second, _ = await ready_connector(db, checkpoints)
+        await second._discover_work_field_ids()
+        await second._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].labels != ["triaged"], "the write waits until the stored ticket can be read"
+
     async def test_a_field_created_between_runs_is_read_by_the_next_run(self, api, site_db, checkpoints, search) -> None:
         stub_site(api)
         without_points = [f for f in field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)
