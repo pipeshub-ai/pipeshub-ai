@@ -417,7 +417,8 @@ const answerLine = (
     typeof answer.text === 'string' ? oneLine(answer.text) : undefined;
   const said = answer.optionIds.flatMap((id): string[] => {
     if (id === NO_PREFERENCE_ID) return [NO_PREFERENCE_TEXT];
-    if (id === SOMETHING_ELSE_ID) return typed ? [typed] : [];
+    // Typed words beside options of records may name one: the answer says only that a choice was made.
+    if (id === SOMETHING_ELSE_ID) return !ofRecords && typed ? [typed] : [];
     const index = options.findIndex((o) => isObj(o) && o.id === id);
     const option = options[index];
     if (!isObj(option)) return ofRecords ? [CHOICE_MADE] : [];
@@ -584,8 +585,8 @@ const CARD_OWN_OPTION_IDS: readonly string[] = [
  */
 const savedQuestions = (
   messages: readonly CardMessage[],
-): Map<string, Set<string>> => {
-  const out = new Map<string, Set<string>>();
+): Map<string, { ids: Set<string>; ofRecords: boolean }> => {
+  const out = new Map<string, { ids: Set<string>; ofRecords: boolean }>();
   for (const message of messages) {
     for (const tool of message.tools ?? []) {
       if (!isCardTool(tool)) continue;
@@ -599,12 +600,15 @@ const savedQuestions = (
           if (isObj(option) && typeof option.id === 'string')
             ids.add(option.id);
         }
-        out.set(question.uuid, ids);
+        out.set(question.uuid, { ids, ofRecords: isRecordQuestion(question) });
       }
     }
     const block = parseAnswerChoices(message.answerChoices);
     if (block !== undefined)
-      out.set(block.id, new Set(block.options.map((o) => o.id)));
+      out.set(block.id, {
+        ids: new Set(block.options.map((o) => o.id)),
+        ofRecords: isRecordQuestion(block),
+      });
   }
   return out;
 };
@@ -612,7 +616,8 @@ const savedQuestions = (
 /**
  * `answers` when every one names a question a saved message asked and only that question's options (or the card's own
  * "something else" / "no preference"); otherwise undefined, so none of them is kept (the reply stays its text). An
- * id the client made up is never stored or passed on.
+ * id the client made up is never stored or passed on, nor are words typed for a question of records (they may name
+ * one).
  */
 export const checkedCardAnswers = <
   A extends { questionUuid: string; optionIds: string[] },
@@ -626,11 +631,15 @@ export const checkedCardAnswers = <
     const allowed = questions.get(answer.questionUuid);
     if (
       allowed === undefined ||
-      !answer.optionIds.every((id) => allowed.has(id))
+      !answer.optionIds.every((id) => allowed.ids.has(id))
     )
       return undefined;
   }
-  return [...answers];
+  return answers.map((answer) => {
+    if (!questions.get(answer.questionUuid)!.ofRecords) return answer;
+    const { text: _typed, ...rest } = answer as A & { text?: unknown };
+    return rest as A;
+  });
 };
 
 /**

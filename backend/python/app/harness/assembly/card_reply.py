@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from app.agents.agent_loop.card_answers import answered_words, card_question_details
+from app.agents.agent_loop.card_answers import card_question_details, question_answer
 
 if TYPE_CHECKING:
     from app.harness.assembly.context import RunContext
@@ -37,10 +37,10 @@ def card_replies(run: RunContext) -> tuple[CardReply, ...]:
         replies: list[CardReply] = []
         for item in run.card_answers:
             uuid = str(item["questionUuid"])
-            question, labels, typed = saved.get(uuid, ("", {}, frozenset()))
-            said = answered_words(labels, item.get("optionIds") or [], item.get("text"), typed)  # type: ignore[arg-type]
+            question = saved.get(uuid, ("", {}, frozenset()))
+            said = question_answer(question, item.get("optionIds") or [], item.get("text"))  # type: ignore[arg-type]
             if said:
-                replies.append(CardReply(uuid, question, said))
+                replies.append(CardReply(uuid, question[0], said))
         return tuple(replies)
     return tuple(
         CardReply(None, question, answer.strip()) for question, answer in _ANSWER_LINE.findall(run.query or "") if answer.strip()

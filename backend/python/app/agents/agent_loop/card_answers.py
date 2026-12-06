@@ -18,8 +18,8 @@ read as ``RECORD_CHOICE_QUESTION`` and its options as "Option N", whatever the s
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.agents.agent_loop.parked_turn import ASK_USER_QUESTION_RESUME_PREFIX
@@ -118,6 +118,18 @@ def turn_card_questions(turn: Mapping[str, Any]) -> dict[str, frozenset[str]]:
     return out
 
 
+def turn_record_questions(turn: Mapping[str, Any]) -> frozenset[str]:
+    """The uuids of the questions of records the cards of one saved bot turn asked."""
+    return frozenset(
+        question["uuid"]
+        for row in turn.get("tool_results") or []
+        if isinstance(row, Mapping) and "ask_user_question" in str(row.get("tool_name") or "") and row.get("status") != "error"
+        for payload in _payloads(row.get("result"))
+        for question in payload.get("questions") or []
+        if is_record_question(question) and isinstance(question.get("uuid"), str)
+    )
+
+
 def card_question_details(
     previous_conversations: Sequence[Mapping[str, Any]] | None,
 ) -> dict[str, tuple[str, dict[str, str], frozenset[str]]]:
@@ -181,6 +193,17 @@ def answered_words(
     return ", ".join(words)
 
 
+def question_answer(
+    saved: tuple[str, Mapping[str, str], frozenset[str]], option_ids: Iterable[Any], text: Any = None,  # noqa: ANN401
+) -> str:
+    """What one answer says, given its question as ``card_question_details`` saved it. A question of records takes no
+    typed words (they may name a record): its answer is the options picked by number, else that a choice was made."""
+    question, labels, typed = saved
+    if question == RECORD_CHOICE_QUESTION:
+        return answered_words(labels, option_ids) or CHOICE_MADE_TEXT
+    return answered_words(labels, option_ids, text, typed)
+
+
 def card_selections_text(
     previous_conversations: Sequence[Mapping[str, Any]] | None, answers: Sequence[CardAnswer], fallback: str,
 ) -> str:
@@ -190,10 +213,10 @@ def card_selections_text(
     saved = card_question_details(previous_conversations)
     lines: list[str] = []
     for answer in answers:
-        question, labels, typed = saved.get(answer.question_uuid, ("", {}, frozenset()))
-        said = answered_words(labels, answer.option_ids, answer.text, typed)
+        question = saved.get(answer.question_uuid, ("", {}, frozenset()))
+        said = question_answer(question, answer.option_ids, answer.text)
         if said:
-            lines.append(f'{len(lines) + 1}. "{question}" → {said}')
+            lines.append(f'{len(lines) + 1}. "{question[0]}" → {said}')
     if not lines:
         # After a card of records the client's `User selections:` text may name a record: it is never read.
         if fallback.lstrip().startswith(ASK_USER_QUESTION_RESUME_PREFIX) and any(
@@ -205,16 +228,17 @@ def card_selections_text(
 
 
 def checked_against(
-    answers: Sequence[CardAnswer], questions: Mapping[str, frozenset[str]],
+    answers: Sequence[CardAnswer], questions: Mapping[str, frozenset[str]], records: Collection[str] = (),
 ) -> tuple[CardAnswer, ...]:
-    """``answers`` when every one names a question of ``questions`` and only that question's options; else empty."""
+    """``answers`` when every one names a question of ``questions`` and only that question's options; else empty.
+    An answer to a question of ``records`` (one whose options name records) keeps no typed words: they may name one."""
     if not answers:
         return ()
     for answer in answers:
         options = questions.get(answer.question_uuid)
         if options is None or not set(answer.option_ids) <= options | _CARD_CHOICES:
             return ()
-    return tuple(answers)
+    return tuple(replace(a, text=None) if a.question_uuid in records else a for a in answers)
 
 
 def checked_card_answers(
@@ -222,10 +246,12 @@ def checked_card_answers(
 ) -> tuple[CardAnswer, ...]:
     """``answers`` checked against the cards the saved history showed (the reply answers one of them)."""
     questions: dict[str, frozenset[str]] = {}
+    records: set[str] = set()
     for turn in previous_conversations or []:
         if isinstance(turn, Mapping) and turn.get("role") == "bot_response":
             questions.update(turn_card_questions(turn))
-    return checked_against(answers, questions)
+            records |= turn_record_questions(turn)
+    return checked_against(answers, questions, records)
 
 
 def turn_showed_card(turn: Any) -> bool:  # noqa: ANN401 - a saved history turn
@@ -256,14 +282,16 @@ def card_choices(previous_conversations: Sequence[Mapping[str, Any]] | None) -> 
     its text is all there is to go on."""
     turns = list(previous_conversations or [])
     shown: dict[str, frozenset[str]] = {}
+    records: set[str] = set()
     choices: list[tuple[CardAnswer, ...]] = []
     for index, turn in enumerate(turns):
         if not isinstance(turn, Mapping):
             continue
         if turn.get("role") == "bot_response":
             shown.update(turn_card_questions(turn))
+            records |= turn_record_questions(turn)
         elif turn.get("role") == "user_query" and answers_a_card(turns[:index], turn.get("content")):
-            checked = checked_against(parse_card_answers(turn.get("answers")), shown)
+            checked = checked_against(parse_card_answers(turn.get("answers")), shown, records)
             if checked:
                 choices.append(checked)
     return choices
