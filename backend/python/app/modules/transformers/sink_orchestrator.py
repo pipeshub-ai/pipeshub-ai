@@ -709,6 +709,20 @@ class SinkOrchestrator(Transformer):
             elif task is not None and not task.cancelled():
                 task.exception()  # read, so an unused failed read does not log "never retrieved"
 
+    async def _stored_item_type(self, record: Record) -> tuple[str | None, bool]:
+        """The item type a record's point carries, and whether it is known. Indexing hands a base Record, which does
+        not hold the type its Ticket node stores, so a ticket's is read, as the title and duplicate paths do."""
+        if isinstance(record, TicketRecord):
+            return record.type, True
+        if not has_item_type(record.record_type):
+            return None, True
+        try:
+            return (await item_types_of(self.graph_provider, [record.id])).get(record.id), True
+        except Exception as exc:
+            self.logger.warning("Item type of record %s not read; its entity point is kept as stored: %s",
+                                record.id, exc)
+            return None, False
+
     async def _sync_record_identity_entities(self, ctx: TransformContext, reads: "_IdentityReads | None" = None) -> None:
         """Write the record's own entity points, its title and its record group
         (a Jira project, a Drive folder), in one batch.
@@ -728,11 +742,14 @@ class SinkOrchestrator(Transformer):
         record = ctx.record
         entities: list[EntityRecord] = []
         if isinstance(record.record_name, str) and record.record_name.strip():
-            entities.append(EntityRecord.for_record(
-                record.id, record.record_name, record.org_id, record.connector_id, record.record_group_id,
-                record_type=record.record_type,
-                item_type=record.type if isinstance(record, TicketRecord) else None,
-            ))
+            item_type, known = await self._stored_item_type(record)
+            # A point rewritten without the item type it has would drop out of its kind's search, while the
+            # app still counts its facets complete: without the type, the stored point is left as it is.
+            if known:
+                entities.append(EntityRecord.for_record(
+                    record.id, record.record_name, record.org_id, record.connector_id, record.record_group_id,
+                    record_type=record.record_type, item_type=item_type,
+                ))
         if record.record_group_id:
             try:
                 with stage("entities.group_read"):
