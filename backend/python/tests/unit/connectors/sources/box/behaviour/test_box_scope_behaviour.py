@@ -8,6 +8,7 @@ the shared removal helper (``folder_id_scope``), whose deletes ``FakeBoxRecordsD
 
 from __future__ import annotations
 
+import json
 import threading
 from typing import Any
 from unittest.mock import AsyncMock
@@ -774,7 +775,7 @@ class TestIncludeByFolderPendingOwner:
         assert before > 0 and len(box_api.calls("GET", "/2.0/folders/999")) == before
         assert SCOPE_HELD_ITEM in item_codes(connector)
         kept = checkpoints.kv[UNFOUND]
-        assert (kept["filter"], kept["ids"]) == ('{"exclude": false, "folders": ["400", "999"]}', ["999"])
+        assert (json.loads(kept["filter"])["folders"], kept["ids"]) == ({"exclude": False, "folders": ["400", "999"]}, ["999"])
 
     async def test_a_user_added_since_is_asked(self, box_api, db, checkpoints) -> None:
         """A Box user who joins after 999 was found as no one, and whom no walk reads either, is asked about it at the
@@ -812,7 +813,18 @@ class TestIncludeByFolderPendingOwner:
         await connector.run_sync()
 
         assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
-        assert checkpoints.kv[UNFOUND]["filter"] == '{"exclude": false, "folders": ["101", "400", "999"]}'
+        assert json.loads(checkpoints.kv[UNFOUND]["filter"])["folders"] == {"exclude": False, "folders": ["101", "400", "999"]}
+
+    async def test_a_changed_owner_filter_looks_again(self, box_api, db, checkpoints) -> None:
+        """The owner filter decides whom a look reads a folder as: a change to it looks for 999 again."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        set_filters(connector, folder_ids=listed("in", PROJ, "999"), owner_ids=listed("not_in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
 
     async def test_a_look_with_a_server_error_is_not_kept(self, box_api, db, checkpoints, caplog) -> None:
         """A 503 that outlasts the retries leaves the look unfinished: it is logged, nothing is kept, and the next full

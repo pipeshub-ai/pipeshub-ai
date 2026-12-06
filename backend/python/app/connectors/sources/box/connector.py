@@ -3180,7 +3180,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._chosen_owner_hints_read = {}
         self._chosen_owner_logins = {}
         folders = scope.folders
-        await self._forget_unfound_of_another_filter(folders.key())
+        await self._forget_unfound_of_another_filter(scope.key())
         if folders.exclude or folders.is_everything:
             return scope
         self._chosen_owner_hints = await self._read_chosen_owner_hints(folders.folder_ids)
@@ -3215,7 +3215,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
         sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
         listing in the folder browser leaves no owner hint. A folder that look found as none of them, each answering
-        Box's plain 404, is not looked for that way again until the folder filter or those users change
+        Box's plain 404, is not looked for that way again until the folder or owner filter or those users change
         (``_read_unfound``)."""
         scope = self._scope
         if not scope.folders.missing:
@@ -3227,7 +3227,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                     if u.get('id') and scope.owner_check(u) is ScopeOutcome.SKIP] if not scope.owners.missing else []
         unwalked = ([u for u in await self._unwalked_box_users() if u not in left_out]
                     if self.data_source is not None else [])
-        key = scope.folders.key()
+        key = scope.key()  # both filters: the owner filter decides whom a look reads a folder as (``left_out``)
         kept = await self._read_unfound(key, unwalked) if unwalked else frozenset()
         unfound: set[str] = set()
         for folder_id in sorted(scope.folders.missing):
@@ -3406,8 +3406,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         return hashlib.sha256(",".join(sorted(readers)).encode()).hexdigest()
 
     async def _forget_unfound_of_another_filter(self, key: str) -> None:
-        """Forget the chosen folders a look found as no one once the folder filter they were kept for is not the one
-        applied, so a filter changed and changed back looks for them again."""
+        """Forget the chosen folders a look found as no one once the filters they were kept for (``BoxScope.key``) are
+        not the ones applied, so a filter changed and changed back looks for them again."""
         try:
             state = await self.config_service.get_config(
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
@@ -3419,8 +3419,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
 
     async def _read_unfound(self, key: str, readers: Iterable[str]) -> frozenset[str] | None:
         """The chosen folders a finished look among the users no walk reads (``readers``) found as none of them, under
-        the folder filter ``key``; None when they were kept for another filter or other users (a user added since was
-        never asked), empty when none are kept or they cannot be read."""
+        the filters ``key`` (``BoxScope.key``); None when they were kept for other filters or other users (a user added
+        since was never asked), empty when none are kept or they cannot be read."""
         try:
             state = await self.config_service.get_config(
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
