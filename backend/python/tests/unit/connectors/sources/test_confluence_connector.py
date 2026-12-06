@@ -7945,9 +7945,11 @@ class TestFetchConfluenceMediaAsBase64:
 
     @pytest.mark.asyncio
     async def test_noted_image_the_list_cannot_resolve_fails_the_page(self) -> None:
-        """The list failed, was refused or is empty: the image is told by the noted name."""
+        """The list failed, was refused or is empty: the image is told by the name the body shows (noted)."""
         with pytest.raises(InlineImageUnavailable):
-            await self._body_fetcher(self._yielding(b"img"), listed=[])("file-id", "Logo.png")
+            await self._body_fetcher(self._yielding(b"img"), listed=[], noted_names=frozenset({"old.png"}))(
+                "file-id", "Old.png"
+            )
 
     @pytest.mark.asyncio
     async def test_other_file_the_list_cannot_resolve_is_left_out(self) -> None:
@@ -9143,7 +9145,7 @@ class TestSyncContentEmbeddedImages:
         *, image_size: object = 1024, in_body: bool = True, in_comment: bool = False,
         stored_revision: str = "1", listed_revision: str = "1", adf_status: int = 200, body_version: int = 1,
         stored_status: str = "COMPLETED", stored_mime: str = MimeTypes.BLOCKS.value,
-        note: dict[str, Any] | None = None, fail_delete: bool = False,
+        note: dict[str, Any] | None = None, fail_delete: bool = False, shown_name: str = "photo.png",
     ) -> tuple[ConfluenceConnector, list[str]]:
         """Sync a page whose image attachment was stored as a file record before; return the deleted record ids.
 
@@ -9161,7 +9163,7 @@ class TestSyncContentEmbeddedImages:
         if image_size is not None:
             image["fileSize"] = image_size
         attachments = [image, {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 10}]
-        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}
+        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": shown_name}}
         ds = _mock_ds_for_embedded_images(
             content_type="page", attachments_v2=attachments, adf_status=adf_status, adf_version=body_version,
             adf_body={"type": "doc", "content": [media] if in_body else []},
@@ -9246,7 +9248,9 @@ class TestSyncContentEmbeddedImages:
 
     @pytest.mark.asyncio
     async def test_changed_page_is_noted_before_it_is_saved(self) -> None:
-        """The note goes in before the save publishes the page, so its stream must inline the image."""
+        """The note goes in before the save publishes the page, so its stream must inline the image.
+
+        It keeps the name the body shows (photo.png here), which a rename of the file does not change."""
         c, deleted = await self._sync_with_stored_image(listed_revision="2", body_version=2, note={})
         assert deleted == []
         note_writes = [
@@ -9254,6 +9258,14 @@ class TestSyncContentEmbeddedImages:
             if call.args[0] == c._inline_images_key("100001")
         ]
         assert note_writes == [(c._inline_images_key("100001"), {"revision": "2", "ids": ["img-1"], "names": ["photo.png"]})]
+
+    @pytest.mark.asyncio
+    async def test_renamed_file_is_noted_under_the_name_the_body_shows(self) -> None:
+        """Renamed to photo.png, the file still shows as the old name in the body, which the stream is called with."""
+        c, _ = await self._sync_with_stored_image(listed_revision="2", body_version=2, note={}, shown_name="Old.png")
+        assert (c._inline_images_key("100001"), {"revision": "2", "ids": ["img-1"], "names": ["old.png"]}) in [
+            call.args for call in c.pages_sync_point.update_sync_point.await_args_list
+        ]
 
     @pytest.mark.asyncio
     async def test_failed_removal_holds_the_checkpoint(self) -> None:

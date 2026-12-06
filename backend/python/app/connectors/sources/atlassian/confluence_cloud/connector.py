@@ -2497,6 +2497,8 @@ class ConfluenceConnector(BaseConnector):
                         # Images in the page body, of known size, read from the revision the listing reports: the ones
                         # the page's own blocks carry once that revision is indexed.
                         body_image_ids: set[str] = set()
+                        # The names the body shows them under: what a page stream's fetcher is called with.
+                        body_image_names: set[str] = set()
 
                         # An empty v1 list that says more exist is read through v2 like a non-empty one.
                         if attachments or not attachments_complete:
@@ -2573,6 +2575,9 @@ class ConfluenceConnector(BaseConnector):
                                                 embedded_image_ids.add(attachment_id)
                                                 if self._attachment_size_known(attachments, attachment_id):
                                                     body_image_ids.add(attachment_id)
+                                                    body_image_names.add(
+                                                        str(media_info.get("filename") or media_info.get("alt") or "")
+                                                    )
                                     # A body newer than the listed revision may show images that revision did not.
                                     body_version = (page_adf_data.get("version") or {}).get("number")
                                     # The revision is "<version>:c<comments>" (see _page_revision).
@@ -2705,7 +2710,7 @@ class ConfluenceConnector(BaseConnector):
                             if body_image_ids and source_content_changed(existing_record, webpage_record):
                                 # Noted before the save publishes the page, so its stream sees these as must-inline.
                                 await self._note_inline_images(
-                                    item_id, webpage_record.external_revision_id, body_image_ids, attachments
+                                    item_id, webpage_record.external_revision_id, body_image_ids, body_image_names
                                 )
                             elif body_image_ids:
                                 shown = body_image_ids & await self._indexed_inline_images(item_id, existing_record)
@@ -3515,16 +3520,17 @@ class ConfluenceConnector(BaseConnector):
         return generate_record_sync_point_key(RecordType.WEBPAGE.value, "confluence_inline_images", page_id)
 
     async def _note_inline_images(
-        self, page_id: str, revision: str | None, image_ids: set[str], attachments: list[dict[str, Any]],
+        self, page_id: str, revision: str | None, image_ids: set[str], shown_names: set[str],
     ) -> None:
         """Note, before the page is published, the revision and the body images its index must hold.
 
         The page's stream fails rather than leave out a noted image (see ``_create_confluence_media_fetcher``),
-        so once that revision is indexed a sync may remove the noted images' file records. Their titles let a
-        stream that cannot read the attachment list still tell them by the names the body shows.
+        so once that revision is indexed a sync may remove the noted images' file records. The names the body
+        shows them under (not their titles, which a rename changes) let a stream that cannot read the
+        attachment list still tell them.
         """
         if revision:
-            names = sorted({str(a.get("title") or "").strip().lower() for a in attachments if a.get("id") in image_ids} - {""})
+            names = sorted({n.strip().lower() for n in shown_names} - {""})
             await self.pages_sync_point.update_sync_point(
                 self._inline_images_key(page_id), {"revision": revision, "ids": sorted(image_ids), "names": names}
             )
