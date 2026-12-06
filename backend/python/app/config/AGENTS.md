@@ -26,7 +26,7 @@ flowchart LR
 | `key_value_store_factory.py` | `KeyValueStoreFactory`: builds a backend by `StoreType` |
 | `providers/encrypted_store.py` | `EncryptedKeyValueStore`: picks the backend, encrypts values, lists the plaintext keys |
 | `providers/redis/`, `providers/etcd/`, `providers/postgres_store.py`, `providers/in_memory_store.py` | The backends |
-| `file_types.py` | `FILE_TYPES`, `REGISTRY_VERSION`, and every extension and mime list derived from them (`tier`, `kind`, `parse_format`, `labels_route`, `node_upload_table`, ...) |
+| `file_types.py` | `FILE_TYPES`, `REGISTRY_VERSION`, and every extension and mime list derived from them (`tier`, `kind`, `parse_format`, `labels_route`, `node_upload_table`, ...). A per-consumer flag stays on the entry: `packs_source_lines` is the repository lines route's packed set (`source_text.PACKED_SOURCE_EXTENSIONS`) |
 | `redaction.py` | `REDACTED_PLACEHOLDER` and the `HIDE_SECRET_CONFIG` / `?reveal=true` checks for config routes |
 
 ## Rules
