@@ -29,6 +29,8 @@ from app.connectors.sources.web.fetch_strategy import (
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.error.stream_errors import connection_failure
+from app.utils.error_class import retry_later
+from fastapi import HTTPException
 from app.models.entities import RecordType
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -188,8 +190,12 @@ class TestWebConnectorConfig:
         assert isinstance(raised.value.__cause__, ConnectionError)
         assert "kv down" not in str(raised.value)
         assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
-        # Not mapped to "could not reach the site" (502); the toggle's outer handler answers 503 from the cause.
+        # Not mapped to "could not reach the site" (502). The toggle's catch-all raises a 500 from it, and the
+        # request layer answers a 500 whose cause is retry-later as 503 (install_request_logging).
         assert connection_failure(raised.value, connector="Web") is None
+        toggle_answer = HTTPException(status_code=500, detail="x")
+        toggle_answer.__cause__ = raised.value
+        assert retry_later(toggle_answer)
 
     @pytest.mark.asyncio
     async def test_init_missing_url(self):
@@ -2164,11 +2170,11 @@ class TestInitSession:
         await connector.session.close()
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_false(self):
+    async def test_init_raises_when_the_settings_cannot_be_read(self):
         connector = _make_connector_fullcov()
         connector.config_service.get_config = AsyncMock(side_effect=Exception("boom"))
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ValueError, match="settings could not be read"):
+            await connector.init()
 
 
 class TestConnectionNoSession:
