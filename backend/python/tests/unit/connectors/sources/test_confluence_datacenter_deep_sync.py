@@ -326,7 +326,7 @@ class TestAnAddressGivenToANewAccount:
 
     @pytest.mark.asyncio
     async def test_a_cut_listing_counts_an_unread_old_key_as_gone(self) -> None:
-        """The old key may sit on a page that was not read; keeping its grants could over-share, so they go."""
+        """The old key may sit on a page that was not read; its grants go rather than stay with someone it may not name."""
         connector, calls = self._connector([_linked("k-old", "d@x.com")], _listing([("k-new", "d@x.com")], cut=True))
 
         await connector._sync_users()
