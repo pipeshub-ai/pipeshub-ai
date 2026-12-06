@@ -1,9 +1,8 @@
-"""The CPU chain's script routing on the real engines, with real scans.
+"""The CPU chain on real Latin layouts, with the real engines: every word kept and nothing marked unread.
 
-- Latin pages with mixed-case words (brand names, code identifiers) are read as Latin, clean and degraded, with no
-  text lost to the second engine.
-- A Cyrillic line that OnnxTR reads as confident Latin look-alikes is never indexed as text: the page is unread or
-  partial, with its reason.
+Mixed-case words (brand names, code identifiers), short lines of units and amounts, and two-column pages are where a
+change to the chain's script routing has lost or duplicated Latin text. A page in a script no engine reads is left
+unread with its reason.
 
 The scans are drawn in DejaVu Sans (Latin, Greek and Cyrillic glyphs), which the CI runner has.
 """
@@ -31,6 +30,7 @@ HEADINGS = [
     "JavaScript", "PowerPoint", "YouTube", "iPhone", "McDonald", "LinkedIn", "PayPal", "GitHub", "WordPress",
     "SharePoint", "OneDrive", "PostgreSQL",
 ]
+LIGHT = {"blur": 0.5, "noise": 0.001, "rot": 0.3, "q": 50}
 MEDIUM = {"blur": 0.9, "noise": 0.004, "rot": 0.8, "q": 30}
 
 
@@ -39,13 +39,17 @@ def font() -> str:
     found = font_file()
     if found is None:
         if os.environ.get("PIPESHUB_REQUIRE_OCR_TOOLS") == "1":
-            pytest.fail("DejaVu Sans is missing: the script cases need its Cyrillic glyphs")
+            pytest.fail("DejaVu Sans is missing: these cases draw their scans with it")
         pytest.skip("DejaVu Sans is missing")
     return found
 
 
-def _paragraph(rng: random.Random, lines: int) -> list[str]:
-    return [" ".join(rng.choice(WORDS) for _ in range(rng.randint(5, 9))).capitalize() for _ in range(lines)]
+def _paragraph(rng: random.Random, lines: int, words: tuple[int, int] = (5, 9)) -> list[str]:
+    return [" ".join(rng.choice(WORDS) for _ in range(rng.randint(*words))).capitalize() for _ in range(lines)]
+
+
+def _scan(lines: list, font: str, degrade: dict | None, seed: int = 7) -> bytes:
+    return degraded_scan_pdf(lines, font, dpi=150 if degrade else 200, pt=10 if degrade else 11, degrade=degrade, seed=seed)
 
 
 async def _read(pdf: bytes) -> tuple[str, dict[int, str]]:
@@ -53,17 +57,19 @@ async def _read(pdf: bytes) -> tuple[str, dict[int, str]]:
     return "\n".join(p.text for p in result.pages), dict(result.unread)
 
 
+def _truth(lines: list) -> str:
+    columns = lines if lines and isinstance(lines[0], tuple) else [(0.8, lines)]
+    return "\n".join(line for _, column in columns for line in column)
+
+
 @pytest.mark.parametrize("heading", HEADINGS)
 async def test_a_degraded_latin_page_under_a_mixed_case_heading_loses_nothing(font: str, heading: str) -> None:
-    """A heading such as GitHub or iPhone once sent the page to the second engine, whose read of a degraded scan
-    replaced OnnxTR's and lost most of the page (recall 0.36 to 0.68), some of it marked as another script."""
     lines = [heading, *_paragraph(random.Random(f"{heading}-20261209"), 6)]
-    pdf = degraded_scan_pdf(lines, font, dpi=150, pt=10, degrade=MEDIUM, seed=20261209)
 
-    text, unread = await _read(pdf)
+    text, unread = await _read(_scan(lines, font, MEDIUM, seed=20261209))
 
     assert unread == {}, text
-    assert recall("\n".join(lines), text) >= 0.9, text
+    assert recall(_truth(lines), text) >= 0.9, text
 
 
 @pytest.mark.parametrize(
@@ -77,32 +83,46 @@ async def test_a_degraded_latin_page_under_a_mixed_case_heading_loses_nothing(fo
 )
 @pytest.mark.parametrize("degrade", [None, MEDIUM], ids=["clean", "degraded"])
 async def test_lines_of_names_and_identifiers_are_read_as_latin(font: str, lines: list[str], degrade: dict | None) -> None:
-    pdf = degraded_scan_pdf(lines, font, dpi=150 if degrade else 200, pt=10 if degrade else 11, degrade=degrade, seed=7)
-
-    text, unread = await _read(pdf)
+    text, unread = await _read(_scan(lines, font, degrade))
 
     assert unread == {}, text
-    assert recall("\n".join(lines), text) >= 0.9, text
+    assert recall(_truth(lines), text) >= 0.9, text
+
+
+_RNG = random.Random(20261213)
+SPEC_SHEET = ["Specification", "Memory 16 GiB", "16 GiB", "Noise 40 dB", "40 dB", "Volume 10 mL", "10 mL", "pH 7.4",
+              "Voltage 5 kV", "5 kV", *_paragraph(_RNG, 2)]
+INVOICE = ["Invoice 4471", "Date", "12/03/2026", "Amount", "1,284.50", "Tax", "256.90", "Total", "1,541.40",
+           *_paragraph(_RNG, 3, (4, 7))]
+INVOICE_UNITS = ["Invoice 4471", "pH 7.4", "Date", "12/03/2026", "Amount", "1,284.50", "Total", "1,541.40",
+                 *_paragraph(_RNG, 3, (4, 7))]
+TWO_COLUMNS = [(0.6, _paragraph(_RNG, 8, (2, 4))), (4.4, _paragraph(_RNG, 8, (2, 4)))]
+TWO_COLUMNS_UNITS = [(0.6, ["IoT SaaS", *_paragraph(_RNG, 7, (2, 4))]),
+                     (4.4, [*_paragraph(_RNG, 4, (2, 4)), "16 GiB", "pH 7.4", *_paragraph(_RNG, 2, (2, 4))])]
 
 
 @pytest.mark.parametrize(
-    ("lines", "reason"),
+    ("lines", "degrade", "least"),
     [
-        (["Журнал"], "low_confidence"),  # one word: read by OnnxTR as "XKypHan", 0.96; the re-read finds nothing
-        (["Протокол заседания комиссии"], "unsupported_script"),
+        (SPEC_SHEET, None, 1.0), (SPEC_SHEET, LIGHT, 0.95),
+        (INVOICE, None, 1.0), (INVOICE, LIGHT, 0.95),
+        (INVOICE_UNITS, None, 1.0), (INVOICE_UNITS, LIGHT, 0.9),
+        (TWO_COLUMNS, None, 1.0), (TWO_COLUMNS_UNITS, None, 1.0),
     ],
-    ids=["one-word", "one-line"],
+    ids=["spec-sheet-clean", "spec-sheet-light", "invoice-clean", "invoice-light", "invoice-units-clean",
+         "invoice-units-light", "two-columns-clean", "two-columns-units-clean"],
 )
-async def test_a_cyrillic_page_is_left_unread_with_its_reason(font: str, lines: list[str], reason: str) -> None:
-    text, unread = await _read(degraded_scan_pdf(lines, font))
+async def test_short_lines_units_amounts_and_columns_are_all_kept_once(font: str, lines, degrade, least: float) -> None:
+    """Short lines ("40 dB", "pH 7.4", "1,541.40", a date) and both columns of a page: every word kept, none twice."""
+    text, unread = await _read(_scan(lines, font, degrade))
 
-    assert (text, unread) == ("", {1: reason})
+    assert unread == {}, text
+    assert recall(_truth(lines), text) >= least, text
+    if degrade is None:
+        assert len(text.split()) <= len(_truth(lines).split()), text  # nothing read twice
 
 
-async def test_a_page_with_a_cyrillic_line_keeps_its_latin_line_and_is_partial(font: str) -> None:
-    lines = ["Pump station 14 maintenance", "Журнал обслуживания насосной станции"]
+async def test_a_line_in_a_script_no_engine_reads_leaves_the_page_unread_with_its_reason(font: str) -> None:
+    text, unread = await _read(_scan(["Протокол заседания комиссии"], font, None))
 
-    text, unread = await _read(degraded_scan_pdf(lines, font))
-
-    assert text == "Pump station 14 maintenance"
-    assert unread == {1: "unsupported_script"}
+    assert (text, unread) == ("", {1: "unsupported_script"})

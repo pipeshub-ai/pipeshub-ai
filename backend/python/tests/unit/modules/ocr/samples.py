@@ -277,23 +277,26 @@ def font_file(name: str = "DejaVuSans.ttf") -> str | None:
 
 
 def degraded_scan_pdf(
-    lines: list[str], font: str, *, dpi: int = 200, pt: float = 11.0, degrade: dict[str, float] | None = None,
-    seed: int = 0,
+    lines: list[str] | list[tuple[float, list[str]]], font: str, *, dpi: int = 200, pt: float = 11.0,
+    degrade: dict[str, float] | None = None, seed: int = 0,
 ) -> bytes:
-    """One page of ``lines`` in ``font``, optionally degraded as a poor scanner would: rotated, blurred, speckled and
-    saved as a low-quality JPEG (``degrade``: rot, blur, noise share of pixels, JPEG q)."""
+    """One page in ``font``, optionally degraded as a poor scanner would: rotated, blurred, speckled and saved as a
+    low-quality JPEG (``degrade``: rot, blur, noise share of pixels, JPEG q). ``lines`` is one column of lines, or
+    columns as ``(left edge in inches, lines)``."""
     from PIL import ImageFilter
 
+    columns = lines if lines and isinstance(lines[0], tuple) else [(0.8, lines)]
     rnd = random.Random(seed)
     width, height = int(8.27 * dpi), int(11.69 * dpi)
     background = 232 if degrade else 255
     image = Image.new("L", (width, height), background)
     draw = ImageDraw.Draw(image)
     face = ImageFont.truetype(font, int(pt / 72 * dpi))
-    y = dpi
-    for line in lines:
-        draw.text((int(dpi * 0.8), y), line, fill=20 if degrade else 0, font=face)
-        y += int(pt / 72 * dpi * 1.8)
+    for left, column in columns:  # type: ignore[misc]
+        y = dpi
+        for line in column:
+            draw.text((int(dpi * left), y), line, fill=20 if degrade else 0, font=face)
+            y += int(pt / 72 * dpi * 1.8)
     quality = 75
     if degrade:
         image = image.rotate(degrade.get("rot", 0.0), fillcolor=background, expand=False)

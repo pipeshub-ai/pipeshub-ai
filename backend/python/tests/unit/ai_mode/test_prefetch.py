@@ -249,3 +249,9 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     err = capsys.readouterr().err
     assert err.count("INFO the saved AI model settings cannot be read yet") == 1
     assert "ERROR" not in err and "Failed to get config" not in err
+
+
+def test_the_store_read_is_given_a_few_seconds_at_most() -> None:
+    """The installer runs the check and then the fetch on a first install, before the store starts: each waits this
+    long for it, so it stays short (it was 15 s, about half the check's time)."""
+    assert 0 < prefetch.SETTINGS_READ_TIMEOUT_S <= 3.0
