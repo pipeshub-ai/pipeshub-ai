@@ -5330,8 +5330,10 @@ class TestSweepPlaceholderRecords:
 
     @pytest.mark.asyncio
     async def test_a_groupless_stub_drive_could_not_find_is_not_read_again_by_later_users(self) -> None:
-        """Every user used to re-read every unreadable group-less stub on every sync: users x stubs failed reads."""
+        """Every user used to re-read every unreadable group-less stub on every sync: users x stubs failed reads. A
+        user whose own run was a complete full listing has already written everything they can read."""
         conn = _make_connector()
+        conn._fully_listed_users = {"u2@example.com", "u3@example.com"}
         stub = self._stub("elsewhere")
         conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
         conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -5454,12 +5456,84 @@ class TestSweepPlaceholderRecords:
         """Found missing for one run only: a later sync may have a reader for it."""
         conn = _make_connector()
         conn._groupless_stubs_not_found = {"elsewhere"}
+        conn._my_drive_root_ids = {"drive-1"}
+        conn._fully_listed_users = {"u1@example.com"}
         conn._run_sync_steps = AsyncMock(side_effect=RuntimeError("stop"))
 
         with pytest.raises(RuntimeError, match="stop"):
             await conn.run_sync()
 
         assert conn._groupless_stubs_not_found == set()
+        assert conn._my_drive_root_ids == set()
+        assert conn._fully_listed_users == set()
+
+    @pytest.mark.asyncio
+    async def test_a_user_who_read_only_their_changes_feed_still_reads_what_another_could_not(self) -> None:
+        """Access through a group changes no file, so nothing about it reaches B's changes feed: A's 404 says
+        nothing about B, and B's sweep fills the stub."""
+        conn = _make_connector()
+        conn._fully_listed_users = {"a@example.com"}
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("elsewhere")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        user_a, user_b = AsyncMock(), AsyncMock()
+        user_a.files_get = AsyncMock(side_effect=_make_http_error(404))
+        user_b.files_get = AsyncMock(return_value={
+            "id": "elsewhere", "name": "Group folder", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+        filled = MagicMock()
+        filled.parent_external_record_id = None
+
+        async def fill(metadata: list, *args: object, **kwargs: object) -> AsyncIterator[tuple]:
+            for _ in metadata:
+                yield (filled, [], MagicMock())
+
+        conn._process_drive_items_generator = fill
+
+        await self._sweep_as(conn, "a", "drive-a", user_a)
+        await self._sweep_as(conn, "b", "drive-b", user_b)
+
+        user_b.files_get.assert_awaited_once()
+        conn.data_entities_processor.on_new_records.assert_awaited_once_with([(filled, [])])
+
+    @pytest.mark.asyncio
+    async def test_the_shared_drive_filter_keeps_every_user_reading_a_stub_another_could_not(self) -> None:
+        """A drive left out by the filter is not listed even for its members, so the listing proves nothing."""
+        from app.connectors.core.registry.filters import FilterCollection
+
+        conn = _make_connector()
+        conn.sync_filters = FilterCollection.from_dict(
+            {"drive_ids": {"operator": "in", "value": ["shared-1"], "type": "multiselect"}}
+        )
+        conn._fully_listed_users = {"a@example.com", "b@example.com"}
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("elsewhere")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        user_a, user_b = AsyncMock(), AsyncMock()
+        user_a.files_get = AsyncMock(side_effect=_make_http_error(404))
+        user_b.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await self._sweep_as(conn, "a", "drive-a", user_a)
+        await self._sweep_as(conn, "b", "drive-b", user_b)
+
+        user_b.files_get.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_another_users_my_drive_root_is_read_only_by_its_owner(self) -> None:
+        """A My Drive root cannot be shared: nobody but its owner reads it, before any 404 and on every kind of run."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-1", "drive-2"}
+        root = self._stub("drive-2")
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[root])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        other, owner = AsyncMock(), AsyncMock()
+        owner.files_get = AsyncMock(return_value={
+            "id": "drive-2", "name": "My Drive", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+
+        await self._sweep_as(conn, "u1", "drive-1", other)
+        await self._sweep_as(conn, "u2", "drive-2", owner)
+
+        other.files_get.assert_not_called()
+        owner.files_get.assert_awaited_once()
 
 
 class TestExternalCollaborators:

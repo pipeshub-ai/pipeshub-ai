@@ -612,6 +612,10 @@ class GoogleDriveTeamConnector(BaseConnector):
         self._sync_ledger = FullSyncLedger()
         # Stubs with no record group that Drive answered 404 for in this run's sweep (see _sweep_placeholder_records).
         self._groupless_stubs_not_found: set[str] = set()
+        # The My Drive root of every user this run syncs, and the users whose own listing this run was a complete
+        # full listing: both narrow which placeholder stubs a user's sweep reads.
+        self._my_drive_root_ids: set[str] = set()
+        self._fully_listed_users: set[str] = set()
         # Guards the read-modify-write of the undecided lists' key index across concurrent user tasks.
         self._undecided_keys_lock = asyncio.Lock()
         # The undecided lists this run checked again; the rest are checked after every user's run.
@@ -904,6 +908,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         """
         self._sync_ledger = FullSyncLedger()
         self._groupless_stubs_not_found = set()
+        self._my_drive_root_ids = set()
+        self._fully_listed_users = set()
         self._run_report = self._new_run_report()
         try:
             await self._run_sync_steps()
@@ -3241,6 +3247,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                     detail=f"Failed to get drive ID for user {user.email}"
                 )
+            self._my_drive_root_ids.add(drive_id)
 
             # Create a record group for user's personal drive
             my_drive_record_group = RecordGroup(
@@ -6048,13 +6055,18 @@ class GoogleDriveTeamConnector(BaseConnector):
         real are walked too: the listing skips them, so unless they are rewritten here
         the stale-record cleanup deletes them and the selected folders lose their path.
 
-        A stub with no record group is tried by every user. Without a folder filter, once
-        Drive answers 404 for it, later users of the run skip it, except the users whose
-        own drive it is the root of: otherwise every user re-reads every unreadable stub on
-        every sync. That is safe because the sweep applies the listing's filters except
-        the folder filter, so a user who can read a stub that is not a drive root lists it
-        and writes it real. Under a folder filter the listing leaves such ancestors out,
-        so the sweep is their only read and a 404 for one user says nothing about the next.
+        A stub with no record group is tried by every user, which made every user re-read
+        every unreadable stub on every sync. Two kinds are skipped, and only where no other
+        read could be missed (Drive answers 404 to a caller who cannot see a file, so one
+        user's 404 says nothing about the next user):
+
+        - Another user's My Drive root: only its owner can read it, and the owner's own
+          drive ids include it.
+        - A stub Drive answered 404 for earlier in this run, for a user whose own listing
+          this run was a complete full listing, with neither the folder filter nor the
+          shared drive filter set. The sweep applies the listing's other filters, so such
+          a listing has already written every item the user can read. A changes feed is
+          not enough: access gained through a group, for one, changes no file.
         """
         if not synced_drive_ids:
             return
@@ -6080,7 +6092,15 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         # get_placeholder_records scopes by the internal record group key, but a
         # connector only knows external Drive ids, hence the client-side narrowing.
-        skip_ids = set() if self._folder_seed_ids else self._groupless_stubs_not_found - synced_drive_ids
+        skip_ids = self._my_drive_root_ids - synced_drive_ids
+        drive_filter = self.sync_filters.get(SyncFilterKey.DRIVE_IDS)
+        listed_everything = (
+            user_email in self._fully_listed_users
+            and not self._folder_seed_ids
+            and (drive_filter is None or drive_filter.is_empty())
+        )
+        if listed_everything:
+            skip_ids |= self._groupless_stubs_not_found - synced_drive_ids
         seeds_by_drive: Dict[str, List[Record]] = {}
         for seed in seeds:
             if not seed.external_record_group_id and seed.external_record_id in skip_ids:
@@ -6631,6 +6651,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                  **reseeded, FEED_FAILED_ITEMS: carried, **released(sync_point)}
             )
             await self._trim_feed_queue(user, rest)
+            if not holds.skipped:
+                self._fully_listed_users.add(user.email)
 
             self.logger.info(f"✅ Full sync completed for user {user.email}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
