@@ -6,6 +6,13 @@ To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
 
+{{- if and .Values.podDisruptionBudget.enabled (le (int (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))) 1) }}
+
+The application runs one replica, so its disruption budget lets a node drain or
+upgrade evict the pod: expect a short outage while it restarts elsewhere. Run
+two or more replicas to keep it available.
+{{- end }}
+
 == IMPORTANT SECURITY NOTE ==
 {{- if ne (include "pipeshub-ai.hardened" .) "true" }}
 

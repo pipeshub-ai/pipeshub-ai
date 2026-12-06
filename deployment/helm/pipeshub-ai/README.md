@@ -795,13 +795,41 @@ carry the label `pipeshub.ai/workload: parsing`.
 | `parsing.resources` | 1 CPU / 2Gi requested | keep the CPU request set; limits 4 CPU / 8Gi |
 | `parsing.nodeSelector`, `parsing.tolerations`, `parsing.affinity` | empty | place parse pods on a dedicated node pool |
 | `parsing.spreadAcrossNodes` | `true` | prefer one parse pod per node (ignored with `affinity`) |
-| `parsing.podDisruptionBudget.*` | enabled, `maxUnavailable: 1` | disruption budget |
+| `parsing.podDisruptionBudget.*` | enabled, `maxUnavailable: 1` | disruption budget (`maxUnavailable: 0` is refused) |
 | `parsing.healthCheck.*` | see `values.yaml` | probes on `/health` |
 | `parsing.terminationGracePeriodSeconds` | `120` | time for an in-flight parse to finish |
 | `parsing.extraEnv`, `parsing.podAnnotations`, `parsing.podLabels` | empty | extras |
 | `parsing.networkPolicy.extraIngress` | empty | with network policy on (`networkPolicy.enabled` or `hardened`), extra ingress rules; the pods' own policy admits the app pods on `parsing.port` and lets them reach DNS, the key-value store and `networkPolicy.appExternalEgress` |
 
 The parsing pods share the app pods' environment (`pipeshub-ai.appEnv`), so they also mount the root key file (`secretKeyAsFile`) and, with etcd, its client certificate. Node and the agent harness do not run there; their settings are set on the app pods only.
+
+## Pod disruption budgets
+
+`podDisruptionBudget` (the app) and `parsing.podDisruptionBudget` (the parsing pods) cap how many pods a node
+drain, a node-group upgrade or a node consolidation may take down at once. The app's default is
+`maxUnavailable: 1` with `minAvailable: null`, so one pod may move even at `replicaCount: 1` (the pod restarts
+elsewhere; run two or more replicas to avoid that outage). Set `minAvailable` (a number or `N%`) instead to keep
+that many pods up. When it is set it wins over `maxUnavailable`.
+
+The chart refuses a budget that would allow no disruption at the lowest replica count (`autoscaling.minReplicas`
+when autoscaling is on, otherwise `replicaCount`; `parsing.replicas` for the parsing pods), because such a budget
+pins the pod to its node for good. It follows the Kubernetes disruption controller, which rounds percentages up:
+
+| Setting | Refused when |
+| --- | --- |
+| `minAvailable`, a number | at least the replica count |
+| `minAvailable`, `N%` | `N%` of the replica count, rounded up, is the whole replica count (`50%` at 1 replica, `51%` at 2) |
+| `maxUnavailable`, a number | 0 |
+| `maxUnavailable`, `N%` | `N` is 0 (`1%` at 1 replica allows one pod) |
+
+A value that is not an integer or `N%` (0 to 100) is refused too, for example the string `"1"`, `"101%"`, an empty
+string `""` or an integer above 2147483647. The parsing budget takes only `maxUnavailable`; a
+`parsing.podDisruptionBudget.minAvailable` is refused.
+
+**Upgrading.** Earlier releases defaulted `minAvailable: 1`. An upgrade with `--reuse-values` keeps that value and,
+at `replicaCount: 1`, is now refused; add `--set podDisruptionBudget.minAvailable=null` to take the new default.
+Without `--reuse-values` nothing needs to change. An empty string (`minAvailable: ""` or `maxUnavailable: ""`) used to be ignored and is now refused. A release that sets `minAvailable: 1` itself keeps it, and is
+refused only where it would allow no disruption.
 
 ## High-Value Features
 
@@ -905,7 +933,7 @@ SMOKE_VARIANT=arangodb-redis bash deployment/helm/tests/kind_smoke.sh
   an environment variable, without `sandbox-broker` code runs on `docker` (and `config.sandboxMode=broker` is
   refused), and without `agent-harness` the harness is off
 - Configure ingress/TLS
-- Enable `podDisruptionBudget` for HA
+- Enable `podDisruptionBudget` for HA (see Pod disruption budgets)
 - Set `hardened=true` (new installs), which turns `networkPolicy` on (ADR-OPS-04); keep it on, on a CNI that enforces it, and set `networkPolicy.ingressControllers`, `clusterCidrs` and, for a KV store outside the cluster, `networkPolicy.sandboxBroker.extraEgress`
 - Check the open-file limit the MongoDB pods run with (see Open-file limits); 64000 is what mongod asks for
 - Validate upgrade path in non-production first

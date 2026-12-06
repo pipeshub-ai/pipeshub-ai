@@ -778,6 +778,16 @@ REFUSED=(
   "neo4j starting heap with a lowercase exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3e9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3e9"
   "neo4j starting heap with a plus-signed exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3E+9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3E+9"
   "neo4j starting heap above Long.MAX_VALUE bytes|neo4j.env.NEO4J_server_memory_heap_initial__size \"1E19\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=1E19"
+  "app budget that blocks every drain at one replica|would allow no voluntary disruption|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget refusal names the reuse-values fix|--set podDisruptionBudget.minAvailable=null|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget at the autoscaling floor|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set podDisruptionBudget.minAvailable=2"
+  "app budget of zero unavailable|would allow no voluntary disruption|--set podDisruptionBudget.maxUnavailable=0"
+  "app budget of zero percent unavailable|would allow no voluntary disruption|--set-string podDisruptionBudget.maxUnavailable=0%"
+  "app budget percentage that rounds up to every pod|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set-string podDisruptionBudget.minAvailable=51%"
+  "app budget that is a string number|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=1"
+  "app budget over a hundred percent|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=101%"
+  "parsing budget of zero unavailable|parsing.podDisruptionBudget.maxUnavailable=0 would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set parsing.podDisruptionBudget.maxUnavailable=0"
+  "parsing budget of zero percent unavailable|would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set-string parsing.podDisruptionBudget.maxUnavailable=0%"
 )
 for entry in "${REFUSED[@]}"; do
   IFS='|' read -r name message rest <<<"$entry"
