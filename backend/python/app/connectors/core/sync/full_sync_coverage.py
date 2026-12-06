@@ -78,6 +78,9 @@ class FullSyncSeen:
     groups_written_without_members: set[str] = field(default_factory=set)
     #: Reads a step of this sync may reuse in a later one, keyed by the step: gone with the run.
     memo: dict[str, object] = field(default_factory=dict)
+    #: Set when the sync could not keep stored nodes it did not write (``note_full_sync_gap``): the unlink would
+    #: take their links, so the run counts as incomplete whatever the connector's coverage says.
+    has_gap: bool = False
 
     def add(self, collection: str, node_id: object) -> None:
         if not node_id:

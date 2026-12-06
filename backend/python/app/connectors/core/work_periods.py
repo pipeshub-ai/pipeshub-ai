@@ -248,17 +248,25 @@ async def keep_stored_work_periods(
     periods are read from the graph, once per run for the whole connector, not
     from the remembered listing. They are remembered again under ``key``, so the
     next complete listing still withdraws the ones gone from it.
+
+    A failure marks the full sync incomplete (``note_full_sync_gap``) before it
+    raises: the periods it did not note would otherwise lose their container and
+    inheritance edges in the unlink, whatever the caller does with the error.
     """
     if not processor.full_sync_running(connector_id):
         return
-    stored = (await _stored_work_periods(processor, connector_id, record_type)).get(group_external_id, {})
-    if not stored:
-        return
-    processor.note_kept_records(connector_id, sorted(stored.values()))
-    if sync_point is not None and key:
-        remembered = remembered_work_period_ids(await sync_point.read_sync_point(key))
-        if not set(stored) <= remembered:
-            await sync_point.update_sync_point(key, {"ids": json.dumps(sorted(remembered | set(stored)))})
+    try:
+        stored = (await _stored_work_periods(processor, connector_id, record_type)).get(group_external_id, {})
+        if not stored:
+            return
+        processor.note_kept_records(connector_id, sorted(stored.values()))
+        if sync_point is not None and key:
+            remembered = remembered_work_period_ids(await sync_point.read_sync_point(key))
+            if not set(stored) <= remembered:
+                await sync_point.update_sync_point(key, {"ids": json.dumps(sorted(remembered | set(stored)))})
+    except Exception:
+        processor.note_full_sync_gap(connector_id)
+        raise
 
 
 async def _stored_work_periods(

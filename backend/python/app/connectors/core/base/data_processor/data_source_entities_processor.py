@@ -777,6 +777,14 @@ class DataSourceEntitiesProcessor:
         run = self._full_sync_run(connector_id)
         return run.memo if run is not None else None
 
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        """The full sync in progress, if any, could not note stored nodes it means to keep, so nothing it did not
+        write may be unlinked after it. The runner reads this beside the connector's own coverage, so a connector
+        that carries on past the failure cannot let the unlink run."""
+        run = self._full_sync_run(connector_id)
+        if run is not None:
+            run.has_gap = True
+
     def _full_sync_run(self, connector_id: str | None) -> FullSyncSeen | None:
         runs = getattr(self, "_full_sync_runs", None)
         return runs.get(connector_id) if runs and connector_id else None

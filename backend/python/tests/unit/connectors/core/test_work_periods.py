@@ -275,6 +275,29 @@ async def test_a_failed_listing_in_a_full_sync_keeps_the_containers_stored_perio
     assert remembered_work_period_ids(sync_point.data) == {"jira-version-1"}
 
 
+async def test_a_keep_whose_read_fails_marks_the_full_sync_incomplete_and_raises() -> None:
+    """Whatever the caller does with the error, the unlink after the run must not take the periods it did not note."""
+    processor = _processor()
+    _full_sync(processor)
+    processor.get_records_by_record_type = AsyncMock(side_effect=ConnectionError("graph unavailable"))
+
+    with pytest.raises(ConnectionError):
+        await _keep(processor, _SyncPoint(None))
+
+    processor.note_full_sync_gap.assert_called_once_with("conn-1")
+    processor.note_kept_records.assert_not_called()
+
+
+async def test_a_keep_that_succeeds_leaves_the_full_sync_complete() -> None:
+    kept = _release(external_id="jira-version-1")
+    processor = _processor({kept.external_id: _in(kept, "rec-1")})
+    _full_sync(processor)
+
+    await _keep(processor, _SyncPoint(None))
+
+    processor.note_full_sync_gap.assert_not_called()
+
+
 async def test_the_stored_periods_are_read_once_per_full_sync_for_every_container() -> None:
     periods = {f"jira-version-{i}": _in(_release(external_id=f"jira-version-{i}"), f"rec-{i}", group=f"g{i}")
                for i in range(5)}

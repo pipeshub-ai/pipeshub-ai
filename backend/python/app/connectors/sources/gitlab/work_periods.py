@@ -208,4 +208,7 @@ class WorkPeriodsSync:
                 connector_id=c.connector_id, group_external_id=f"{project_id}-work-items", record_type=record_type,
             )
         except Exception as e:
-            self.logger.warning("Could not keep the stored %s of project %s: %s", kind, project_id, e)
+            # A refused or 403/404 listing is not a gap by itself; a keep that failed is, or the run's
+            # unlink would take the stored periods' links.
+            self.logger.warning("Could not keep the stored %s of project %s (%s)", kind, project_id, type(e).__name__)
+            c.note_sync_problem(f"stored {kind} of project {project_id}")

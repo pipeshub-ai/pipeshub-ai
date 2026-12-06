@@ -244,6 +244,26 @@ async def test_a_full_sync_keeps_refused_periods_linked_after_the_sync_point_res
     assert {"gitlab-milestone-501", f"gitlab-iteration-53-p{WEB}"} <= set(periods(db))
 
 
+async def test_a_full_sync_whose_keep_of_refused_iterations_fails_unlinks_none_of_them(
+    harness, gitlab, db, checkpoints, caplog,
+) -> None:
+    """A 403 on the iterations is not a gap, so only the keep notes the stored ones. When reading them fails, the
+    run must end incomplete: unlinking what it did not note would take every iteration's edges."""
+    plan(gitlab)
+    await harness.sync()
+    stored = {k for k in periods(db) if k.startswith("gitlab-iteration-")}
+    assert stored
+    gitlab.projects[WEB].iterations_status = 403
+    db.fail_type_reads = {"ITERATION"}
+
+    removed = await full_sync(harness, checkpoints, db)
+
+    assert not {k for k in removed if k.startswith("gitlab-")}, removed
+    assert stored <= set(periods(db))
+    assert harness.connectors[-1].sync_problems, "the run is reported incomplete"
+    assert "graph unavailable" not in caplog.text
+
+
 async def test_a_full_sync_rewrites_unchanged_periods_so_their_links_come_back(harness, gitlab, db, checkpoints) -> None:
     plan(gitlab)
     await harness.sync()

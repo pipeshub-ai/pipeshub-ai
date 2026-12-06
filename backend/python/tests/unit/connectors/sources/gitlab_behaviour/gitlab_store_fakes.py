@@ -59,6 +59,9 @@ class FakeRecordsDb:
         self.relinks: list[str] = []
         self.memo: dict = {}
         self.full_sync = False
+        # Record types whose graph read fails, and whether the full sync in progress noted a gap.
+        self.fail_type_reads: set[str] = set()
+        self.full_sync_gap = False
 
     # ------------------------------------------------------------------ reads
 
@@ -222,6 +225,8 @@ class FakeRecordsDb:
         return self.memo if self.full_sync_running(connector_id) else None
 
     async def get_records_by_record_type(self, connector_id: str, record_type: object) -> list[Record]:
+        if str(getattr(record_type, "value", record_type)) in self.fail_type_reads:
+            raise ConnectionError("graph unavailable")
         return [r for r in self.records.values() if r.record_type == record_type]
 
     async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
@@ -267,6 +272,11 @@ class FakeRecordsDb:
     def begin_full_sync(self) -> None:
         self.full_sync_seen = {"records": set(), "recordGroups": set(), "groups": set()}
         self.memo = {}
+        self.full_sync_gap = False
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        if self.full_sync_running(connector_id):
+            self.full_sync_gap = True
 
     def _saw(self, collection: str, external_id: str | None) -> None:
         if self.full_sync_seen is not None and external_id:
@@ -296,8 +306,8 @@ class FakeRecordsDb:
         what ``run_sync_task`` unlinks after it, by external id."""
         seen = self.full_sync_seen or {}
         stored = {"records": set(self.records), "recordGroups": set(self.record_groups), "groups": set(self.user_groups)}
-        if not any(seen.values()):
-            # As the runner: a sync that wrote nothing unlinks nothing.
+        if not any(seen.values()) or self.full_sync_gap:
+            # As the runner: a sync that wrote nothing, or noted a gap (``note_full_sync_gap``), unlinks nothing.
             return {collection: set() for collection in stored}
         return {collection: ids - seen.get(collection, set()) for collection, ids in stored.items()}
 
