@@ -136,14 +136,16 @@ function apiToastToFoldInto(toast: NewToast): string | null {
 
 /**
  * What a caller's toast brings to the API toast it is folded into: its title,
- * and the icon, lifetime (`duration: null` keeps it up), close button and screen
- * edge it set. The API toast's description stays, and so does a close button an
+ * and the icon, lifetime (`duration: null` keeps it up), close button, whether a
+ * press on its text closes it, and screen edge it set. The API toast's description stays, and so does a close button an
  * earlier fold set when this one does not say.
  */
 function foldedUpdate(
   foldInto: string,
   title: string,
-  options: Pick<ToastOptions, 'icon' | 'duration' | 'showCloseButton' | 'placement'> | undefined,
+  options:
+    | Pick<ToastOptions, 'icon' | 'duration' | 'showCloseButton' | 'closeOnTextPress' | 'placement'>
+    | undefined,
 ): Partial<Omit<Toast, 'id' | 'createdAt'>> {
   const current = useToastStore.getState().toasts.find((t) => t.id === foldInto);
   const showCloseButton = options?.showCloseButton ?? current?.showCloseButton;
@@ -151,6 +153,7 @@ function foldedUpdate(
     title,
     ...(options?.icon ? { icon: options.icon } : {}),
     ...(showCloseButton !== undefined ? { showCloseButton } : {}),
+    ...(options?.closeOnTextPress !== undefined ? { closeOnTextPress: options.closeOnTextPress } : {}),
     ...(options?.placement ? { placement: options.placement } : {}),
     // Re-stating the variant restarts the clock with this duration. It would also
     // reset an omitted close button, which is why the current one is carried above.
