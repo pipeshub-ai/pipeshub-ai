@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Box, Button, Callout, Flex, Heading, Spinner, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, Heading, SegmentedControl, Spinner, Text } from '@radix-ui/themes';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
@@ -18,13 +18,14 @@ import { groupsOf } from '../model/graph-model';
 import { displayLabels } from '../model/labels';
 import { emptyStateKey, noticesFor, type NoticeAction } from '../status';
 import { useGraphStore } from '../store';
-import { parseGraphEntry, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
+import { parseGraphEntry, parseGraphTab, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
 import type { Direction, NodeId } from '../types';
 import { DetailPanel } from './detail-panel';
 import { FamilyChips } from './family-chips';
 import { Notices } from './notices';
 import { SearchBox } from './search-box';
 import { TableTwin } from './table-twin';
+import { KnowledgeStart } from './knowledge-start';
 import { Toolbar } from './toolbar';
 
 /** A spinner appears only if the wait is longer than this, so quick answers do not flicker. */
@@ -107,24 +108,47 @@ export function GraphExplorer() {
   useEffect(() => {
     started.current = true;
     const url = parseGraphUrl(params);
+    useGraphStore.getState().setGraphSource(parseGraphTab(params));
     store.setFilters({ direction: url.direction, edgeTypes: url.edgeTypes, includeTests: url.includeTests });
     const entry = parseGraphEntry(params);
     entryPending.current = Boolean(url.node || entry);
     if (url.node) void controller.open(url.node);
-    else if (entry) void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+    else if (entry) void controller.openAddress({ source: useGraphStore.getState().graphSource, ...entry, includeTests: url.includeTests });
     return () => {
       started.current = false;
     };
   }, []);
 
+  // A later address (the Graph item, Back) can change the tab. The first run is the mount above.
+  const skipTabFollow = useRef(true);
+  const search = params.toString();
+  useEffect(() => {
+    if (skipTabFollow.current) {
+      skipTabFollow.current = false;
+      return;
+    }
+    if (written.current.includes(search)) return;
+    const nextSource = parseGraphTab(params);
+    if (nextSource === useGraphStore.getState().graphSource) return;
+    useGraphStore.getState().setGraphSource(nextSource);
+    if (nextSource === 'knowledge') useGraphStore.getState().setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
+    controller.clear();
+    const url = parseGraphUrl(params);
+    const entry = parseGraphEntry(params);
+    if (url.node) void controller.open(url.node);
+    else if (entry && nextSource === 'code') void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+  }, [search]);
+
   useEffect(() => {
     // What the store holds now, not what this render saw: the first run comes in the same pass that applied the
     // filters of the link, and must not write the defaults over them.
     const now = useGraphStore.getState();
-    const next = serializeGraphUrl(
+    const writtenParams = serializeGraphUrl(
       { node: now.node, direction: now.direction, edgeTypes: now.edgeTypes, includeTests: now.includeTests },
       now.trailIndex,
-    ).toString();
+    );
+    if (now.graphSource === 'knowledge') writtenParams.set('tab', 'knowledge');
+    const next = writtenParams.toString();
     if (now.node) entryPending.current = false;
     // A link that has not resolved (or that failed for a reason a retry or reload can fix) keeps its address.
     if (entryPending.current) {
@@ -145,10 +169,9 @@ export function GraphExplorer() {
     const moved = now.node !== shown || (shownAt !== undefined && shownAt !== now.trailIndex);
     if (shown && now.node && moved && !followedBrowser) router.push(url, { scroll: false });
     else router.replace(url, { scroll: false });
-  }, [store.node, store.trailIndex, store.direction, store.edgeTypes, store.includeTests, failure, moving, followed]);
+  }, [store.node, store.trailIndex, store.direction, store.edgeTypes, store.includeTests, store.graphSource, failure, moving, followed]);
 
   // The browser's Back and Forward change the address: follow it to the place on the trail it names.
-  const search = params.toString();
   const urlNode = parseGraphUrl(params).node;
   const urlAt = parseTrailPosition(params);
   useEffect(() => {
@@ -263,7 +286,7 @@ export function GraphExplorer() {
     const revalidator = new Revalidator({
       getIds: controller.ids,
       call: async (ids, signal) =>
-        (await GraphApi.revalidate({ source: 'code', nodeIds: ids, includeTests: useGraphStore.getState().includeTests }, signal)).visible,
+        (await GraphApi.revalidate({ source: useGraphStore.getState().graphSource, nodeIds: ids, includeTests: useGraphStore.getState().includeTests }, signal)).visible,
       onResult: (asked, visible) => controller.revoke(asked, visible),
       onState: (state: VerifyState) => {
         useGraphStore.getState().setVerify(state);
@@ -404,10 +427,31 @@ export function GraphExplorer() {
       <div role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
         {announcement}
       </div>
-      <Flex align="center" gap="2">
+      <Flex align="center" gap="2" wrap="wrap">
         <Heading as="h1" size="4">{t('graph.title')}</Heading>
         <BetaBadge />
+        <SegmentedControl.Root
+          size="1"
+          value={store.graphSource}
+          onValueChange={(value) => {
+            const nextSource = value === 'knowledge' ? 'knowledge' : 'code';
+            if (nextSource === store.graphSource) return;
+            useGraphStore.getState().setGraphSource(nextSource);
+            if (nextSource === 'knowledge') useGraphStore.getState().setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
+            controller.clear();
+          }}
+        >
+          <SegmentedControl.Item value="knowledge">{t('graph.knowledge.tab', { defaultValue: 'Knowledge' })}</SegmentedControl.Item>
+          <SegmentedControl.Item value="code">{t('graph.knowledge.codeTab', { defaultValue: 'Code' })}</SegmentedControl.Item>
+        </SegmentedControl.Root>
       </Flex>
+      {store.graphSource === 'knowledge' && !hasNodes && !store.node ? (
+        <KnowledgeStart
+          onOpen={(id) => void controller.open(id)}
+          onSearch={(query) => GraphApi.knowledgeSearch(query)}
+        />
+      ) : null}
+      {store.graphSource === 'code' ? (
       <SearchBox
         includeTests={store.includeTests}
         initialRepo={repoScope}
@@ -423,6 +467,7 @@ export function GraphExplorer() {
           } else void controller.openAddress(address);
         }}
       />
+      )}
       <Toolbar
         direction={store.direction}
         includeTests={store.includeTests}
@@ -437,8 +482,9 @@ export function GraphExplorer() {
         onForward={() => void controller.go(1)}
         onFit={() => engine.current?.reveal()}
         onToggleView={() => setTableView((v) => !v)}
+        codeControls={store.graphSource === 'code'}
       />
-      <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} />
+      {store.graphSource === 'code' ? <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} /> : null}
       {store.pathFrom ? (
         <Callout.Root size="1" color="blue">
           <Flex gap="3" align="center" wrap="wrap">
@@ -465,7 +511,7 @@ export function GraphExplorer() {
               <div ref={host} style={{ position: 'absolute', inset: 0 }} aria-hidden="true" />
             </>
           )}
-          {empty || (!hasNodes && !loading && !store.node && !failure) ? (
+          {store.graphSource === 'code' && (empty || (!hasNodes && !loading && !store.node && !failure)) ? (
             <Flex align="center" justify="center" p="4" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', background: empty ? 'var(--color-background)' : undefined }}>
               <Text color="gray" align="center">{t(empty ?? 'graph.ui.emptyPrompt')}</Text>
             </Flex>
@@ -545,6 +591,9 @@ export function GraphExplorer() {
             onPathTo={pathTo}
             path={path}
             onClosePath={() => void controller.closePath()}
+            onWhy={store.graphSource === 'knowledge'
+              ? async (id) => (await GraphApi.accessPath(id)).nodes.map((step) => ({ id: step.id, label: step.label, kind: step.kind }))
+              : undefined}
           />
         </Box>
       </Flex>

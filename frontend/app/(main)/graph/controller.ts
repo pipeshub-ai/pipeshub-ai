@@ -166,7 +166,7 @@ export class ExplorerController {
     this.begin();
     try {
       const { includeTests } = useGraphStore.getState();
-      const answer = await this.api.path({ source: 'code', fromId: from, toId: to, includeTests });
+      const answer = await this.api.path({ source: useGraphStore.getState().graphSource, fromId: from, toId: to, includeTests });
       if (generation !== this.generation) return false;
       if (!answer.found) {
         this.keepView({ from, to, found: false, reversed: false, limited: Boolean(answer.limited), names });
@@ -439,7 +439,7 @@ export class ExplorerController {
   private request(anchors: NodeId[], read: GroupRead, cursor?: string, tests?: boolean): ExpandRequest {
     const includeTests = tests ?? useGraphStore.getState().includeTests;
     return {
-      source: 'code',
+      source: useGraphStore.getState().graphSource,
       nodeIds: anchors,
       direction: directionOf(read.side),
       edgeTypes: read.types,

@@ -41,6 +41,7 @@ export function FilePreviewSidebar({
   showDownload,
   onDownload,
   onChat,
+  relatedRecordId,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
@@ -170,6 +171,7 @@ export function FilePreviewSidebar({
           showDownload={showDownload}
           onDownload={onDownload}
           onChat={onChat}
+          relatedRecordId={relatedRecordId}
           latestVersion={latestVersion}
           onVersionChange={onVersionChange}
           isSwitchingVersion={isSwitchingVersion}

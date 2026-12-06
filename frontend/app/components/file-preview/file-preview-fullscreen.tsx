@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
+import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
@@ -48,6 +49,7 @@ export function FilePreviewFullscreen({
   showDownload,
   onDownload,
   onChat,
+  relatedRecordId,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
@@ -266,6 +268,12 @@ export function FilePreviewFullscreen({
           </IconButton>
         </Flex>
       </Flex>
+
+      {relatedRecordId ? (
+        <Box px="4" py="2">
+          <RelatedRecords recordId={relatedRecordId} />
+        </Box>
+      ) : null}
 
       {stackCitations && (
         <Box style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--slate-6)' }}>

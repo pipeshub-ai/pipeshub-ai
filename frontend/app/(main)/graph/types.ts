@@ -1,6 +1,6 @@
 // Wire types of POST /api/v1/graph/expand and /revalidate (pipeshub-openapi.yaml, "Code Graph").
 
-export type GraphSource = 'code';
+export type GraphSource = 'code' | 'knowledge';
 export type Direction = 'inbound' | 'outbound' | 'any';
 
 /** `block:<key>` for a code symbol. Ids are opaque to the client; only the prefix is ever read. */
@@ -16,6 +16,8 @@ export interface GraphNode {
   /** Owner-qualified, with a kind prefix: `method:Emitter.fire`. */
   qualifiedName?: string;
   endLine?: number;
+  /** Knowledge inspector fields. A count is a lower bound when `recordCountAtLeast` is set. */
+  properties?: Record<string, string | number | boolean>;
 }
 
 export interface GraphEdge {

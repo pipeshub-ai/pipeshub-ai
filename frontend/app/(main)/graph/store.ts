@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { resetStoreOnSessionEnd } from '@/lib/api/session-cache';
 import type { VerifyState } from './engine/revalidate';
 import { DEFAULT_URL_STATE, type GraphUrlState } from './url-params';
-import type { NodeId } from './types';
+import type { GraphSource, NodeId } from './types';
 
 /**
  * Selection, filters, the trail and the view's health. Never nodes: those live in the
@@ -23,6 +23,8 @@ interface GraphState extends GraphUrlState {
   /** 0 is full quality; see engine/tiers.ts. */
   qualityStep: number;
   verify: VerifyState;
+  /** Which graph the page is asking the server for. Code unless a knowledge link opened the page. */
+  graphSource: GraphSource;
 
   focusOn: (id: NodeId) => void;
   /** Move to a trail entry (the controller has already opened it). */
@@ -39,6 +41,7 @@ interface GraphState extends GraphUrlState {
   /** Back to full quality (the person asks for the picture again). */
   restoreQuality: () => void;
   setVerify: (verify: VerifyState) => void;
+  setGraphSource: (source: GraphSource) => void;
   reset: () => void;
 }
 
@@ -52,6 +55,7 @@ const initial = {
   trailIndex: -1,
   qualityStep: 0,
   verify: 'ok' as VerifyState,
+  graphSource: 'code' as GraphSource,
 };
 
 export const MAX_TRAIL = 100;
@@ -117,6 +121,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   restoreQuality: () => set({ qualityStep: 0 }),
 
   setVerify: (verify) => set({ verify }),
+
+  setGraphSource: (graphSource) => set({ graphSource }),
 
   reset: () => set({ ...initial }),
 }));

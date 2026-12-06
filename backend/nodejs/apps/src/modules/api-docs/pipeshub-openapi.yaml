@@ -95890,7 +95890,7 @@ paths:
         `page.nextCursor`: an opaque offset into the same deterministic walk, so a cursor from another request
         is harmless; a malformed one is `400`. Paging ends about 5,100 rows into one walk: past that `page.truncated`
         stays true with no `page.nextCursor`. `page.incomplete` is true only when the scan budget ran out before
-        every edge was seen. The scope is the source's own: `code:read` for `code`. A failed access check or store
+        every edge was seen. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
         read is `503`, never an empty graph. Large bodies are gzip-compressed when the client accepts it.
         Answers are never cached (`Cache-Control: private, no-store`).
 
@@ -95907,7 +95907,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 } }
                 direction: { type: string, enum: [inbound, outbound, any], default: any }
                 edgeTypes:
@@ -95976,7 +95976,7 @@ paths:
               type: object
               required: [source]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 repo: { type: string, maxLength: 300, description: 'owner/name, name, or <connector>:owner/name' }
                 recordId: { type: string, minLength: 1, maxLength: 200 }
                 filePath: { type: string, minLength: 1, maxLength: 2000 }
@@ -96050,7 +96050,7 @@ paths:
               type: object
               required: [source, fromId, toId]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 fromId: { type: string, minLength: 1, maxLength: 200 }
                 toId: { type: string, minLength: 1, maxLength: 200 }
                 includeTests: { type: boolean, default: false }
@@ -96117,7 +96117,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string, minLength: 1, maxLength: 200 } }
                 includeTests: { type: boolean, default: false }
       responses:
@@ -96150,6 +96150,83 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/access-path:
+    post:
+      tags: [Code Graph]
+      summary: Why the caller can see a node
+      description: |
+        The caller's own chain to a knowledge node (the caller, a team, group or role they belong to, then the node).
+        Other people's grants are not included. A hidden or missing node is `404`, the same body as expand.
+        Scope is `kb:read` when `source` is `knowledge`. Answers are never cached.
+      operationId: graphAccessPath
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, nodeId]
+              properties:
+                source: { type: string, enum: [code, knowledge] }
+                nodeId: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '200':
+          description: The caller's chain
+          headers:
+            Cache-Control:
+              schema: { type: string, example: private, no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes: { type: array, items: { type: object } }
+                  edges: { type: array, items: { type: object } }
+        '404':
+          description: The node is missing or not visible to the caller.
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/search:
+    post:
+      tags: [Code Graph]
+      summary: Search knowledge the caller can read
+      description: |
+        Matches the spelling a caller would be shown, not a stored alias. Records the caller cannot read
+        do not contribute a hit. Scope is `kb:read` for `knowledge`.
+      operationId: searchKnowledgeGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, query]
+              properties:
+                source: { type: string, enum: [code, knowledge] }
+                query: { type: string, minLength: 1, maxLength: 200 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Matching nodes
+          headers:
+            Cache-Control:
+              schema: { type: string, example: private, no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { type: array, items: { type: object } }
         '503':
           $ref: '#/components/responses/CodeGraphUnavailable'
 

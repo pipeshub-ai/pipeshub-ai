@@ -1,6 +1,7 @@
 'use client';
 
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FAMILY_HUE,
@@ -49,6 +50,8 @@ export interface DetailPanelProps {
   /** The path on screen, if the view is one. */
   path?: PathView | null;
   onClosePath?: () => void;
+  /** Knowledge only: the caller's own chain to this node. */
+  onWhy?: (id: NodeId) => Promise<{ id: string; label?: string; kind?: string }[]>;
 }
 
 const line = (hue: string, dashed = false) => (
@@ -106,8 +109,10 @@ export function DetailPanel(props: DetailPanelProps) {
   );
 }
 
-function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null }: DetailPanelProps) {
+function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null, onWhy }: DetailPanelProps) {
   const { t, i18n } = useTranslation();
+  const [why, setWhy] = useState<{ id: string; label?: string; kind?: string }[] | null>(null);
+  useEffect(() => { setWhy(null); }, [selection]);
   const fmt = (n: number) => n.toLocaleString(i18n.language);
   const names = displayLabels(model.nodes);
   const edge = edgeSelection ? model.edges[edgeSelection] : undefined;
@@ -196,7 +201,29 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
             {t('graph.path.toHere')}
           </Button>
         ) : null}
+        {onWhy ? (
+          <Button size="2" variant="soft" onClick={() => {
+            setWhy(null);
+            void onWhy(node.id).then(setWhy).catch(() => setWhy(null));
+          }}>
+            {t('graph.knowledge.why', { defaultValue: 'Why can I see this?' })}
+          </Button>
+        ) : null}
       </Flex>
+      {node.properties && Object.keys(node.properties).length ? (
+        <Flex direction="column" gap="1">
+          {Object.entries(node.properties).filter(([key]) => key !== 'recordCountAtLeast').map(([key, value]) => (
+            <Text key={key} size="2">
+              {key === 'recordCount' && node.properties?.recordCountAtLeast
+                ? t('graph.knowledge.atLeast', { defaultValue: 'At least {{n}} records you can read', n: value })
+                : `${key}: ${String(value)}`}
+            </Text>
+          ))}
+        </Flex>
+      ) : null}
+      {why ? (
+        <Text size="2">{why.map((step) => step.label || step.kind || t('graph.knowledge.step', { defaultValue: 'Step' })).join(' → ')}</Text>
+      ) : null}
       {groups.length ? (
         <Flex direction="column" gap="1">
           <Text size="2" weight="bold" color="gray">{t('graph.ui.relationships')}</Text>

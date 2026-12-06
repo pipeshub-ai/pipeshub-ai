@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import type { ExplorerGraph } from '../engine/model';
-import { hasWebgl2, LARGE_VIEW, Renderer, type Theme } from '../engine/renderer';
+import { hasWebgl2, LARGE_VIEW, Renderer, type Theme } from '@/app/components/graph/sigma';
 import type { EdgeCount } from '../types';
 import { FindBar, type Match } from './find-bar';
 
