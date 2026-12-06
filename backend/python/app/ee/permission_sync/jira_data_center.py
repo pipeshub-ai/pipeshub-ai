@@ -5,7 +5,8 @@
 
 """Jira Data Center: reading who may see what from Jira.
 
-Project permission schemes, groups with their members, project roles and leads, and issue security levels.
+Project permission schemes, groups with their members, project roles and leads, issue security levels and comment
+restrictions.
 The free connector keeps listing and syncing projects and issues and calls these methods; without a licence
 key a company-wide connector reads none of this (the processor's licence gate).
 """
@@ -23,6 +24,11 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
+)
+from app.connectors.utils.record_ids import new_record_id
+from app.ee.permission_sync.jira_comment_access import (
+    COMMENT_RECORD_PREFIX,
+    is_restricted_comment,
 )
 from app.ee.permission_sync.jira_issue_security import (
     BROWSE_ISSUE_HOLDER_TYPES,
@@ -45,7 +51,12 @@ from app.models.entities import (
     AppRole,
     AppUser,
     AppUserGroup,
+    CommentRecord,
+    MimeTypes,
+    OriginTypes,
     Record,
+    RecordGroupType,
+    RecordType,
     TicketRecord,
     get_epoch_timestamp_in_ms,
 )
@@ -598,6 +609,7 @@ class JiraDataCenterPermissionsMixin:
             if user_groups_batch:
                 for entry in user_groups_batch:
                     await self.data_entities_processor.on_new_user_groups([entry])
+                    self._principals_stored[("user_group", entry[0].source_user_group_id)] = True
             else:
                 self.logger.info("No groups with valid members to sync")
 
@@ -813,6 +825,11 @@ class JiraDataCenterPermissionsMixin:
 
                         # Extract available fields from role_data
                         role_name_display = role_data.get("name", role_name)
+                        if isinstance(role_data.get("name"), str):
+                            # A restricted comment names its role by name (ProjectRoleBean ``name``, 10.2 to 11.3
+                            # specs). Roles are defined for the whole site, so one project's read names it for all; the
+                            # id is the one the role is synced under.
+                            self._role_ids[role_data["name"]] = role_id
 
                         # Build AppRole with external_id matching Permission format
                         app_role = AppRole(
@@ -943,6 +960,7 @@ class JiraDataCenterPermissionsMixin:
         # Step 4: Sync all roles in batch
         if roles_to_sync:
             await self.data_entities_processor.on_new_app_roles(roles_to_sync)
+            self._principals_stored.update({("role", role.source_role_id): True for role, _ in roles_to_sync})
             self.logger.info(
                 f"Synced {total_roles} project roles with {total_members} direct user members"
             )
@@ -1284,3 +1302,134 @@ class JiraDataCenterPermissionsMixin:
     def _synced_account(self, ref: dict[str, Any], user_by_key: dict[str, AppUser]) -> AppUser | None:
         key = self._account_key(ref)
         return user_by_key.get(key) if key else None
+
+    def _comment_grants(self, comment: dict[str, Any], project_key: str) -> list[Permission]:
+        """Who Jira shows a restricted comment to, among the readers of its issue: the members of the group, or of the
+        project role in the issue's project, that its ``visibility`` names. Data Center names both by name
+        (VisibilityJsonBean: ``type`` group|role and ``value``, in the 10.2, 10.7, 11.0 and 11.3 specifications); a group's
+        name is its id here, and a role's name resolves through the roles this sync read. Anything else grants nobody."""
+        visibility = comment.get("visibility")
+        kind, value = (visibility.get("type"), str(visibility.get("value") or "")) if isinstance(visibility, dict) else (None, "")
+        if kind == "group" and value:
+            return [Permission(entity_type=EntityType.GROUP, external_id=value, type=PermissionType.READ)]
+        if kind == "role" and (role_id := self._role_ids.get(value)):
+            return [Permission(entity_type=EntityType.ROLE, external_id=f"{project_key}_{role_id}", type=PermissionType.READ)]
+        return []
+
+    async def _grants_stored(self, grants: list[Permission]) -> bool:
+        """Whether every group or role these grants name is stored. The write drops a grant to one that is not (a role
+        whose group actor could not be read, a group past the picker limit, on a first sync), which would leave the
+        comment readable by no one. A principal not written this sync counts when it is kept from an earlier one."""
+        for grant in grants:
+            key = ("role" if grant.entity_type == EntityType.ROLE else "user_group", str(grant.external_id))
+            if key not in self._principals_stored:
+                self._principals_stored[key] = await self._has_stored_access(*key)
+            if not self._principals_stored[key]:
+                return False
+        return True
+
+    async def _restricted_comment_records(
+        self, issue: dict[str, Any], issue_record: TicketRecord, stored: Record | None,
+    ) -> list[tuple[Record, list[Permission]]]:
+        """A record under the issue for each comment restricted to a group or a project role. The issue's content holds
+        only the comments everyone who opens it may read; each of these is PARENT_AND_GRANT: read by whoever reads the
+        issue, by any path, and is in the group or role it names, as Jira shows it.
+
+        The stored ones that are gone or now public are deleted. When the comments cannot be read in full, every stored
+        one is deleted; then, and when a role cannot be resolved (that comment is written with no grant), the issue goes
+        on the project's comment retry list, which every sync reads again until it is written in full. An issue with
+        comment records is stored as changed until they are written (``_process_new_records`` settles it).
+        """
+        issue_id = issue_record.external_record_id
+        fields = issue.get("fields") or {}
+        project_key = (fields.get("project") or {}).get("key") or str(issue.get("key") or "").rsplit("-", 1)[0]
+        stored_by_id = {r.external_record_id: r for r in await self._stored_comment_records(issue_id)} if stored else {}
+        failure: Exception | None = None
+        comment_field = fields.get("comment")
+        comments: Any = comment_field.get("comments") if isinstance(comment_field, dict) else comment_field
+        if comments is None and isinstance(comment_field, dict) and comment_field.get("total") == 0:
+            comments = []  # a page of none
+        if comment_field is not None and not (isinstance(comments, list) and all(isinstance(c, dict) for c in comments)):
+            # Not a list of comments: none is taken for public, or kept with an old audience.
+            comments, failure = [], ValueError(f"the comment field of issue {issue_id} is not a list of comments")
+        comments = list(comments or [])
+        if isinstance(comment_field, dict) and failure is None:
+            total = comment_field.get("total")
+            try:
+                if isinstance(total, int) and not isinstance(total, bool) and total > len(comments):
+                    comments = await self._fetch_all_issue_comments(issue_id, comments, total, raise_on_error=True)
+            except Exception as e:
+                comments, failure = [], e  # unknown, so none is taken for public or kept with an old audience
+        out: list[tuple[Record, list[Permission]]] = []
+        gated: bool | None = None  # read at the first restricted comment (``_copies_no_source_access``)
+        for comment in comments:
+            if not isinstance(comment, dict) or not comment.get("id") or not is_restricted_comment(comment):
+                continue
+            external_id = f"{COMMENT_RECORD_PREFIX}{comment['id']}"
+            existing = stored_by_id.pop(external_id, None)
+            created = self._parse_jira_timestamp(comment.get("created") or "")
+            updated = self._parse_jira_timestamp(comment.get("updated") or "") or created
+            author = comment.get("author") if isinstance(comment.get("author"), dict) else {}
+            record = CommentRecord(
+                id=existing.id if existing else new_record_id(self.connector_id, external_id),
+                org_id=self.data_entities_processor.org_id,
+                record_name=f"Comment by {author.get('displayName') or 'Unknown'} on {issue.get('key') or issue_id}",
+                record_type=RecordType.COMMENT,
+                external_record_id=external_id,
+                external_revision_id=str(updated) if updated else None,
+                version=0 if existing is None else existing.version + int(existing.source_updated_at != updated),
+                origin=OriginTypes.CONNECTOR,
+                connector_name=self.connector_name,
+                connector_id=self.connector_id,
+                mime_type=MimeTypes.BLOCKS.value,
+                parent_external_record_id=issue_id,
+                parent_record_type=RecordType.TICKET,
+                external_record_group_id=issue_record.external_record_group_id,
+                record_group_type=RecordGroupType.PROJECT,
+                source_created_at=created,
+                source_updated_at=updated,
+                created_at=created,
+                updated_at=updated,
+                weburl=f"{issue_record.weburl}?focusedCommentId={comment['id']}" if issue_record.weburl else None,
+                author_source_id=str(author.get("key") or author.get("name") or ""),
+                preview_renderable=False,
+                is_dependent_node=True,
+                parent_node_id=issue_record.id,
+                inherit_permissions=True,
+                rewrite_permissions=True,
+                access_rule=AccessRule.PARENT_AND_GRANT,
+            )
+            record.indexing_status = issue_record.indexing_status
+            if gated is None:
+                gated = await self._copies_no_source_access()
+            # Unlicensed, groups and roles are not read: the comment is written with no grant, so no one reads it, and it
+            # is not held for a retry that no read could resolve.
+            grants = [] if gated else self._comment_grants(comment, project_key)
+            if failure is None and not gated and (not grants or not await self._grants_stored(grants)):
+                failure = ValueError(f"comment {comment['id']} names a group or role that could not be resolved or is not stored")
+            out.append((record, grants))
+        if failure is not None:
+            # Not the failed-issue budget: an issue given up on is skipped until it changes, and its comment would stay
+            # closed after its role or comments can be read again. Saved before its comment records are deleted and the
+            # issue is written with this read's time: a pass past the cursor that stops later must not lose it.
+            self.logger.warning("Issue %s is read again by the next sync: %s", issue.get("key") or issue_id, failure)
+            self._comment_retry.add(issue_id)
+            self._comment_retry_written.discard(issue_id)
+            await self._update_project_sync_checkpoint(project_key, comment_retry=json.dumps(sorted(self._comment_retry)))
+        else:
+            # Read in full: it leaves the list once its comment records are written (``_process_new_records``).
+            self._comment_retry_written.add(issue_id)
+        if stored_by_id:
+            result = await self.data_entities_processor.on_records_deleted_cascade(
+                [r.id for r in stored_by_id.values()], self.connector_id, cascade_children=False,
+            )
+            if not isinstance(result, dict) or not result.get("success", False):
+                # Left behind, a comment made public or moved to another role or group keeps its old audience.
+                raise RuntimeError(f"could not delete the stale comment records of issue {issue_id}: {result}")
+        if out:
+            # Stored as changed until its comment records are written: a comment batch that fails leaves it to be read
+            # again, not skipped as unchanged.
+            self._settle_after_comments[issue_id] = issue_record.source_updated_at
+            kept = stored.source_updated_at if stored is not None else None
+            issue_record.source_updated_at = kept if kept and kept != issue_record.source_updated_at else 0
+        return out
