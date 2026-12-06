@@ -319,6 +319,10 @@ class EntityVectorStore:
     rebuilt when the embedding config changes (``_ensure_initialized``).
     """
 
+    # Set while ``reset_collection`` runs: the explicit rebuild moves the index to the
+    # configured Ollama width; every other path keeps the width the collection has.
+    _adopt_configured_width = False
+
     def __init__(
         self,
         logger: logging.Logger,
@@ -720,7 +724,11 @@ class EntityVectorStore:
 
     async def _build_dense_embeddings(self, config: dict[str, Any]) -> Any:  # noqa: ANN401
         configuration = config.get("configuration") or {}
-        if config["provider"] == "ollama" and configuration.get("dimensions") not in (None, "", 0):
+        if (
+            config["provider"] == "ollama"
+            and not self._adopt_configured_width
+            and configuration.get("dimensions") not in (None, "", 0)
+        ):
             # The entity index has its own lifecycle and can still be at the
             # old width after the record collections have been migrated.
             info = await self.vector_db_service.get_collection_info(self.collection_name)
@@ -836,7 +844,17 @@ class EntityVectorStore:
         name = self._shared_collection
         if name is None:
             return False
-        await self._ensure_initialized(recreate=True)
+        # The rebuild is the one place the index may leave the width it has: re-initialise at the
+        # configured Ollama width so the empty collection is created with it. Afterwards the
+        # collection holds that width, which every other store then follows.
+        self._adopt_configured_width = True
+        try:
+            async with self._init_lock:
+                self._invalidate()
+                self._init_failed_at = None
+            await self._ensure_initialized(recreate=True)
+        finally:
+            self._adopt_configured_width = False
 
         async def drop_and_create() -> None:
             info = await self.vector_db_service.get_collection_info(name)

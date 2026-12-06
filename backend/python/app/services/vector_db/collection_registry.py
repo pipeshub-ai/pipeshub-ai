@@ -57,6 +57,9 @@ from app.services.vector_db.strategy import (
 )
 
 _EXISTENCE_CACHE_TTL_SECONDS = 60
+# How long the width of the existing records collections is reused when an Ollama
+# embedding client is resolved (a rebuild in another process is seen within this).
+_RESOLVED_DIMENSION_TTL = 30
 
 # Signature of the optional probe that answers "is this connector the last one
 # writing to `collection_name`?". Only a multi-collection strategy needs the
@@ -143,6 +146,7 @@ class CollectionRegistry:
         # no other reason to know what the provider supports.
         self._max_collections_advisory = max_collections_advisory
         self._existence = _ExistenceCache()
+        self._resolved_dimension: tuple[float, int | None] | None = None
         listen = getattr(type(vector_db_service), "add_space_replaced_listener", None)
         if callable(listen):
             listen(vector_db_service, self.replace_stale_org_pin)
@@ -180,34 +184,75 @@ class CollectionRegistry:
     # Manifest
     # ------------------------------------------------------------------
 
-    async def resolve_embedding_config(self, config: dict[str, Any]) -> dict[str, Any]:
+    async def resolve_embedding_config(
+        self, config: dict[str, Any], *, rebuild: bool = False
+    ) -> dict[str, Any]:
         """Keep Ollama's previously ignored dimension setting upgrade-safe.
 
         Indexing and retrieval must request the same width. Existing record
         collections take precedence until an explicit rebuild changes them;
         never rewrite the saved setting or recreate collections here.
+
+        ``rebuild=True`` is for the explicit rebuild itself: the collections are
+        about to be dropped, so the configured width is the target and is
+        returned untouched.
         """
         configuration = config.get("configuration") or {}
-        if config.get("provider") != "ollama" or configuration.get("dimensions") in (None, "", 0):
+        if rebuild or config.get("provider") != "ollama" or configuration.get("dimensions") in (None, "", 0):
             return config
+        dimension = await self._existing_records_dimension()
+        if dimension is None:
+            return config
+        return {**config, "configuration": {**configuration, "dimensions": dimension}}
 
+    async def _existing_records_dimension(self) -> int | None:
+        """The single width of the existing records collections, or None.
+
+        Memoised for a short time so a search does not read every collection;
+        a rebuild in this process clears it, and one in another process is seen
+        within ``_RESOLVED_DIMENSION_TTL`` seconds. A collection whose info
+        cannot be read is skipped with a warning while another one is readable (it does
+        not decide the width, and a later write to it still meets the dimension guard);
+        when none is readable the read error is raised, never the configured width. Two readable
+        collections that disagree raise.
+        """
+        cached = self._resolved_dimension
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < _RESOLVED_DIMENSION_TTL:
+            return cached[1]
         managed = await self.list_managed_collections(fresh=True, strict=True)
-        dimensions = set()
+        dimensions: set[int] = set()
+        unreadable: list[str] = []
+        last_error: Exception | None = None
         for entry in managed:
             if entry.collection_type != CollectionType.RECORDS.value:
                 continue
-            dimension = await self._existing_dimension(entry.name)
+            try:
+                dimension = await self._existing_dimension(entry.name)
+            except Exception as exc:  # noqa: BLE001 - one unreadable collection must not block the others
+                self._logger.warning(
+                    "Could not read the dimension of collection '%s' (%s); "
+                    "it is left out of the Ollama dimension resolution while another one is readable",
+                    entry.name,
+                    type(exc).__name__,
+                )
+                unreadable.append(entry.name)
+                last_error = exc
+                continue
             if dimension is not None:
                 dimensions.add(dimension)
-        if not dimensions:
-            return config
-        if len(dimensions) != 1:
+        if unreadable and not dimensions:
+            # Nothing readable to follow: the configured width could contradict the
+            # unreadable collections, so do not guess (and do not memoise the guess).
+            raise last_error
+        if len(dimensions) > 1:
             raise VectorStoreError(
                 "Existing Ollama collections have different dimensions; "
                 "complete an explicit embedding rebuild before continuing."
             )
-        dimension = dimensions.pop()
-        return {**config, "configuration": {**configuration, "dimensions": dimension}}
+        resolved = next(iter(dimensions), None)
+        self._resolved_dimension = (now, resolved)
+        return resolved
 
     async def list_managed_collections(
         self, *, fresh: bool = False, strict: bool = False
@@ -732,6 +777,7 @@ class CollectionRegistry:
         model-change guard and to the next rebuild, with nothing left to find
         it by.
         """
+        self._resolved_dimension = None
         managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
         for entry in managed:
@@ -763,6 +809,7 @@ class CollectionRegistry:
             # Marked only once the manifest holds it, as in ensure_collection.
             self._existence.mark(entry.name, dimension=records_dimension)
             recreated.append(entry.name)
+        self._resolved_dimension = None
         return recreated
 
 

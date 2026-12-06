@@ -615,6 +615,7 @@ class RetrievalService:
         # provider changes, but reuse the built instance when config is stable.
         self._cached_dense_embeddings: Embeddings | None = None
         self._cached_embedding_config_hash: str | None = None
+        self._cached_embedding_dimensions: Any = None
         self._embedding_model_lock = asyncio.Lock()
         self._query_embeddings = QueryEmbeddingCache()
 
@@ -719,6 +720,22 @@ class RetrievalService:
             self.logger.error(f"Error getting LLM: {str(e)}")
             return None
 
+    async def _cached_ollama_width_changed(self, selected_config: dict[str, Any] | None) -> bool:
+        """Whether the cached Ollama client no longer matches the width of the records collections.
+
+        An explicit rebuild (possibly in the indexing process) changes the width without changing the
+        saved settings, so the settings hash cannot tell. The registry memoises the resolution for a
+        short time; a failed read keeps the client.
+        """
+        if not selected_config or selected_config.get("provider") != "ollama":
+            return False
+        try:
+            resolved = await self.collection_registry.resolve_embedding_config(selected_config)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("Could not re-check the Ollama embedding width: %s", type(exc).__name__)
+            return False
+        return (resolved.get("configuration") or {}).get("dimensions") != self._cached_embedding_dimensions
+
     async def get_embedding_model_instance(self, use_cache: bool = False) -> Embeddings | None:
         """Return the dense embedding model, cached across calls while config is stable.
 
@@ -742,6 +759,7 @@ class RetrievalService:
             if (
                 self._cached_dense_embeddings is not None
                 and self._cached_embedding_config_hash == config_hash
+                and not await self._cached_ollama_width_changed(selected_config)
             ):
                 # A pin saved after the client was built binds it from the next query on (MG-15).
                 await require_embeddings_placement(self.config_service, selected_config)
@@ -751,6 +769,7 @@ class RetrievalService:
                 if (
                     self._cached_dense_embeddings is not None
                     and self._cached_embedding_config_hash == config_hash
+                    and not await self._cached_ollama_width_changed(selected_config)
                 ):
                     return self._cached_dense_embeddings
 
@@ -770,6 +789,10 @@ class RetrievalService:
 
                 self._cached_dense_embeddings = dense_embeddings
                 self._cached_embedding_config_hash = config_hash
+                self._cached_embedding_dimensions = (
+                    ((selected_config or {}).get("configuration") or {}).get("dimensions")
+                    if (selected_config or {}).get("provider") == "ollama" else None
+                )
                 self._cached_embedding_is_local = is_local
                 return dense_embeddings
         except (ModelNotAllowedError, LLMUnavailableError):

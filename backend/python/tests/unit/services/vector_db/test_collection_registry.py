@@ -177,6 +177,50 @@ class TestOllamaUpgradeDimensions:
                 "provider": "ollama", "configuration": {"dimensions": 512},
             })
 
+    async def test_unreadable_collection_does_not_hide_the_readable_width(self) -> None:
+        registry = _make_registry()
+        registry.list_managed_collections = AsyncMock(return_value=[
+            ManagedCollection("records_a", "records", 768, "per_connector"),
+            ManagedCollection("records_b", "records", 768, "per_connector"),
+        ])
+
+        async def info(name):
+            if name == "records_b":
+                raise RuntimeError("vector DB unreachable")
+            return VectorCollectionInfo(name=name, exists=True, dense_dimension=768)
+
+        registry._vector_db_service.get_collection_info = AsyncMock(side_effect=info)
+        config = {"provider": "ollama", "configuration": {"dimensions": 512}}
+        effective = await registry.resolve_embedding_config(config)
+        assert effective["configuration"]["dimensions"] == 768
+
+    async def test_rebuild_requests_the_configured_width(self) -> None:
+        registry = _make_registry(_make_vdb(exists=True, dimension=768))
+        config = {"provider": "ollama", "configuration": {"dimensions": 512}}
+        assert await registry.resolve_embedding_config(config, rebuild=True) is config
+        registry._vector_db_service.get_collection_info.assert_not_called()
+
+    async def test_resolution_is_reused_until_a_rebuild_clears_it(self) -> None:
+        vdb = _make_vdb(exists=True, dimension=768)
+        registry = _make_registry(vdb)
+        registry.list_managed_collections = AsyncMock(return_value=[
+            ManagedCollection("records", "records", 768, "single"),
+        ])
+        config = {"provider": "ollama", "configuration": {"dimensions": 512}}
+        first = await registry.resolve_embedding_config(config)
+        await registry.resolve_embedding_config(config)
+        assert first["configuration"]["dimensions"] == 768
+        assert vdb.get_collection_info.await_count == 1
+
+        # The rebuild recreates the collection at the configured width; the next
+        # resolution in this process must see it without waiting for the TTL.
+        vdb.get_collection_info = AsyncMock(
+            return_value=VectorCollectionInfo(name="records", exists=True, dense_dimension=512)
+        )
+        await registry.recreate_records_collections(512)
+        again = await registry.resolve_embedding_config(config)
+        assert again["configuration"]["dimensions"] == 512
+
     async def test_stale_manifest_does_not_pin_a_removed_collection(self) -> None:
         registry = _make_registry()
         registry.list_managed_collections = AsyncMock(return_value=[

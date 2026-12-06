@@ -131,13 +131,23 @@ record and entity collections keep their current width for both indexing and
 search; the saved setting is left unchanged. New installations use the saved
 dimension. No collection is automatically dropped or reindexed by this change.
 
-To apply a different dimension to existing data, schedule an explicit embedding
-rebuild that recreates the affected collections and reindexes their contents at
-the desired width. Keep indexing and queries stopped during that migration, then
-restart the indexing and query services to discard cached embedding clients.
-Rebuild the entity index separately as well. All record collections must agree
-on their dimension; conflicting widths require completing the migration before
-indexing or querying can resume.
+To apply a different dimension to existing data, run the explicit embedding
+rebuild (the vector collection cleanup). It requests the saved dimension rather
+than the width of the collections it is about to drop, recreates every records
+collection at that width, and resets the entity index to the same width; the
+entity index is refilled from the graph afterwards. Until the rebuild runs, the
+entity index also keeps its current width.
+
+Embedding clients cached before a rebuild are replaced without a restart: the
+indexing and query services compare the width of the existing records
+collections (re-read at most every 30 seconds) with the one their client was
+built with. Keep indexing and queries stopped during the migration anyway, so no
+document is written while the collections are being recreated. All record
+collections must agree on their dimension; conflicting widths require
+completing the migration before indexing or querying can resume. A collection
+whose width cannot be read is left out of that comparison while another one is
+readable; if none can be read, the error is raised instead of assuming the saved
+dimension.
 
 ## Local embedding model memory
 

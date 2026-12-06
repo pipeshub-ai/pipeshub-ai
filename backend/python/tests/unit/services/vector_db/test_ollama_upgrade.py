@@ -80,3 +80,146 @@ async def test_saved_dimensions_keep_existing_collection_usable(path, monkeypatc
     assert config["configuration"]["dimensions"] == 512
     vdb.delete_collection.assert_not_called()
     vdb.create_collection.assert_not_called()
+
+
+def _registry(vdb) -> CollectionRegistry:
+    return CollectionRegistry(
+        vector_db_service=vdb,
+        strategy=SingleCollectionStrategy(),
+        collection_config_factory=lambda size: CollectionConfig(embedding_size=size),
+        manifest_store=CollectionManifestStore(make_config_service(), MagicMock()),
+        logger=MagicMock(),
+    )
+
+
+def _widths(widths: list[int]) -> AsyncMock:
+    """A vector DB whose single records collection reports the next width on every read."""
+    vdb = AsyncMock()
+    vdb.get_collection_info.side_effect = lambda name: VectorCollectionInfo(
+        name=name, exists=True, dense_dimension=widths[0],
+    )
+    return vdb
+
+
+async def test_cached_clients_follow_the_collection_width_after_a_rebuild(monkeypatch) -> None:
+    """A rebuild changes the width but not the saved settings; clients cached before it must be rebuilt."""
+    config = {"provider": "ollama", "isDefault": True, "configuration": {
+        "model": "embeddinggemma", "dimensions": 512,
+    }}
+    widths = [768]
+    vdb = _widths(widths)
+    registry = _registry(vdb)
+    requests: list[int] = []
+
+    def build_model(provider, effective, *_args, **_kwargs) -> MagicMock:
+        dimension = effective["configuration"].get("dimensions", 768)
+        requests.append(dimension)
+        model = MagicMock(model="embeddinggemma")
+        model.aembed_query = AsyncMock(return_value=[0.1] * dimension)
+        return model
+
+    monkeypatch.setattr("app.utils.llm.get_embedding_model", build_model)
+
+    from app.modules.retrieval import retrieval_service as retrieval_module
+    from app.modules.transformers import vectorstore as index_module
+
+    monkeypatch.setattr(index_module, "_model_window", AsyncMock(return_value=2048))
+    monkeypatch.setattr(index_module, "load_ai_models", AsyncMock(return_value={"embedding": [config]}))
+    monkeypatch.setattr(retrieval_module, "require_embeddings_placement", AsyncMock())
+    monkeypatch.setattr(index_module, "require_embeddings_placement", AsyncMock())
+
+    indexing = index_module.VectorStore.__new__(index_module.VectorStore)
+    indexing.logger = MagicMock()
+    indexing.collection_registry = registry
+    indexing.config_service = make_config_service()
+    indexing._ensure_sparse_embeddings = AsyncMock()
+    indexing.dense_embeddings = None
+    indexing._embedding_config_hash = None
+    indexing._embedding_built_dimensions = None
+    indexing.embedding_provider = None
+    indexing._embedding_model_lock = asyncio.Lock()
+
+    retrieval = retrieval_module.RetrievalService.__new__(retrieval_module.RetrievalService)
+    retrieval.logger = MagicMock()
+    retrieval.collection_registry = registry
+    retrieval.config_service = AsyncMock()
+    retrieval.config_service.get_config.return_value = {"embedding": [config]}
+    retrieval._cached_dense_embeddings = None
+    retrieval._cached_embedding_config_hash = None
+    retrieval._cached_embedding_dimensions = None
+    retrieval._embedding_model_lock = asyncio.Lock()
+
+    await indexing.get_embedding_model_instance()
+    first = await retrieval.get_embedding_model_instance()
+    assert indexing.embedding_size == 768
+    assert len(await first.aembed_query("q")) == 768
+
+    # Unchanged width: both clients are reused.
+    await indexing.get_embedding_model_instance()
+    assert await retrieval.get_embedding_model_instance() is first
+    assert requests == [768, 768]
+
+    # An explicit rebuild (here: another process) moved the collections to the configured width.
+    widths[0] = 512
+    registry._resolved_dimension = None  # the short memo has run out
+    await indexing.get_embedding_model_instance()
+    second = await retrieval.get_embedding_model_instance()
+    assert second is not first
+    assert indexing.embedding_size == 512
+    assert len(await second.aembed_query("q")) == 512
+
+
+async def test_rebuild_embeds_at_the_configured_width(monkeypatch) -> None:
+    config = {"provider": "ollama", "isDefault": True, "configuration": {
+        "model": "embeddinggemma", "dimensions": 512,
+    }}
+    registry = _registry(_widths([768]))
+
+    def build_model(provider, effective, *_args, **_kwargs) -> MagicMock:
+        dimension = effective["configuration"].get("dimensions", 768)
+        model = MagicMock(model="embeddinggemma")
+        model.aembed_query = AsyncMock(return_value=[0.1] * dimension)
+        return model
+
+    monkeypatch.setattr("app.utils.llm.get_embedding_model", build_model)
+    from app.modules.transformers import vectorstore as module
+
+    monkeypatch.setattr(module, "_model_window", AsyncMock(return_value=2048))
+    monkeypatch.setattr(module, "load_ai_models", AsyncMock(return_value={"embedding": [config]}))
+    store = module.VectorStore.__new__(module.VectorStore)
+    store.logger = MagicMock()
+    store.collection_registry = registry
+    store.config_service = make_config_service()
+    store._ensure_sparse_embeddings = AsyncMock()
+    store._embedding_model_lock = asyncio.Lock()
+
+    await store.rebuild_embedding_model_instance()
+    assert store.embedding_size == 512  # not the 768 of the collections about to be dropped
+
+
+async def test_entity_reset_moves_the_index_to_the_configured_width(monkeypatch) -> None:
+    config = {"provider": "ollama", "isDefault": True, "configuration": {
+        "model": "embeddinggemma", "dimensions": 512,
+    }}
+    from app.modules.transformers import entity_vectorstore as module
+
+    built: list[int] = []
+
+    async def build(_cfg_service, effective, **_kwargs):
+        built.append(effective["configuration"]["dimensions"])
+        return MagicMock()
+
+    monkeypatch.setattr(module, "build_embeddings", build)
+    store = module.EntityVectorStore.__new__(module.EntityVectorStore)
+    store.config_service = make_config_service()
+    store.vector_db_service = _widths([768])
+    store.collection_name = "entities"
+
+    await store._build_dense_embeddings(config)
+    assert built == [768]  # ordinary paths follow the width the index has
+    store._adopt_configured_width = True
+    try:
+        await store._build_dense_embeddings(config)
+    finally:
+        store._adopt_configured_width = False
+    assert built == [768, 512]  # the rebuild leader moves it to the configured width
