@@ -1504,7 +1504,7 @@ class TestFetchUsersPhases:
         calls = MagicMock()
         calls.attach_mock(AsyncMock(return_value=3), "remove")
         calls.attach_mock(AsyncMock(), "link")
-        connector.data_entities_processor.remove_user_access_to_connector = calls.remove
+        connector.data_entities_processor.withdraw_user_from_connector = calls.remove
         connector.data_entities_processor.on_new_app_users = calls.link
         connector._stored_app_users = stored
         return connector, calls
@@ -1521,7 +1521,39 @@ class TestFetchUsersPhases:
 
         await connector._link_app_users(listed)
 
-        assert calls.mock_calls == [call.remove("conn-jira-cov", "D@x.com"), call.link(listed)]
+        assert calls.mock_calls == [call.remove("conn-jira-cov", "node-old"), call.link(listed)]
+
+    @pytest.mark.asyncio
+    async def test_two_accounts_listed_with_one_address_change_nothing_over_several_passes(self) -> None:
+        """Two accounts can be listed with one address (one with its email visible, one from an earlier sync), and
+        the graph may keep a link for each, or only the last one written. Neither changed hands: nothing is removed,
+        however many passes run."""
+        def user(sid: str, node: str | None = None, email: str = "d@x.com") -> AppUser:
+            return AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email=email, full_name=sid,
+                           **({"id": node} if node else {}))
+        listed = [user("a"), user("b", email="D@x.com")]
+        for stored in ([user("a", "node-a"), user("b", "node-b")], [user("b", "node-b")], [user("a", "node-a")]):
+            connector, calls = self._linking_connector(stored)
+            for _ in range(3):
+                await connector._link_app_users(listed)
+            calls.remove.assert_not_awaited()
+            assert calls.link.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_only_the_link_that_changes_hands_is_removed(self) -> None:
+        """Two users share an address, each linked to an account; one account is replaced by a new one: only that
+        link's user loses grants and link, once."""
+        def user(sid: str, node: str | None = None) -> AppUser:
+            return AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email="d@x.com", full_name=sid,
+                           **({"id": node} if node else {}))
+        connector, calls = self._linking_connector([user("old", "node-old"), user("kept", "node-kept")])
+
+        await connector._link_app_users([user("new"), user("kept")])
+        calls.remove.assert_awaited_once_with("conn-jira-cov", "node-old")
+
+        connector._stored_app_users = [user("new", "node-old"), user("kept", "node-kept")]  # what the next pass reads
+        await connector._link_app_users([user("new"), user("kept")])
+        calls.remove.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
@@ -1536,7 +1568,7 @@ class TestFetchUsersPhases:
 
         calls.remove.side_effect = None
         await connector._link_app_users([new])
-        calls.remove.assert_awaited_with("conn-jira-cov", "d@x.com")
+        calls.remove.assert_awaited_with("conn-jira-cov", "node-d")
         calls.link.assert_awaited_once_with([new])
 
     @pytest.mark.asyncio
@@ -1576,7 +1608,7 @@ class TestFetchUsersPhases:
         calls = MagicMock()
         calls.attach_mock(AsyncMock(return_value=2), "remove")
         calls.attach_mock(AsyncMock(), "link")
-        connector.data_entities_processor.remove_user_access_to_connector = calls.remove
+        connector.data_entities_processor.withdraw_user_from_connector = calls.remove
         connector.data_entities_processor.on_new_app_users = calls.link
         return connector, calls
 
@@ -1592,7 +1624,7 @@ class TestFetchUsersPhases:
 
         read.assert_awaited_once_with("conn-jira-cov", raise_on_error=True)
         assert [c[0] for c in calls.mock_calls] == ["remove", "link"]
-        calls.remove.assert_awaited_once_with("conn-jira-cov", "d@x.com")
+        calls.remove.assert_awaited_once_with("conn-jira-cov", "node-d")
         assert [u.source_user_id for u in calls.link.await_args.args[0]] == ["new"]
 
     @pytest.mark.asyncio
