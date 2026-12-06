@@ -324,6 +324,34 @@ class TestTestPaths(LintCase):
         self.assertEqual(len(self.assertOnly("WF-TESTPATH")), 1)
 
 
+    def test_sec_d_12_a_prefix_before_a_matrix_or_env_value_is_part_of_the_path(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.matrix_job("pytest backend/python/${{ matrix.tests }}\npytest backend/python/$TESTS\n",
+                        "tests/unit/test_a.py")
+        self.assertEqual(self.findings(), [])
+        self.matrix_job("pytest backend/python/${{ matrix.tests }}\n", "tests/unit/test_gone.py")
+        self.assertOnly("WF-TESTPATH")
+
+    def test_sec_d_12_a_script_that_reassigns_an_env_variable_is_not_checked_against_the_env_value(self) -> None:
+        self.write("tests/unit/test_a.py", "")
+        self.matrix_job("TESTS=tests/unit/test_a.py\npytest $TESTS\n", "tests/unit/test_gone.py")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_quoted_cd_is_text_and_later_paths_are_still_checked(self) -> None:
+        self.run_step('echo "cd backend/python"\npytest tests/unit/test_gone.py\n')
+        self.assertOnly("WF-TESTPATH")
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.run_step('cd "backend/python"\npytest tests/unit/test_a.py\n')
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_cd_after_or_is_a_fallback_that_does_not_run(self) -> None:
+        self.write("backend/tests/test_a.py", "")
+        self.run_step("cd backend || cd fallback\npytest tests/test_a.py\n")
+        self.assertEqual(self.findings(), [])
+        self.run_step("cd backend || exit 1\npytest tests/test_gone.py\n")
+        self.assertOnly("WF-TESTPATH")
+
+
 class TestTriggersAndOwners(LintCase):
     def test_sec_d_12_a_trigger_that_runs_secrets_on_outsider_input_fails(self) -> None:
         for trigger in wl.UNSAFE_TRIGGERS:

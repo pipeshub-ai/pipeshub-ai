@@ -196,11 +196,13 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
 
 
 _TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
-_CD = re.compile(r"(?:^|&&|;|\|\|)\s*cd\s+([^\s&;|()]+)")
+_CD = re.compile(r"(^|&&|;|\|\|)\s*cd\s+([^\s&;|()]+)")
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+_ENV_USE = re.compile(r"\$\{(\w+)[^}]*\}|\$(\w+)")
+_ASSIGN = re.compile(r"(?:^|&&|;|\|\||\bexport\s+)\s*([A-Za-z_]\w*)=")
 _ANY_CD = re.compile(r"(?<![\w.-])(?:cd|pushd|popd)(?![\w.-])")
 _LITERAL_DIR = re.compile(r"""^['"]?([\w.][\w./-]*)['"]?$""")
 _MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
-_ENV_REF = re.compile(r"\$\{?([A-Za-z_]\w*)")
 
 
 def _join(base: str, rel: str) -> str:
@@ -236,26 +238,41 @@ def _start_dir(*candidates: Any) -> str | None:
     return ""
 
 
+def _mask_quotes(line: str) -> str:
+    """Blank quoted text so a `cd` inside `echo "cd x"` is not a directory change; `cd "dir"` keeps its argument,
+    and a line that runs a quoted script (`bash -c`, `sh -c`, `eval`) is left whole so its `cd` makes the directory
+    unknown."""
+    if re.search(r"(?<![\w-])(?:-c|eval)\s", line):
+        return line
+
+    def blank(m: re.Match[str]) -> str:
+        return m.group(0) if re.search(r"\bcd\s+$", line[: m.start()]) else " " * len(m.group(0))
+
+    return _QUOTED.sub(blank, line)
+
+
 def _after_cds(line: str, cwd: str | None) -> tuple[str | None, bool]:
     """The directory after `line`, and whether a test path the line names is still checkable (it is not when a `cd`
-    comes after it or the line changes directory in a way this does not follow)."""
-    found = _ANY_CD.findall(line)
+    comes after it or the line changes directory in a way this does not follow). A `cd` after `||` is a fallback
+    that does not run when the first one works, so it is left out."""
+    code = _mask_quotes(line)
+    found = _ANY_CD.findall(code)
     if not found:
         return cwd, True
     literal = []
-    for m in _CD.finditer(line):
-        arg = _LITERAL_DIR.match(m.group(1))
-        # A `cd` inside quotes is text, not a command.
-        if arg is None or line.count('"', 0, m.start(1)) % 2 or line.count("'", 0, m.start(1)) % 2:
+    for m in _CD.finditer(code):
+        arg = _LITERAL_DIR.match(m.group(2))
+        if arg is None:
             return None, False
-        literal.append((m.start(), arg.group(1)))
+        literal.append((m.start(), m.group(1) == "||", arg.group(1)))
     if len(literal) != len(found):  # a subshell, pushd, popd or a cd the pattern did not take
         return None, False
     first = _TEST_PATH.search(line)
     if first and first.start() < literal[0][0]:
         return None, False
-    for _, directory in literal:
-        cwd = None if cwd is None else _join(cwd, directory)
+    for _, fallback, directory in literal:
+        if not fallback:
+            cwd = None if cwd is None else _join(cwd, directory)
     return cwd, True
 
 
@@ -264,8 +281,9 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
 
     That directory starts at the step's (or job's) `working-directory` and follows each literal `cd`; anything else
     (a variable, a subshell, `pushd`, `cd -`, an absolute path) makes it unknown and the references from there on are
-    not checked. The names a script reaches through an env value (step, job or workflow) or `${{ matrix.* }}` (the
-    job's matrix values and `include` rows) are checked at the line that uses them."""
+    not checked. An env value (step, job or workflow) and a `${{ matrix.* }}` value (the job's matrix values and
+    `include` rows) are substituted where the line uses them, so `backend/python/$TESTS` is checked as written. A
+    variable the script assigns itself is no longer the env value."""
     data = _load(path)
     findings: list[Finding] = []
     run_defaults = (data.get("defaults") or {}).get("run") or {}
@@ -276,30 +294,32 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
             script = step.get("run")
             if not isinstance(script, str):
                 continue
-            env = {**(data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+            env = {k: v for k, v in {**(data.get("env") or {}), **(job.get("env") or {}),
+                                     **(step.get("env") or {})}.items() if isinstance(v, str)}
             cwd = _start_dir(step.get("working-directory"), job_defaults.get("working-directory"),
                              run_defaults.get("working-directory"))
             missing: dict[str, str] = {}
 
-            def expand(text: str) -> list[str]:
-                texts = [text]
-                for key in _MATRIX_REF.findall(text):
-                    texts += _matrix_values(job, key)
-                return texts
+            def variants(text: str) -> list[str]:
+                text = _ENV_USE.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), text)
+                match = _MATRIX_REF.search(text)
+                if not match:
+                    return [text]
+                values = _matrix_values(job, match.group(1)) or ["?"]
+                return [v for value in values
+                        for v in variants(text[: match.start()] + value + text[match.end():])]
 
             for line in script.splitlines():
                 before = cwd
                 cwd, checkable = _after_cds(line, cwd)
-                if not checkable or before is None:
-                    continue
-                texts = expand(line)
-                for var in _ENV_REF.findall(line):
-                    if isinstance(env.get(var), str):
-                        texts += expand(env[var])
-                for named in dict.fromkeys(n for t in texts for n in _TEST_PATH.findall(t)):
-                    rel = _join(cwd if cwd is not None else before, named)
-                    if not (repo / rel).is_file():
-                        missing[named] = rel
+                if checkable and before is not None:
+                    for text in variants(line):
+                        for named in _TEST_PATH.findall(text):
+                            rel = _join(cwd if cwd is not None else before, named)
+                            if not (repo / rel).is_file():
+                                missing[named] = rel
+                for assigned in _ASSIGN.findall(_mask_quotes(line)):
+                    env.pop(assigned, None)
             for named, rel in missing.items():
                 findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}", f"{named} does not "
                                         f"exist at {rel}; drop it from the workflow or restore the test"))
