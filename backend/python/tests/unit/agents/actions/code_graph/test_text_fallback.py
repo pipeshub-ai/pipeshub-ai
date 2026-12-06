@@ -230,6 +230,26 @@ class TestOutlineOfCode:
         assert "source" not in out and out["symbols"] == [] and "re-index" not in str(out.get("note", "")).lower()
 
 
+class TestOutlineChoosesByCodeSpans:
+    """The text outline is for a file with no code spans at all; a record with spans, named or not, is code."""
+
+    @pytest.mark.parametrize("named", [True, False])
+    async def test_a_record_with_code_spans_never_gets_the_text_outline(self, named: bool) -> None:
+        meta = {"kind": "function" if named else "imports", "start_line": 1, "end_line": 2}
+        if named:
+            meta["qualified_name"] = "function:t"
+        blob = FakeBlobStore({"v-b": {"block_containers": {"blocks": [
+            {"index": 0, "code_metadata": meta, "data": {"text": "def t():\n    pass"}}], "block_groups": []}}})
+        out = await outline_impl(graph_provider=QueryGraphProvider(), connector_id=CONN, blob_store=blob,
+                                 org_id=ORG, user_id=USER, file_path="src/b.py")
+        assert "source" not in out and "spans" not in out
+        assert [s["qualified_name"] for s in out["symbols"]] == (["function:t"] if named else [])
+
+    async def test_a_record_with_no_code_span_and_text_gets_the_text_outline(self) -> None:
+        out = await outline_impl(graph_provider=_graph(), connector_id=CONN, blob_store=_store(), org_id=ORG, user_id=USER, file_path=PATH)
+        assert out["source"] == "indexed_text" and out["spans"] and out["symbols"] == []
+
+
 class TestSearchProvenance:
     @pytest.fixture(autouse=True)
     def _fresh_line_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:

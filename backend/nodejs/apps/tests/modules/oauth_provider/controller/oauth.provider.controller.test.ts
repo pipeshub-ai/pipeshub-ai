@@ -51,6 +51,9 @@ function stubOrgLookup(org: unknown) {
   return sinon.stub(Org, 'findOne').returns(chainable as any)
 }
 
+const basic = (clientId: string, secret: string): string =>
+  `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`
+
 describe('OAuthProviderController', () => {
   let controller: OAuthProviderController
   let mockLogger: any
@@ -863,6 +866,21 @@ describe('OAuthProviderController', () => {
     })
   })
 
+  describe('token: client credentials in both the header and the body', () => {
+    it('refuses a body client_id that differs from the Basic header', async () => {
+      const req = {
+        body: { grant_type: 'client_credentials', client_id: 'other' },
+        headers: { authorization: basic('cid', 'secret') },
+      } as any
+
+      await controller.token(req, mockRes, mockNext)
+      expect(mockOAuthAppService.getAppByClientId.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
+    })
+  })
+
   describe('revoke', () => {
     beforeEach(() => {
       mockOAuthAppService.getAppByClientId.resolves({ isConfidential: true })
@@ -948,6 +966,43 @@ describe('OAuthProviderController', () => {
       expect(mockOAuthTokenService.revokeToken.called).to.be.false
       expect(mockRes.status.calledWith(401)).to.be.true
     })
+
+    // RFC 8414: with no revocation auth methods advertised, clients default to client_secret_basic.
+    it('revokes for a client that authenticates with client_secret_basic', async () => {
+      mockOAuthAppService.verifyClientCredentials.resolves({})
+      mockOAuthTokenService.revokeToken.resolves(true)
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'secret') } } as any
+
+      await controller.revoke(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.calledOnceWith('cid', 'secret')).to.be.true
+      expect(mockOAuthTokenService.revokeToken.calledOnceWith('tok', 'cid', undefined)).to.be.true
+      expect(mockRes.status.calledWith(200)).to.be.true
+    })
+
+    it('refuses a wrong secret in the Basic header', async () => {
+      mockOAuthAppService.verifyClientCredentials.rejects(new InvalidClientError('Invalid client credentials'))
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'wrong') } } as any
+
+      await controller.revoke(req, mockRes, mockNext)
+      expect(mockOAuthTokenService.revokeToken.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_client')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate', 'Basic realm="pipeshub"')).to.be.true
+    })
+
+    it('refuses a body client_id that differs from the Basic header', async () => {
+      const req = {
+        body: { token: 'tok', client_id: 'other' },
+        headers: { authorization: basic('cid', 'secret') },
+      } as any
+
+      await controller.revoke(req, mockRes, mockNext)
+      expect(mockOAuthAppService.getAppByClientId.called).to.be.false
+      expect(mockOAuthTokenService.revokeToken.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
+    })
   })
 
   describe('introspect', () => {
@@ -983,6 +1038,49 @@ describe('OAuthProviderController', () => {
       await controller.introspect(req, mockRes, mockNext)
       expect(mockRes.status.calledWith(503)).to.be.true
       expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
+    })
+
+    it('introspects for a client that authenticates with client_secret_basic', async () => {
+      mockOAuthAppService.verifyClientCredentials.resolves({})
+      mockOAuthTokenService.introspectToken.resolves({ active: true })
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'secret') } } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.calledOnceWith('cid', 'secret')).to.be.true
+      expect(mockOAuthTokenService.introspectToken.calledOnceWith('tok', 'cid')).to.be.true
+      expect(mockRes.json.calledWith({ active: true })).to.be.true
+    })
+
+    it('refuses a wrong secret in the Basic header', async () => {
+      mockOAuthAppService.verifyClientCredentials.rejects(new InvalidClientError('Invalid client credentials'))
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'wrong') } } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthTokenService.introspectToken.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate', 'Basic realm="pipeshub"')).to.be.true
+    })
+
+    it('refuses a request with no client_id in the body or the header', async () => {
+      const req = { body: { token: 'tok' }, headers: {} } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_client')
+    })
+
+    it('refuses a body client_secret that differs from the Basic header', async () => {
+      const req = {
+        body: { token: 'tok', client_secret: 'other' },
+        headers: { authorization: basic('cid', 'secret') },
+      } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
     })
   })
 

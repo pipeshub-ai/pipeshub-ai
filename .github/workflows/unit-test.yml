@@ -12,6 +12,9 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
+      - 'backend/db/versions/**'
+      - 'backend/db/surface.snapshot.txt'
       - 'backend/python/app/**'
       - 'backend/python/harness_core/**'
       - 'backend/python/harness_engines/**'
@@ -39,6 +42,7 @@ on:
       - 'deployment/process_monitor.sh'
       - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
       # The integration-suite guards run in integration-suite-guards.yml.
