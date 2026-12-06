@@ -82,6 +82,7 @@ from app.agents.agent_loop.reasoning_persistence import (
 )
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
 from app.utils.email_domain import domain_from_email
 from app.utils.citations import normalize_citations_and_chunks
@@ -132,6 +133,12 @@ class AnswerFinalizer:
     def __init__(self, context: AgentContext, collector: CitationCollector) -> None:
         self._context = context
         self._collector = collector
+
+    def _sources_read(self) -> dict[str, Any]:
+        """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
+        answer to a reader only when each record is readable to them. Nothing here reaches the model."""
+        read = sources_read_of_state(self._context.tool_state)
+        return {} if read is None else {"sourcesRead": read}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
@@ -348,6 +355,7 @@ class AnswerFinalizer:
                 "status": "waiting_input",
             }
             waiting_response.update(_tool_names_from_state(state))
+            waiting_response.update(self._sources_read())
             self._attach_parts(waiting_response, final_text=answer)
             await self._emit_ask_user_question_fallback(state, event_sink)
             for evt in self._context.formatter.answer_final(
@@ -368,6 +376,7 @@ class AnswerFinalizer:
                 "answerMatchType": "Fallback Response",
             }
             fallback_response.update(_tool_names_from_state(state))
+            fallback_response.update(self._sources_read())
             self._attach_parts(fallback_response, final_text=answer_text)
             for evt in self._context.formatter.answer_delta(
                 self._context, chunk=answer_text, accumulated=answer_text, citations=[],
@@ -501,6 +510,7 @@ class AnswerFinalizer:
         if reasoning_payload is not None:
             completion_data["reasoning"] = reasoning_payload
         completion_data.update(_tool_names_from_state(state))
+        completion_data.update(self._sources_read())
         if truncated_by in CUT_SHORT_REASONS:
             completion_data["truncatedBy"] = truncated_by
         label = request_label(self._context)
@@ -594,6 +604,7 @@ class AnswerFinalizer:
         if reasoning_payload is not None:
             completion_data["reasoning"] = reasoning_payload
         completion_data.update(_tool_names_from_state(state))
+        completion_data.update(self._sources_read())
         label = request_label(self._context)
         if label is not None:
             # What this turn read, recorded on the answer so a later turn on today's loop decides from it (FG2).

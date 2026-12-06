@@ -18,6 +18,7 @@ from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig
 from app.services.messaging.kafka.consumer.consumer import KafkaMessagingConsumer
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged
 
 LOGGER = "test.p8.kafka_consumer"
 TOPIC = "entity-events"
@@ -178,6 +179,36 @@ class TestDeliveries:
         end = _one_end(caplog)
         assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
         assert all("SEEDED" not in r.getMessage() for r in caplog.records)
+
+    # With a tracker: without one every failure is committed as dead_letter, retryable or not.
+    @pytest.mark.parametrize(
+        "value",
+        [b"null", b"[1, 2]", b"[]", b"42", b"0", b"true", b"false", json.dumps("[1]").encode(), json.dumps([SEEDED]).encode()],
+    )
+    async def test_json_that_is_not_an_object_is_dead_lettered_on_the_first_delivery(self, caplog, value) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, tracker)
+        await _deliver(c, _record(value))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["size_bytes"] == len(value) and "error_class" not in end
+        c.consumer.commit.assert_awaited_once_with({TP: 8})
+        assert tracker.counts == {} and handler.calls == []
+        assert_not_logged(caplog.records, SEEDED)
+
+    async def test_an_empty_object_is_dead_lettered_on_the_first_delivery(self, caplog) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, tracker)
+        await _deliver(c, _record(b"{}"))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["error_type"] == "ValidationError"
+        c.consumer.commit.assert_awaited_once_with({TP: 8})
+        assert tracker.counts == {} and handler.calls == []
+
+    async def test_no_handler_with_a_falsy_message_is_reported_as_no_handler(self, caplog) -> None:
+        await _deliver(_consumer(None, _Tracker()), _record(b"[]"))
+        assert _row(_one_end(caplog)) == ("failure", "retry", "no_handler", 1, logging.WARNING)
 
     async def test_rejected_envelope(self, caplog) -> None:
         body = envelope.sign(KEY, TOPIC, {"orgId": "org_a"}, CTX, event_type="orgUpdated")

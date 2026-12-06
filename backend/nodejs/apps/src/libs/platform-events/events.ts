@@ -95,6 +95,8 @@ export interface PlatformEvents {
     adminUserId: unknown;
     contactEmail: string;
     adminFullName: string;
+    /** The admin asked not to be emailed about the sign-up; outreach must skip this contact. */
+    contactOptOut: boolean;
     /** Channel tag of the sign-up link, or `direct`. */
     signupChannel: string;
     /** Domain of the site that referred a direct sign-up, when known. */
@@ -307,6 +309,28 @@ export interface PlatformEvents {
    * fields the signature does not cover.
    */
   'notification.event.legacy_signed': Record<string, never>;
+
+  // ---- janitor ------------------------------------------------------------
+
+  /** A janitor task tick ended (`finished`, `paused`, `failed`, `not_leader`, ...). */
+  'janitor.task.ran': { task: string; outcome: string };
+
+  /**
+   * Items one janitor batch handled, by result (`deleted`, `skipped`,
+   * `failed`); in a dry run `deleted` counts what it would delete.
+   */
+  'janitor.items.processed': {
+    task: string;
+    result: string;
+    count: number;
+    dryRun: boolean;
+  };
+
+  /** One janitor batch finished. */
+  'janitor.batch.finished': { task: string; durationSeconds: number };
+
+  /** Items a janitor task reported still waiting. */
+  'janitor.backlog.measured': { task: string; pending: number };
 }
 
 export type PlatformEventName = keyof PlatformEvents;

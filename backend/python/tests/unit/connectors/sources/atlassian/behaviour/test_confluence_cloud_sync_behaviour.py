@@ -250,7 +250,7 @@ class TestOAuthClientAndTokenRefresh:
     async def test_rejected_token_at_setup_is_reported_not_swallowed(self, api, db, checkpoints) -> None:
         api.on("GET", RESOURCES_PATH, json_response({"message": "Unauthorized"}, status=401))
         connector, _ = await make_connector(db, checkpoints)
-        with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+        with pytest.raises(ConnectorInitError, match="expired or been revoked. Reconnect it"):
             await connector.init()
         assert connector.external_client is None
 
@@ -2159,7 +2159,8 @@ class TestBackgroundStartFailure:
         notes = connector._notification_service.sent
         assert len(notes) == 2, "one notice per failed run, not per retry"
         assert notes[0]["title"].endswith("could not start")
-        assert "Couldn't connect to Confluence" in notes[0]["message"]
+        assert "expired or been revoked. Reconnect it" in notes[0]["message"]
+        assert ".." not in notes[0]["message"]
         assert "Unauthorized" not in notes[0]["message"] and "401" not in notes[0]["message"], "no raw response text"
         assert notes[0]["recipient_user_ids"] == ["creator-1"]
         assert [r.value for r in notes[0]["recipient_roles"]] == ["admin"]
@@ -2878,6 +2879,35 @@ class TestFoldersAboveInScopePages:
         await connector._remove_folders_gone(ENG)
 
         assert db.records["500"].id in db.kept_records
+
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_gated_steps_store_the_pages_and_read_no_access_from_confluence(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "77", "key": "ENG", "name": "Engineering"}], "_links": {"base": WIKI}})
+        search.by_cursor[None] = search_page([v1_page("10")])
+        db.skips_permission_writes = _no_licence
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_user_groups()
+        await connector._sync_spaces()
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+        await connector._sync_permission_changes_from_audit_log()
+
+        assert "10" in db.records
+        assert db.record_group_permissions == {"77": []}, "the space carries no grant of its own"
+        assert db.user_groups == []
+        assert _access_reads(api, "/permissions", "/restriction", "/group", "/audit") == []
 
 
 class FullSyncUnlink:

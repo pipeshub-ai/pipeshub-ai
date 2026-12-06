@@ -96,6 +96,7 @@ def handlers() -> dict[str, Handler]:
         graph_schema_guard_metrics,
         graph_view_metrics,
         indexing_metrics,
+        janitor_metrics,
         kg_metrics,
         knowledge_hub_metrics,
         llm_gateway_metrics,
@@ -109,6 +110,7 @@ def handlers() -> dict[str, Handler]:
         scheduling_metrics,
         schema_metrics,
         soft_delete_metrics,
+        sync_cleanup_metrics,
         vector_memory_metrics,
         vector_org_metrics,
         vector_search_metrics,
@@ -201,6 +203,8 @@ def handlers() -> dict[str, Handler]:
         "knowledge_graph.row.refused": _counter(kg_metrics.PROJECT_REFUSED, "collection"),
         "knowledge_graph.access.decided": _counter(kg_metrics.READ_ANSWERS, "answer", value="count"),
         "knowledge_graph.access.fell_back": _counter(kg_metrics.READ_FALLBACKS, "reason"),
+        "knowledge_graph.literal_cache.looked_up": _counter(kg_metrics.READ_LITERAL_CACHE, "result", value="count"),
+        "knowledge_graph.literal_cache.counted": _gauge(kg_metrics.READ_LITERAL_CACHE_SIZE, value="count"),
         "knowledge_graph.restamp.queued": _counter(kg_metrics.RESTAMP_JOBS, "kind"),
         "knowledge_graph.restamp.batch_committed": _counter(kg_metrics.RESTAMP_BATCHES, "kind"),
         "knowledge_graph.restamp.batch_failed": _counter(kg_metrics.RESTAMP_FAILED, "kind"),
@@ -280,6 +284,18 @@ def handlers() -> dict[str, Handler]:
         "trash.purge.finished": _call(soft_delete_metrics.record_purge_run),
         "trash.records.purged": _call(soft_delete_metrics.record_purged),
         "trash.backlog.measured": _call(soft_delete_metrics.set_trash_backlog),
+        "janitor.task.ran": _call(janitor_metrics.record_janitor_run),
+        "janitor.items.processed": _call(janitor_metrics.record_janitor_items, count="n"),
+        "janitor.batch.finished": _call(janitor_metrics.observe_janitor_batch, duration_seconds="seconds"),
+        "janitor.backlog.measured": _call(janitor_metrics.set_janitor_backlog, pending="n"),
+        "connector.full_sync_delete.decided": _call(
+            sync_cleanup_metrics.record_full_sync_delete, connector="connector_type", count="records"
+        ),
+        "connector.disconnect_delete.finished": _call(
+            sync_cleanup_metrics.record_per_user_disconnect_delete, connector="connector_type", count="records"
+        ),
+        "indexing_filter.records.deindexed": _call(sync_cleanup_metrics.record_deindex, count="records"),
+        "connector.vendor_grant.revoked": _call(sync_cleanup_metrics.record_vendor_revoke),
         "vector_search.retried": _call(vector_search_metrics.record_search_retry),
         "vector_traffic.lane.limited": _gauge(vector_traffic_metrics.VECTOR_LANE_LIMIT, "lane", value="limit"),
         "vector_traffic.lane.measured": _each(

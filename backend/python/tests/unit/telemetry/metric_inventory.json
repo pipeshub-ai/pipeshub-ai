@@ -319,6 +319,20 @@
   ],
   "type": "counter"
  },
+ "pipeshub_full_sync_delete": {
+  "labels": [
+   "connector_type",
+   "outcome"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_full_sync_delete_records": {
+  "labels": [
+   "connector_type",
+   "outcome"
+  ],
+  "type": "counter"
+ },
  "pipeshub_graph_schema_rejections": {
   "labels": [
    "collection"
@@ -534,6 +548,12 @@
   ],
   "type": "counter"
  },
+ "pipeshub_indexing_off_deindex_records": {
+  "labels": [
+   "outcome"
+  ],
+  "type": "counter"
+ },
  "pipeshub_indexing_record_waits": {
   "labels": [
    "broker"
@@ -586,6 +606,43 @@
    "partition"
   ],
   "type": "gauge"
+ },
+ "pipeshub_janitor_backlog": {
+  "labels": [
+   "task"
+  ],
+  "type": "gauge"
+ },
+ "pipeshub_janitor_batch_seconds": {
+  "buckets": [
+   0.05,
+   0.25,
+   1.0,
+   5.0,
+   15.0,
+   60.0,
+   300.0,
+   Infinity
+  ],
+  "labels": [
+   "task"
+  ],
+  "type": "histogram"
+ },
+ "pipeshub_janitor_items": {
+  "labels": [
+   "task",
+   "result",
+   "dry_run"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_janitor_runs": {
+  "labels": [
+   "task",
+   "outcome"
+  ],
+  "type": "counter"
  },
  "pipeshub_keep_old_copy_refused": {
   "labels": [
@@ -672,6 +729,16 @@
    "app",
    "reason"
   ],
+  "type": "gauge"
+ },
+ "pipeshub_kg_literal_cache": {
+  "labels": [
+   "result"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_kg_literal_cache_entries": {
+  "labels": [],
   "type": "gauge"
  },
  "pipeshub_kg_net": {
@@ -1059,6 +1126,13 @@
  },
  "pipeshub_pdf_page_count_unavailable": {
   "labels": [],
+  "type": "counter"
+ },
+ "pipeshub_per_user_disconnect_delete_records": {
+  "labels": [
+   "connector_type",
+   "outcome"
+  ],
   "type": "counter"
  },
  "pipeshub_pg_pool_wait_seconds": {
@@ -1482,6 +1556,13 @@
   "type": "counter"
  },
  "pipeshub_vector_search_retries": {
+  "labels": [
+   "provider",
+   "outcome"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_vendor_revoke": {
   "labels": [
    "provider",
    "outcome"

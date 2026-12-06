@@ -39,6 +39,7 @@ from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.policy import docling_working_set_gb
 from app.plugins import load_plugins
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import log_failure
 from app.utils.logger import install_log_redaction
 from app.utils.memory_release import limit_malloc_arenas
 from app.utils.process_hardening import mark_process_non_dumpable
@@ -98,7 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         set_docling_service(app.state.docling_service)
     except Exception as e:
         if logger is not None:
-            logger.error("❌ Failed to initialize Docling service: %s", str(e))
+            log_failure(logger, "docling.start_failed", e)
         raise
 
     await plugin_host.start(config_service=config_service, logger=logger)

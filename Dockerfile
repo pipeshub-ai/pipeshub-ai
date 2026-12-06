@@ -97,9 +97,14 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
 
 COPY frontend/ ./
 
+# V8's default heap scales with the build host's memory (about 2 GB in an 8 GB
+# container), and `next build` outgrew it and died with "JavaScript heap out of
+# memory". A fixed limit makes the build behave the same on every host; raise it
+# with --build-arg FRONTEND_BUILD_HEAP_MB=... if needed.
+ARG FRONTEND_BUILD_HEAP_MB=4096
 # Force static export for container builds by setting the env flag that
 # `frontend-new/next.config.mjs` already uses to enable `output: 'export'`.
-RUN ELECTRON_STATIC=1 npm run build && \
+RUN NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}" ELECTRON_STATIC=1 npm run build && \
     mkdir -p /out && \
     cp -a out/. /out/
 

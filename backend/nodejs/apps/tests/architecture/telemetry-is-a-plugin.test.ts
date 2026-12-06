@@ -79,6 +79,16 @@ const ALLOWED_IN_STRIPPED_TREE: { file: string; text: string; why: string }[] =
       text: 'Telemetry recorded server-side alongside the feedback. Always present',
       why: 'Public API reference for message feedback: a field stored with the rating in the conversation. Unrelated to usage collection.',
     },
+    {
+      file: 'modules/user_management/controller/org.controller.ts',
+      text: "telemetry: getCapability('data-collection')?.isCollecting() === true,",
+      why: 'The sign-up check answers whether usage data is recorded under the public field name the sign-up page reads; false in a build without the plug-in.',
+    },
+    {
+      file: 'modules/api-docs/pipeshub-openapi.yaml',
+      text: 'telemetry:',
+      why: 'Public API reference for the same sign-up field.',
+    },
   ];
 
 /**

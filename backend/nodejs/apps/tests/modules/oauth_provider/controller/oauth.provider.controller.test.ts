@@ -1,8 +1,11 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import { setWorkspaceMismatchDetails } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
 import sinon from 'sinon'
+import jwt from 'jsonwebtoken'
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { OAuthProviderController } from '../../../../src/modules/oauth_provider/controller/oauth.provider.controller'
+import { ClientMetadataUnavailableError } from '../../../../src/modules/oauth_provider/services/client_metadata_document'
+import { ClientAssertionReplayStoreError } from '../../../../src/modules/oauth_provider/services/client_assertion'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import {
   InvalidClientError,
@@ -32,6 +35,13 @@ function consentRequest(body: z.infer<typeof authorizeConsentSchema>['body']): C
   return req as ConsentRequest
 }
 
+// The session middleware binds the signed-in person's org before these handlers run.
+function asCaller<T>(req: { user?: { orgId?: string; userId?: string } }, fn: () => T): T {
+  const orgId = req.user?.orgId
+  if (!orgId) return fn()
+  return runWithOrgContext(makeOrgContext({ orgId, userId: req.user?.userId ?? null, kind: 'user', source: 'test' }), fn)
+}
+
 function tokenRequest(body: TokenRequest): TokenHttpRequest {
   const req: Pick<TokenHttpRequest, 'body' | 'headers'> = { body, headers: {} }
   return req as TokenHttpRequest
@@ -41,6 +51,9 @@ function stubOrgLookup(org: unknown) {
   const chainable = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(org) }
   return sinon.stub(Org, 'findOne').returns(chainable as any)
 }
+
+const basic = (clientId: string, secret: string): string =>
+  `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`
 
 describe('OAuthProviderController', () => {
   useTelemetryPlugin()
@@ -58,6 +71,7 @@ describe('OAuthProviderController', () => {
   // Client resolution goes through the DCR service; for a registered client id it is the app lookup.
   const passThroughDcr = (): any => ({
     register: sinon.stub(),
+    authenticateMetadataClient: sinon.stub().resolves(),
     resolveAuthorizeClient: async (id: string) => {
       const app = await mockOAuthAppService.getAppByClientId(id)
       return { app, store: async () => app }
@@ -71,6 +85,7 @@ describe('OAuthProviderController', () => {
       validateRedirectUriForApp: sinon.stub(),
       verifyClientCredentials: sinon.stub(),
       isGrantTypeAllowed: sinon.stub(),
+      workspaceSwitchDetails: sinon.stub().resolves(null),
     }
     mockOAuthTokenService = {
       audienceFor: sinon.stub().returns(undefined),
@@ -129,7 +144,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(400)).to.be.true
     })
 
@@ -149,7 +164,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com', fullName: 'Test User' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.json.calledOnce).to.be.true
       const response = mockRes.json.firstCall.args[0]
       expect(response.requiresConsent).to.be.true
@@ -174,7 +189,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: '507f1f77bcf86cd799439012', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
 
       expect(mockRes.json.firstCall.args[0].consentData.app.registeredBy).to.equal('Mallory')
       // Looked up in the signed-in person's org.
@@ -194,41 +209,37 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
 
       expect(mockRes.json.firstCall.args[0].consentData.app).to.not.have.property('registeredBy')
       expect(usersFind.called).to.equal(false)
     })
 
-    it('should return 403 when the app belongs to another workspace', async () => {
+    it('answers an app of another workspace exactly as an unknown client_id', async () => {
       mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', name: 'App', allowedScopes: ['org:read'] })
       const req = {
         query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
-      expect(mockRes.status.calledWith(403)).to.be.true
-      expect(mockRes.json.firstCall.args[0].error).to.equal('access_denied')
-      expect(mockRes.json.firstCall.args[0].org_id).to.be.undefined
-      expect(mockRes.json.firstCall.args[0].requiresConsent).to.be.undefined
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({ error: 'invalid_client', error_description: 'Invalid client_id' })
     })
 
-    it('adds the details a build registers to the workspace-mismatch answer', async () => {
-      setWorkspaceMismatchDetails((app) => ({ org_id: app.orgId.toString() }))
-      try {
-        mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', name: 'App', allowedScopes: ['org:read'] })
-        const req = {
-          query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
-          user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
-        } as any
+    it('names the owning workspace only when the build says the caller may switch to it', async () => {
+      mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', name: 'App', allowedScopes: ['org:read'] })
+      mockOAuthAppService.workspaceSwitchDetails.resolves({ org_id: 'other-org' })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+      } as any
 
-        await controller.authorize(req, mockRes, mockNext)
-        expect(mockRes.status.calledWith(403)).to.be.true
-        expect(mockRes.json.firstCall.args[0].org_id).to.equal('other-org')
-      } finally {
-        setWorkspaceMismatchDetails(() => ({}))
-      }
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
+      expect(mockOAuthAppService.workspaceSwitchDetails.calledOnceWith('cid', req.user)).to.be.true
+      expect(mockRes.status.calledWith(403)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.include({ error: 'access_denied', org_id: 'other-org' })
+      expect(mockRes.json.firstCall.args[0].requiresConsent).to.be.undefined
     })
 
     it('should return consent data for a dynamic app from another workspace', async () => {
@@ -241,7 +252,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.json.firstCall.args[0].requiresConsent).to.be.true
     })
 
@@ -268,7 +279,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await realController.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
 
       const { consentData } = mockRes.json.firstCall.args[0]
       expect(consentData.scopes.map((s: any) => s.name))
@@ -298,7 +309,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await realController.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
 
       const response = mockRes.json.firstCall.args[0]
       expect(response.requiresConsent).to.be.undefined
@@ -307,7 +318,7 @@ describe('OAuthProviderController', () => {
   })
 
   describe('authorizeConsent', () => {
-    it('should return 403 and issue no code when the app belongs to another workspace', async () => {
+    it('refuses an app of another workspace as an unknown client_id and issues no code', async () => {
       mockOAuthAppService.getAppByClientId.resolves({ orgId: 'other-org', allowedScopes: ['org:read'] })
       const req = {
         body: {
@@ -317,9 +328,11 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
-      expect(mockRes.status.calledWith(403)).to.be.true
-      expect(mockRes.json.firstCall.args[0].error).to.equal('access_denied')
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
+      const forwarded = mockNext.firstCall.args[0]
+      expect(forwarded).to.be.instanceOf(InvalidClientError)
+      expect(forwarded.message).to.equal('Invalid client_id')
+      expect(mockRes.json.called).to.be.false
       expect(mockAuthCodeService.generateCode.called).to.be.false
     })
 
@@ -338,7 +351,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('code=auth-code-123')
       // AuthorizationCodeService / OAuthTokenService log the event; the controller adds no twin.
@@ -360,7 +373,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('code=code-for-member')
     })
@@ -378,7 +391,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('access_denied')
     })
@@ -399,7 +412,7 @@ describe('OAuthProviderController', () => {
           scope: 'org:read', state: 'state1', consent: 'granted',
         })
 
-        await controller.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.called).to.be.false
         const response = mockRes.json.firstCall.args[0]
@@ -424,7 +437,7 @@ describe('OAuthProviderController', () => {
           code_challenge: validChallenge, code_challenge_method: 'S256',
         })
 
-        await controller.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
         expect(mockAuthCodeService.generateCode.firstCall.args[5]).to.equal(validChallenge)
@@ -445,7 +458,7 @@ describe('OAuthProviderController', () => {
           scope: 'org:read', state: 'state1', consent: 'granted',
         })
 
-        await controller.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
         expect(mockRes.json.firstCall.args[0].redirectUrl).to.include('code=conf-code')
@@ -484,7 +497,7 @@ describe('OAuthProviderController', () => {
           user: { userId: 'u1', orgId: 'o1', role: 'admin' },
         } as any
 
-        await realController.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => realController.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockNext.called).to.be.false
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
@@ -506,7 +519,7 @@ describe('OAuthProviderController', () => {
           user: { userId: 'u1', orgId: 'o1', role: 'admin' },
         } as any
 
-        await realController.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => realController.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.called).to.be.false
         expect(mockRes.json.called).to.be.false
@@ -530,7 +543,7 @@ describe('OAuthProviderController', () => {
           user: { userId: 'u1', orgId: 'o1' },
         } as any
 
-        await realController.authorizeConsent(req, mockRes, mockNext)
+        await asCaller(req, () => realController.authorizeConsent(req, mockRes, mockNext))
 
         expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
         expect(mockAuthCodeService.generateCode.firstCall.args[4]).to.deep.equal(['org:read'])
@@ -593,6 +606,90 @@ describe('OAuthProviderController', () => {
       expect(mockRes.json.firstCall.args[0].access_token).to.equal('at')
       // AuthorizationCodeService / OAuthTokenService log the event; the controller adds no twin.
       expect(mockLogger.info.called).to.be.false
+    })
+
+    describe('metadata document clients with private_key_jwt', () => {
+      const CIMD = 'https://chatgpt.example.com/oauth/app/client.json'
+      const assertionFor = (sub: string) => jwt.sign({ iss: sub, sub, aud: 'x', jti: 'j' }, 'k', { expiresIn: 60 })
+      let dcr: any
+
+      beforeEach(() => {
+        dcr = passThroughDcr()
+        controller = new OAuthProviderController(
+          mockLogger, mockOAuthAppService, mockOAuthTokenService, mockAuthCodeService,
+          mockScopeValidatorService, dcr, mockOAuthDeviceService,
+          // Token exchange and agent registration: not reached by these grants.
+          {} as any, {} as any,
+        )
+        mockOAuthAppService.getAppByClientId.resolves({ orgId: 'o1', isConfidential: false, allowedGrantTypes: ['authorization_code', 'refresh_token'], allowedScopes: ['org:read'] })
+        mockOAuthAppService.isGrantTypeAllowed.returns(true)
+        mockAuthCodeService.exchangeCode.resolves({ userId: 'u1', orgId: 'o1', scopes: ['org:read'] })
+        mockOAuthTokenService.generateTokens.resolves({ accessToken: 'at', tokenType: 'Bearer', expiresIn: 3600, scope: 'org:read' })
+        const chainable = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) }
+        sinon.stub(Users, 'findOne').returns(chainable as any)
+        sinon.stub(Org, 'findOne').returns(chainable as any)
+      })
+
+      it('authenticates the client with its assertion, taking the client id from it when none is sent', async () => {
+        const body = {
+          grant_type: 'authorization_code', code: 'c', redirect_uri: 'https://chatgpt.example.com/cb', code_verifier: 'v'.repeat(43),
+          client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+          client_assertion: assertionFor(CIMD),
+        }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(dcr.authenticateMetadataClient.calledOnceWith(CIMD, body)).to.be.true
+        expect(mockAuthCodeService.exchangeCode.firstCall.args[1]).to.equal(CIMD)
+        expect(mockRes.json.firstCall.args[0].access_token).to.equal('at')
+      })
+
+      it('authenticates on refresh too', async () => {
+        mockOAuthTokenService.refreshTokens = sinon.stub().resolves({ accessToken: 'at2', tokenType: 'Bearer', expiresIn: 3600, scope: 'org:read' })
+        mockOAuthTokenService.verifyRefreshToken = sinon.stub().resolves({ orgId: 'o1' })
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD, client_assertion: assertionFor(CIMD) }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(dcr.authenticateMetadataClient.calledOnceWith(CIMD, body)).to.be.true
+      })
+
+      it('refuses, before any grant runs, a client the assertion check rejects', async () => {
+        dcr.authenticateMetadataClient.rejects(new InvalidClientError('client_assertion is not valid: invalid signature'))
+        const body = { grant_type: 'authorization_code', code: 'c', redirect_uri: 'https://x/cb', client_id: CIMD }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockAuthCodeService.exchangeCode.called).to.be.false
+      })
+
+      it('answers 503, not invalid_client, when the client\'s host cannot answer', async () => {
+        dcr.authenticateMetadataClient.rejects(new ClientMetadataUnavailableError('Could not fetch the client metadata document: HTTP 503'))
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD, client_assertion: assertionFor(CIMD) }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(503)).to.be.true
+        expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
+      })
+
+      it('does not send WWW-Authenticate with the 503 of a host that cannot answer', async () => {
+        dcr.authenticateMetadataClient.rejects(new ClientMetadataUnavailableError('Could not fetch the client metadata document: HTTP 503'))
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD }
+        const headers = { authorization: `Basic ${Buffer.from(`${encodeURIComponent(CIMD)}:x`).toString('base64')}` }
+        await controller.token({ body, headers } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(503)).to.be.true
+        expect(dcr.authenticateMetadataClient.calledOnce).to.be.true
+        expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
+      })
+
+      it('answers 503 when the shared replay store cannot answer', async () => {
+        dcr.authenticateMetadataClient.rejects(new ClientAssertionReplayStoreError('Could not record the client_assertion id: connection lost'))
+        const body = { grant_type: 'refresh_token', refresh_token: 'rt', client_id: CIMD, client_assertion: assertionFor(CIMD) }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(503)).to.be.true
+        expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
+      })
+
+      it('refuses an assertion about a different client than client_id', async () => {
+        const body = { grant_type: 'authorization_code', code: 'c', redirect_uri: 'https://x/cb', client_id: CIMD, client_assertion: assertionFor('https://evil.example.com/c.json') }
+        await controller.token({ body, headers: {} } as any, mockRes, mockNext)
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(dcr.authenticateMetadataClient.called).to.be.false
+      })
     })
 
     it('records oauth_token_issued with the grant, client and channel', async () => {
@@ -671,6 +768,36 @@ describe('OAuthProviderController', () => {
       await controller.token(req, mockRes, mockNext)
 
       expect(mockOAuthTokenService.generateTokens.called).to.be.false
+      // RFC 6749 5.2: the client may no longer use this grant.
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'unauthorized_client',
+        error_description: 'The identity this application acts as is disabled',
+      })
+    })
+
+    it('refuses a client_credentials grant whose identity is gone as unauthorized_client', async () => {
+      const req = {
+        body: { grant_type: 'client_credentials', client_id: 'cid', client_secret: 'secret' },
+        headers: {},
+      } as any
+      mockOAuthAppService.verifyClientCredentials.resolves({
+        clientId: 'cid',
+        orgId: { toString: () => 'org-1' },
+        allowedScopes: ['org:read'],
+        isConfidential: true,
+        createdBy: { toString: () => 'owner-1' },
+      })
+      mockOAuthAppService.isGrantTypeAllowed.returns(true)
+      const chainable = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) }
+      sinon.stub(Users, 'findOne').returns(chainable as any)
+      sinon.stub(Org, 'findOne').returns(chainable as any)
+
+      await controller.token(req, mockRes, mockNext)
+
+      expect(mockOAuthTokenService.generateTokens.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('unauthorized_client')
     })
 
     it('refuses a client_credentials grant while the identity is being restored', async () => {
@@ -694,6 +821,12 @@ describe('OAuthProviderController', () => {
       await controller.token(req, mockRes, mockNext)
 
       expect(mockOAuthTokenService.generateTokens.called).to.be.false
+      // A state that passes: the client retries, it does not give up on its credentials, and is told why.
+      expect(mockRes.status.calledWith(503)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'temporarily_unavailable',
+        error_description: 'The identity this application acts as is being restored. Try again once that has finished.',
+      })
     })
 
     it('should set cache control headers on success', async () => {
@@ -733,6 +866,21 @@ describe('OAuthProviderController', () => {
       expect(mockRes.setHeader.calledWith('Pragma', 'no-cache')).to.be.true
       // A scope or knowledge limit changed mid-grant must not survive on this token.
       expect(mockOAuthTokenService.generateTokens.firstCall.args[7]).to.deep.equal({ recheckAppScopes: true })
+    })
+  })
+
+  describe('token: client credentials in both the header and the body', () => {
+    it('refuses a body client_id that differs from the Basic header', async () => {
+      const req = {
+        body: { grant_type: 'client_credentials', client_id: 'other' },
+        headers: { authorization: basic('cid', 'secret') },
+      } as any
+
+      await controller.token(req, mockRes, mockNext)
+      expect(mockOAuthAppService.getAppByClientId.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
     })
   })
 
@@ -821,6 +969,43 @@ describe('OAuthProviderController', () => {
       expect(mockOAuthTokenService.revokeToken.called).to.be.false
       expect(mockRes.status.calledWith(401)).to.be.true
     })
+
+    // RFC 8414: with no revocation auth methods advertised, clients default to client_secret_basic.
+    it('revokes for a client that authenticates with client_secret_basic', async () => {
+      mockOAuthAppService.verifyClientCredentials.resolves({})
+      mockOAuthTokenService.revokeToken.resolves(true)
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'secret') } } as any
+
+      await controller.revoke(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.calledOnceWith('cid', 'secret')).to.be.true
+      expect(mockOAuthTokenService.revokeToken.calledOnceWith('tok', 'cid', undefined)).to.be.true
+      expect(mockRes.status.calledWith(200)).to.be.true
+    })
+
+    it('refuses a wrong secret in the Basic header', async () => {
+      mockOAuthAppService.verifyClientCredentials.rejects(new InvalidClientError('Invalid client credentials'))
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'wrong') } } as any
+
+      await controller.revoke(req, mockRes, mockNext)
+      expect(mockOAuthTokenService.revokeToken.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_client')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate', 'Basic realm="pipeshub"')).to.be.true
+    })
+
+    it('refuses a body client_id that differs from the Basic header', async () => {
+      const req = {
+        body: { token: 'tok', client_id: 'other' },
+        headers: { authorization: basic('cid', 'secret') },
+      } as any
+
+      await controller.revoke(req, mockRes, mockNext)
+      expect(mockOAuthAppService.getAppByClientId.called).to.be.false
+      expect(mockOAuthTokenService.revokeToken.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
+    })
   })
 
   describe('introspect', () => {
@@ -835,7 +1020,18 @@ describe('OAuthProviderController', () => {
       expect(mockRes.json.calledWith({ active: true })).to.be.true
     })
 
-    it('should return inactive on error', async () => {
+    it('should return inactive for a refused token', async () => {
+      mockOAuthAppService.verifyClientCredentials.resolves({})
+      mockOAuthTokenService.introspectToken.rejects(new NotFoundError('Token not found'))
+      const req = {
+        body: { token: 'tok', client_id: 'cid', client_secret: 'secret' },
+      } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockRes.json.calledWith({ active: false })).to.be.true
+    })
+
+    it('should answer 503 temporarily_unavailable when it could not read the token', async () => {
       mockOAuthAppService.verifyClientCredentials.resolves({})
       mockOAuthTokenService.introspectToken.rejects(new Error('fail'))
       const req = {
@@ -843,7 +1039,51 @@ describe('OAuthProviderController', () => {
       } as any
 
       await controller.introspect(req, mockRes, mockNext)
-      expect(mockRes.json.calledWith({ active: false })).to.be.true
+      expect(mockRes.status.calledWith(503)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
+    })
+
+    it('introspects for a client that authenticates with client_secret_basic', async () => {
+      mockOAuthAppService.verifyClientCredentials.resolves({})
+      mockOAuthTokenService.introspectToken.resolves({ active: true })
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'secret') } } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.calledOnceWith('cid', 'secret')).to.be.true
+      expect(mockOAuthTokenService.introspectToken.calledOnceWith('tok', 'cid')).to.be.true
+      expect(mockRes.json.calledWith({ active: true })).to.be.true
+    })
+
+    it('refuses a wrong secret in the Basic header', async () => {
+      mockOAuthAppService.verifyClientCredentials.rejects(new InvalidClientError('Invalid client credentials'))
+      const req = { body: { token: 'tok' }, headers: { authorization: basic('cid', 'wrong') } } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthTokenService.introspectToken.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate', 'Basic realm="pipeshub"')).to.be.true
+    })
+
+    it('refuses a request with no client_id in the body or the header', async () => {
+      const req = { body: { token: 'tok' }, headers: {} } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_client')
+    })
+
+    it('refuses a body client_secret that differs from the Basic header', async () => {
+      const req = {
+        body: { token: 'tok', client_secret: 'other' },
+        headers: { authorization: basic('cid', 'secret') },
+      } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.called).to.be.false
+      expect(mockRes.status.calledWith(400)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_request')
+      expect(mockRes.setHeader.calledWith('WWW-Authenticate')).to.be.false
     })
   })
 
@@ -862,7 +1102,7 @@ describe('OAuthProviderController', () => {
   describe('authorize (extended)', () => {
     it('should return 400 for invalid redirect URI', async () => {
       const { InvalidRedirectUriError } = require('../../../../src/libs/errors/oauth.errors')
-      mockOAuthAppService.getAppByClientId.resolves({ name: 'App' })
+      mockOAuthAppService.getAppByClientId.resolves({ orgId: 'o1', name: 'App' })
       mockOAuthAppService.validateRedirectUriForApp.throws(new InvalidRedirectUriError('bad redirect'))
 
       const req = {
@@ -870,7 +1110,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(400)).to.be.true
       const response = mockRes.json.firstCall.args[0]
       expect(response.error).to.equal('invalid_request')
@@ -891,7 +1131,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('PKCE')
       expect(response.redirectUrl).to.include('state=state1')
@@ -912,7 +1152,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('PKCE')
       expect(response.redirectUrl).to.not.include('state=')
@@ -936,7 +1176,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.redirectUrl).to.include('invalid_scope')
     })
@@ -958,7 +1198,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com', fullName: 'Test' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       const response = mockRes.json.firstCall.args[0]
       expect(response.codeChallenge).to.equal('challenge')
       expect(response.codeChallengeMethod).to.equal('S256')
@@ -972,7 +1212,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
       } as any
 
-      await controller.authorize(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
       expect(mockNext.calledOnce).to.be.true
     })
   })
@@ -991,7 +1231,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       expect(mockNext.calledOnce).to.be.true
     })
 
@@ -1010,7 +1250,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
       expect(mockAuthCodeService.generateCode.calledOnce).to.be.true
       const args = mockAuthCodeService.generateCode.firstCall.args
       expect(args[5]).to.equal('ch')
@@ -1334,7 +1574,7 @@ describe('OAuthProviderController', () => {
         user: { userId: 'u1', orgId: 'o1' },
       } as any
 
-      await controller.authorizeConsent(req, mockRes, mockNext)
+      await asCaller(req, () => controller.authorizeConsent(req, mockRes, mockNext))
 
       expect(mockAuthCodeService.generateCode.firstCall.args[7]).to.deep.equal(knowledgeLimit)
     })

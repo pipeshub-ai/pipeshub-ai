@@ -68,14 +68,18 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
-              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION SANDBOX_DOCKER_IMAGE \
+              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
+              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_SHM \
+              NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
+              MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
               PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
-              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS; do
+              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
+              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -134,6 +138,10 @@ _unquote() {
 }
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"
 PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)}"
+# The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
+# own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
+PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_saved_env_val PIPESHUB_PG_METRICS)}"
+case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -290,6 +298,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_HARDENED      true | false  (the security profile, saved in .env; a fresh install is hardened,
                          an upgrade from a release without it keeps that release's behaviour until
                          PIPESHUB_HARDENED=true ./install.sh --upgrade; an existing .env keeps its choice)
+  PIPESHUB_PG_METRICS    on | off  (the PostgreSQL and PgBouncer metrics exporters; default on wherever PostgreSQL
+                         runs, ports on 127.0.0.1 by default; off is saved in .env)
   PIPESHUB_ENGINES       on | off  (the wizard's default answer for coding engines, default off; saved in
                          .env by --enable-engines / --disable-engines)
 EOF
@@ -638,6 +648,11 @@ secure_secret_key() { # args: hardened(true|false); reads and may set SECRET_KEY
 # --reconfigure to preserve secrets that were already used to initialise
 # database volumes — regenerating them would break authentication.
 
+# The PostgreSQL password rule of postgres/pg-entrypoint.sh (check_password); tests/installer_test.sh pins the two together.
+pg_password_ok() {
+  [[ "$1" != *[!A-Za-z0-9._~-]* ]]
+}
+
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -646,6 +661,9 @@ get_existing_val() {
   fi
   printf '%s' "${val:-$default}"
 }
+
+# Read before anything rewrites .env (a reconfigure drops keys the installer does not manage); see the ARANGO_MEMORY_LIMIT warning below.
+ARANGO_MEMORY_LIMIT_WAS="$(get_existing_val ARANGO_MEMORY_LIMIT "")"
 
 # The value Compose reads for KEY from .env: its last line, unquoted. args: key [default]
 env_unquoted() {
@@ -709,13 +727,20 @@ optional_env_line() {
 
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
+# postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
   local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)"
-  for o in postgres postgres-migrate postgres-metrics; do
-    if [[ ",${have}," == *",${o},"* || ( "$o" != postgres-metrics && "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ) ]]; then
+  for o in postgres postgres-migrate; do
+    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
       echo "$o"
     fi
   done
+  [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
+  if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
+     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
+     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
+    echo postgres-metrics
+  fi
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -2473,6 +2498,13 @@ if $FLAG_UNINSTALL; then
   exit 0
 fi
 
+# An exported metrics password is saved to .env when .env has none: refuse one the server would refuse, before anything is written.
+# Kept apart because sourcing a .env with an empty PG_MONITOR_PASSWORD= line below would clear it.
+PG_MONITOR_EXPORTED="${PG_MONITOR_PASSWORD:-}"
+if [[ -n "$PG_MONITOR_EXPORTED" && -z "$(env_unquoted PG_MONITOR_PASSWORD)" ]] && ! pg_password_ok "$PG_MONITOR_EXPORTED"; then
+  die "PG_MONITOR_PASSWORD may contain only letters, digits and . _ ~ - (it goes into connection URLs). Change or unset the exported value."
+fi
+
 # ==============================================================================
 # 2c. EXISTING DEPLOYMENT
 # Fresh install (nothing running as pipeshub-ai): unchanged, that project, port 3000.
@@ -3254,27 +3286,36 @@ if ! ${SKIP_WIZARD:-false}; then
   KAFKA_PASSWORD="$(get_existing_val KAFKA_PASSWORD "$(gen_secret 24)")"
   # PostgreSQL profile (opt-in): kept across --reconfigure like the other credentials.
   PG_MAJOR="$(get_existing_val PG_MAJOR "18")"
-  for _pg in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP; do
-    printf -v "PG_${_pg}_PASSWORD" '%s' "$(get_existing_val "PG_${_pg}_PASSWORD" "$(gen_secret 16)")"
+  for _pg in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
+    _pw="$(gen_secret 16)"
+    # The metrics login was set by hand before the installer wrote it, so an exported value may be what its role already holds.
+    [[ "$_pg" == MONITOR ]] && _pw="${PG_MONITOR_EXPORTED:-$_pw}"
+    printf -v "PG_${_pg}_PASSWORD" '%s' "$(get_existing_val "PG_${_pg}_PASSWORD" "$_pw")"
   done
+  PG_MONITOR_PASSWORD="$(_unquote "$PG_MONITOR_PASSWORD")"
+  # A saved '' or "" is no password: the quotes made it look set above.
+  [[ -n "$PG_MONITOR_PASSWORD" ]] || PG_MONITOR_PASSWORD="${PG_MONITOR_EXPORTED:-$(gen_secret 16)}"
 
   # Optional MongoDB knobs from env.template. The wizard never asks about these,
   # but .env is rewritten in full below, so read back anything the operator set
   # by hand -- otherwise --reconfigure silently reverts their tuning and MongoDB
   # goes back to the defaults that made them set it in the first place.
-  MONGO_GLIBC_TUNABLES="$(get_existing_val MONGO_GLIBC_TUNABLES "")"
-  MONGO_IMAGE_TAG="$(get_existing_val MONGO_IMAGE_TAG "")"
-  MONGO_CACHE_GB="$(get_existing_val MONGO_CACHE_GB "")"
-  MONGO_MEMORY_LIMIT="$(get_existing_val MONGO_MEMORY_LIMIT "")"
-  MONGO_MEMORY_RESERVATION="$(get_existing_val MONGO_MEMORY_RESERVATION "")"
+  MONGO_GLIBC_TUNABLES="$(get_existing_val MONGO_GLIBC_TUNABLES "${MONGO_GLIBC_TUNABLES:-}")"
+  MONGO_IMAGE_TAG="$(get_existing_val MONGO_IMAGE_TAG "${MONGO_IMAGE_TAG:-}")"
+  MONGO_CACHE_GB="$(get_existing_val MONGO_CACHE_GB "${MONGO_CACHE_GB:-}")"
+  MONGO_MEMORY_LIMIT="$(get_existing_val MONGO_MEMORY_LIMIT "${MONGO_MEMORY_LIMIT:-}")"
+  MONGO_MEMORY_RESERVATION="$(get_existing_val MONGO_MEMORY_RESERVATION "${MONGO_MEMORY_RESERVATION:-}")"
   # Datastore memory sizing (docs/deployment/vector-db-sizing.md): an operator
   # lowers these on a small machine, so a rewrite must not put the defaults back.
-  NEO4J_HEAP_INITIAL="$(get_existing_val NEO4J_HEAP_INITIAL "")"
-  NEO4J_HEAP_MAX="$(get_existing_val NEO4J_HEAP_MAX "")"
-  NEO4J_PAGECACHE="$(get_existing_val NEO4J_PAGECACHE "")"
-  NEO4J_MEMORY_LIMIT="$(get_existing_val NEO4J_MEMORY_LIMIT "")"
-  NEO4J_MEMORY_RESERVATION="$(get_existing_val NEO4J_MEMORY_RESERVATION "")"
-  QDRANT_MEMORY_RESERVATION="$(get_existing_val QDRANT_MEMORY_RESERVATION "")"
+  NEO4J_HEAP_INITIAL="$(get_existing_val NEO4J_HEAP_INITIAL "${NEO4J_HEAP_INITIAL:-}")"
+  NEO4J_HEAP_MAX="$(get_existing_val NEO4J_HEAP_MAX "${NEO4J_HEAP_MAX:-}")"
+  NEO4J_PAGECACHE="$(get_existing_val NEO4J_PAGECACHE "${NEO4J_PAGECACHE:-}")"
+  NEO4J_MEMORY_LIMIT="$(get_existing_val NEO4J_MEMORY_LIMIT "${NEO4J_MEMORY_LIMIT:-}")"
+  NEO4J_MEMORY_RESERVATION="$(get_existing_val NEO4J_MEMORY_RESERVATION "${NEO4J_MEMORY_RESERVATION:-}")"
+  QDRANT_MEMORY_RESERVATION="$(get_existing_val QDRANT_MEMORY_RESERVATION "${QDRANT_MEMORY_RESERVATION:-}")"
+  PG_MEMORY_LIMIT="$(get_existing_val PG_MEMORY_LIMIT "${PG_MEMORY_LIMIT:-}")"
+  PG_SHARED_BUFFERS="$(get_existing_val PG_SHARED_BUFFERS "${PG_SHARED_BUFFERS:-}")"
+  PG_SHM="$(get_existing_val PG_SHM "${PG_SHM:-}")"
   # Qdrant's memory limit decides search speed once the index grows
   # (docs/deployment/vector-db-sizing.md); keep an operator's value.
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
@@ -3436,11 +3477,12 @@ ARANGO_PASSWORD=${ARANGO_PASSWORD}
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
 NEO4J_DATABASE=neo4j
-# Neo4j memory. Keep heap max + page cache clearly below the container limit,
-# and the initial heap no larger than the maximum.
-$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "1G")
-$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "2G")
-$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "1G")
+# Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
+# Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
+# remains. The initial heap must be no larger than the maximum.
+$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "")
+$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "")
+$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "")
 $(optional_env_line NEO4J_MEMORY_LIMIT "$NEO4J_MEMORY_LIMIT" "4G")
 $(optional_env_line NEO4J_MEMORY_RESERVATION "$NEO4J_MEMORY_RESERVATION" "2G")
 
@@ -3472,6 +3514,12 @@ PG_KV_PASSWORD=${PG_KV_PASSWORD}
 PG_JOBS_PASSWORD=${PG_JOBS_PASSWORD}
 PG_MIGRATE_PASSWORD=${PG_MIGRATE_PASSWORD}
 PG_BACKUP_PASSWORD=${PG_BACKUP_PASSWORD}
+# The login of the postgres-metrics exporters (pg_monitor only, reads no data).
+PG_MONITOR_PASSWORD='${PG_MONITOR_PASSWORD}'
+# Server memory: the container limit, shared_buffers (about a quarter of the limit) and /dev/shm for parallel index builds.
+$(optional_env_line PG_MEMORY_LIMIT "$PG_MEMORY_LIMIT" "4G")
+$(optional_env_line PG_SHARED_BUFFERS "$PG_SHARED_BUFFERS" "1GB")
+$(optional_env_line PG_SHM "$PG_SHM" "1g")
 
 # ── MongoDB ──────────────────────────────────────────────────────────────────
 MONGO_USERNAME=${MONGO_USERNAME}
@@ -3620,6 +3668,12 @@ fi
 
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
+# A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
+# pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
+# above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
+[[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
+# Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
+[[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY
@@ -3828,16 +3882,26 @@ _parse_neo4j_bytes() {
   echo "$n"
 }
 
+# ARANGO_MEMORY_LIMIT used to size the ArangoDB container. The limit and the memory ArangoDB reports (ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY, which
+# reads whole numbers only: 4.5G stops it) are now one literal in docker-compose.yml, so the variable is no longer read. Say so instead of ignoring it.
+if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
+  warn "ARANGO_MEMORY_LIMIT in .env is no longer read: ArangoDB's container limit and the memory it reports are fixed at 4G in docker-compose.yml. To change them, edit the arango service's memory limit and ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY together there."
+fi
+
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
 # would then restart in a loop with only a JVM error in its log. Only Neo4j
 # reads these settings, so an ArangoDB deployment is not held to them.
 if [[ "$DATA_STORE" == "neo4j" ]]; then
-  _neo4j_heap_init="$(_parse_neo4j_bytes "${NEO4J_HEAP_INITIAL:-1G}")" || _neo4j_heap_init=""
-  _neo4j_heap_max="$(_parse_neo4j_bytes "${NEO4J_HEAP_MAX:-2G}")" || _neo4j_heap_max=""
-  if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
-    warn "Could not read NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) or NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}) as a size; not checking that the initial heap fits the maximum."
-  elif (( _neo4j_heap_init > _neo4j_heap_max )); then
-    die "NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) must be <= NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}). Lower NEO4J_HEAP_INITIAL in .env before launching."
+  # Only when the operator set BOTH: an unset one is derived by the wrapper from the container's limit (and the wrapper refuses an
+  # initial heap above the derived maximum itself), so there is no default to compare an initial heap with.
+  if [[ -n "${NEO4J_HEAP_INITIAL:-}" && -n "${NEO4J_HEAP_MAX:-}" ]]; then
+    _neo4j_heap_init="$(_parse_neo4j_bytes "$NEO4J_HEAP_INITIAL")" || _neo4j_heap_init=""
+    _neo4j_heap_max="$(_parse_neo4j_bytes "$NEO4J_HEAP_MAX")" || _neo4j_heap_max=""
+    if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
+      warn "Could not read NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) or NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX) as a size; not checking that the initial heap fits the maximum."
+    elif (( _neo4j_heap_init > _neo4j_heap_max )); then
+      die "NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) must be <= NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX). Lower NEO4J_HEAP_INITIAL (or raise NEO4J_HEAP_MAX) in .env before launching."
+    fi
   fi
 fi
 
@@ -3852,6 +3916,28 @@ if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "Repairing to '${_EXPECTED_PROFILES:-(none)}' so the required containers start."
   COMPOSE_PROFILES="$_EXPECTED_PROFILES"
   persist_env_var "COMPOSE_PROFILES" "$COMPOSE_PROFILES"
+fi
+
+# The exporters are on by default now, so a host port another program (or a second copy of PipesHub) holds must not stop the start:
+# move to the next free one and save it. A port saved in .env, or held by this project, is kept.
+if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_ENV_ONLY; then
+  # pg-backup's metrics port is left to it even while free (it may not be started yet).
+  _ep_skip="${PG_BACKUP_EXPORTER_PORT:-$(env_unquoted PG_BACKUP_EXPORTER_PORT 9188)}"
+  _ep_taken() { [[ "$1" == "$_ep_skip" ]] || { port_in_use "$1" 2>/dev/null && ! port_owned_by_project "$1"; }; }
+  for _ep in PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127; do
+    _ep_name="${_ep%%:*}"; _ep_port="${_ep#*:}"
+    [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
+    _ep_max=$(( _ep_port + 20 ))
+    while _ep_taken "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
+    # Saving a port that is still taken would keep the bind failure on every later run.
+    if _ep_taken "$_ep_port"; then
+      die "No free port for the metrics exporter in ${_ep#*:}–${_ep_max}. Free one, set ${_ep_name}, or run with PIPESHUB_PG_METRICS=off."
+    fi
+    if (( _ep_port != ${_ep#*:} )); then
+      warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
+      persist_env_var "$_ep_name" "$_ep_port"
+    fi
+  done
 fi
 
 # The migration job is built from backend/db/Dockerfile, which only a repository checkout has (a curl-installed directory does not).
@@ -3881,7 +3967,11 @@ printf "  %-22s %s\n" "Image tag:"     "${IMAGE_TAG:-latest}"
 # This override puts every store on PostgreSQL, whatever the selections in .env say.
 _pg_only=""
 [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]] && _pg_only="postgres (docker-compose.postgres-only.yml)"
-printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-${DATA_STORE:-(unset)}}"
+# This one puts the graph on PostgreSQL, whatever DATA_STORE in .env says.
+_pg_graph=""
+[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
+_graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
+printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
 printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
@@ -4065,6 +4155,103 @@ apply_mongo_rseq_tunable() {
 # checks them against the converted member.
 MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
 MONGO_PROBE_WAIT_SECS=60
+
+# Redis writes every change to an append-only log. A host that loses power or crashes mid-write can leave a damaged
+# entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
+# reports is that redis is unhealthy.
+REDIS_AOF_HEAL_TRIED=false
+REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
+
+# True when no running container mounts the volume; otherwise says why the log is being left alone.
+redis_volume_unused() {
+  local holders
+  if ! holders="$(docker ps -q --filter "volume=$1" 2>/dev/null)"; then
+    warn "Could not list the containers using $1 (docker ps); its log was left as it is."
+    return 1
+  fi
+  if [[ -n "$holders" ]]; then
+    warn "Another running container uses $1; its log was left as it is."
+    return 1
+  fi
+}
+
+# Offered once per run, and only when Redis's own log names a damaged append-only file. The log is copied to the
+# backups folder, then redis-check-aof cuts it at the first bad entry. What is cut is lost, so --yes never does it.
+# Returns 0 when it repaired the log, so the caller can retry the start.
+repair_redis_aof() {
+  if $REDIS_AOF_HEAL_TRIED; then return 1; fi
+  local id started logs image volume report line file size cut backup reply
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=redis" 2>/dev/null | head -1)" || id=""
+  [[ -n "$id" ]] || return 1
+  # Only since its last start: a container keeps its log across restarts, so an error from before a repair would
+  # otherwise stop a Redis that now starts. Read in full before matching: grep -q closing the pipe early fails
+  # `docker logs` under pipefail.
+  started="$(docker inspect -f '{{.State.StartedAt}}' "$id" 2>/dev/null)" || started=""
+  [[ -n "$started" ]] || return 1
+  logs="$(docker logs --since "$started" "$id" 2>&1)" || logs=""
+  [[ "$logs" == *"Bad file format reading the append only file"* ]] || return 1
+
+  REDIS_AOF_HEAL_TRIED=true
+  image="$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)" || image=""
+  volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$id" 2>/dev/null)" || volume=""
+  [[ -n "$image" && -n "$volume" ]] || return 1
+  warn "Redis will not start: the end of its append-only log in ${volume} is damaged."
+  warn "This usually follows a power loss or crash while Redis was writing."
+  docker stop "$id" >/dev/null 2>&1 || { warn "Could not stop Redis to check its log."; return 1; }
+  redis_volume_unused "$volume" || return 1
+
+  # Exits non-zero on a damaged log, which is the case being handled. It needs the volume writable even to check.
+  report="$(docker run --rm --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
+    "$REDIS_AOF_MANIFEST" </dev/null 2>&1)" || true
+  line="$(grep 'AOF analyzed:.*diff=[1-9]' <<<"$report" | tail -1)" || line=""
+  file="${line#*filename=}"; file="${file%%,*}"
+  size="${line#*size=}"; size="${size%%,*}"
+  cut="${line##*diff=}"
+  if ! [[ "$cut" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]]; then
+    warn "redis-check-aof found no damaged entry it can cut. Its report:"
+    printf '%s\n' "$report" | tail -5
+    return 1
+  fi
+  if $FLAG_YES; then
+    warn "Cutting the last ${cut} bytes of ${file}, from its first damaged entry on, removes data, so --yes does not do it."
+    warn "Run install.sh again without --yes to be asked."
+    return 1
+  fi
+  backup="${MONGO_BACKUP_DIR}/redis-aof-${PROJECT_NAME}-$(date +%Y%m%d%H%M%S).tar"
+  # The cut runs from the first damaged entry to the end, so valid entries after it go too; the sizes let the operator
+  # see a torn last entry (a few bytes) from damage further back.
+  warn "Repairing cuts ${file} from its first damaged entry to the end: ${cut} of its ${size} bytes."
+  warn "If that is more than a small part of the file, answer n, keep the volume as it is, and ask for help."
+  printf "\n  ${BOLD}Cut those %s bytes? A copy of the log goes to %s first. [Y/n]: ${RESET}" "$cut" "$backup"
+  # A closed stdin (no terminal under curl | bash, or </dev/null) makes read fail with an empty reply: that is a no,
+  # not the default. Only Enter or an explicit yes goes on; this runs from `if`, so set -e would not stop it.
+  if ! read -r reply; then
+    printf '\n'
+    warn "No answer could be read, so the log was left as it is. Run install.sh again from a terminal to repair it."
+    return 1
+  fi
+  [[ "$reply" =~ ^([Yy]|[Yy][Ee][Ss])?$ ]] || return 1
+
+  mkdir -p "$MONGO_BACKUP_DIR"
+  if ! (umask 077; docker run --rm --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
+      -C /data -cf - appendonlydir >"$backup"); then
+    rm -f "$backup"
+    warn "Could not copy the log to ${backup}; nothing was changed. Free disk space and run install.sh again."
+    return 1
+  fi
+  # Checked again: the prompt can wait for minutes, and a container started meanwhile would be appending while --fix
+  # cuts. shortcut: one can still start between this check and --fix; Docker has no volume lock to close that.
+  redis_volume_unused "$volume" || return 1
+  # --fix asks before it truncates; the answer was given above.
+  if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
+      --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
+    warn "redis-check-aof --fix failed. The original log is in ${backup}."
+    return 1
+  fi
+  success "Cut the last ${cut} bytes of ${file}. The original log is in ${backup}."
+  return 0
+}
 
 # "db.collection count" per line. Authenticates only when the container carries
 # the root credentials (the compose service does; the throwaway probe does not).
@@ -4866,25 +5053,41 @@ _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
-# Start the stack, healing a MongoDB rseq segfault once if that is what stopped
-# it. A segfault fails `up` within seconds rather than later: the app's
+# Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
+# that is what stopped it. A segfault fails `up` within seconds rather than later: the app's
 # `depends_on: mongodb: condition: service_healthy` is never satisfied, so
 # compose reports "dependency failed to start" and exits non-zero long before the
 # health poll could react.
 #
 # The retry is a full `up -d` so dependents that were created but never started
-# come up too, and it never repeats --build: if the image compiled the first
-# time, it is already built. Callers `die` on a non-zero return; every failure
+# come up too, with the caller's flags: a retry without --build would start the
+# cached image after a failed build and report success. Callers `die` on a non-zero return; every failure
 # message is emitted here so the prebuilt and build paths cannot drift apart.
 compose_up_with_mongo_heal() {
   local label="$1"; shift
   if compose_up "$@"; then return 0; fi
 
+  local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
-    if compose_up; then
+    if compose_up "$@"; then
       success "Startup recovered after applying the MongoDB rseq tunable."
       return 0
     fi
+    # A damaged Redis log may be what still stops it, so that repair is offered before giving up.
+    mongo_tuned=true
+  fi
+
+  if repair_redis_aof; then
+    if compose_up "$@"; then
+      success "Startup recovered after repairing Redis's append-only log."
+      return 0
+    fi
+    error "docker compose up failed again after repairing Redis's append-only log."
+    compose_logs_tail
+    return 1
+  fi
+
+  if $mongo_tuned; then
     error "docker compose up failed again after applying the MongoDB tunable."
     compose_logs_tail
     warn "MongoDB is still not starting, so something else is wrong. Read the logs"

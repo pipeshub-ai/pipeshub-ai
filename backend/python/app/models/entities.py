@@ -318,6 +318,25 @@ class SourcePerson(BaseModel):
         return not self.is_service_account and bool(self.source_id or self.email)
 
 
+#: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
+#: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
+#: schema without the field, never meets one it would reject. The next release turns it on.
+SOURCE_ATTRIBUTES_WRITE = False
+
+
+def parse_source_attributes(raw: object) -> dict[str, Any] | None:
+    """``TicketRecord.source_attributes`` from its stored JSON text; None when absent or unreadable."""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 class Record(BaseModel):
     # Core record properties
     id: str = Field(description="Unique identifier for the record", default_factory=lambda: str(uuid4()))
@@ -393,6 +412,10 @@ class Record(BaseModel):
     fetch_signed_url: str | None = None
     storage_document_id: str | None = Field(default=None, description="Storage service document ID for stored content (e.g. web crawl HTML)")
     preview_renderable: bool | None = True
+    # The source's own fields (custom fields), by attribute catalog key: what the record index files
+    # under that key. Stored on the record as JSON text, which every graph store holds. A source that hides a
+    # field per user must register that attribute restricted, so its values are never indexed.
+    source_attributes: dict[str, Any] | None = None
     is_shared: bool | None = False
     shared_with_me_record_group_ids: list[str] = Field(default_factory=list)
     # Write-time only. The connector listed every group the record is shared into,
@@ -414,6 +437,7 @@ class Record(BaseModel):
     delete_batch_id: str | None = Field(default=None, description="Shared by every record one delete action trashed, so a restore brings back the same set")
     purge_attempts: int | None = Field(default=None, description="Failed purge attempts")
     purge_last_error: str | None = Field(default=None, description="Last purge error, shortened")
+    purge_last_failed_at: int | None = Field(default=None, description="Epoch ms of the last failed purge")
     trashed_external_record_id: str | None = Field(default=None, description="External id this trashed record held before a live record moved onto it; restore puts it back")
     # Who made and changed the record, as the source reports it for the current
     # version. ``authored_by`` only when the source says this person wrote the
@@ -585,6 +609,7 @@ class Record(BaseModel):
             "deleteBatchId": self.delete_batch_id,
             "purgeAttempts": self.purge_attempts,
             "purgeLastError": self.purge_last_error,
+            "purgeLastFailedAt": self.purge_last_failed_at,
             "trashedExternalRecordId": self.trashed_external_record_id,
         }
         base.update({k: v for k, v in delete_state.items() if v is not None})
@@ -598,6 +623,9 @@ class Record(BaseModel):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
+        if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
+            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
         return base
 
     @staticmethod
@@ -627,6 +655,7 @@ class Record(BaseModel):
             "delete_batch_id": record_doc.get("deleteBatchId"),
             "purge_attempts": record_doc.get("purgeAttempts"),
             "purge_last_error": record_doc.get("purgeLastError"),
+            "purge_last_failed_at": record_doc.get("purgeLastFailedAt"),
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
         }
 
@@ -653,6 +682,7 @@ class Record(BaseModel):
             external_record_id=arango_base_record["externalRecordId"],
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             version=arango_base_record["version"],
@@ -675,7 +705,7 @@ class Record(BaseModel):
             is_vlm_ocr_processed=arango_base_record.get("isVLMOcrProcessed", False),
             is_dependent_node=arango_base_record.get("isDependentNode", False),
             parent_node_id=arango_base_record.get("parentNodeId"),
-            hide_weburl=arango_base_record.get("hideWeburl", False),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
@@ -768,8 +798,10 @@ class FileRecord(Record):
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             created_at=arango_base_record["createdAtTimestamp"],
@@ -929,6 +961,7 @@ class MessageRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -937,6 +970,7 @@ class MessageRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1063,6 +1097,7 @@ class MailRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1071,6 +1106,7 @@ class MailRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=mail_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1133,6 +1169,7 @@ class WebpageRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1141,6 +1178,7 @@ class WebpageRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1242,6 +1280,7 @@ class LinkRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1250,6 +1289,7 @@ class LinkRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1336,6 +1376,7 @@ class CommentRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1344,6 +1385,7 @@ class CommentRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1593,6 +1635,7 @@ class TicketRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1601,6 +1644,7 @@ class TicketRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1720,6 +1764,7 @@ class ProjectRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1728,6 +1773,7 @@ class ProjectRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1807,6 +1853,7 @@ class ProductRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),#optional
             external_record_group_id=record_doc.get("externalGroupId"),#optional
             record_group_id=record_doc.get("recordGroupId"),#optional
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"), #optional
             version=record_doc["version"], #required
@@ -1815,6 +1862,7 @@ class ProductRecord(Record):
             connector_id=record_doc.get("connectorId"), #required
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value), #required use MimeTypes.MARKDOWN for markdown files
             weburl=record_doc.get("webUrl"), #optional
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"), #optional, default is None
@@ -2127,6 +2175,7 @@ class DealRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -2135,6 +2184,7 @@ class DealRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2330,6 +2380,7 @@ class SQLViewRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
@@ -2337,6 +2388,7 @@ class SQLViewRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2434,6 +2486,7 @@ class SQLTableRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
@@ -2441,6 +2494,7 @@ class SQLTableRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2564,12 +2618,14 @@ class SQLColumnRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2779,6 +2835,7 @@ class PullRequestRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -2787,6 +2844,7 @@ class PullRequestRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=record_doc.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -3017,6 +3075,7 @@ class ArtifactRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -3032,7 +3091,7 @@ class ArtifactRecord(Record):
             virtual_record_id=record_doc.get("virtualRecordId"),
             size_in_bytes=record_doc.get("sizeInBytes"),
             preview_renderable=record_doc.get("previewRenderable", True),
-            hide_weburl=record_doc.get("hideWeburl", False),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             description=artifact_doc.get("description", ""),
             lifecycle_status=lifecycle,
             artifact_type=artifact_type,
@@ -3257,6 +3316,7 @@ class CodeFileRecord(Record):
             external_revision_id=arango_base_record.get("externalRevisionId"),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             record_group_type=arango_base_record.get("recordGroupType"),
@@ -3279,7 +3339,7 @@ class CodeFileRecord(Record):
             is_vlm_ocr_processed=arango_base_record.get("isVLMOcrProcessed", False),
             is_dependent_node=arango_base_record.get("isDependentNode", False),
             parent_node_id=arango_base_record.get("parentNodeId"),
-            hide_weburl=arango_base_record.get("hideWeburl", False),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
@@ -3833,6 +3893,7 @@ class MeetingRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -3841,6 +3902,7 @@ class MeetingRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),

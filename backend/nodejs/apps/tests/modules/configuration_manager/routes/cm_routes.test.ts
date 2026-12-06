@@ -827,6 +827,7 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
       { path: '/authConfig/google', method: 'post' },
       { path: '/platform/settings', method: 'post' },
       { path: '/platform/settings', method: 'get' },
+      { path: '/platform/janitor', method: 'get' },
       { path: '/platform/feature-flags/available', method: 'get' },
       { path: '/aiModelsConfig', method: 'post' },
       { path: '/aiModelsConfig', method: 'get' },
@@ -1312,7 +1313,11 @@ describe('AI Model Registry Proxy Routes', () => {
       mockReq.params = { providerId: 'unknown' }
       await handler(mockReq, mockRes, mockNext)
 
-      expect(mockRes.status.calledWith(404)).to.be.true
+      // Answered by the error middleware, in the envelope, with the status and words kept.
+      expect(mockRes.json.called).to.be.false
+      const passed = mockNext.firstCall.args[0]
+      expect(passed.statusCode).to.equal(404)
+      expect(passed.message).to.equal("Provider 'unknown' not found")
     })
   })
 })

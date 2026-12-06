@@ -28,14 +28,12 @@ from typing import Any
 
 import httpx
 
-from app.services.embeddings.multimodal._response import (
-    describe_request_error,
-    map_embedding_response,
-)
+from app.services.embeddings.multimodal._response import map_embedding_response
 from app.services.embeddings.multimodal.interface import (
     ImageEmbeddingResult,
     IMultimodalEmbeddingProvider,
 )
+from app.utils.error_class import failure_reason
 from app.utils.model_call_events import note_usage
 from app.utils.model_egress import guarded_async_client
 
@@ -112,7 +110,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                         self.logger.warning(
                             f"{self._provider_label} image embed batch {batch_start} failed "
                             f"(endpoint may not support multimodal embedding input): "
-                            f"input-format error={describe_request_error(standard_err)}"
+                            f"input-format error={failure_reason(standard_err)}"
                         )
                     return list(fallback) + invalid_results
                 return map_embedding_response(data, request_indices) + invalid_results
@@ -181,7 +179,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
             note_usage(body)
             return map_embedding_response(body.get("data", []), [index])[0]
         except Exception as vllm_err:
-            return ImageEmbeddingResult(index=index, error=describe_request_error(vllm_err))
+            return ImageEmbeddingResult(index=index, error=failure_reason(vllm_err))
 
 
 def _as_data_uri(original: str, normalized: str) -> str:

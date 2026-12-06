@@ -21,6 +21,7 @@ from app.services.graph_db.postgres.kg import (
     bootstrap,
     counts,
     flush,
+    gone,
     legacy,
     net,
     restamp,
@@ -93,6 +94,12 @@ class KgWorker:
                 rows += await counts.run(self._db, org, stop=self._stop)
             except Exception:
                 logger.exception("kg counters failed for an org; retrying")
+            if self._stop.is_set():
+                break
+            try:
+                rows += await gone.run(self._db, org, stop=self._stop)
+            except Exception:
+                logger.exception("kg cleanup of gone nodes failed for an org; retrying")
             if self._stop.is_set():
                 break
             try:

@@ -329,7 +329,10 @@ class ExplainService:
         return Explanation(graph_admitted, walk.code, container, tuple(named[i] for i in chain), reference)
 
     async def _in_org(self, org_id: str, viewer_key: str) -> bool:
-        """The person is a user of this organisation (the org-scoped user lookup both stores have); one of another is not found."""
+        """The person is a user of this organisation: their own record in it (the org-scoped user lookup both stores have), as main's
+        org isolation reads it. A record of another organisation is not found, whatever membership edge it holds."""
+        if not viewer_key:
+            return False
         # Without raise_on_error a failed read looks like "no such user", which would answer a store outage with a 404.
         try:
             doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True) or {}

@@ -95,7 +95,7 @@ describe('libs/plugins', () => {
             ctx.useRouter('/half', Router());
             ctx.onStart(() => void hooks++);
             ctx.onShutdown(() => void hooks++);
-            ctx.provideCapability('data-collection', { isActive: () => true });
+            ctx.provideCapability('data-collection', { isActive: () => true, isCollecting: () => true });
             throw new Error('late');
           },
         },
@@ -305,7 +305,10 @@ describe('libs/plugins', () => {
     it('answers getCapability with what a plug-in provided, and undefined otherwise', async () => {
       const host = new PluginHost();
       expect(host.getCapability('data-collection')).to.equal(undefined);
-      const capability = { isActive: (): boolean => true };
+      const capability = {
+        isActive: (): boolean => true,
+        isCollecting: (): boolean => true,
+      };
       await host.load([
         {
           name: 'a',
@@ -326,7 +329,7 @@ describe('libs/plugins', () => {
             ctx.useHttpMiddleware((_q, _s, next) => next());
             ctx.useRouter('/a', Router());
             ctx.onStart(() => void calls++);
-            ctx.provideCapability('data-collection', { isActive: () => true });
+            ctx.provideCapability('data-collection', { isActive: () => true, isCollecting: () => true });
           },
         },
       ]);
@@ -389,7 +392,7 @@ describe('libs/plugins', () => {
           name: 'fine',
           register: (ctx) => {
             ctx.onStart(() => void started++);
-            ctx.provideCapability('data-collection', { isActive: () => false });
+            ctx.provideCapability('data-collection', { isActive: () => false, isCollecting: () => false });
           },
         },
       ]);

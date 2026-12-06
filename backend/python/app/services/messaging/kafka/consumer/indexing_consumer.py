@@ -378,6 +378,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         # Track active futures for proper cleanup
         self._active_futures: set[Future[bool]] = set()
         self._futures_lock = threading.Lock()
+        self._record_tasks = concurrency.RecordTasks()
         self.gate_waiters = concurrency.GateWaiters()
         # Read-only counts of records waiting at each admission stage (see consumer_concurrency).
         from app import edition_services
@@ -771,9 +772,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 errored += 1
                 self.logger.warning(f"Task errored during shutdown: {e}")
 
-        for future in not_done:
+        for _ in not_done:
             self.logger.warning("Task timed out during shutdown")
-            future.cancel()
+        self._record_tasks.release(self.worker_loop, not_done, self.logger)
         timed_out = len(not_done)
 
         self.logger.info(
@@ -3593,7 +3594,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """Process a message with its root, org and ids bound for the whole run, so the lines
         after the handler (commit, re-queue, index.end) carry them too."""
         message_id = f"{message.topic}-{message.partition}-{message.offset}"
-        with log_fields(topic=message.topic, message_id=message_id):
+        with self._record_tasks.track(), log_fields(topic=message.topic, message_id=message_id):
             # Reuses the parse __defer_if_retry_not_ready already did; only a
             # caller that skipped that check (tests, direct invocation) parses here.
             if parsed_message is None:

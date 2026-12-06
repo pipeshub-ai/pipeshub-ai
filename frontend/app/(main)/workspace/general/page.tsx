@@ -1,5 +1,6 @@
 'use client';
 
+import { GeneralSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useRef, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -19,11 +20,11 @@ import {
   SettingsRow,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useGeneralStore } from './store';
 import type { GeneralFormData } from './store';
 import { OrgApi, type OrgResponse } from './api';
 import { useOrg, useOrgLogo } from './use-org';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { orgConfirmationName } from '@/lib/org-deletion';
 import { DeleteOrgSection, GeneralSettingsExtras } from '@/config';
@@ -242,12 +243,12 @@ export default function GeneralPage() {
         title: t('workspace.general.toasts.saveSuccess'),
         description: t('workspace.general.toasts.saveSuccessDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.general.toasts.saveError'),
-        description: t('workspace.general.toasts.saveErrorDescription'),
-      });
+    } catch (error) {
+      toastApiFailure(
+        error,
+        t('workspace.general.toasts.saveError'),
+        t('workspace.general.toasts.saveErrorDescription'),
+      );
     }
   }, [formSeeded, form, validate, markSaved, addToast, editionSettings.orgFields, editionSettings.save]);
 
@@ -306,12 +307,12 @@ export default function GeneralPage() {
           title: t('workspace.general.toasts.logoUpdated'),
           description: t('workspace.general.toasts.logoUpdatedDescription'),
         });
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.general.toasts.logoUploadError'),
-          description: t('workspace.general.toasts.logoUploadErrorDescription'),
-        });
+      } catch (error) {
+        toastApiFailure(
+          error,
+          t('workspace.general.toasts.logoUploadError'),
+          t('workspace.general.toasts.logoUploadErrorDescription'),
+        );
       } finally {
         URL.revokeObjectURL(previewUrl);
         setPreviewLogoUrl(null);
@@ -330,12 +331,12 @@ export default function GeneralPage() {
         title: t('workspace.general.toasts.logoRemoved'),
         description: t('workspace.general.toasts.logoRemovedDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.general.toasts.logoRemoveError'),
-        description: t('workspace.general.toasts.logoRemoveErrorDescription'),
-      });
+    } catch (error) {
+      toastApiFailure(
+        error,
+        t('workspace.general.toasts.logoRemoveError'),
+        t('workspace.general.toasts.logoRemoveErrorDescription'),
+      );
     } finally {
       setLogoDeleting(false);
     }
@@ -349,13 +350,7 @@ export default function GeneralPage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: '100%', width: '100%' }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <GeneralSkeleton />
     );
   }
 

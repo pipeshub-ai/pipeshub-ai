@@ -98,14 +98,23 @@ dl "$base_url/docker-compose.yml" "$DEST/docker-compose.yml" \
   || err "Failed to download docker-compose.yml (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
 dl "$base_url/install.sh" "$DEST/install.sh" \
   || err "Failed to download install.sh (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
-# Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile), as the
+# Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile, Neo4j's wrapper), as the
 # compose file of $REF names them: this script runs from main, and a release before the profile names none.
+# (``compose_download_files`` is read by deployment/docker-compose/tests/published_hub_smoke.sh, which stages exactly this set.)
+compose_download_files() { # args: the compose file -> the paths beside it to download, one per line
+  { grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$1" | sed 's|^seccomp=\./||'
+    # Neo4j's memory wrapper, which docker-compose.yml bind-mounts as the container's entrypoint (a missing source is created as a directory).
+    grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$1" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'
+  } | sort -u
+}
 while IFS= read -r _file; do
   [[ -n "$_file" ]] || continue
   mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
   dl "$base_url/$_file" "$DEST/$_file" \
     || err "Failed to download $_file, which docker-compose.yml needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
-done < <(grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$DEST/docker-compose.yml" | sed 's|^seccomp=\./||' | sort -u)
+  # A downloaded file has no execute bit, and the Neo4j container runs its wrapper directly as its entrypoint.
+  case "$_file" in neo4j/*) chmod +x "$DEST/$_file" || err "Cannot make $DEST/$_file executable" ;; esac
+done < <(compose_download_files "$DEST/docker-compose.yml")
 chmod +x "$DEST/install.sh"
 
 note "Launching installer..."

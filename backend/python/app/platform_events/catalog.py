@@ -54,6 +54,7 @@ FIELDS: dict[str, str] = {
     "demo_sources": "whether a citation came from a demo connector",
     "direction": "input or output",
     "dropped_cap": "entities dropped because the record hit its cap",
+    "dry_run": "whether it only counted what it would do, changing nothing",
     "due": "repos owed a build that are due now",
     "duration_seconds": "wall-clock time it took, in seconds",
     "edge_count": "edges returned",
@@ -133,6 +134,7 @@ FIELDS: dict[str, str] = {
     "strategy": "extraction strategy",
     "streaming": "whether the response is streamed",
     "stuck": "items that failed too many times to be retried",
+    "task": "janitor task name",
     "termination_reason": "why the extraction run ended",
     "tier": "search tier or index tier",
     "to_strategy": "strategy fallen back to",
@@ -416,6 +418,20 @@ _event(
     "knowledge_graph.access.fell_back",
     "Nodes (or whole calls) that kg handed to the walk, by reason",
     "reason",
+)
+
+_event(
+    "knowledge_graph.literal_cache.looked_up",
+    "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; miss: read), "
+    "and answers read but not kept because the cache is full (full)",
+    "result",
+    "count",
+)
+
+_event(
+    "knowledge_graph.literal_cache.counted",
+    "Literals this process keeps for class verdicts, every org",
+    "count",
 )
 
 _event(
@@ -1025,6 +1041,66 @@ _event(
     "1 when the Redis maxmemory-policy can evict the replay set, pause counters and budgets silently",
     "service",
     "unsafe",
+)
+
+_event(
+    "janitor.task.ran",
+    "Janitor task ticks, by how they ended",
+    "task",
+    "outcome",
+)
+
+_event(
+    "janitor.items.processed",
+    "Items one janitor batch handled, by result (deleted, skipped, failed); deleted counts would-deletes in a dry run",
+    "task",
+    "result",
+    "count",
+    "dry_run",
+)
+
+_event(
+    "janitor.batch.finished",
+    "One janitor batch finished",
+    "task",
+    "duration_seconds",
+)
+
+_event(
+    "janitor.backlog.measured",
+    "Items a janitor task reported still waiting",
+    "task",
+    "pending",
+)
+
+_event(
+    "connector.full_sync_delete.decided",
+    "A full sync decided on deleting what it no longer saw: the outcome and how many records it deleted (or would)",
+    "connector",
+    "outcome",
+    "count",
+)
+
+_event(
+    "connector.disconnect_delete.finished",
+    "Records deleted (or that would be) because the only user who could read them disconnected",
+    "connector",
+    "outcome",
+    "count",
+)
+
+_event(
+    "indexing_filter.records.deindexed",
+    "Records whose index was removed (or would be) because an indexing filter now leaves them out",
+    "outcome",
+    "count",
+)
+
+_event(
+    "connector.vendor_grant.revoked",
+    "A vendor OAuth grant revoke on connector delete or disconnect, by outcome",
+    "provider",
+    "outcome",
 )
 
 _event(

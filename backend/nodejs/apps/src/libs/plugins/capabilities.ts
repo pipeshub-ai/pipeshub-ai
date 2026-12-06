@@ -17,6 +17,8 @@ export interface PlatformCapabilities {
 export interface DataCollectionCapability {
   /** False when the deployment has switched collection off for the whole process. */
   isActive(): boolean;
+  /** Whether anything is recorded right now: collection is active and, where it waits for consent, an admin gave it. */
+  isCollecting(): boolean;
 }
 
 export type MetricLabels = Record<string, string | number>;

@@ -615,6 +615,20 @@ class TestInvalidation:
         assert cache._app_connector_key(ORG, CONNECTOR) not in redis.strings
         assert cache._user_connector_key(ORG, CONNECTOR) not in redis.hashes
 
+    async def test_a_deleted_connector_leaves_no_key_without_a_ttl(self) -> None:
+        main, maps = FakeRedis(), FakeRedis()
+        cache = AccessibleRecordsCache(MagicMock(), maps, 300, True, epoch_client=main)
+        await cache.get_or_compute_user_connector(ORG, CONNECTOR, USER, _loader({"b": "2"}))
+        epoch_key = cache._connector_epoch_key(ORG, CONNECTOR)
+        before = main.strings[epoch_key]
+
+        await cache.forget_connector(ORG, CONNECTOR)
+
+        assert cache._user_connector_key(ORG, CONNECTOR) not in maps.hashes
+        assert int(main.strings[epoch_key]) > int(before)  # bumped first: a fill in flight is rejected
+        assert main.expires[epoch_key] == 300
+        assert all(k in m.expires for m in (main, maps) for k in (*m.strings, *m.hashes))
+
     async def test_one_delete_clears_every_user_of_a_connector(self) -> None:
         redis = FakeRedis()
         cache = _cache(redis)

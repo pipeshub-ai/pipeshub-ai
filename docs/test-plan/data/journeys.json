@@ -29,7 +29,7 @@
   },
   {
    "id": "mcp.hub",
-   "label": "MCP hub: admin-approved manifests, STDIO runners, server kinds",
+   "label": "MCP hub: STDIO runners, server kinds, and admin-approved manifests where the build asks for them",
    "area": "tools"
   },
   {
@@ -94,7 +94,7 @@
   },
   {
    "id": "approval.org_rule",
-   "label": "An org admin's rule decides (tool rule, class rule)",
+   "label": "An admin's tool rule decides, and the card names whose it is (on this tree the operator's approvals document: org approval policy is an edition's)",
    "area": "approvals"
   },
   {
@@ -3921,27 +3921,6 @@
    "shapes": [],
    "why": "R49-PLAN's conversation-memory probe runs where the person starts a loop turn in the web app (assistant.agent, agent.quick, assistant.mode). A job proposes through code_task's remember and a surface's run through the same pin, so session scope reaches them too; the probe does not drive them yet.",
    "waitsOn": "buildable now (the probe on the job and surface paths), then Docker lane"
-  },
-  {
-   "id": "MEM04-FU-1",
-   "features": [
-    "memory.forget"
-   ],
-   "paths": [
-    "assistant.mode",
-    "agent.deep",
-    "job.opencode",
-    "job.codex",
-    "job.claude_code",
-    "job.acp-opencode",
-    "job.acp-gemini",
-    "job.acp-goose",
-    "job.acp-qwen",
-    "job.acp-dsh"
-   ],
-   "shapes": [],
-   "why": "ADR-MEM-04's forget probe runs where the person starts a loop turn in the web app (assistant.agent, agent.quick). On these paths the turn's own chat model is offered forget_memory too (an engine or a child never is), before any hand-off; the probe does not drive them yet.",
-   "waitsOn": "buildable now (the probe on these paths), then Docker lane"
   }
  ],
  "mustRun": [
@@ -4216,7 +4195,6 @@
    "cells": [
     [
      "memory.session",
-     
      "assistant.agent",
      "owner"
     ]
@@ -4239,6 +4217,7 @@
       "find_read",
       "flow",
       "memory",
+      "memory_forget",
       "oom",
       "pins",
       "question",
@@ -4265,6 +4244,7 @@
       "find_read",
       "flow",
       "memory",
+      "memory_forget",
       "oom",
       "question",
       "steer",

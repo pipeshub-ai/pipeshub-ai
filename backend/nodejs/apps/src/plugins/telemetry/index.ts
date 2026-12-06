@@ -28,6 +28,7 @@ import { recordClientRequest } from './modules/client-metrics';
 import { setMetricCollectionEnabled } from './modules/collection-metrics';
 import { dbMetrics } from './modules/db-metrics';
 import { docstoreMetrics } from './modules/docstore-metrics';
+import { janitorMetrics } from './modules/janitor-metrics';
 import { messagingMetrics } from './modules/messaging-metrics';
 import { setMongoMissingIndexes } from './modules/mongo-index-metrics';
 import { recordRateLimitStoreFallback } from './modules/rate-limit-store-metrics';
@@ -84,6 +85,7 @@ function subscribeProductEvents(ctx: PluginContext): void {
       email: e.contactEmail,
       domain: domainFromEmail(e.contactEmail),
       fullName: e.adminFullName,
+      contact_opt_out: e.contactOptOut,
       channel: e.signupChannel,
       ...(e.signupReferrerDomain !== undefined
         ? { referrer_domain: e.signupReferrerDomain }
@@ -218,6 +220,18 @@ function subscribeStoreEvents(ctx: PluginContext): void {
   ctx.onEvent('docstore.ttl.sweep_failed', (e) => {
     docstoreMetrics.ttlSweepFailed.inc({ target: e.target });
   });
+  ctx.onEvent('janitor.task.ran', (e) => {
+    janitorMetrics.run(e.task, e.outcome);
+  });
+  ctx.onEvent('janitor.items.processed', (e) => {
+    janitorMetrics.items(e.task, e.result, e.count, e.dryRun);
+  });
+  ctx.onEvent('janitor.batch.finished', (e) => {
+    janitorMetrics.batch(e.task, e.durationSeconds);
+  });
+  ctx.onEvent('janitor.backlog.measured', (e) => {
+    janitorMetrics.backlog(e.task, e.pending);
+  });
 
   ctx.onEvent('consumer.inbox.failed', (e) => {
     messagingMetrics.inboxErrors.inc({ op: e.operation });
@@ -264,7 +278,10 @@ const telemetryPlugin: PlatformPlugin = {
   name: 'telemetry',
   register(ctx) {
     const active = isTelemetryEnabled();
-    ctx.provideCapability('data-collection', { isActive: () => active });
+    ctx.provideCapability('data-collection', {
+      isActive: () => active,
+      isCollecting,
+    });
     // The operational registry (agent harness, control plane), whatever the collection flag says, as before: its
     // backend is the one the flag picks.
     ctx.provideCapability('metrics', metricsBackend);

@@ -54,6 +54,7 @@ async def within_scopes_by_place(
 ) -> set[str]:
     """Of ``record_ids``, those of ``org_id`` that every scope admits by where they sit (never by access)."""
     from app.config.constants.arangodb import CollectionNames
+    from app.services.graph_db.interface.graph_db_provider import with_ancestors
 
     ids = [i for i in dict.fromkeys(record_ids) if i]
     if not ids:
@@ -62,15 +63,13 @@ async def within_scopes_by_place(
         CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "orgId", "connectorId"], raise_on_error=True,
     )
     groups = await record_group_ids(graph, [str(row["id"]) for row in rows or [] if row.get("id")])
-    return {
-        str(row["id"])
+    candidates = [
+        {"id": row["id"], "connectorId": row.get("connectorId"), "groupIds": groups.get(row["id"], [])}
         for row in rows or []
         if row.get("id") and org_of(row) == org_id
-        and all(
-            scope.admits({"id": row["id"], "connectorId": row.get("connectorId"), "groupIds": groups.get(row["id"], [])})
-            for scope in scopes
-        )
-    }
+    ]
+    candidates = await with_ancestors(graph, org_id, candidates, scopes)
+    return {str(row["id"]) for row in candidates if all(scope.admits(row) for scope in scopes)}
 
 
 async def record_group_ids(graph: IGraphDBProvider, record_ids: Sequence[str]) -> dict[str, list[str]]:
