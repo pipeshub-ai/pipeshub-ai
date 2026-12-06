@@ -6,7 +6,6 @@ Without alternatives nothing changes: one search (or one per chunk), as before.
 from __future__ import annotations
 
 import dataclasses
-
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
