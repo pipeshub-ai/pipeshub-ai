@@ -24,6 +24,7 @@ const SVC = 'svc-agent'
 const KNOWLEDGE = 'app-knowledge'
 const CITED = 'rec-cited'
 const FILE = 'rec-asker-file'
+const NAMED = 'rec-named'
 const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
 
 const AGENT_FILTERS = { apps: [{ id: KNOWLEDGE, name: 'Knowledge', nodeType: 'app' }], kb: [], recordGroups: [], records: [], recordsExact: [] }
@@ -34,7 +35,7 @@ const CARD_PARTS = [
 ]
 
 /** The asker's question and the service agent's answer that holds a card; its label names the agent and no record. */
-const chat = (opts: { fileOnQuestion?: boolean } = {}) => {
+const chat = (opts: { fileOnQuestion?: boolean; named?: boolean } = {}) => {
   const store = new InMemoryChatStore()
   store.install()
   const ai = new FakeAIBackend()
@@ -44,7 +45,8 @@ const chat = (opts: { fileOnQuestion?: boolean } = {}) => {
     messageType: 'user_query',
     content: 'create the issue',
     authorUserId: ASKER,
-    appliedFilters: AGENT_FILTERS,
+    // A record named with @ joins the agent's knowledge in the question's filters, marked as the asker's.
+    appliedFilters: opts.named ? { ...AGENT_FILTERS, records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] } : AGENT_FILTERS,
     ...(opts.fileOnQuestion && { attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }),
   })
   const labelVer = new Types.ObjectId().toHexString()
@@ -132,6 +134,16 @@ describe("a service agent's answer the history filter emptied", () => {
     const card = await cardAsSent(w, { cites: true })
 
     expect(card).to.include({ content: CARD, _ref: String(w.card._id) })
+  })
+
+  it('stays emptied when its question names with @ a record the asker can no longer open', async () => {
+    const w = chat({ named: true })
+    recordCheck(w.ai)
+
+    const card = await cardAsSent(w)
+
+    expect(card.answerHidden).to.not.equal(undefined)
+    expect(card).to.not.have.property('_ref')
   })
 
   it('stays emptied when its question carries a file the asker can no longer open', async () => {

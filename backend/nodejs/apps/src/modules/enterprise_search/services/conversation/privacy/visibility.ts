@@ -6724,10 +6724,27 @@ const writtenByServiceAgent = (row: ReaderRow | undefined): boolean => {
 };
 
 /**
+ * A question's filters with only the sources its asker named with @ (`mentioned`). In an agent's chat every other entry
+ * is the agent's own knowledge: its chat can only narrow the agent's sources, and the run never searches past them.
+ */
+const namedByAsker = (filters: unknown): unknown =>
+  isPlain(filters)
+    ? Object.fromEntries(
+        Object.entries(filters).map(([key, nodes]) => [
+          key,
+          Array.isArray(nodes)
+            ? nodes.filter((node) => isPlain(node) && node.mentioned === true)
+            : nodes,
+        ]),
+      )
+    : filters;
+
+/**
  * Of the rows the history filter (`historyForModel`) emptied, those that go to the sender's model as stored, each by the
  * row the filter left: the sender's own answers a service agent's run wrote whose label the reader check, judged now,
- * let through by itself (`basis: 'label'`), and that the filter, run again without the filters of their turn's
- * questions, leaves whole; and the cards of a turn whose every emptied answer is one of them.
+ * let through by itself (`basis: 'label'`), and that the filter, run again without the agent's own knowledge in their
+ * turn's questions' filters (`namedByAsker`), leaves whole; and the cards of a turn whose every emptied answer is one of
+ * them.
  *
  * Such a run reads knowledge and calls tools as the agent's own identity, and what it read goes to the people who can
  * use the agent: its label names the agent, which the check asks the sender may still use, and, checked for each
@@ -6735,10 +6752,10 @@ const writtenByServiceAgent = (row: ReaderRow | undefined): boolean => {
  * checks every source the turn names as the sender, its question's filters among them, and in an agent's chat those
  * are the agent's knowledge, which the sender may never have been able to open by themself: it emptied the answer as
  * lost when nothing was, and with it the row a card the answer holds is found by, so Allow on that card was refused
- * (`access_lost`). Only those filters are left out of the second run: an answer it still empties, for a source the
- * answer itself names (a citation the label may not), or a file on its question, stays emptied. So does one whose label
- * the check did not settle (`unchecked`) or settled as hidden, and every answer of any other run, whose sources were
- * read as the sender.
+ * (`access_lost`). Only the agent's knowledge is left out of the second run: an answer it still empties, for a source
+ * the answer itself names (a citation the label may not), a source its asker named with @, or a file on its question,
+ * stays emptied. So does one whose label the check did not settle (`unchecked`) or settled as hidden, and every answer
+ * of any other run, whose sources were read as the sender.
  */
 async function unemptiedServiceAnswers<R extends object>(
   rows: readonly R[],
@@ -6789,7 +6806,7 @@ async function unemptiedServiceAnswers<R extends object>(
     viewerOf(reader.userId, reader.orgId),
     unfiltered.map((m) =>
       (m as Plain).messageType === 'user_query'
-        ? { ...m, appliedFilters: undefined }
+        ? { ...m, appliedFilters: namedByAsker((m as Plain).appliedFilters) }
         : m,
     ) as ViewerMessage[],
     opts.known,
