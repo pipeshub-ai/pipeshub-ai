@@ -16,6 +16,7 @@ export const unavailableToolSchema = new Schema<IUnavailableTool>(
     authMode: { type: String },
     sharedCredential: { type: Boolean, default: false },
     userCanConnect: { type: Boolean, default: false },
+    scope: { type: String, enum: ['org', 'personal', 'unknown'] },
     needed: { type: Boolean },
   },
   { _id: false },

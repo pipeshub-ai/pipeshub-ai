@@ -190,7 +190,8 @@ function AppLayout({
             maxWidth: navHidden
               ? 0
               : `${sidebarWidth + SIDEBAR_SECONDARY_PANEL_EXTRA_PX}px`,
-            overflow: 'hidden',
+            // Visible while open so the floating secondary panel ("More ...") is not clipped
+            overflow: navHidden ? 'hidden' : 'visible',
             visibility: navHidden ? 'hidden' : 'visible',
             opacity: navHidden ? 0 : 1,
             flexShrink: 0,

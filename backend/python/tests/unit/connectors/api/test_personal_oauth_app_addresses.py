@@ -101,12 +101,33 @@ class TestSavingAnAddress:
         check.assert_called_once_with("https://gitlab.example.com", allow_private=False)
         assert plan.owner_user_id == ALICE
 
-    async def test_an_org_app_keeps_the_deployment_s_rule(self) -> None:
+    async def test_an_org_app_keeps_the_deployment_s_rule(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A self-hosted GitLab on the deployment's own network is allowed while private
+        # addresses are (the default).
+        monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
         with patch.object(router_module, "check_url_allowed") as check:
             plan = await _plan("https://10.0.0.5", scope="team", admin=True)
 
         check.assert_not_called()
         assert plan.owner_user_id is None
+
+    @pytest.mark.parametrize(
+        "instance_url", ["https://127.0.0.1", "https://169.254.169.254", "https://[::1]", "https://localhost"],
+    )
+    async def test_an_org_app_still_cannot_point_at_this_server_or_cloud_metadata(self, instance_url: str) -> None:
+        # The deployment's rule skips the personal public-address check, but this server,
+        # link-local and cloud metadata addresses stay refused for an org app (SSRF).
+        with pytest.raises(HTTPException) as exc:
+            await _plan(instance_url, scope="team", admin=True)
+
+        assert exc.value.status_code == 400
+
+    async def test_an_org_app_follows_the_private_address_switch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
+        with pytest.raises(HTTPException) as exc:
+            await _plan("https://10.0.0.5", scope="team", admin=True)
+
+        assert exc.value.status_code == 400
 
 
 class TestTokenRequests:

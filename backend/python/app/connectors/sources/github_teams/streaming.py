@@ -23,6 +23,7 @@ from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     mark_connector_paused,
 )
+from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.sources.external.github.github_async import rate_limit_reserve_exempt
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
@@ -74,6 +75,7 @@ class StreamingHelper:
     async def _stream_record(self, record: Record) -> StreamingResponse:
         """Build and return an HTTP streaming response for a GitHub record.
 
+        - RELEASE (a milestone): its stored fields, with no GitHub call.
         - TICKET / PULL_REQUEST: serialises the full blocks container in a
           single-chunk ``StreamingResponse`` with the blocks MIME type.
         - FILE / CODE_FILE: returns a chunked download response via
@@ -82,6 +84,8 @@ class StreamingHelper:
           errors still surface before the status is committed.
         """
         c = self.c
+        if is_work_period(record):
+            return await stream_work_period(c.data_entities_processor, record)
         # init() reports failure by returning False and cleanup() nulls this
         # out, so without the guard a dead connector is an AttributeError.
         if not c.data_source:

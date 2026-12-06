@@ -436,6 +436,26 @@ async def test_a_limited_connector_is_reached_by_whom_its_limit_admits_whatever_
     assert await apps("uid-c3") == set()                                         # ORG is the app's own org, not any
 
 
+async def test_a_limited_connector_without_an_org_id_is_reached_by_whom_its_limit_admits(w: World) -> None:
+    """A connector from before apps carried an orgId is the org's once the org links it, and keeps its limit: CREATOR, its creator alone; ORG names
+    no org, so nobody."""
+    await user(w, "c2")
+    await user(w, "c3")
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c2", "c3"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "blankMine", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c2", "orgId": None},
+                  {"_key": "blankOrg", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-c2", "orgId": None})
+
+    async def apps(user_id: str) -> set[str]:
+        return {a["id"] for a in (await w.p.get_entity_access_context(user_id, w.org))["apps"]}
+    assert await apps("uid-c2") == set()                                         # not linked by the org yet: nobody's
+    for app in ("blankMine", "blankOrg"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    assert await apps("uid-c2") == {"blankMine"}
+    assert await apps("uid-c3") == set()
+
+
 async def test_a_collection_shared_with_the_users_team_is_reached(w: World) -> None:
     await context_world(w)
     await w.nodes("apps", {"_key": "kbteam", "type": "KB", "name": "KB3"}, {"_key": "kbteam_other", "type": "KB", "name": "KB4", "orgId": "other-org"})
@@ -554,6 +574,19 @@ async def test_the_index_candidate_is_an_app_or_organization_not_at_the_marker(w
     assert (await w.p.get_entity_index_candidate("organizations", "m1", sweep_before=200))["_key"] == "o1" and (await w.p.get_entity_index_candidate("organizations", "m1", sweep_before=50))["_key"] == "o3"
     with pytest.raises(ValueError):
         await w.p.get_entity_index_candidate("records", "m1")
+
+
+async def test_the_facet_backfill_candidate_reads_its_own_marker_on_apps_only(w: World) -> None:
+    await w.nodes("apps", {"_key": "f1", "type": "JIRA", "entityIndexState": "m1", "entityFacetsState": "facets-v1"},
+                  {"_key": "f2", "type": "LINEAR", "entityIndexState": "m1"})
+    found = await w.p.get_entity_index_candidate("apps", "facets-v1", state_field="entityFacetsState")
+    assert found is not None and found["_key"] != "f1"                  # f1 is done; f2 (and the world's own app) never ran it
+    projection = await w.p.get_entity_index_candidate("apps", "m1")
+    assert projection is None or projection["_key"] not in ("f1", "f2")      # both are at the projection marker
+    with pytest.raises(ValueError):
+        await w.p.get_entity_index_candidate("organizations", "facets-v1", state_field="entityFacetsState")
+    with pytest.raises(ValueError):
+        await w.p.get_entity_index_candidate("apps", "m1", state_field="isDeleted")
 
 
 async def test_the_index_candidate_is_found_in_any_org_under_a_system_scope(pg_provider, org_ctx, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,8 +1,9 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useCallback, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, TextField, Select, Button, IconButton } from '@radix-ui/themes';
+import { Flex, Text, TextField, Select, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { LoadingButton } from '@/app/components/ui/loading-button';
@@ -399,21 +400,7 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             onChange={(e) => setBotToken(e.target.value)}
           >
             <TextField.Slot side="right">
-              <IconButton
-                className="touch-hit"
-                aria-label={showBotToken ? t('common.hideValue') : t('common.showValue')}
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={() => setShowBotToken((v) => !v)}
-                style={{ cursor: 'pointer' }}
-              >
-                <MaterialIcon
-                  name={showBotToken ? 'visibility_off' : 'visibility'}
-                  size={16}
-                  color="var(--gray-11)"
-                />
-              </IconButton>
+              <PasswordRevealButton shown={showBotToken} onToggle={() => setShowBotToken((v) => !v)} />
             </TextField.Slot>
           </SecretTextField>
         </FormField>
@@ -427,21 +414,7 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             onChange={(e) => setSigningSecret(e.target.value)}
           >
             <TextField.Slot side="right">
-              <IconButton
-                className="touch-hit"
-                aria-label={showSigningSecret ? t('common.hideValue') : t('common.showValue')}
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={() => setShowSigningSecret((v) => !v)}
-                style={{ cursor: 'pointer' }}
-              >
-                <MaterialIcon
-                  name={showSigningSecret ? 'visibility_off' : 'visibility'}
-                  size={16}
-                  color="var(--gray-11)"
-                />
-              </IconButton>
+              <PasswordRevealButton shown={showSigningSecret} onToggle={() => setShowSigningSecret((v) => !v)} />
             </TextField.Slot>
           </SecretTextField>
         </FormField>

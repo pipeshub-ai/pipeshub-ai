@@ -19,6 +19,7 @@ import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,
   AttachmentRef,
+  ChatKnowledgeFilters,
   ChatSlot,
   Conversation,
   ConversationMessage,
@@ -36,7 +37,7 @@ import type { CitationMaps } from './components/message-area/response-tabs/citat
 import type { ComposerInputHandle, ComposerInputProps } from './components/composer/composer-input.types';
 import { ComposerField as TextareaComposerField } from './components/composer/composer-field';
 import type { MentionNode } from './utils/node-mentions';
-import type { MentionGroupView } from './utils/mention-groups';
+import type { MentionGroupView, MentionMenuItem } from './utils/mention-groups';
 import type { QueuedMessage } from './utils/queued-send';
 import { useQueuedSends } from './hooks/use-send-when-free';
 import { useAnswerSlotId } from './components/message-area/answer-slot-scope';
@@ -493,6 +494,34 @@ export interface MentionGroupsResult {
   sourcesFirst?: boolean;
 }
 
+/** What a composer tells the host's trigger menu about the field it sits in. */
+export interface ComposerTriggerContext {
+  /** The field's text and the caret's place in it. */
+  value: string;
+  caret: number;
+  /** False while another menu is open or the field is read-only: the host fetches nothing and returns `null`. */
+  enabled: boolean;
+  /** What the chat is scoped to, for the host to tell what the menu may offer beside it. */
+  selection?: ChatKnowledgeFilters;
+  surface: MentionSurface;
+}
+
+/** A menu the host opens at the caret from text it recognises, besides `@`. */
+export interface ComposerTriggerMenu {
+  /** Where the text it runs on starts, that text as typed (trigger character and query), and the query alone. */
+  start: number;
+  typed: string;
+  query: string;
+  /** Rows, already matched to the query. The menu is not shown while they hold no row. */
+  groups: MentionGroupView[];
+  /** The menu's one footer line; `undefined` shows none. */
+  footer?: ReactNode | null;
+  /** The list's accessible name. */
+  label?: string;
+  /** A row was picked. The menu stays open; when it closes after a pick, `typed` is cut from the text. */
+  onPick(item: MentionMenuItem): void;
+}
+
 /** Row layout passed by a list body to `ChatResponse`. */
 export interface ChatResponseLayout {
   [key: string]: unknown;
@@ -676,6 +705,8 @@ export interface ChatSlots {
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
   useMentionGroups(ctx: MentionGroupsContext): MentionGroupsResult;
+  /** A menu opened from typed text other than `@`; the default opens none. A plain field only. */
+  useComposerTrigger(ctx: ComposerTriggerContext): ComposerTriggerMenu | null;
   ComposerField: ForwardRefExoticComponent<ComposerFieldProps & RefAttributes<ComposerInputHandle>>;
   /**
    * The message list of a chat that has messages; `renderDefault` draws the default list, its composer docked in it.
@@ -868,6 +899,7 @@ export const defaultChatSlots: ChatSlots = {
   useQueueList: () => PLAIN_QUEUE_LIST,
   useComposerInput: () => PLAIN_COMPOSER_INPUT,
   useMentionGroups: () => NO_MENTION_GROUPS,
+  useComposerTrigger: () => null,
   ComposerField: PlainComposerField,
   MessageList: DefaultMessageList,
   MessageListBody: DefaultMessageListBody,

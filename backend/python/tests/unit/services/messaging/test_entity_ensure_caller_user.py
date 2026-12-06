@@ -332,7 +332,7 @@ def _kb_service(existing: list[dict], marker: str | None = None) -> tuple[Entity
 
 def _no_connector() -> Any:  # noqa: ANN401
     return patch(
-        "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)
+        "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)
     )
 
 
@@ -352,7 +352,7 @@ class TestDefaultKnowledgeBase:
             return MagicMock(name=kwargs["connector_id"])
 
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             AsyncMock(side_effect=start),
         ) as create:
             first, second = await asyncio.gather(

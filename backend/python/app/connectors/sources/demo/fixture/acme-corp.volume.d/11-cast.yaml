@@ -4,19 +4,11 @@
 # acme-corp.d/10-cast.yaml for the default company's cast.
 
 groups:
-  # The Kubernetes migration (Project Keel). The only group the contractor is in.
-  - id: migration-team
-    name: Project Keel migration team
-    installer_joins: true
   # Restricted spaces. The installer joins none of them.
   - id: exec-staff
     name: Exec staff
-  - id: recruiting
-    name: Recruiting
   - id: hr-casework
     name: People casework
-  - id: security-incident
-    name: Security incident response
 
 people:
   # --- operations (exec, finance, people) --------------------------------------
@@ -95,13 +87,6 @@ people:
     team: sales
     kind: member
     groups: [all-staff, sales-readers, deal-desk]
-  - id: lucas
-    name: Lucas Moreau
-    email: lucas@acme-demo.example
-    title: Support engineer, EMEA
-    team: support
-    kind: member
-    groups: [all-staff, support-readers]
   - id: hannah
     name: Hannah Schmidt
     email: hannah@acme-demo.example
@@ -109,51 +94,6 @@ people:
     team: support
     kind: member
     groups: [all-staff, support-readers, sales-readers]
-
-  # --- platform ----------------------------------------------------------------
-  - id: raj
-    name: Raj Mehta
-    email: raj@acme-demo.example
-    title: Engineering manager, Platform
-    team: platform
-    kind: member
-    login: true
-    persona: eng_manager
-    groups: [all-staff, engineering-readers, support-readers, migration-team, recruiting, security-incident]
-  # Planted look-alike of Priya Natarajan (Payments): same first name, same initial.
-  - id: priya-nair
-    name: Priya Nair
-    email: priya.nair@acme-demo.example
-    title: Senior site reliability engineer, Platform
-    team: platform
-    kind: member
-    aliases: ["P. Nair"]
-    groups: [all-staff, engineering-readers, migration-team, security-incident]
-  - id: yusuf
-    name: Yusuf Demir
-    email: yusuf@acme-demo.example
-    title: Platform engineer
-    team: platform
-    kind: member
-    groups: [all-staff, engineering-readers, migration-team, security-incident]
-  - id: grace
-    name: Grace Liu
-    email: grace@acme-demo.example
-    title: Platform engineer, observability; tech lead for Acme Flow
-    team: platform
-    kind: member
-    groups: [all-staff, engineering-readers, migration-team]
-  - id: tobias
-    name: Tobias Weber
-    email: tobias@acme-demo.example
-    title: Contract engineer, Platform (via Globus Partners)
-    team: platform
-    kind: member
-    aliases: ["Tobi"]
-    login: true
-    persona: contractor
-    # Very restricted: the migration team's spaces and nothing else.
-    groups: [migration-team]
 
   # --- payments ----------------------------------------------------------------
   - id: leo
@@ -165,21 +105,6 @@ people:
     login: true
     persona: new_hire
     groups: [all-staff, engineering-readers, migration-team]
-  - id: kenji
-    name: Kenji Watanabe
-    email: kenji@acme-demo.example
-    title: Senior engineer, Payments (owner of svc-invoicing)
-    team: payments
-    kind: member
-    groups: [all-staff, engineering-readers, migration-team]
-  - id: fatima
-    name: Fatima Zahra Benali
-    email: fatima@acme-demo.example
-    title: Engineer, Payments
-    team: payments
-    kind: member
-    aliases: ["Fatima Benali"]
-    groups: [all-staff, engineering-readers]
 
   # --- external contacts (customers, partner, prospect) ------------------------
   - id: harriet
@@ -345,32 +270,12 @@ containers:
     name: Security and RFP answer library
     group: sales-readers
     web_url: https://kb.acme-demo.example/collections/rfp-answers
-
-  # --- Jira projects -----------------------------------------------------------
-  - id: jira-pay
-    system: JIRA
-    kind: project
-    name: PAY — Payments
-    group: engineering-readers
-    web_url: https://jira.acme-demo.example/browse/PAY
   - id: jira-plat
     system: JIRA
     kind: project
     name: PLAT — Platform
     group: engineering-readers
     web_url: https://jira.acme-demo.example/browse/PLAT
-  - id: jira-mig
-    system: JIRA
-    kind: project
-    name: KEEL — Project Keel (Kubernetes migration)
-    group: migration-team
-    web_url: https://jira.acme-demo.example/browse/KEEL
-  - id: jira-flow
-    system: JIRA
-    kind: project
-    name: FLOW — Acme Flow (formerly Acme Sync)
-    group: engineering-readers
-    web_url: https://jira.acme-demo.example/browse/FLOW
   - id: jira-sec
     system: JIRA
     kind: project
@@ -391,12 +296,6 @@ containers:
     name: acme/svc-invoicing
     group: engineering-readers
     web_url: https://github.acme-demo.example/svc-invoicing
-  - id: gh-flow-engine
-    system: GITHUB
-    kind: repository
-    name: acme/flow-engine
-    group: engineering-readers
-    web_url: https://github.acme-demo.example/flow-engine
 
   # --- Slack channels ----------------------------------------------------------
   - { id: slack-general,       system: SLACK, kind: channel, name: "#general",       group: all-staff,           web_url: https://slack.acme-demo.example/archives/C01GENERAL }
