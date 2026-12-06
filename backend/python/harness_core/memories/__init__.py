@@ -1,5 +1,6 @@
 """Governed memory (P7.3): the port a run reaches memory through, the one renderer, the recall step and tool."""
 
+from harness_core.memories.forget_tool import FORGET_MEMORY_TOOL, ForgetMemoryTool
 from harness_core.memories.memory import InMemoryMemorySource
 from harness_core.memories.ports import MemorySource
 from harness_core.memories.recall import (
@@ -32,12 +33,14 @@ from harness_core.memories.types import (
 )
 
 __all__ = [
+    "FORGET_MEMORY_TOOL",
     "MEMORY_KINDS",
     "MEMORY_SCOPES",
     "MEMORY_SLOT",
     "MEMORY_STEP",
     "RECALL_MEMORIES_TOOL",
     "REMEMBER_TOOL",
+    "ForgetMemoryTool",
     "InMemoryMemorySource",
     "MemoryContextHost",
     "MemoryContextShaper",

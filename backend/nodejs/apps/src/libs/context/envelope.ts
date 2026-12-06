@@ -496,6 +496,37 @@ export function withEventId<T extends Record<string, unknown>>(
 }
 
 /**
+ * A message a producer hands over as JSON text (several topics are published that way), as the object to sign: only
+ * while signing is on and only for an event shape (`payload` an object). Null otherwise, and then the text is sent as
+ * it is. The producer signs only objects, so without this a text message never carries a signature and every consumer
+ * that enforces the envelope drops it.
+ */
+export function signableText(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'string' || !signEnabled()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+    return null;
+  const payload = (parsed as { payload?: unknown }).payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  // A ctx the text already carries is never kept: only a signature made now may count as one (see isSigned).
+  const event = { ...(parsed as Record<string, unknown>) };
+  delete event.ctx;
+  delete event.org_ctx;
+  return event;
+}
+
+/** Whether `signMessage` signed the message (a message it could not sign comes back without `ctx`). */
+export function isSigned(message: Record<string, unknown>): boolean {
+  return message.ctx !== undefined && message.ctx !== null;
+}
+
+/**
  * Producer hook: sign when `ENVELOPE_SIGN` is on, and give every message an event id (a UUID at publish).
  * Signing adds integrity, not identity: a signed message carries the id in `ctx.eventId`, any other leaves with a
  * top-level `eventId`, so consumers can tell a redelivery of an event from a new event.

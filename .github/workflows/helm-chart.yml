@@ -19,6 +19,8 @@ on:
       - main
     paths:
       - 'deployment/helm/**'
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -76,7 +78,7 @@ jobs:
       - name: Install kubeconform
         run: |
           set -euo pipefail
-          curl -fsSLo kubeconform.tar.gz \
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 120 -o kubeconform.tar.gz \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
           tar xzf kubeconform.tar.gz kubeconform
@@ -117,7 +119,9 @@ jobs:
       - name: Install kind
         run: |
           set -euo pipefail
-          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          # The release asset itself (kind.sigs.k8s.io only redirects to it), retried: a one-off failed download must not fail the install
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 120 -o kind \
+            "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  kind" | sha256sum -c -
           sudo install kind /usr/local/bin/kind
           rm kind

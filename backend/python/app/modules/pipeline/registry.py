@@ -6,6 +6,15 @@ from typing import Any
 from app.modules.pipeline.stage import Stage
 
 PIPELINE_TOPIC_PREFIX = "pipeline."
+# The stages ``runtime.build_stage_registry`` registers. Named here for the stream trimmer, which must not import the
+# stage modules (they bring in the extraction stack); a test checks that the two agree.
+STAGE_NAMES = ("classify", "entities")
+
+
+def stage_topics() -> list[str]:
+    """The topic of every stage the indexing service runs."""
+    return [f"{PIPELINE_TOPIC_PREFIX}{name}" for name in STAGE_NAMES]
+
 
 # Stage names become topic names and state-key segments (``vrid:rev:stage``).
 _NAME = re.compile(r"^[a-z][a-z0-9-]*$")

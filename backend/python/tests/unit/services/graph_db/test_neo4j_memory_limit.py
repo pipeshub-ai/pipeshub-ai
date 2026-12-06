@@ -189,7 +189,7 @@ class TestPoolErrorOnABulkStatement:
         _assert_not_retryable(raised.value, provider)
         assert raised.value.operation == "group replace"
         assert raised.value.size == BULK_EDGE_ROWS
-        assert "NEO4J_HEAP_MAX" in str(raised.value)
+        assert "NEO4J_MEMORY_LIMIT" in str(raised.value)
         assert "10,000 rows" in str(raised.value)
 
     @pytest.mark.asyncio
@@ -219,7 +219,7 @@ class TestPoolErrorOnABulkStatement:
         assert fields["bulk"] == "group replace" and fields["size"] == BULK_EDGE_ROWS
         caplog.clear()
         error_class.log_failure(provider.client.logger, "sync_run.end", raised.value)  # the handler keeps our own hint
-        assert "10,000 rows" in caplog.records[0].error_message and "NEO4J_HEAP_MAX" in caplog.records[0].error_message
+        assert "10,000 rows" in caplog.records[0].error_message and "NEO4J_MEMORY_LIMIT" in caplog.records[0].error_message
 
     @pytest.mark.asyncio
     async def test_execute_in_transaction_runs_it_once(self) -> None:

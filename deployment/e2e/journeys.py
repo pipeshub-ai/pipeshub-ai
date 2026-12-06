@@ -141,6 +141,12 @@ SUPPORT: dict[str, tuple[str, ...]] = {
     "plan": ("assistant.agent", "agent.quick"),
     # R49-PLAN (ADR-MEM-01 D7): a memory kept for one conversation, on the loop paths whose runs the person starts.
     "memory.session": ("assistant.agent", "agent.quick", "assistant.mode"),
+    # ADR-MEM-04: "forget that" asks its person on a card; denied it keeps the memory, allowed it forgets it for good.
+    # MEM04-FU-1/2: the turn's own chat model is offered it (deep mode's coordinator too), before any hand-off; an
+    # engine or a child never is.
+    "memory.forget": ("assistant.agent", "agent.quick", "assistant.mode", "agent.deep", "job.opencode", "job.codex",
+                      "job.claude_code", "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen",
+                      "job.acp-dsh"),
     "memory": ("assistant.agent", "agent.quick", "agent.deep", "job.opencode", "job.codex", "job.claude_code",
                "job.acp-opencode", "job.acp-gemini", "job.acp-goose", "job.acp-qwen", "job.acp-dsh", "surface.mcp",
                "surface.slack", "assistant.mode"),
@@ -217,6 +223,7 @@ TURNS: dict[str, tuple[str, ...]] = {
     "toolset": ("toolset",),
     "memory": ("memory",),
     "memory_session": ("memory.session",),
+    "memory_forget": ("memory.forget",),
     "plan": ("plan",),
     "steer": ("steering",),
     "erase": ("erasure",),
@@ -228,7 +235,7 @@ TURNS: dict[str, tuple[str, ...]] = {
 }
 # A turn that counts what a server was asked runs alone in its group: every journey lists the same scripted SaaS. The
 # sandbox turn restarts Node and pauses the broker, which no other journey may see.
-ALONE = frozenset({"pins", "sandbox", "memory", "memory_session", "hub", "find_read"})
+ALONE = frozenset({"pins", "sandbox", "memory", "memory_session", "memory_forget", "hub", "find_read"})
 # R44SMALL-FU-4: MR-16's journey lowers the per-input cap for the services (a restart of Node, the worker and the query
 # service), which no other journey may see.
 ALONE_CELLS = frozenset({("attach", "job.opencode", "seeded")})
@@ -425,6 +432,8 @@ def paced(start: Callable[[], Any]) -> Any:
 # The scripted model's line that keeps a turn on the parent loop (fake_llm PARENT_LINE): with the person's own coding
 # engine pinned, the default chat's own calls are what an owner_pinned loop journey proves (R33JGAPS-FU-4).
 STAY_ON_PARENT = "stay-on-parent"
+# A call a job path's coder agent makes before it hands off (fake_llm FIRST_LINE).
+HANDOFF_FIRST = "handoff-first "
 
 
 def body_of(ctx: Ctx, text: str, **extra: Any) -> Json:
@@ -1381,13 +1390,25 @@ def card_turn(ctx: Ctx, features: list[str], decision: str) -> list[Line]:
             ok = effects == 0 and status in ("completed", "failed", "cancelled", "ended") and (bool(cards) or ctx.path == "classic")
             out.append((f, ok, f"{head}; nothing sent: {effects == 0}"))
         elif f == "approval.org_rule":
-            ok = (bool(cards) and "org" in rule) or (ctx.path == "classic" and effects == 0)
-            out.append((f, ok, f"{head}; the card's rule {rule or 'none'}"))
+            ok = (bool(cards) and names_seeded_rule(cards[0])) or (ctx.path == "classic" and effects == 0)
+            out.append((f, ok, f"{head}; the card's rule {rule or 'none'} (want {RULE_LAYER}/tool)"))
         elif f == "approval.allow":
             ok = bool(cards) and effects == 1 and t.last == "RUN_FINISHED" and say in sh.answer(t.frames) and child_ok
             detail = f"{head}; {child_detail}; written once {effects == 1}, answered after it {say in sh.answer(t.frames)}"
             out.append((f, ok, detail))
     return out
+
+
+# Where the stack's admin rule lives: seed_config.py writes create_ticket's Ask into the operator's approvals document.
+# Org approval policy is an edition's (edition_config.org_approval_rules; owner, 2026-11-19), so a card on this tree
+# names the deployment's rule; an edition that seeds an org rule sets this to "org".
+RULE_LAYER = "deployment"
+
+
+def names_seeded_rule(card: Json) -> bool:
+    """The card says the admin's tool rule asks (``rule: tool``) and whose it is, not the tool kind's default."""
+    reason = card.get("reason") or {}
+    return reason.get("layer") == RULE_LAYER and reason.get("rule") == "tool"
 
 
 def rule_of(card: Json) -> str:
@@ -1907,8 +1928,8 @@ def _pins_turn(ctx: Ctx, features: list[str], server: str) -> list[Line]:
     outside = f"mcp_{server}_not_listed_{ctx.marker}"
     say = f"pinned-{ctx.marker}"
     text = "\n".join([
-        f"handoff-first search_tools {json.dumps({'query': read, 'make_visible': True})}",
-        f"handoff-first {read} {json.dumps({'topic': parent_topic})}",
+        f"{HANDOFF_FIRST}search_tools {json.dumps({'query': read, 'make_visible': True})}",
+        f"{HANDOFF_FIRST}{read} {json.dumps({'topic': parent_topic})}",
         f"tool {read} {json.dumps({'topic': child_topic})}",
         f"tool mcp_{server}_{ASK_TOOL} {json.dumps(write)}",
         f"tool {outside} {json.dumps({'topic': 'outside'})}",
@@ -2736,6 +2757,66 @@ def memory_turn(ctx: Ctx, features: list[str]) -> list[Line]:
     return [(f, ok, detail) for f in features]
 
 
+def memory_forget_turn(ctx: Ctx, features: list[str]) -> list[Line]:
+    """ADR-MEM-04: a kept memory the run's model asks to forget is asked about on a card every time. Denied, it stays;
+    allowed, it is gone from the person's memories, and the same fact said again waits for their review instead of
+    being kept at once (its tombstone). Alone in its group (every run of the person recalls their memories); the
+    memories are deleted after."""
+    # A fresh fact each time: a run that forgot it left a tombstone, so a rerun on a kept stack would find it held.
+    word = canary(ctx.notes["journey"], f"memoryforget{ctx.marker}")
+    item = {"content": f"The person's badge number is {word}.", "kind": "fact", "scope": "user"}
+    remember = f"remember {json.dumps({'memories': [item]})}"
+    # On a job path the memory is kept and restated on the parent loop (it plays its directives itself); only the two
+    # forgets hand off, so each proves its card comes before the job and the job still runs after it.
+    setup = [STAY_ON_PARENT] if ctx.engine else []
+    kept = run_turn(ctx, script(ctx, [*setup, f"tool {remember}"], f"kept-{ctx.marker}"))
+    found: list[Json] = []
+
+    def listed() -> list[Json]:
+        return [m for m in (ctx.api.ok("GET", MEMORIES) or {}).get("memories") or [] if word in json.dumps(m)]
+
+    def settled() -> bool:
+        found[:] = listed()
+        return any(m.get("status") == "accepted" for m in found)
+
+    try:
+        sh.wait_until(settled, timeout=60, what="the memory to be kept", every=2)
+    except StackError:
+        pass
+    memory_id = next((str(m.get("memoryId")) for m in found if m.get("status") == "accepted"), "")
+    call = f"forget_memory {json.dumps({'memory_id': memory_id})}"
+    forget = [f"{HANDOFF_FIRST}{call}" if ctx.engine else f"tool {call}"]
+    denied = run_turn(ctx, script(ctx, forget, f"declined-{ctx.marker}"), decide="denied")
+    after_deny = [m.get("memoryId") for m in listed()]
+    allowed = run_turn(ctx, script(ctx, forget, f"forgot-{ctx.marker}"), decide="approved")
+    after_allow = [m.get("memoryId") for m in listed()]
+    again = run_turn(ctx, script(ctx, [*setup, f"tool {remember}"], f"again-{ctx.marker}"))
+    statuses: list[str] = []
+
+    def restated() -> bool:
+        statuses[:] = [str(m.get("status")) for m in listed()]
+        return bool(statuses) and "pending" not in statuses
+
+    try:
+        sh.wait_until(restated, timeout=60, what="the restated memory to settle", every=2)
+    except StackError:
+        pass
+    for m in listed():
+        ctx.api.request("DELETE", f"{MEMORIES}/{m.get('memoryId')}")
+    asked = [c for t in (denied, allowed) for c in cards_of(t) if "forget_memory" in str(c.get("toolName") or "")]
+    handed = [child_check(ctx, t) for t in (denied, allowed)]
+    ok = (kept.last == "RUN_FINISHED" and bool(memory_id) and len(asked) == 2 and memory_id in after_deny
+          and denied.last == "RUN_FINISHED" and memory_id not in after_allow and allowed.last == "RUN_FINISHED"
+          and again.last == "RUN_FINISHED"
+          and statuses == ["proposed"] and all(h for h, _ in handed))
+    detail = (f"kept {memory_id or 'nothing'} (conversation {kept.session} ended {kept.last}); forget cards "
+              f"{len(asked)} (want 2); after Deny it is {'kept' if memory_id in after_deny else 'gone'} "
+              f"(want kept, run ended {denied.last}), after Allow {'gone' if memory_id not in after_allow else 'kept'} (want gone, run ended {allowed.last}); "
+              f"said again it is {statuses or 'not stored'} (want ['proposed'], waiting for review); after Deny "
+              f"{handed[0][1]}, after Allow {handed[1][1]}")
+    return [(f, ok, detail) for f in features]
+
+
 def pinned_recall(ctx: Ctx, t: Turn) -> list[str]:
     """The memories Node pinned for the turn's run (``x.pipeshub.memory.recalled``)."""
     memory = ((t.spec(ctx.stack).get("extensions") or {}).get("x.pipeshub") or {}).get("memory") or {}
@@ -3163,7 +3244,7 @@ def hub_servers(ctx: Ctx, features: list[str]) -> Iterator[Json]:
             answered = admin.authenticate(stdio, {"apiToken": secret})
             if answered.status >= 300:
                 raise StackError(f"the STDIO server's secret -> {answered.status}: {str(answered.body)[:300]}")
-            out["approved"] = admin.approve(stdio, ["env_digest"])
+            out["approved"] = admin.usable(stdio, ["env_digest"])
             out.update(stdio=stdio, secret=secret)
         if "mcp.oauth" in features:
             name = f"oa{ctx.marker}"
@@ -3178,7 +3259,7 @@ def hub_servers(ctx: Ctx, features: list[str]) -> Iterator[Json]:
             admin.oauth_connect(oauth)
             if ctx.api is not ctx.stack.api:
                 admin.oauth_connect(oauth, api=ctx.api)
-            admin.approve(oauth, ["whoami"])
+            admin.usable(oauth, ["whoami"])
             out["oauth"] = oauth
         if ctx.agent is not None:
             stored = (ctx.stack.api.ok("GET", f"/api/v1/agents/{ctx.agent}") or {}).get("agent") or {}
@@ -3232,13 +3313,17 @@ def _hub_turn(ctx: Ctx, features: list[str], hub: Json) -> list[Line]:
             # Today's loop cannot hold a call for a person (X-CLASSIC): the server's tool, which declares no effect and
             # so asks, is found and its call is refused with the reason, never run unasked.
             answered = hub["stdio"].tools["env_digest"] in seen and "needs someone to approve it" in seen
-        approved = bool(((hub.get("approved") or {}).get("approved") or {}).get("approvedBy"))
+        # An edition that approves MCP tools: the admin's approval is recorded. This build approves none: a connected
+        # server's discovered tools are usable at once (app/harness/mcp_hub/tool_admission.py), so nothing waits on one.
+        asked = hub.get("approved") is not None
+        approved = not asked or bool(((hub.get("approved") or {}).get("approved") or {}).get("approvedBy"))
         runners = subprocess.run(["docker", "ps", "-q", "--filter", "label=pipeshub.role=mcp-runner", "--filter",
                                   f"label=orgId={ctx.stack.org_id}"], capture_output=True, text=True, timeout=30)
         ran = bool(runners.stdout.strip())
         leaked = hub["secret"] in seen
         out.append(("mcp.hub", finished and child_ok and answered and approved and ran and not leaked,
-                    f"{head}; the manifest approved by the admin {approved}; "
+                    f"{head}; "
+                    + (f"the manifest approved by the admin {approved}; " if asked else "no approval on this build; ")
                     + (f"the tool found and its call refused for approval (today's loop) {answered}"
                        if ctx.harness and not digests else
                        f"the STDIO server answered, holding a stand-in for its secret, not the secret {answered}")
@@ -3343,6 +3428,7 @@ PROBES: dict[str, Callable[[Ctx, list[str]], list[Line]]] = {
     "toolset": toolset_turn,
     "memory": memory_turn,
     "memory_session": memory_session_turn,
+    "memory_forget": memory_forget_turn,
     "plan": plan_turn,
     "web": web_turn,
     "use": use_turn,
@@ -3423,8 +3509,13 @@ def engine_setting(stack: Any, org: str | None, choice: str) -> Iterator[None]:
 
 
 # The service shape: a saved agent that runs as a service account (principal agent_service), made for the run as the
-# seeded loop agent is (its knowledge, the org's MCP server by its named tools, its skill), removed after.
+# seeded loop agent is (the org's MCP server by its named tools, its skill), removed after. An agent anyone in the org
+# runs takes a collection only when an admin binds it to a service account (#5873, #4175), which then searches as that
+# account: so the run makes one, shares the Team handbook with it (the travel policy the knowledge turn reads) and
+# binds the agent to it. The Admin-only notes stay off an agent everyone in the org can run.
 SERVICE_AGENT: dict[str, str] = {}
+SERVICE_ACCOUNTS = "/api/v1/service-accounts"
+SERVICE_KNOWLEDGE = ("kbTeam",)
 
 
 @contextmanager
@@ -3433,13 +3524,22 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
         return
     loop = (stack.api.ok("GET", f"/api/v1/agents/{stack.seed['agentLoop']}") or {}).get("agent") or {}
-    made = stack.api.ok("POST", "/api/v1/agents/create", {
-        "name": f"Journeys service agent {secrets.token_hex(3)}", "description": "Runs as the org's service account.",
-        "systemPrompt": "You are a workplace productivity assistant.", "shareWithOrg": True, "isServiceAccount": True})
-    key = str(((made or {}).get("agent") or made or {}).get("_key") or "")
+    tag = secrets.token_hex(3)
+    account = str((stack.api.ok("POST", SERVICE_ACCOUNTS, {
+        "slug": f"journeys-{tag}", "fullName": f"Journeys service account {tag}",
+        "description": "The journeys' service agent searches as it."}) or {}).get("id") or "")
+    key = ""
     try:
+        collections = [stack.seed[kb] for kb in SERVICE_KNOWLEDGE]
+        for kb_id in collections:
+            share_collection(stack, kb_id, account)
+        made = stack.api.ok("POST", "/api/v1/agents/create", {
+            "name": f"Journeys service agent {tag}", "description": "Runs as the org's service account.",
+            "systemPrompt": "You are a workplace productivity assistant.", "shareWithOrg": True, "isServiceAccount": True,
+            "serviceAccountUserId": account})
+        key = str(((made or {}).get("agent") or made or {}).get("_key") or "")
         stack.api.ok("PUT", f"/api/v1/agents/{key}", {
-            "knowledge": [{"connectorId": k.get("connectorId")} for k in loop.get("knowledge") or [] if k.get("connectorId")],
+            "knowledge": [{"connectorId": kb_id} for kb_id in collections],
             "mcpServers": [{"instanceId": m.get("instanceId"), "name": m.get("name"),
                             "tools": [{"name": t.get("name"), "fullName": t.get("fullName")} for t in m.get("tools") or []]}
                            for m in loop.get("mcpServers") or []],
@@ -3458,8 +3558,43 @@ def service_agent(stack: Any, journeys: list[Json]) -> Iterator[None]:
         yield
     finally:
         SERVICE_AGENT.clear()
-        if key:
-            stack.api.request("DELETE", f"/api/v1/agents/{key}")
+        try:
+            if key:
+                cleaned(stack, f"/api/v1/agents/{key}", "the service agent")
+        finally:
+            # A failed agent delete must not leave the run's service account in the test organization.
+            if account:
+                cleaned(stack, f"{SERVICE_ACCOUNTS}/{account}", "the service account")
+
+
+def cleaned(stack: Any, path: str, what: str) -> bool:
+    """Deletes what a run made, and says so when it stays: ``Api.request`` answers an HTTP error instead of raising,
+    and a cleanup raises nothing of its own, so the run's real failure is never hidden behind it and its report is
+    still written. A transport failure (a read that timed out, a connection refused through ``Http``'s retries) is an
+    ``OSError`` and is reported the same way. Gone already is cleaned (404)."""
+    try:
+        answer = stack.api.request("DELETE", path)
+    except OSError as error:
+        print(f"journeys: cleanup left {what} behind: DELETE {path} -> {type(error).__name__}: {error}", file=sys.stderr)
+        return False
+    if answer.status < 300 or answer.status == 404:
+        return True
+    print(f"journeys: cleanup left {what} behind: DELETE {path} -> {answer.status}", file=sys.stderr)
+    return False
+
+
+def share_collection(stack: Any, kb_id: str, user_id: str, wait_s: float = 60) -> None:
+    """A collection shared with a new account once the graph has it: the user-created event is asynchronous, so a share
+    right after the create is refused for a moment (as seed_human.share)."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        answer = stack.api.request("POST", f"/api/v1/knowledgeBase/{kb_id}/permissions",
+                                   {"userIds": [user_id], "role": "READER"})
+        if answer.status < 300:
+            return
+        if answer.status != 400 or time.monotonic() > deadline:
+            raise StackError(f"sharing collection {kb_id} with the service account -> {answer.status}: {answer.body}")
+        time.sleep(2)
 
 
 # --- the run ---------------------------------------------------------------------------------------------------------
