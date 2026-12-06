@@ -962,6 +962,15 @@ class TestRedactValues:
         ("secret key", "secret%20key", "[REDACTED]"),
         # Counted by escapes, not by width: `界` is three bytes and one character.
         ("rejected 界界%78", "界界x", "rejected [REDACTED]"),
+        # Decoded once by the server, with a `%` left that a decoded view would read as an escape.
+        ("invalid token abc%9AdefXYZ12", "abc%9%41defXYZ12", "invalid token [REDACTED]"),
+        ("q7Rz9%9A|?ZX", "q7Rz9%9%41|?ZX", "[REDACTED]"),
+        # Each escape encoded a different number of times.
+        ("rejected q7Rz%252541%2541", "q7Rz%2541%2541", "rejected [REDACTED]"),
+        ("rejected q7Rz%2541%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
+        ("rejected q7Rz%2541%252541%25252541", "q7Rz%2541%2541%2541", "rejected [REDACTED]"),
+        # Decoded by the server, then each byte encoded a different number of times.
+        ("rejected %3D%26%2525253F%252525259a2%255Ca%25255D", "=&?%9%612\\a]", "rejected [REDACTED]"),
         ("prefix t%61%62le", "a%62", "prefix t[REDACTED]le"),
     ])
     def test_a_value_with_its_own_escapes_is_found_at_every_occurrence(self, text: str, value: str, expected: str) -> None:
@@ -1011,6 +1020,13 @@ class TestRedactValues:
                 urllib.parse.quote(c, safe="") if rng.random() < 0.5 else c for c in v
             ),
             "decoded, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote(v), safe=""),
+            "decoded": urllib.parse.unquote,
+            "each escape encoded 1 to 3 times": lambda v: re.sub(
+                "%", lambda _: "%" + "25" * rng.randint(0, 2), urllib.parse.quote(v, safe=""),
+            ),
+            "decoded, then each byte encoded 1 to 3 times": lambda v: re.sub(
+                "%", lambda _: "%" + "25" * rng.randint(0, 2), urllib.parse.quote(urllib.parse.unquote(v), safe=""),
+            ),
         }
         rng = random.Random(7)
         leaks = []
@@ -1021,7 +1037,7 @@ class TestRedactValues:
                 value = value[:3] + rng.choice(["", "%", "%9"]) + "%" + rng.choice("2456") + rng.choice("1AbE") + value[3:]
             value = value.strip() or "abcdefgh"
             for name, encode in encodings.items():
-                if name == "decoded, then quoted" and "\ufffd" in urllib.parse.unquote(value):
+                if name.startswith("decoded") and "\ufffd" in urllib.parse.unquote(value):
                     continue  # not UTF-8 once decoded, so no server echoes it that way
                 masked = redact_values(f"rejected {encode(value)} for project PA", (value,))
                 if masked not in (f"rejected {REDACTED} for project PA", WITHHELD):

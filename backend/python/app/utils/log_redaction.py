@@ -340,8 +340,10 @@ def redact_secrets_in_text(text: str) -> str:
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
-# `%2541` is an escape too: the `%` of a value's own `%41`, encoded.
-_TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))?[0-9A-Fa-f]{2}")
+# `%2541` and `%252541` are escapes too: the `%` of a value's own `%41`, encoded once or more. A server
+# can encode each escape of a value a different number of times, so every depth decodes to one byte.
+_TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))*[0-9A-Fa-f]{2}")
+_MAX_DECODE_PASSES = 8
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
 
 
@@ -456,8 +458,18 @@ def _decoded_forms(value: str) -> set[str]:
     """``value`` as a decoded view of a text can hold it. Decoded by the same `_url_decoded`, each
     escape it holds itself (`%41`, `%2541`) is the byte the text's copy decodes to, whether the text
     left that `%` raw or encoded it, or a server decoded the value first. Decoded one level (each
-    `%XX` once), it is what the view of a text that encoded the whole value (`quote`) holds."""
-    return {_url_decoded(value, plus_is_space=False, one_level=one_level).text for one_level in (False, True)}
+    `%XX` once), it is what the view of a text that encoded the whole value (`quote`) holds. Decoded
+    until nothing changes, it is what a server that decoded it, then encoded each byte any number of
+    times, leaves in the view (`%9%61` decodes to `%9a`, then to one byte)."""
+    forms = {_url_decoded(value, plus_is_space=False, one_level=one_level).text for one_level in (False, True)}
+    fully = _url_decoded(value, plus_is_space=False).text
+    # Each pass makes the form shorter, and a few passes cover any value a server sends.
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = _TEXT_ESCAPE.sub(lambda escape: chr(int(escape.group()[-2:], 16)), fully)
+        if decoded == fully:
+            break
+        fully = decoded
+    return {*forms, fully}
 
 
 def _spans_in_view(form: str, view: _View, *, short: bool) -> list[tuple[int, int]]:
@@ -506,6 +518,19 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
         for form in {v, _as_bytes(v)}
         for span in _spans_in({(form, _is_short(v))}, text)
     ]
+    # A server that decodes a value once can leave a `%` the views below would read as an escape
+    # (`abc%9%41def` becomes `abc%9Adef`), so a long value's decoded forms are looked for as written too,
+    # as bytes and as the UTF-8 text they spell.
+    spans += _spans_in(
+        {
+            (text_form, False)
+            for v in values if not _is_short(v)
+            for form in _decoded_forms(v)
+            for text_form in (form, form.encode("latin-1").decode("utf-8", "replace"))
+            if len(text_form) >= _MIN_UNBOUNDED_VALUE_CHARS
+        },
+        text,
+    )
     for decoding in _decodings(text):
         view = _url_decoded(text, **decoding)
         for v in values:
