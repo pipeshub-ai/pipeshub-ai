@@ -217,22 +217,11 @@ class ConfluenceCloudPermissionsMixin:
                 self._active_member_emails = self._pending_active_emails
                 self._group_read_complete = True
                 self._account_statuses_known = True
-                # Group members carry emails where the user search hides them: a stored address now on another
-                # active account was given to a new one, which is linked in its place before groups are saved.
-                moved = [
-                    AppUser(
-                        app_name=Connectors.CONFLUENCE, connector_id=self.connector_id, source_user_id=account_id,
-                        org_id=self.data_entities_processor.org_id, email=old.email, full_name=old.full_name,
-                        is_active=False,
-                    )
-                    for email, account_id in self._active_member_emails.items()
-                    if (old := self._linked_users.get(email)) and account_id and old.source_user_id != account_id
-                ]
-                if moved:
-                    await self._save_app_users(moved)
             # Members resolve only to users linked to the connector, so a reactivated
             # account has to be linked again before its groups are saved.
             await self._restore_reactivated_users()
+            # Group members carry emails where the user search hides them.
+            await self._link_moved_addresses()
 
             for group_data, member_emails, member_account_ids in read_groups:
                 group_name = group_data.get("name")
@@ -1478,7 +1467,9 @@ class ConfluenceCloudPermissionsMixin:
                             self._pending_inactive_ids.add(account_id)
                         continue
                     if email:
-                        self._pending_active_emails[email.lower()] = account_id
+                        accounts = self._pending_active_emails.setdefault(email.lower(), set())
+                        if account_id:
+                            accounts.add(account_id)
                         member_emails.append(email)
                     elif account_id:
                         member_account_ids.append(account_id)
