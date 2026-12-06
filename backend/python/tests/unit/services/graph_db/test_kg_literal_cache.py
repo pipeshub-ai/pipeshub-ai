@@ -33,8 +33,8 @@ def test_nothing_is_kept_past_the_cap(monkeypatch) -> None:
 class _Tx:
     """A unit at ``epoch``: LITERALS answers every asked sk as id ``n<sk>`` after ``delay`` seconds (or fails), and counts the sks it read."""
 
-    def __init__(self, reads: list[list[int]], epoch: int = 1, delay: float = 0.02, fail: bool = False) -> None:
-        self.reads, self.epoch, self.delay, self.fail = reads, epoch, delay, fail
+    def __init__(self, reads: list[list[int]], epoch: int = 1, delay: float = 0.02, fail: bool = False, gate: asyncio.Event | None = None) -> None:
+        self.reads, self.epoch, self.delay, self.fail, self.gate = reads, epoch, delay, fail, gate
 
     async def fetchval(self, sql: str, *args: object) -> int:
         assert sql == kg_read.EPOCH
@@ -43,6 +43,8 @@ class _Tx:
     async def fetchrow(self, sql: str, org: str, sks: list[int]) -> dict:
         assert sql == kg_read.LITERALS
         await asyncio.sleep(self.delay)
+        if self.gate is not None:
+            await self.gate.wait()
         if self.fail:
             raise RuntimeError("statement failed")
         self.reads.append(list(sks))
@@ -85,8 +87,10 @@ async def test_a_waiter_reads_itself_once_its_wait_is_spent(monkeypatch) -> None
     monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
     monkeypatch.setattr(kg_read, "SHARED_WAIT_S", 0.05)
     reads: list[list[int]] = []
-    slow = asyncio.create_task(kg_read.literals(_Tx(reads, delay=1.0), "o1", [1]))
+    held = asyncio.Event()                              # the other unit's read does not end until the waiter has given up and read
+    slow = asyncio.create_task(kg_read.literals(_Tx(reads, delay=0, gate=held), "o1", [1]))
     await asyncio.sleep(0)
-    assert await asyncio.wait_for(kg_read.literals(_Tx(reads, delay=0), "o1", [1]), 0.5) == {1: ("n1", False)}
-    assert reads == [[1]]
+    assert await kg_read.literals(_Tx(reads, delay=0), "o1", [1]) == {1: ("n1", False)}
+    assert reads == [[1]] and not slow.done()
+    held.set()
     await slow
