@@ -1214,3 +1214,44 @@ class TestUnreadableDriveLink:
         assert result is None
         connector._delete_stale_drive_attachment.assert_awaited_once_with("drive-123", "user@ex.com",
                                                                           "gdrive:42:drive-123")
+
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_a_delegation_without_the_drive_scope_gets_no_record(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # Google's token endpoint refuses a service account asking for a scope its delegation lacks before any
+        # Drive call is made, so google-auth raises RefreshError, not HttpError.
+        from google.auth.exceptions import RefreshError
+
+        description = ("Client is unauthorized to retrieve access tokens using this method, or client not "
+                       "authorized for any of the scopes requested.")
+        refused = RefreshError(f"unauthorized_client: {description}",
+                               {"error": "unauthorized_client", "error_description": description})
+        self._drive_answering(mock_gc, error=refused)
+        connector._get_existing_record = AsyncMock(return_value=None)
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is None
+        assert "not Google Drive" in caplog.text
+        assert "RefreshError, unauthorized_client" in caplog.text
+
+    @pytest.mark.parametrize("kind", ["unknown_user", "timeout"])
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_other_token_or_client_failures_keep_the_attachment(
+        self, mock_gc: MagicMock, connector: MagicMock, kind: str,
+    ) -> None:
+        # Only a refused delegation says the Drive scope is missing. A user Google cannot impersonate right now,
+        # or a network failure, says nothing about the file.
+        from google.auth.exceptions import RefreshError
+
+        raised: Exception = (
+            RefreshError("invalid_grant: Invalid email or User ID",
+                         {"error": "invalid_grant", "error_description": "Invalid email or User ID"})
+            if kind == "unknown_user" else TimeoutError("timed out")
+        )
+        self._drive_answering(mock_gc, error=raised)
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is not None

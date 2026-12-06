@@ -72,6 +72,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.google.common.access_problems import (
+    AccessProblem,
     classify_access_problem,
     setup_problem_message,
 )
@@ -919,9 +920,14 @@ class GoogleGmailTeamConnector(BaseConnector):
                             f"✅ Fetched Drive file metadata for {drive_file_id}: {filename} ({size} bytes, {mime_type})"
                         )
                 except Exception as e:
-                    if is_missing_scope_error(e):
+                    if is_missing_scope_error(e) or classify_access_problem(
+                        e, personal=False, impersonating_admin=False
+                    ) is AccessProblem.DELEGATION:
                         # A record here could never be downloaded, so it would only
-                        # sit in the index as a failed file.
+                        # sit in the index as a failed file. A delegation grant without the
+                        # Drive scope fails here while minting the token (unauthorized_client),
+                        # not on the call: this client asks for the Drive scope alone, and the
+                        # mailbox it was built for has just been read with the Gmail scope.
                         self.logger.info(
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
