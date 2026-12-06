@@ -18,13 +18,14 @@ import { groupsOf } from '../model/graph-model';
 import { displayLabels } from '../model/labels';
 import { emptyStateKey, noticesFor, type NoticeAction } from '../status';
 import { useGraphStore } from '../store';
-import { parseGraphEntry, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
+import { parseGraphEntry, parseGraphTab, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
 import type { Direction, NodeId } from '../types';
 import { DetailPanel } from './detail-panel';
 import { FamilyChips } from './family-chips';
 import { Notices } from './notices';
 import { SearchBox } from './search-box';
 import { TableTwin } from './table-twin';
+import { KnowledgeStart } from './knowledge-start';
 import { Toolbar } from './toolbar';
 
 /** A spinner appears only if the wait is longer than this, so quick answers do not flicker. */
@@ -107,11 +108,12 @@ export function GraphExplorer() {
   useEffect(() => {
     started.current = true;
     const url = parseGraphUrl(params);
+    useGraphStore.getState().setGraphSource(parseGraphTab(params));
     store.setFilters({ direction: url.direction, edgeTypes: url.edgeTypes, includeTests: url.includeTests });
     const entry = parseGraphEntry(params);
     entryPending.current = Boolean(url.node || entry);
     if (url.node) void controller.open(url.node);
-    else if (entry) void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+    else if (entry) void controller.openAddress({ source: useGraphStore.getState().graphSource, ...entry, includeTests: url.includeTests });
     return () => {
       started.current = false;
     };
@@ -121,10 +123,12 @@ export function GraphExplorer() {
     // What the store holds now, not what this render saw: the first run comes in the same pass that applied the
     // filters of the link, and must not write the defaults over them.
     const now = useGraphStore.getState();
-    const next = serializeGraphUrl(
+    const writtenParams = serializeGraphUrl(
       { node: now.node, direction: now.direction, edgeTypes: now.edgeTypes, includeTests: now.includeTests },
       now.trailIndex,
-    ).toString();
+    );
+    if (now.graphSource === 'knowledge') writtenParams.set('tab', 'knowledge');
+    const next = writtenParams.toString();
     if (now.node) entryPending.current = false;
     // A link that has not resolved (or that failed for a reason a retry or reload can fix) keeps its address.
     if (entryPending.current) {
@@ -145,7 +149,7 @@ export function GraphExplorer() {
     const moved = now.node !== shown || (shownAt !== undefined && shownAt !== now.trailIndex);
     if (shown && now.node && moved && !followedBrowser) router.push(url, { scroll: false });
     else router.replace(url, { scroll: false });
-  }, [store.node, store.trailIndex, store.direction, store.edgeTypes, store.includeTests, failure, moving, followed]);
+  }, [store.node, store.trailIndex, store.direction, store.edgeTypes, store.includeTests, store.graphSource, failure, moving, followed]);
 
   // The browser's Back and Forward change the address: follow it to the place on the trail it names.
   const search = params.toString();
@@ -408,6 +412,12 @@ export function GraphExplorer() {
         <Heading as="h1" size="4">{t('graph.title')}</Heading>
         <BetaBadge />
       </Flex>
+      {store.graphSource === 'knowledge' ? (
+        <KnowledgeStart
+          onOpen={(id) => void controller.open(id)}
+          onSearch={(query) => GraphApi.knowledgeSearch(query)}
+        />
+      ) : (
       <SearchBox
         includeTests={store.includeTests}
         initialRepo={repoScope}
@@ -423,6 +433,7 @@ export function GraphExplorer() {
           } else void controller.openAddress(address);
         }}
       />
+      )}
       <Toolbar
         direction={store.direction}
         includeTests={store.includeTests}
@@ -545,6 +556,9 @@ export function GraphExplorer() {
             onPathTo={pathTo}
             path={path}
             onClosePath={() => void controller.closePath()}
+            onWhy={store.graphSource === 'knowledge'
+              ? async (id) => (await GraphApi.accessPath(id)).nodes
+              : undefined}
           />
         </Box>
       </Flex>

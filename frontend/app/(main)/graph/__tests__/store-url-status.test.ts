@@ -3,7 +3,7 @@ import { ErrorType, type ProcessedError } from '@/lib/api';
 import { classifyGraphFailure } from '../errors';
 import { emptyStateKey, noticesFor } from '../status';
 import { useGraphStore } from '../store';
-import { DEFAULT_URL_STATE, parseGraphEntry, parseGraphUrl, parseTrailPosition, serializeGraphUrl } from '../url-params';
+import { DEFAULT_URL_STATE, isNodeId, parseGraphEntry, parseGraphTab, parseGraphUrl, parseTrailPosition, serializeGraphUrl } from '../url-params';
 
 const err = (statusCode?: number, type = ErrorType.UNKNOWN_ERROR): ProcessedError => ({ type, message: 'x', statusCode });
 
@@ -32,6 +32,16 @@ describe('classifyGraphFailure', () => {
 });
 
 describe('graph URL', () => {
+  it('accepts a knowledge id and reads the tab from it', () => {
+    expect(isNodeId('record:R1')).toBe(true);
+    expect(isNodeId('team:T1')).toBe(true);
+    expect(isNodeId('../etc')).toBe(false);
+    expect(parseGraphTab(new URLSearchParams('tab=knowledge'))).toBe('knowledge');
+    expect(parseGraphTab(new URLSearchParams('node=record:R1'))).toBe('knowledge');
+    expect(parseGraphTab(new URLSearchParams('node=block:9f2c'))).toBe('code');
+    expect(parseGraphTab(new URLSearchParams(''))).toBe('code');
+  });
+
   it('round-trips ids and filters and holds nothing else', () => {
     const state = { node: 'block:9f2c', direction: 'inbound' as const, edgeTypes: ['CALLS', 'IMPORTS_FROM'], includeTests: true };
     const params = serializeGraphUrl(state);

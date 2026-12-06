@@ -87,6 +87,24 @@ export const GraphApi = {
     return block ? { startLine: block.start_line, code: block.code, webUrl: data.web_url } : null;
   },
 
+  async knowledgeSearch(query: string, signal?: AbortSignal): Promise<{ id: string; label?: string; kind?: string }[]> {
+    const { data } = await apiClient.post<{ nodes?: { id: string; label?: string; kind?: string }[] }>(
+      `${BASE_URL}/search`,
+      { source: 'knowledge', query, limit: 20 },
+      { signal, ...own },
+    );
+    return data?.nodes ?? [];
+  },
+
+  async accessPath(nodeId: string, signal?: AbortSignal): Promise<{ nodes: { id: string; label?: string; kind?: string }[]; edges: { from: string; to: string; type: string }[] }> {
+    const { data } = await apiClient.post<{ nodes?: { id: string; label?: string; kind?: string }[]; edges?: { from: string; to: string; type: string }[] }>(
+      `${BASE_URL}/access-path`,
+      { source: 'knowledge', nodeId },
+      { signal, ...own },
+    );
+    return { nodes: data?.nodes ?? [], edges: data?.edges ?? [] };
+  },
+
   async revalidate(body: RevalidateRequest, signal?: AbortSignal): Promise<RevalidateResponse> {
     const { data } = await apiClient.post<RevalidateResponse>(`${BASE_URL}/revalidate`, body, { signal, ...own });
     return data;
