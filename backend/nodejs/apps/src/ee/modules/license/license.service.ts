@@ -100,17 +100,21 @@ const evaluate = (valid: VerifiedLicense[], now: Date): LicenseEvaluation =>
  * that turns the check on, an install where no license has ever started (none
  * installed, or only valid ones dated ahead) keeps its key missing, which the
  * connectors read as licensed. Once one has started, the license decides: a
- * pending evaluation with an installed file that no longer verifies is a
- * license that stopped counting while its renewal waits, so sync is denied
- * rather than left on the answer that license wrote.
+ * pending evaluation after a license stopped counting (an installed file no
+ * longer verifies, or an answer is already stored, as when the file that
+ * stopped verifying was replaced under its id) denies sync rather than leaving
+ * that license's answer in place while its renewal waits. Only an install
+ * with nothing stored and every file dated ahead still writes nothing.
  */
 export function permissionSyncAnswer(
   evaluation: LicenseEvaluation,
   installed: number,
   valid: number,
+  answerStored: boolean,
 ): PermissionSyncAnswer | null {
   if (installed === 0) return null;
-  if (evaluation.status === 'pending' && valid === installed) return null;
+  if (evaluation.status === 'pending' && valid === installed && !answerStored)
+    return null;
   const license = evaluation.effective;
   if (!license || !licenseGrants(license.payload, PERMISSION_SYNC_FEATURE)) {
     return { allowed: false, until: null, status: evaluation.status };
@@ -149,6 +153,7 @@ export async function licenseStatus(
       evaluation,
       files.length,
       valid.length,
+      isStored(await store.read(PERMISSION_SYNC_LICENCE_KEY)),
     ),
     ignored: files.length - valid.length,
   };
@@ -156,6 +161,9 @@ export async function licenseStatus(
 
 const sameAnswer = (stored: unknown, answer: PermissionSyncAnswer): boolean =>
   JSON.stringify(stored) === JSON.stringify(answer);
+
+const isStored = (stored: unknown): boolean =>
+  stored !== null && stored !== undefined;
 
 let publishing: Promise<unknown> = Promise.resolve();
 
@@ -171,15 +179,14 @@ export function publishPermissionSync(
   const pass = publishing.then(async () => {
     const at = now();
     const { files, valid } = await loadLicenses(store, at);
+    const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
     const answer = permissionSyncAnswer(
       evaluate(valid, at),
       files.length,
       valid.length,
+      isStored(stored),
     );
-    if (
-      answer &&
-      !sameAnswer(await store.read(PERMISSION_SYNC_LICENCE_KEY), answer)
-    ) {
+    if (answer && !sameAnswer(stored, answer)) {
       await store.write(PERMISSION_SYNC_LICENCE_KEY, answer);
     }
     return answer;

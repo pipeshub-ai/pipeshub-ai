@@ -250,6 +250,33 @@ describe('license check: features, install and the permission sync answer', () =
       }
     });
 
+    it('denies sync when the license that stopped verifying is replaced, under its id, by one dated ahead', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(store.answer()).to.deep.include({ allowed: true });
+      const otherAddress = 'https://other.license.test';
+      process.env[PUBLIC_URL_ENV] = otherAddress;
+      try {
+        await installLicense(
+          store,
+          signed(
+            payload({
+              url: otherAddress,
+              startDate: at(NOW, DAY_MS).toISOString(),
+              endDate: at(NOW, 40 * DAY_MS).toISOString(),
+            }),
+          ),
+          NOW,
+        );
+        const denied = { allowed: false, until: null, status: 'pending' };
+        expect(store.answer()).to.deep.equal(denied);
+        expect((await licenseStatus(store, NOW)).permissionSync).to.deep.equal(
+          denied,
+        );
+      } finally {
+        process.env[PUBLIC_URL_ENV] = ADDRESS;
+      }
+    });
+
     it('allows sync with a valid key, through grace, and stops at the end of grace', async () => {
       const result = await installLicense(store, signed(payload()), NOW);
       expect(result).to.deep.include({
