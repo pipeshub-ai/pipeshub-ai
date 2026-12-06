@@ -1005,6 +1005,8 @@ components:
   schemas:
     LicenseView:
       type: object
+      nullable: true
+      description: A licence as shown to an admin. Null where no licence fills the place.
       additionalProperties: false
       required: [licenseId, licensee, type, seats, features, url, startDate, endDate, graceEndsAt]
       properties:
@@ -1032,15 +1034,12 @@ components:
         status:
           type: string
           enum: [none, pending, active, expiring, grace, expired]
+        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
         license:
-          type: object
-          allOf: [{ $ref: '#/components/schemas/LicenseView' }]
-          nullable: true
-          description: The licence in force, or for an expired installation the one that ended last.
+          $ref: '#/components/schemas/LicenseView'
         upcoming:
-          type: object
-          allOf: [{ $ref: '#/components/schemas/LicenseView' }]
-          nullable: true
+          $ref: '#/components/schemas/LicenseView'
         permissionSync:
           type: object
           nullable: true
