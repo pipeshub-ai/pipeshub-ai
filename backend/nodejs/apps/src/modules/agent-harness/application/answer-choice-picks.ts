@@ -123,12 +123,19 @@ export class DurableAnswerChoices {
     return {
       kind: 'chosen',
       choice: { blockId: block.id, options, question },
-      release: () =>
-        this.executions.releaseAnswerChoice(
+      release: async () => {
+        // Admission may have committed the re-answer before the turn failed (its stream could not open): keep the pick.
+        const active = await this.executions.getActive(
+          who.orgId,
+          who.sessionId,
+        );
+        if (active?.input?.answerChoice?.blockId === block.id) return;
+        await this.executions.releaseAnswerChoice(
           who.orgId,
           found.run.runId,
           block.id,
-        ),
+        );
+      },
     };
   }
 }

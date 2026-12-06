@@ -276,10 +276,11 @@ export function chatTurnProject(body: unknown): string | undefined {
  * with no mode is `quick` (which the rollout keeps on legacy), an agent's
  * `auto`.
  */
-/** A regenerate that carries the question's new text or files: an edit, not a plain regenerate. */
+/** A regenerate that carries the question's new text, files or card answers: an edit, not a plain regenerate. */
 const editsTheQuestion = (body: Json): boolean =>
   (typeof body['query'] === 'string' && body['query'].trim() !== '') ||
-  Array.isArray(body['attachments']);
+  Array.isArray(body['attachments']) ||
+  typeof body[CARD_ANSWERS_FIELD] === 'string';
 
 export function chatTurnInput(
   body: unknown,
@@ -750,13 +751,23 @@ export function chatTurnMiddleware(
       sessionId === undefined && turn === 'send' ? sentRepository : undefined;
     // A pick from a block of answer choices kept with an earlier run: checked against that run's record, and claimed
     // so it runs once. A check that cannot be made refuses the turn (fail closed); it is never run unchecked.
+    let key: ReturnType<typeof turnKey>;
+    try {
+      // Checked before a pick is claimed, so a refused key never holds one.
+      key = turnKey(req, body);
+    } catch (error) {
+      next(error);
+      return;
+    }
     let pick: DurableAnswerChoiceResolution = { kind: 'none' };
     if (
       turn === 'send' &&
       sessionId !== undefined &&
       options.answerChoices !== undefined &&
       isObject(body) &&
-      Array.isArray(body[CARD_ANSWERS_FIELD])
+      Array.isArray(body[CARD_ANSWERS_FIELD]) &&
+      // An org with the harness off has no durable picks; the classic handler serves its card replies (ADR-OPS-08).
+      (await orgHarnessOn(identity.orgId))
     ) {
       try {
         pick = await options.answerChoices.resolve(
@@ -805,7 +816,7 @@ export function chatTurnMiddleware(
     try {
       start = await service.start({
         ...base,
-        ...turnKey(req, body),
+        ...key,
         ...(projectId !== undefined ? { projectId } : {}),
         ...(codingEngine !== undefined ? { codingEngine } : {}),
         ...(repository !== undefined ? { repository } : {}),

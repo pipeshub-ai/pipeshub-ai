@@ -41,8 +41,7 @@ describe('a client cannot set the server-only answer choice', () => {
   }
 
   it('the run input of a durable turn does not accept it either', () => {
-    const parsed = runInputSchema.safeParse({ query: 'q', answerChoice: PICK })
-    if (parsed.success) expect(parsed.data).to.not.have.property('answerChoice')
+    expect(runInputSchema.safeParse({ query: 'q', answerChoice: PICK }).success).to.equal(false)
   })
 
   it('keeps the bounds of `answers`: 13 items, 9 option ids, a 65-character uuid, 2001 characters of text, an empty id or list', () => {
@@ -84,8 +83,12 @@ describe('a client cannot set any server-only field of a turn', () => {
     })
   }
 
-  it('the run input of a durable turn keeps none of them', () => {
-    const parsed = runInputSchema.safeParse({ query: 'q', ...FIELDS })
-    if (parsed.success) for (const key of Object.keys(FIELDS)) expect(parsed.data, key).to.not.have.property(key)
+  it('the run input of a durable turn refuses each of them on its own, and takes only checked card ids', () => {
+    for (const [key, value] of Object.entries(FIELDS)) {
+      if (key === 'cardAnswers') continue
+      expect(runInputSchema.safeParse({ query: 'q', [key]: value }).success, key).to.equal(false)
+    }
+    // A card reply's ids ride in the run input; admission checks them against the cards the history showed.
+    expect(runInputSchema.safeParse({ query: 'q', cardAnswers: FIELDS.cardAnswers }).success).to.equal(true)
   })
 })

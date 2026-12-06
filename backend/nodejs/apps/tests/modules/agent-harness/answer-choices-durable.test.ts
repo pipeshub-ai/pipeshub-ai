@@ -45,6 +45,11 @@ import {
 import { runInputSchema } from '../../../src/modules/agent-harness/transport/schemas';
 import { InMemoryExecutionStore } from '../../../src/modules/agent-harness/adapters/in-memory-execution-store';
 import { goldenSpecSubject } from './support/golden-run-spec';
+import { ExecutionService } from '../../../src/modules/agent-harness/application/execution-service';
+import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
+import { RunInputSeal } from '../../../src/modules/agent-harness/application/run-input-seal';
+import { InMemoryPayloadStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
+import { testCipher } from './support/data-protection';
 import { RECORD_CHOICES_LABEL } from '../../../src/libs/utils/answer-choices';
 
 const BLOCK = {
@@ -318,6 +323,54 @@ describe('answer choices kept with a durable run', () => {
       await first.release();
       expect((await picker.resolve(who, answers(['o1']))).kind).to.equal('chosen');
     });
+
+    it('keeps the pick when the re-answer it was made for was admitted, even if the turn then failed', async () => {
+      let active: HarnessRun | null = null;
+      const calls: string[] = [];
+      const picker = new DurableAnswerChoices({
+        findAnswerChoices: async () => ({ run: completed(), picked: false }),
+        claimAnswerChoice: async () => true,
+        releaseAnswerChoice: async () => {
+          calls.push('release');
+        },
+        getActive: async () => active,
+      } as never);
+      const first = await picker.resolve(who, answers(['o1']));
+      if (first.kind !== 'chosen') throw new Error('expected a pick');
+      // Admission committed the re-answer; opening its stream failed afterwards.
+      active = completed({ runId: 'run2', status: 'queued', input: { query: 'q', answerChoice: first.choice } } as never);
+      await first.release();
+      expect(calls).to.deep.equal([]);
+      // Another task running in the conversation is not this pick's re-answer: the pick is taken back.
+      active = completed({ runId: 'run3', status: 'running', input: { query: 'other' } } as never);
+      await first.release();
+      expect(calls).to.deep.equal(['release']);
+    });
+  });
+
+  describe('read through the execution service', () => {
+    it('opens the sealed input of the run that holds the block, so its question is read', async () => {
+      const seal = new RunInputSeal(testCipher());
+      const run = {
+        orgId: 'org', runId: 'run1', sessionId: 's1', actorId: 'u1', status: 'completed',
+        followups: [BLOCK], input: { query: 'What is the travel policy?' },
+      } as unknown as HarnessRun;
+      const sealed = await seal.seal(run);
+      expect(sealed.input).to.not.have.property('query');
+      const store = new InMemoryExecutionStore();
+      store.findAnswerChoices = async () => ({ run: sealed, picked: true });
+      const service = new ExecutionService({
+        store,
+        journal: store.journal,
+        journals: new JournalService(new InMemoryPayloadStore(), testCipher()),
+        inputs: seal,
+      });
+      const found = await service.findAnswerChoices('org', 's1', 'blk1');
+      expect(found?.picked).to.equal(true);
+      expect(found?.run.input?.query).to.equal('What is the travel policy?');
+      store.findAnswerChoices = async () => null;
+      expect(await service.findAnswerChoices('org', 's1', 'blk1')).to.equal(null);
+    });
   });
 
   describe('carried in the run input', () => {
@@ -329,6 +382,11 @@ describe('answer choices kept with a durable run', () => {
       expect(chatTurnInput({ query: 'q' }, 'chat')?.cardAnswers).to.equal(undefined);
       expect(chatTurnFieldRole('answers')).to.equal('served');
       expect(chatTurnFieldRole('cardAnswers')).to.equal(undefined);
+    });
+
+    it('leaves a regenerate that sends new card answers to today\'s loop, which asks with them', () => {
+      expect(chatTurnInput({ answers: 'User selections:\n1. "Q?" → B' }, 'chat', 'regenerate')).to.equal(null);
+      expect(chatTurnInput({}, 'chat', 'regenerate')).to.not.equal(null);
     });
 
     it('ignores ids that are not well formed rather than serving the turn another way', () => {

@@ -158,6 +158,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         Record<string, unknown>
       >,
       ...(question.command ? { command: question.command } : {}),
+      // Asked again, a card reply keeps the option ids it was checked and saved with.
+      ...(question.answers?.length
+        ? { answers: question.answers as UserTurn['answers'] }
+        : {}),
     };
   }
 

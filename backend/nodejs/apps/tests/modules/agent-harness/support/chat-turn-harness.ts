@@ -124,6 +124,8 @@ export interface ChatTurnHarnessOptions {
   modelGroups?: ChatTurnRouteOptions['modelGroups'];
   /** The participants' roles admission reads (SS0, SEC-C-12); absent: none bound. */
   roles?: SessionRoleLookup;
+  /** The picks from answer-choices blocks, on the chat and agent send routes; absent: none composed. */
+  answerChoices?: ChatTurnRouteOptions['answerChoices'];
 }
 
 /** A request with this header runs as that store-race party (support/store-race.ts). */
@@ -256,8 +258,9 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
     });
   });
   const groups = options.modelGroups !== undefined ? { modelGroups: options.modelGroups } : {};
-  const chat = chatTurnMiddleware(service, { kind: 'chat', surface: publicSurface, enabled, ...groups });
-  const agent = chatTurnMiddleware(service, { kind: 'agent', surface: publicSurface, enabled, ...groups });
+  const picks = options.answerChoices !== undefined ? { answerChoices: options.answerChoices } : {};
+  const chat = chatTurnMiddleware(service, { kind: 'chat', surface: publicSurface, enabled, ...groups, ...picks });
+  const agent = chatTurnMiddleware(service, { kind: 'agent', surface: publicSurface, enabled, ...groups, ...picks });
   const slackAgent = chatTurnMiddleware(service, { kind: 'agent', surface: slackSurface, identify, enabled, ...groups });
   const chatRegenerate = chatTurnMiddleware(service, { kind: 'chat', surface: publicSurface, enabled, turn: 'regenerate', ...groups });
   const agentRegenerate = chatTurnMiddleware(service, { kind: 'agent', surface: publicSurface, enabled, turn: 'regenerate', ...groups });

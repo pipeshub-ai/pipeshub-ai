@@ -2305,14 +2305,16 @@ export class ExecutionService {
     return run === null ? null : this.inputs.open(run);
   }
 
-  /** A completed run's suggested next questions (UX5); the first write wins, a retry reads it back. */
   /** The completed run whose follow-ups hold the answer-choices block `blockId`, in this session; see the store. */
-  findAnswerChoices(
+  async findAnswerChoices(
     orgId: string,
     sessionId: string,
     blockId: string,
   ): Promise<{ run: HarnessRun; picked: boolean } | null> {
-    return this.store.findAnswerChoices(orgId, sessionId, blockId);
+    const found = await this.store.findAnswerChoices(orgId, sessionId, blockId);
+    return found === null
+      ? null
+      : { ...found, run: await this.inputs.open(found.run) };
   }
 
   claimAnswerChoice(
@@ -2331,6 +2333,7 @@ export class ExecutionService {
     return this.store.releaseAnswerChoice(orgId, runId, blockId);
   }
 
+  /** A completed run's suggested next questions (UX5); the first write wins, a retry reads it back. */
   async storeFollowups(
     orgId: string,
     runId: string,
