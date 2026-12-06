@@ -790,6 +790,8 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
     """bob authenticated the connector as a source account (svc) that reads m1, so he reads m1 through it. Unlicensed,
     the source says he is now authenticated as himself (the link should go) and later as another account: neither
     write happens, and the limit hides m1. The licensed full sync removes the link: after the lift bob reads nothing."""
+    from app.models.permission import EntityType, Permission, PermissionType
+
     svc = f"svc-{sync.connector_id}"
     try:
         await sync.graph.batch_upsert_nodes([{"id": sync.org_id, "isActive": True, "accountType": "enterprise",   # the link
@@ -802,8 +804,11 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
         )
         links = CollectionNames.AUTHENTICATED_AS.value
 
+        async def link_targets() -> list[str]:
+            return [e["_to"] for e in await sync.graph.get_edges_from_node(f"{CollectionNames.USERS.value}/{sync.bob}", links) or []]
+
         async def stored_links() -> int:
-            return len(await sync.graph.get_edges_from_node(f"{CollectionNames.USERS.value}/{sync.bob}", links) or [])
+            return len(await link_targets())
 
         def source(authenticated_as: str):  # noqa: ANN202
             async def script(s: _Sync) -> None:
@@ -811,13 +816,23 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
                     s.connector_id, s.bob, f"{authenticated_as}@example.com", authenticated_as, Connectors.SLACK_WORKSPACE,
                     presence=Presence.UNKNOWN,
                 )
-                await _source(dict.fromkeys(NAMES, (s.alice, svc)))(s)
+                # The grants name the account's id as well as its address, as a connector's do: with the connector's
+                # accounts kept as SourceAccount nodes the link reaches the account, and only a grant naming its id is
+                # written there (one naming only the address stays with the PipesHub user of that address).
+                await s.processor.on_new_record_groups([s.channel(readers=())])
+                await s.processor.on_new_records([
+                    (s.message(n, inherit=False)[0],
+                     [Permission(email=f"{u}@example.com", external_id=u, entity_type=EntityType.USER, type=PermissionType.READ)
+                      for u in (s.alice, svc)])
+                    for n in NAMES
+                ])
             return script
 
         _licence(sync.processor, LICENSED)
         sync.processor.config_service.list_keys_in_directory = AsyncMock(return_value=[])   # no one listed: bob may be linked
         await source(svc)(sync)
         assert await stored_links() == 1
+        (svc_target,) = await link_targets()     # svc's user, or its SourceAccount node where the connector keeps them
         assert await _readable(sync, sync.bob) == set(NAMES), "through the source account's grants"
 
         _licence(sync.processor, UNLICENSED)
@@ -833,7 +848,11 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
         _licence(sync.processor, LICENSED)
         await _run(sync, source(sync.bob))
         assert await _limit(sync) is None
-        assert await stored_links() == 0
+        # bob signed in as himself: no link to svc is left. With accounts kept as nodes he is linked to his own account,
+        # which holds no grant here.
+        assert svc_target not in await link_targets()
+        if os.environ.get("PERM_SOURCE_ACCOUNTS") != "1":
+            assert await stored_links() == 0
         assert await _readable(sync, sync.bob) == set(), "the stale link admits nobody after the lift"
     finally:  # the fixture's cleanup removes neither the org nor svc
         await sync.graph.delete_nodes_and_edges([svc], CollectionNames.USERS.value)

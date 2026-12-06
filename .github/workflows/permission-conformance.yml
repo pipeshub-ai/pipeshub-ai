@@ -311,6 +311,13 @@ jobs:
             --allow 'test_source_account_reuse_write_path::test_a_reread_writes_the_grant_only_for_the_account_that_holds_the_address' \
             --allow 'test_source_account_reuse_write_path::test_a_group_lists_the_new_account_and_not_the_deleted_one' \
             --allow 'test_source_account_writers::test_with_the_setting_off_nothing_new_is_written_and_everyone_reads_what_they_did'
+          # The licence gate's write side too: a source-account link the gate holds back, and the stale one the lift removes. Its stores
+          # are the ones above (PostgreSQL runs it in pg-runtime).
+          lic=(tests/integration/graph_db/test_licence_gate_write_real_backends.py -m integration -k 'not postgres')
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/licence.collected" "${lic[@]}"
+          NEO4J_IT_URI=bolt://localhost:7688 NEO4J_IT_PASSWORD=khpermpass ARANGO_IT_URL=http://localhost:8530 ARANGO_IT_PASSWORD=khpermpass \
+            pytest "${lic[@]}" -q --timeout=300 -rs -p no:logging --junitxml="$RUNNER_TEMP/licence-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
       - name: Upload the regressions the generator filed
         if: failure()
