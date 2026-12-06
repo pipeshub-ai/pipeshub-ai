@@ -126,6 +126,7 @@ def _jira(cls: type) -> MagicMock:
     c._sync_project_roles = AsyncMock()
     c._sync_project_lead_roles = AsyncMock()
     c.data_entities_processor.on_new_app_users = AsyncMock()
+    c._link_app_users = lambda users: c.data_entities_processor.on_new_app_users(users)
     c._note_newly_listed = AsyncMock(return_value=[])
     c._read_server_version = AsyncMock()
     return c
@@ -144,6 +145,35 @@ async def test_jira_cloud_pass_writes_users_groups_roles_and_keeps_the_sync_stat
     assert c._kept_after_refusal == [("projects", "")]
     assert c._projects_naming_unread_roles == {"P"}
     assert c._app_roles_mapping is None  # the pass leaves the full sync's mapping as it found it
+
+
+@pytest.mark.asyncio
+async def test_jira_cloud_pass_takes_the_old_accounts_grants_before_linking_a_new_account_with_its_address() -> None:
+    """A link pass between syncs is the first to see a deleted account's address on a new account: it, not the next
+    sync (which finds the new account already linked), removes what the old account was granted."""
+    from functools import partial
+
+    from app.config.constants.arangodb import Connectors
+    from app.models.entities import AppUser
+
+    old = AppUser(id="n", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
+    new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
+    c = _jira(JiraConnector)
+    c.connector_id = "c"
+    c._stored_app_users = [old]
+    c._fetch_users = AsyncMock(return_value=[new])
+    c._keep_licensed_users = AsyncMock(side_effect=lambda users, _mapping: users)
+    order = MagicMock()
+    order.attach_mock(AsyncMock(), "remove")
+    order.attach_mock(AsyncMock(), "link")
+    c.data_entities_processor.remove_user_node_access_to_connector = order.remove
+    c.data_entities_processor.on_new_app_users = order.link
+    c._link_app_users = partial(JiraConnector._link_app_users, c)
+
+    await JiraConnector._link_users_groups_and_roles(c)
+
+    assert [m[0] for m in order.mock_calls] == ["remove", "link"]
+    order.remove.assert_awaited_once_with("c", "n")
 
 
 @pytest.mark.asyncio
