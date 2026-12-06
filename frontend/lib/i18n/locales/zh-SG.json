@@ -2536,7 +2536,11 @@
         "deleteSuccess": "用户组已删除",
         "deleteError": "删除用户组失败",
         "managePermissions": "管理权限",
-        "deleteSystemTooltip": "只能删除自定义组"
+        "deleteSystemTooltip": "只能删除自定义组",
+        "deleteConfirmTitle": "删除群组？",
+        "deleteConfirmMessage": "\"{{name}}\" 将被删除，其成员将失去该群组授予的权限。此操作无法撤销。",
+        "deleteConfirmButton": "删除群组",
+        "deleting": "正在删除…"
       },
       "create": {
         "title": "创建用户组",

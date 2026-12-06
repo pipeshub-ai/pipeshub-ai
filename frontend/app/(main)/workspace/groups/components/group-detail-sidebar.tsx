@@ -13,7 +13,9 @@ import {
   SearchableCheckboxDropdown,
   AvatarCell,
   PaginatedMembersList,
+  ConfirmationDialog,
 } from '../../components';
+import { useWorkspaceDrawerNestedModalHost } from '../../components/workspace-right-panel';
 import type { CheckboxOption, PaginatedMembersListHandle } from '../../components';
 import { useGroupsStore } from '../store';
 import { GroupsApi } from '../api';
@@ -120,6 +122,9 @@ export function GroupDetailSidebar({
     []
   );
 
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const nestedModalHost = useWorkspaceDrawerNestedModalHost(isDetailPanelOpen);
+
   // Handle deleting the group
   const handleDeleteGroup = useCallback(async () => {
     if (!detailGroup) return;
@@ -141,6 +146,7 @@ export function GroupDetailSidebar({
         duration: 3000,
       });
 
+      setIsDeleteConfirmOpen(false);
       closeDetailPanel();
       onUpdateSuccess?.();
     } catch (error) {
@@ -268,7 +274,7 @@ export function GroupDetailSidebar({
       variant="outline"
       color="red"
       size="1"
-      onClick={handleDeleteGroup}
+      onClick={() => setIsDeleteConfirmOpen(true)}
       loading={isDeleting}
       disabled={systemGroup}
       loadingLabel={t('workspace.groups.edit.deleting', 'Deleting...')}
@@ -524,6 +530,26 @@ export function GroupDetailSidebar({
           </Flex>
         </Box>
       )}
+
+      <ConfirmationDialog
+        open={isDeleteConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open && !isDeleting) setIsDeleteConfirmOpen(false);
+        }}
+        title={t('workspace.groups.actions.deleteConfirmTitle', 'Delete group?')}
+        message={t('workspace.groups.actions.deleteConfirmMessage', {
+          name: detailGroup?.name ?? '',
+          defaultValue:
+            '"{{name}}" will be deleted and its members will lose the permissions it gives them. This can\'t be undone.',
+        })}
+        confirmLabel={t('workspace.groups.actions.deleteConfirmButton', 'Delete group')}
+        cancelLabel={t('common.cancel', 'Cancel')}
+        confirmVariant="danger"
+        isLoading={isDeleting}
+        confirmLoadingLabel={t('workspace.groups.actions.deleting', 'Deleting…')}
+        onConfirm={() => void handleDeleteGroup()}
+        container={nestedModalHost}
+      />
     </WorkspaceRightPanel>
   );
 }
