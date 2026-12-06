@@ -4,7 +4,7 @@
 # document store, graph, vectors, key-value store, broker and scheduler; postgres, pgbouncer, the migration job and the placement,
 # fold and upkeep workers start without their profiles (with every profile on, and with none), and each worker does its job. The app is stood in for by a sleeping container of the postgres image (building
 # the application image is out of scope here); its dependencies and environment are the overlay's own. The optional helpers that are no
-# store (sandbox, web search, page reading and the opt-in PostgreSQL metrics exporters) are left out of the run so that their images are not pulled.
+# store (sandbox, web search, page reading and the PostgreSQL metrics exporters) are left out of the run so that their images are not pulled.
 # Test-only environment: PROJECT_PREFIX names the compose project; EXTRA_COMPOSE_FILE adds one compose file. Both change nothing when
 # unset. Needs docker; runs on PostgreSQL 17 and 18 (PG_MAJORS to choose); PG_IMAGE_<major> names the built postgres images (default
 # pmcompose/postgres:<major>-pmc) and MIGRATE_IMAGE the migrate image (default: built here from backend/db/Dockerfile as pmcompose/migrate:pmc).

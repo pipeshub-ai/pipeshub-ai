@@ -46,6 +46,8 @@ from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
     bind_timeout_budget,
+    close_permission_skip_scope,
+    open_permission_skip_scope,
     reset_run_stats,
     reset_run_sync_id,
     reset_timeout_budget,
@@ -1109,6 +1111,8 @@ async def run_sync_task(
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
     run_sync_token = set_run_sync_id(run_sync_id)
+    # A permission write the run skips keeps it skipping to its end, whatever overlaps it (a reindex, say).
+    skip_scope_token = open_permission_skip_scope()
     run_stats = SyncRunStats()
     run_stats_token = bind_run_stats(run_stats)
     timeout_budget_token = bind_timeout_budget(GraphTimeoutBudget())
@@ -1248,6 +1252,7 @@ async def run_sync_task(
                 # Logged, not raised: the finalizer below must still run.
                 error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="full_sync_tracking")
         reset_run_sync_id(run_sync_token)
+        close_permission_skip_scope(skip_scope_token)
         # Before the finalizer task copies the context: its writes are not the run's.
         reset_run_stats(run_stats_token)
         reset_timeout_budget(timeout_budget_token)

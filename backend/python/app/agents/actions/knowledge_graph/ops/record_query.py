@@ -33,6 +33,7 @@ from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
+from app.modules.record_index.lookup import describe_attributes
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
@@ -44,6 +45,7 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query.engine import (
+    NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
     row_view,
@@ -55,6 +57,8 @@ from app.modules.retrieval.record_query.evaluate import (
 )
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
+    AllOf,
+    Condition,
     EntityCondition,
     FieldCondition,
     LinkCondition,
@@ -213,6 +217,10 @@ async def execute_find_records(
             raise
         caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                          people_and_companies=policy.people_and_companies)
+        attribute_lines = await describe_attributes(
+            state.get("config_service"), context.org_id, context.app_ids, query.attribute_lookups,
+            context.app_names, correlation_id=qid,
+        )
     except QueryNotRunnable as exc:
         return False, str(exc)
     except EntityAccessError:
@@ -262,7 +270,7 @@ async def execute_find_records(
     )
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
-                        judged=judged, caller_note=caller_note)
+                        judged=judged, caller_note=caller_note, attribute_lines=attribute_lines)
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
@@ -305,7 +313,7 @@ def _no_recall(query: RecordQuery) -> bool:
 
 def _names(state: ChatState, people: Mapping[str, str]) -> dict[str, str]:
     """Display names search can look for: people named back, and entities search_entities returned."""
-    names = {asked: label.split(" (", 1)[0] for asked, label in people.items()}
+    names = {asked: label.split(" (", 1)[0] for asked, label in people.items() if label != NO_ONE_LABEL}
     for entity_id, entity in (state.get(ENTITY_INDEX_CACHE_KEY) or {}).items():
         if isinstance(entity, dict) and entity.get("name"):
             names.setdefault(str(entity_id), str(entity["name"]))
@@ -420,6 +428,18 @@ async def _judge_model(state: ChatState) -> tuple[Any, str]:
 
 
 _AGAIN = 'Call knowledgegraph__find_records again with that person\'s email as person.name.'
+NO_ONE_LABEL = "no one linked to a record you can open"
+
+
+def _required(conditions: list[Condition]) -> set[int]:
+    """The person conditions every match must meet: top level, or inside all_of down from it."""
+    out: set[int] = set()
+    for cond in conditions:
+        if isinstance(cond, PersonCondition):
+            out.add(id(cond))
+        elif isinstance(cond, AllOf):
+            out |= _required(cond.all_of)
+    return out
 
 
 async def resolve_person_names(
@@ -432,14 +452,16 @@ async def resolve_person_names(
     listed to choose from, never guessed) or none: a name no one has and one
     whose people the user shares no readable record with get the same
     find_records_by_person no-match reply, so neither is run nor told
-    apart. Also returns the label of each person named back, by the name
-    asked."""
+    apart. That reply is for a person every match needs; one inside any_of
+    or not matches nothing (``NO_PERSON_ID``) and the query runs. Also
+    returns the label of each person named back, by the name asked."""
     from app.agents.actions.knowledge_graph.ops import people as people_op
 
     graph, labels = state["graph_provider"], {}
     email = (state.get("user_email") or "").strip()
     # One name in several conditions is one person: resolved once over the edges of every
     # role asked for it, so "assignee or involved" is not refused for lacking an involved record.
+    required = _required(query.where)
     by_name: dict[str, list[PersonCondition]] = {}
     for cond in walk_conditions(query.where):
         if isinstance(cond, PersonCondition) and not cond.person.ids and cond.person.name is not None:
@@ -464,8 +486,13 @@ async def resolve_person_names(
             raise EntityAccessError("person lookup failed") from exc
         if len(shown) > 1:
             return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN), {}
-        if not shown:
+        if not shown and any(id(c) in required for c in conds):
             return people_op._no_match(state, asked, context), {}
+        if not shown:
+            labels[asked] = NO_ONE_LABEL
+            for cond in conds:
+                cond.person.ids = [NO_PERSON_ID]
+            continue
         group = shown[0][0]
         labels[asked] = people_op._label(group)
         for cond in conds:
@@ -506,7 +533,7 @@ def render(
     query: RecordQuery, result: RecordQueryResult, *, shortener: Any = None,  # noqa: ANN401
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
-    judged: JudgeOutcome | None = None, caller_note: str = "",
+    judged: JudgeOutcome | None = None, caller_note: str = "", attribute_lines: list[str] | None = None,
 ) -> str:
     """Totals first, then what was computed, then a page of rows to cite."""
     cite_refs = cite_refs or {}
@@ -561,6 +588,7 @@ def render(
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
+    lines += attribute_lines or []
     if result.rows:
         start = result.offset
         order = "" if query.sort == NEWEST else f", {query.sort}"

@@ -3,6 +3,7 @@ export const TOOLS_UNAVAILABLE_EVENT = 'tools_unavailable';
 
 export type UnavailableToolKind = 'toolset' | 'mcp';
 export type UnavailableToolProblem = 'not_configured' | 'not_authenticated' | 'not_found';
+export type UnavailableToolScope = 'org' | 'personal' | 'unknown';
 
 /** A toolset or MCP server the person asking could not use on this run. */
 export interface UnavailableTool {
@@ -17,6 +18,11 @@ export interface UnavailableTool {
   sharedCredential: boolean;
   /** The person asking can connect it themselves. */
   userCanConnect: boolean;
+  /**
+   * An action's instance: the organization's, or one person's own (`personal`), which only that person can connect.
+   * `unknown`: its owner could not be read, so it is neither connectable here nor an admin's to set up.
+   */
+  scope?: UnavailableToolScope;
   /** The answer called the tool's stub, so it needed the tool. A list saved before that named every tool left out. */
   needed?: boolean;
 }
@@ -52,6 +58,7 @@ export function parseUnavailableTool(raw: unknown): UnavailableTool | null {
     ...(authMode ? { authMode } : {}),
     sharedCredential: r.sharedCredential === true,
     userCanConnect: r.userCanConnect === true,
+    ...(r.scope === 'org' || r.scope === 'personal' || r.scope === 'unknown' ? { scope: r.scope } : {}),
     ...(r.needed === true ? { needed: true } : {}),
   };
 }
@@ -81,6 +88,16 @@ export function toolsUnavailableNotice(value: unknown): ToolsUnavailableNotice |
     serviceAccount: v.serviceAccount === true,
     items,
   };
+}
+
+/** Another person's own action: only they can connect it, so neither the person asking nor an admin can. */
+export function someoneElsesPersonalAction(item: UnavailableTool): boolean {
+  return item.kind === 'toolset' && item.scope === 'personal' && !item.userCanConnect;
+}
+
+/** An action whose owner could not be read: it may be someone else's, so nobody here (nor an admin) is named. */
+export function ownerUnchecked(item: UnavailableTool): boolean {
+  return item.kind === 'toolset' && item.scope === 'unknown' && !item.userCanConnect;
 }
 
 /** Whether the person in the chat can connect this item here. */

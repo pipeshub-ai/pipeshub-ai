@@ -23,8 +23,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from app.modules.parsers.code_parser.routing import name_skip
-
 ALLOWED_DELTAS_FILE = Path(__file__).with_name("allowed_deltas.json")
 
 REASONS: dict[str, str] = {
@@ -209,6 +207,21 @@ class Oracle:
         return None
 
 
+# The names of the reviewed cells of ``refused-before-dedup``, written by hand: the rule checks the production name skip, so it
+# must not ask it. A name is added here by a reviewer, with its cell, never by what production refuses.
+REFUSED_BEFORE_DEDUP_NAMES = frozenset({"file.lock"})
+
+
+def _refused_before_dedup(row: list[Any]) -> bool:
+    """A CODE_FILE main's gate refused, whose dispatch handed it to the code reader, by a name the code route refuses.
+
+    Only a cell the gate already refused (never one main indexed), and only the reviewed names."""
+    return (
+        row[3] == "CODE_FILE" and row[5] == "process_code_document" and not main_indexed(row)
+        and str(row[4]).startswith("FILE_TYPE_NOT_SUPPORTED") and row[2] in REFUSED_BEFORE_DEDUP_NAMES
+    )
+
+
 def main_indexed(row: list[Any]) -> bool:
     """Whether main read this cell: its gate let it through and its dispatch reached a parser."""
     return row[4] == "ok" and not str(row[5]).startswith("!")
@@ -240,8 +253,7 @@ def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> s
     """The reason a row's *column* may now read *new*, or None when no reviewed reason covers it."""
     if column == "clears_embeddings_first" and new is False and (row[0] in _SHEET_EXTENSIONS or row[1] in _SHEET_MIMES):
         return "sheets-reconciled"
-    if column == "legacy" and new == "-" and row[3] == "CODE_FILE" and row[5] == "process_code_document" \
-            and name_skip(row[2]) is not None:
+    if column == "legacy" and new == "-" and _refused_before_dedup(row):
         return "refused-before-dedup"
     decided, expected = oracle.reader_value(row, column)
     if decided:

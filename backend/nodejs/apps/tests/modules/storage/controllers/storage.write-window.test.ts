@@ -4,6 +4,7 @@ import type { DocumentRepository } from '../../../../src/libs/repositories/docum
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { END_BUDGET_MS, withWriteWindow, writeWindowHooks, writeWindowMs } from '../../../../src/modules/storage/controllers/storage.write-window'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 const doc = { _id: 'd1', orgId: 'o1' }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -113,6 +114,54 @@ describe('withWriteWindow', () => {
         const failed = error.getCalls().filter((c) => c.args[0] === 'Could not end a write window')
         expect([ended.length, failed.length], outcome).to.deep.equal(outcome === 'ends' ? [1, 0] : [0, 1])
       }
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('U5c: an end still unsettled when the token expires is logged once, as not finished, then; one that settles before leaves no timer', async () => {
+    process.env.STORAGE_WRITE_WINDOW_MS = '10000'
+    writeWindowHooks.heartbeat = 'manual'
+    const records = captureLogRecords()
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const scenario = (endWrite: () => Promise<void>, ticks: number[], writeMs = 0) => {
+      const requestId = newRequestId('ww')
+      return inRequestContext(requestId, async () => {
+        const { repo } = fakeRepo({ endWrite })
+        writeWindowHooks.repo = () => repo
+        const out = withWriteWindow(doc, () => new Promise<string>((r) => setTimeout(() => r('ok'), writeMs)))
+        await clock.tickAsync(writeMs + END_BUDGET_MS)
+        expect(await out).to.equal('ok')
+        for (const t of ticks) await clock.tickAsync(t)
+        const mine = recordsOf(records, requestId)
+        return {
+          hung: mine.filter((r) => r.message === 'A write window did not finish ending'),
+          late: mine.filter((r) => r.message === 'A write window ended after the response'),
+        }
+      })
+    }
+    try {
+      // Never settles: logged once, when the token expires (10 s after begin, 8 s after the budget).
+      let got = await scenario(() => new Promise(() => undefined), [10000 * 3])
+      expect(got.hung).to.have.length(1)
+      expect(got.hung[0]!.metadata).to.deep.include({ documentId: 'd1', elapsedMs: 10000 - END_BUDGET_MS })
+      expect(got.late).to.have.length(0)
+      expect(clock.countTimers()).to.equal(0)
+
+      // Settles after the token expired (11 s): the expiry still logged it, then the late end.
+      got = await scenario(() => new Promise((r) => setTimeout(r, 11000)), [10000 * 2])
+      expect([got.hung.length, got.late.length]).to.deep.equal([1, 1])
+
+      // Settles before the token expires: no timer left, no ERROR.
+      got = await scenario(() => new Promise((r) => setTimeout(r, END_BUDGET_MS + 500)), [600, 10000 * 2])
+      expect([got.hung.length, got.late.length]).to.deep.equal([0, 1])
+      expect(clock.countTimers()).to.equal(0)
+
+      // A renew moves the expiry: a 7 s write renews at 3333 and 6666 ms, so the hung end is logged at 16666 ms.
+      writeWindowHooks.heartbeat = 'auto'
+      got = await scenario(() => new Promise(() => undefined), [10000 * 3], 7000)
+      expect(got.hung).to.have.length(1)
+      expect(got.hung[0]!.metadata).to.deep.include({ elapsedMs: 6666 + 10000 - 7000 - END_BUDGET_MS })
     } finally {
       clock.restore()
     }
