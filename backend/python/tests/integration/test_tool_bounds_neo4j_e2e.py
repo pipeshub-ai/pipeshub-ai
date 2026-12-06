@@ -175,17 +175,11 @@ async def _digest(w: W) -> str:
         "WITH n, collect([type(r), m.id, properties(r)]) AS out "
         "RETURN n.id AS id, labels(n) AS labels, properties(n) AS p, out ORDER BY id",
         parameters=_mine(w))
-    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
-
-
-# Seeding the 6,200-record world takes seconds, so the tests that only read share one; a test that writes to the world (a stamp, an
-# edge, a rename) gets a world of its own. The shared world's digest at the end must equal the one taken after the seed.
-_WRITERS = {
-    "test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_order_index",
-    "test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last",
-    "test_a_stub_whose_order_stamp_is_stale_is_still_listed",
-    "test_a_child_a_writer_moves_to_the_front_is_on_the_first_page",
-}
+    def canon(value: Any) -> str:  # noqa: ANN401
+        return json.dumps(value, sort_keys=True, default=str)
+    # Neo4j orders neither labels() nor collect()'s rows; lists inside properties keep their order.
+    rows = [{**row, "labels": sorted(row["labels"]), "out": sorted(row["out"], key=canon)} for row in rows]
+    return hashlib.sha256(canon(rows).encode()).hexdigest()
 
 
 async def _connect(mp: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
@@ -195,6 +189,8 @@ async def _connect(mp: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
         backend_unavailable("neo4j", exc)
 
 
+# Seeding the 6,200-record world takes seconds, so the tests that only read it share one (`w`). A test that writes to the world (a stamp,
+# an edge, a rename) takes `fresh_w`, a world of its own. The shared world's digest at the end must equal the one taken after the seed.
 @pytest.fixture(scope="module")
 async def _shared() -> AsyncIterator[W]:
     with pytest.MonkeyPatch.context() as mp:
@@ -204,16 +200,18 @@ async def _shared() -> AsyncIterator[W]:
         try:
             seeded = await _digest(w)
             yield w
-            assert await _digest(w) == seeded, "a test that shares the world wrote to it: add it to _WRITERS"
+            assert await _digest(w) == seeded, "a test that shares the world wrote to it: give it fresh_w"
         finally:
             await _drop(w, before)
 
 
 @pytest.fixture
-async def w(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, _shared: W) -> AsyncIterator[W]:
-    if request.node.originalname not in _WRITERS:
-        yield _shared
-        return
+async def w(_shared: W) -> W:
+    return _shared
+
+
+@pytest.fixture
+async def fresh_w(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[W]:
     g = await _connect(monkeypatch)
     before = await _node_count(g)
     world = await _seed(g)
@@ -309,9 +307,10 @@ async def test_a_page_reads_the_listed_ids_on_the_id_index_whatever_the_plan(w) 
     assert hits <= 12 * BIG, hits
 
 
-async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_order_index(w, monkeypatch) -> None:
+async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_order_index(fresh_w, monkeypatch) -> None:
     """A folder wider than the split browse holds whole, sorted by name: each window of its children is read from the children order index
     in the page's order, so it reads about a window of edges, not the folder's 5,000, and never sorts them. The pages list every child."""
+    w = fresh_w
     stamped = await w.g.stamp_kh_children_order()
     assert stamped["stamped"] >= BIG
 
@@ -342,10 +341,11 @@ async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_
     assert not [o for o in ops if o["operatorType"].startswith(("Sort", "Top", "PartialSort"))], [o["operatorType"] for o in ops]
 
 
-async def test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last(w, monkeypatch) -> None:
+async def test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last(fresh_w, monkeypatch) -> None:
     """Two hierarchy edges join the folder to its first children (a parent-child and an attachment edge, as a graph written before the
     writers merged edges by their ends can hold). The index holds one entry per edge, so a window of edges reads fewer children than it
     asked for: that must not read as the folder's end, or the children after the window are never listed."""
+    w = fresh_w
     await w.g.client.execute_query(
         "MATCH (p:Record {id: $p}) UNWIND $kids AS kid MATCH (c:Record {id: kid}) CREATE (p)-[:NODE_RELATION {relationshipType: 'ATTACHMENT'}]->(c)",
         parameters={"p": w.n("BIG"), "kids": [w.n("c0"), w.n("c1")]})
@@ -363,10 +363,11 @@ async def test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last(w,
     assert [i.id for i in page.items] == sorted(w.n(f"c{i}") for i in range(BIG))[:60] and page.pagination.hasNext
 
 
-async def test_a_stub_whose_order_stamp_is_stale_is_still_listed(w, monkeypatch) -> None:
+async def test_a_stub_whose_order_stamp_is_stale_is_still_listed(fresh_w, monkeypatch) -> None:
     """A stub of the folder whose edge still carries a named child's order (a stale stamp): the index's stub read misses it and a window
     meets it. The page is then read again without the index from its start, so the stub, which leads to a record the viewer may read, is
     listed."""
+    w = fresh_w
     stub, below = w.n("c5"), w.n("c6")
     now = get_epoch_timestamp_in_ms()
     assert await w.g.batch_create_edges([{"from_id": stub, "from_collection": REC, "to_id": below, "to_collection": REC,
@@ -387,10 +388,11 @@ async def test_a_stub_whose_order_stamp_is_stale_is_still_listed(w, monkeypatch)
 
 
 @pytest.mark.parametrize("write", ["rename", "new_edge"])
-async def test_a_child_a_writer_moves_to_the_front_is_on_the_first_page(w, monkeypatch, write: str) -> None:
+async def test_a_child_a_writer_moves_to_the_front_is_on_the_first_page(fresh_w, monkeypatch, write: str) -> None:
     """A write that moves a child of the wide folder to the front of the name order, through the provider: a record renamed by a field
     write, or a new record hung under the folder by an edge write that only creates what is missing. The first page must list it first:
     the windows read the children from their order stamps, so a writer that left the old stamp (or none) would leave it out of the page."""
+    w = fresh_w
     await w.g.stamp_kh_children_order()
     now = get_epoch_timestamp_in_ms()
     if write == "rename":
