@@ -2659,6 +2659,21 @@ class TestHandleGroupMembershipEvent:
         assert str(raised.value) == "Could not remove a member from group g1: LookupError"
         assert raised.value.group_id == "g1"
 
+    async def test_failed_group_delete_does_not_carry_the_errors_text(self, connector) -> None:
+        # Logged when the event is queued for the next run; the error's text can quote a member's email.
+        from app.ee.permission_sync.dropbox_team import GroupAccessRemovalError
+
+        gp = _make_group_participant("g1", "TestGroup")
+        event = _make_event("group_delete", participants=[gp])
+        connector.data_entities_processor.on_user_group_deleted.side_effect = LookupError(
+            "member ann@test.com could not be unlinked"
+        )
+
+        with pytest.raises(GroupAccessRemovalError) as raised:
+            await connector._handle_group_deleted_event(event)
+        assert "ann@test.com" not in str(raised.value)
+        assert str(raised.value).endswith(": LookupError") and raised.value.group_deleted is True
+
     async def test_missing_group_id(self, connector):
         up = _make_user_participant("user@test.com", "User")
         event = _make_event("group_add_member", participants=[up])

@@ -621,7 +621,8 @@ class DropboxPermissionsMixin:
             )
         except Exception as e:
             raise GroupAccessRemovalError(
-                f"Could not delete group '{group_name}' ({group_id}): {e}", group_id, group_deleted=True
+                # Only the class, as for a member's removal: the error's text can quote a member's email.
+                f"Could not delete group '{group_name}' ({group_id}): {type(e).__name__}", group_id, group_deleted=True,
             ) from e
 
     async def _handle_group_created_event(self, event: TeamEvent) -> None:
