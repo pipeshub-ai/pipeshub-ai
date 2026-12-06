@@ -13,12 +13,17 @@ answered 200 or a definite 404, and every org listing succeeded.
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.failure_notices import listed
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -32,6 +37,17 @@ if TYPE_CHECKING:
     from .record_removal import RecordRemover
 
 REPO_CHILD_GROUP_SUFFIXES = ("-work-items", "-pull-requests", "-code-repository")
+
+# What ``still_in_scope`` answers when GitHub says 404 for a repository the filters still select: deleted,
+# or no longer readable by the token (a removed token owner, a lapsed SSO session, an app restriction).
+REPO_MISSING = "missing"
+# A missing repository is hidden at once and deleted only after this long, so a lapse that is fixed within
+# a week costs nothing. Days rather than runs: how many runs fit in a day is up to the admin's schedule.
+MISSING_REPO_GRACE_MS = 7 * 24 * 3600 * 1000
+# One sync point for all of them ({repo id: when it went missing}); ``keepOnFullSync`` carries it across
+# the full sync that a filter change or a restart triggers.
+_MISSING_KEY = generate_record_sync_point_key(Connectors.GITHUB_TEAMS.value, "missing-repos", "")
+_KEEP_PAGE = 1000
 
 
 def org_group_id(org_numeric_id: int) -> str:
@@ -54,32 +70,114 @@ class RepoScopeReconciler:
         self._sync_point = sync_point
         self._connector_id = connector_id
         self._logger = logger
+        self.hidden_names: set[str] = set()  # lower-case names hidden by the last pass
 
     async def remove_out_of_scope(
         self,
         repo_ids: set[int],
-        still_in_scope: Callable[[int], Awaitable[bool | None]] | None = None,
+        still_in_scope: Callable[..., Awaitable[bool | str | None]] | None = None,
+        notify: Callable[[str], None] | None = None,
     ) -> bool:
         """Remove the repositories the scope no longer holds; return False when one was
-        kept on doubt.
+        kept (on doubt, or hidden for the grace period).
 
-        ``still_in_scope`` re-asks GitHub about each repository about to be removed:
-        a listing paged by offset can drop a live repository when another one is
-        deleted while it is read. True or None (no clear answer) keeps it.
+        ``still_in_scope(repo_id, stored_name)`` re-asks GitHub about each repository about to
+        be removed: a listing paged by offset can drop a live repository when another one is
+        deleted while it is read. False removes it (the filters no longer select it);
+        ``REPO_MISSING`` (404 on a repository the filters still select) hides it for
+        ``MISSING_REPO_GRACE_MS`` and removes it after that; True or None keeps it.
+        A repository that is back in ``repo_ids`` is synced as usual, which restores its access.
         """
-        stored = await self._stored_group_ids()
-        kept_on_doubt = False
-        for external_id in sorted(stored):
-            if external_id.isdigit() and int(external_id) not in repo_ids:
-                if still_in_scope is not None and (await still_in_scope(int(external_id))) is not False:
+        stored = await self._stored_groups()
+        missing = await self._read_missing()
+        before = dict(missing)
+        hidden: list[tuple[str, int]] = []  # (name, delete_at)
+        self.hidden_names = set()
+        for external_id in [m for m in missing if m not in stored or int(m) in repo_ids]:
+            del missing[external_id]  # back, or gone for good by other means
+        kept = False
+        try:
+            for external_id, name in sorted(stored.items()):
+                if not external_id.isdigit() or int(external_id) in repo_ids:
+                    continue
+                answer = await still_in_scope(int(external_id), name) if still_in_scope is not None else False
+                if answer == REPO_MISSING:
+                    delete_at = await self._hide_or_remove(external_id, missing)
+                    if delete_at is not None:
+                        kept = True
+                        hidden.append((name or external_id, delete_at))
+                elif answer is not False:
                     self._logger.warning(
                         "GitHub repository id=%s is missing from the scope listing but GitHub "
                         "still answers for it; keeping it this sync.", external_id,
                     )
-                    kept_on_doubt = True
-                    continue
-                await self._remove_repo(external_id)
-        return not kept_on_doubt
+                    kept = True
+                else:
+                    # The admin took it out of the filters: that is an instruction, not a doubt.
+                    await self._remove_repo(external_id)
+                    missing.pop(external_id, None)
+        finally:
+            if missing != before:  # once per pass, not once per repository
+                await self._save_missing(missing)
+        if hidden and notify is not None:
+            self.hidden_names = {n.lower() for n, _ in hidden}
+            date = datetime.fromtimestamp(min(d for _, d in hidden) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            notify(
+                f"GitHub answers 404 for {listed([n for n, _ in hidden])} (deleted, or the connected account lost "
+                f"access). PipesHub hid them and will delete their records on {date} unless they come back."
+            )
+        return not kept
+
+    async def _hide_or_remove(self, repo_id: str, missing: dict[str, int]) -> int | None:
+        """Hide a repository GitHub answers 404 for, and remove it once it has been missing for the
+        grace period. Returns when it will be removed, or None when it was removed now."""
+        now = get_epoch_timestamp_in_ms()
+        if repo_id not in missing:
+            # Everyone loses access now, as they did when this deleted at once; the records stay.
+            group = await self._processor.get_record_group_by_external_id(self._connector_id, repo_id)
+            if group is not None:
+                await self._processor.on_new_record_groups([(group, [])])
+            missing[repo_id] = now
+        delete_at = missing[repo_id] + MISSING_REPO_GRACE_MS
+        if now >= delete_at:
+            await self._remove_repo(repo_id)
+            del missing[repo_id]
+            return None
+        await self._keep_through_full_sync(repo_id)
+        date = datetime.fromtimestamp(delete_at / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        self._logger.warning("GitHub repository id=%s answers 404; hidden until %s", repo_id, date)
+        return delete_at
+
+    async def _keep_through_full_sync(self, repo_id: str) -> None:
+        """A full sync unlinks what it did not write; a hidden repository's records stay."""
+        p, conn = self._processor, self._connector_id
+        if not p.full_sync_running(conn):
+            return
+        try:
+            for group_id in (repo_id, *(f"{repo_id}{s}" for s in REPO_CHILD_GROUP_SUFFIXES)):
+                await p.note_kept_record_group(conn, group_id)
+                after_key: str | None = None
+                while True:
+                    page = await p.get_records_in_record_group(
+                        conn, group_id, _KEEP_PAGE, after_key, visibility=RecordVisibility.ALL)
+                    p.note_kept_records(conn, [r.id for r in page])
+                    if len(page) < _KEEP_PAGE:
+                        break
+                    after_key = page[-1].id
+        except Exception as e:
+            p.note_full_sync_gap(conn)  # nothing this full sync did not write may be unlinked
+            self._logger.warning("Could not keep the records of hidden repository id=%s: %s", repo_id, e)
+
+    async def _read_missing(self) -> dict[str, int]:
+        data = await self._sync_point.read_sync_point(_MISSING_KEY)  # a failed read raises: nothing is removed
+        return {str(k): int(v) for k, v in json.loads(data.get("repos") or "{}").items()}
+
+    async def _save_missing(self, missing: dict[str, int]) -> None:
+        if missing:
+            await self._sync_point.update_sync_point(
+                _MISSING_KEY, {"keepOnFullSync": True, "repos": json.dumps(missing, sort_keys=True)})
+        else:
+            await self._sync_point.delete_sync_point(_MISSING_KEY)
 
     async def remove_empty_orgs(self, org_ids: set[int]) -> None:
         """Remove org groups no repository in scope belongs to.
@@ -88,16 +186,18 @@ class RepoScopeReconciler:
         groups still under it, and a repository transferred to another org is moved
         under its new org only when it syncs.
         """
-        for external_id in sorted(await self._stored_group_ids()):
+        for external_id in sorted(await self._stored_groups()):
             if external_id.startswith("org-") and external_id[4:].isdigit() and int(external_id[4:]) not in org_ids:
                 await self._processor.on_record_group_deleted(external_id, self._connector_id)
 
-    async def _stored_group_ids(self) -> set[str]:
+    async def _stored_groups(self) -> dict[str, str]:
+        """External group id -> stored name."""
         groups = await self._processor.get_nodes_by_filters(
             CollectionNames.RECORD_GROUPS.value, {"connectorId": self._connector_id}
         )
         # A group kept for the trash is already marked gone; the purge removes it.
-        return {str(g.get("externalGroupId") or "") for g in groups if not g.get("isDeletedAtSource")}
+        return {str(g.get("externalGroupId") or ""): str(g.get("groupName") or "")
+                for g in groups if not g.get("isDeletedAtSource")}
 
     async def _remove_repo(self, repo_id: str) -> None:
         removed = 0

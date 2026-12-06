@@ -3,6 +3,7 @@ IssueReconciler, and the connector/projects code that decides when they may act.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -23,11 +24,16 @@ from app.connectors.sources.github_teams.issues import IssuesSync
 from app.connectors.sources.github_teams.projects import ProjectsSync
 from app.connectors.sources.github_teams.pull_requests import PullRequestsSync
 from app.connectors.sources.github_teams.record_removal import RecordRemover
-from app.connectors.sources.github_teams.repo_scope import RepoScopeReconciler
+from app.connectors.sources.github_teams.repo_scope import (
+    MISSING_REPO_GRACE_MS,
+    REPO_MISSING,
+    RepoScopeReconciler,
+)
 from app.connectors.sources.github_teams.runtime import RuntimeHelper
 from app.models.entities import RecordType
 from app.sources.client.github.github import GitHubResponse
 from app.sources.external.github.github_async import GitHubAsyncDataSource
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -55,6 +61,9 @@ def _processor() -> MagicMock:
     p.on_record_group_deleted = AsyncMock(return_value=True)
     p.get_records_in_record_group = AsyncMock(return_value=[])
     p.get_nodes_by_filters = AsyncMock(return_value=[])
+    p.full_sync_running = MagicMock(return_value=False)
+    p.get_record_group_by_external_id = AsyncMock(return_value=SimpleNamespace(id="g"))
+    p.on_new_record_groups = AsyncMock()
     return p
 
 
@@ -102,6 +111,8 @@ class TestRepoScopeReconciler:
         remover.remove_group = AsyncMock(return_value=0)
         sync_point = MagicMock()
         sync_point.delete_sync_point = AsyncMock()
+        sync_point.read_sync_point = AsyncMock(return_value={})
+        sync_point.update_sync_point = AsyncMock()
         return RepoScopeReconciler(p, remover, sync_point, "conn", MagicMock()), p, remover, sync_point
 
     async def test_out_of_scope_repo_is_removed_with_children_and_checkpoints(self) -> None:
@@ -121,6 +132,91 @@ class TestRepoScopeReconciler:
         assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=True)) is False
         remover.remove_group.assert_not_awaited()
         p.on_record_group_deleted.assert_not_awaited()
+
+    # ---- a 404 hides the repository first; only the grace period deletes it
+
+    async def test_a_404_hides_the_repository_and_keeps_its_records(self) -> None:
+        subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        notes: list[str] = []
+        assert await subject.remove_out_of_scope(
+            set(), AsyncMock(return_value=REPO_MISSING), notes.append) is False
+        remover.remove_group.assert_not_awaited()
+        sync_point.delete_sync_point.assert_not_awaited()
+        (group, grants), = p.on_new_record_groups.await_args.args[0]
+        assert group.id == "g" and grants == []  # nobody may read it
+        saved = sync_point.update_sync_point.await_args.args[1]
+        assert saved["keepOnFullSync"] is True and list(json.loads(saved["repos"])) == ["1"]
+        assert len(notes) == 1 and "acme/widgets" in notes[0] and "answers 404" in notes[0]
+
+    async def test_many_hidden_repositories_make_one_notice_and_one_marker_write(self) -> None:
+        names = [f"acme/r{i}" for i in range(12)]
+        subject, _, _, sync_point = self._subject(
+            [{"externalGroupId": str(i + 1), "groupName": n} for i, n in enumerate(names)])
+        notes: list[str] = []
+        await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append)
+        assert len(notes) == 1 and "acme/r0" in notes[0] and "and others" in notes[0], notes
+        assert "hid them" in notes[0] and "delete their records on" in notes[0]
+        assert sync_point.update_sync_point.await_count == 1
+        assert len(json.loads(sync_point.update_sync_point.await_args.args[1]["repos"])) == 12
+
+    async def test_marker_is_saved_once_when_repositories_come_back_and_are_removed(self) -> None:
+        subject, _, _, sync_point = self._subject(
+            [{"externalGroupId": str(i), "groupName": f"acme/r{i}"} for i in (1, 2, 3, 4)])
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": 5, "2": 5, "3": 5})})
+        # 1 and 2 are back, 3 left the filter, 4 is newly missing
+        answers = {3: False, 4: REPO_MISSING}
+        await subject.remove_out_of_scope({1, 2}, AsyncMock(side_effect=lambda i, n: answers[i]), lambda _: None)
+        assert sync_point.update_sync_point.await_count == 1
+        assert list(json.loads(sync_point.update_sync_point.await_args.args[1]["repos"])) == ["4"]
+
+    async def test_it_is_deleted_once_the_grace_period_has_passed(self) -> None:
+        subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        long_ago = get_epoch_timestamp_in_ms() - MISSING_REPO_GRACE_MS - 1
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": long_ago})})
+        assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING)) is True
+        assert [c.args[0] for c in remover.remove_group.await_args_list][-1] == "1"
+        p.on_new_record_groups.assert_not_awaited()  # already hidden
+        sync_point.delete_sync_point.assert_any_await(ANY)  # the marker, after its checkpoints
+
+    async def test_it_stays_hidden_inside_the_grace_period_without_hiding_again(self) -> None:
+        subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": get_epoch_timestamp_in_ms()})})
+        notes: list[str] = []
+        assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append) is False
+        remover.remove_group.assert_not_awaited()
+        p.on_new_record_groups.assert_not_awaited()
+        assert len(notes) == 1
+
+    async def test_a_repository_that_answers_again_loses_its_marker(self) -> None:
+        subject, _, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": 5})})
+        assert await subject.remove_out_of_scope({1}, AsyncMock(return_value=REPO_MISSING)) is True
+        remover.remove_group.assert_not_awaited()
+        sync_point.delete_sync_point.assert_awaited_once()  # the marker alone
+
+    async def test_taking_a_hidden_repository_out_of_the_filter_removes_it_at_once(self) -> None:
+        subject, _, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": get_epoch_timestamp_in_ms()})})
+        assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=False)) is True
+        assert [c.args[0] for c in remover.remove_group.await_args_list][-1] == "1"
+
+    async def test_an_unreadable_marker_removes_nothing(self) -> None:
+        subject, _, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
+        with pytest.raises(RuntimeError):
+            await subject.remove_out_of_scope(set(), AsyncMock(return_value=False))
+        remover.remove_group.assert_not_awaited()
+
+    async def test_a_full_sync_keeps_the_records_of_a_hidden_repository(self) -> None:
+        subject, p, _, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": get_epoch_timestamp_in_ms()})})
+        p.full_sync_running = MagicMock(return_value=True)
+        p.note_kept_record_group = AsyncMock()
+        p.note_kept_records = MagicMock()
+        p.get_records_in_record_group = AsyncMock(side_effect=lambda c, g, *a, **k: [_record("r-" + g, g)] if g == "1-work-items" else [])
+        await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING))
+        assert p.note_kept_record_group.await_count == 4
+        p.note_kept_records.assert_any_call("conn", ["r-1-work-items"])
 
     async def test_in_scope_and_trash_marked_groups_are_left_alone(self) -> None:
         subject, p, remover, _ = self._subject([
@@ -391,7 +487,7 @@ class TestScopeResolution:
         assert sync.failures
         sync.resolve_repo_scope = AsyncMock(return_value=([], True))
         await sync.sync_all_repos()
-        c.repo_scope.remove_out_of_scope.assert_awaited_once_with(set(), sync._still_in_scope)
+        c.repo_scope.remove_out_of_scope.assert_awaited_once_with(set(), sync._still_in_scope, c.run_state.note)
         c.repo_scope.remove_empty_orgs.assert_awaited_once_with(set())
 
     async def test_a_failed_removal_still_syncs_the_repositories_in_scope(self) -> None:
@@ -467,7 +563,26 @@ class TestScopeResolution:
         c.runtime.ds_call = AsyncMock(return_value=failed_response("Bad Gateway", status_code=502))
         assert await ProjectsSync(c)._still_in_scope(7) is None
         c.runtime.ds_call = AsyncMock(return_value=failed_response("Not Found", status_code=404))
-        assert await ProjectsSync(c)._still_in_scope(7) is False
+        assert await ProjectsSync(c)._still_in_scope(7, "acme/widgets") == REPO_MISSING
+
+    async def test_a_404_for_a_repository_the_filter_dropped_is_out(self) -> None:
+        c = make_mock_connector()
+        c.sync_filters = _filters(repo_ids=["acme/other"])
+        c.runtime.ds_call = AsyncMock(return_value=failed_response("Not Found", status_code=404))
+        assert await ProjectsSync(c)._still_in_scope(7, "acme/widgets") is False
+
+    async def test_a_404_without_a_stored_name_is_hidden_not_removed(self) -> None:
+        c = make_mock_connector()
+        c.sync_filters = _filters(repo_ids=["acme/other"])
+        c.runtime.ds_call = AsyncMock(return_value=failed_response("Not Found", status_code=404))
+        assert await ProjectsSync(c)._still_in_scope(7) == REPO_MISSING
+
+    async def test_a_403_is_never_a_missing_repository(self) -> None:
+        """An SSO or permission refusal says nothing about the repository being gone."""
+        c = make_mock_connector()
+        c.sync_filters = _filters(repo_ids=["acme/widgets"])
+        c.runtime.ds_call = AsyncMock(return_value=failed_response("Resource protected by SAML", status_code=403))
+        assert await ProjectsSync(c)._still_in_scope(7, "acme/widgets") is None
 
 
 class TestConnectorGuards:
