@@ -3561,18 +3561,23 @@ class ConfluenceConnector(BaseConnector):
         noted = await self.pages_sync_point.read_sync_point(self._inline_images_key(page_id)) or {}
         return noted.get("revision") == stored.external_revision_id
 
-    async def _recorded_attachment_names(self, page_id: str) -> frozenset[str]:
-        """File names of the page's stored attachment records (folders aside).
+    async def _recorded_attachments(self, page_id: str) -> dict[str, frozenset[str]]:
+        """The attachment ids and file names of the page's stored attachment records (folders aside).
 
-        A body image is matched to its record by name, since a record keeps no Media id; a sync
-        removes a shown image's record only when the body shows it under that name.
+        A record keeps no Media id, so a body image the attachment list cannot resolve is matched
+        to its record by name; a sync removes a shown image's record only when the body shows it
+        under the attachment's title.
         """
-        children = await self.data_entities_processor.get_records_by_parent(
-            connector_id=self.connector_id, parent_external_record_id=page_id
-        )
-        return frozenset(
-            _normalized_name(c.record_name) for c in children if c.record_type == RecordType.FILE and not _is_folder(c)
-        )
+        children = [
+            c for c in await self.data_entities_processor.get_records_by_parent(
+                connector_id=self.connector_id, parent_external_record_id=page_id
+            )
+            if c.record_type == RecordType.FILE and not _is_folder(c)
+        ]
+        return {
+            "recorded_ids": frozenset(str(c.external_record_id) for c in children),
+            "recorded_names": frozenset(_normalized_name(c.record_name) for c in children),
+        }
 
     @staticmethod
     def _attachment_names(attachments: list[dict[str, Any]], attachment_id: str) -> set[str]:
@@ -6238,7 +6243,7 @@ class ConfluenceConnector(BaseConnector):
                     attachment_mime_types=attachment_mime_types,
                     attachments_data=attachments_data,
                     record_type=record.record_type,
-                    recorded_names=await self._recorded_attachment_names(record.external_record_id),
+                    **await self._recorded_attachments(record.external_record_id),
                 )
 
                 # Serialize and stream
@@ -6680,15 +6685,17 @@ class ConfluenceConnector(BaseConnector):
         content_type: str = "page",
         attachments_data: list[dict[str, Any]] | None = None,
         recorded_names: frozenset[str] = frozenset(),
+        recorded_ids: frozenset[str] = frozenset(),
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """
         Create a media fetcher callback bound to a specific Confluence page.
 
         Attachment metadata is loaded at most once per page and discarded when
-        streaming for that page completes. ``recorded_names`` are the file names of the
-        page's stored attachment records: an image shown under one of them that a sync
-        may remove (see ``_removable_by_sync``) is inlined, or ``InlineImageUnavailable``
-        is raised so the page is not indexed without it.
+        streaming for that page completes. ``recorded_ids`` and ``recorded_names`` are the
+        attachment ids and file names of the page's stored attachment records. A body image
+        that has one of those records (by id when the list resolves it, else by name) and
+        that a sync may remove (see ``_removable_by_sync``) is inlined, or
+        ``InlineImageUnavailable`` is raised so the page is not indexed without it.
         """
         captured_page_id = page_id
         captured_content_type = content_type
@@ -6715,22 +6722,28 @@ class ConfluenceConnector(BaseConnector):
                 captured_content_type,
                 attachments=page_attachments,
             )
-            name = _normalized_name(alt_text)
-            if data_uri is None and name in recorded_names and self._removable_by_sync(
-                media_id, name, page_attachments or []
-            ):
-                raise InlineImageUnavailable(f"An image of page {captured_page_id} with a file record could not be inlined")
+            if data_uri is None:
+                name = _normalized_name(alt_text)
+                listed = page_attachments or []
+                attachment_id = self._resolve_confluence_attachment_id(
+                    {"id": media_id, "filename": name, "alt": name}, listed
+                )
+                # By id when the list resolves it (a renamed file keeps its old record name), else by name.
+                recorded = str(attachment_id) in recorded_ids if attachment_id else name in recorded_names
+                if recorded and self._removable_by_sync(attachment_id, name, listed):
+                    raise InlineImageUnavailable(
+                        f"An image of page {captured_page_id} with a file record could not be inlined"
+                    )
             return data_uri
 
         return fetcher
 
-    def _removable_by_sync(self, media_id: str, name: str, attachments: list[dict[str, Any]]) -> bool:
-        """Whether a sync may remove the file record of the body image ``media_id`` shown as ``name``.
+    def _removable_by_sync(self, attachment_id: str | None, name: str, attachments: list[dict[str, Any]]) -> bool:
+        """Whether a sync may remove the file record of the body image resolved to ``attachment_id``, shown as ``name``.
 
         Mirrors the sync's rule (a listed image shown under its title, of listed size, not left out by
         ``images_not_inlined``). An image the list cannot settle counts as removable.
         """
-        attachment_id = self._resolve_confluence_attachment_id({"id": media_id, "filename": name, "alt": name}, attachments)
         att = next((a for a in attachments if attachment_id and a.get("id") == attachment_id), None)
         if att is None:
             return True
@@ -7117,6 +7130,7 @@ class ConfluenceConnector(BaseConnector):
         attachments_data: list[dict[str, Any]] | None = None,
         record_type: RecordType | None = None,
         recorded_names: frozenset[str] = frozenset(),
+        recorded_ids: frozenset[str] = frozenset(),
     ) -> BlocksContainer:
         """
         Parse Confluence page ADF content into BlocksContainer with comments.
@@ -7166,7 +7180,8 @@ class ConfluenceConnector(BaseConnector):
         # A sync removes the file records of the body's images once the page is indexed with them,
         # so the body's fetcher fails the page rather than leave one of those out.
         body_media_fetcher = self._create_confluence_media_fetcher(
-            page_id, content_type, attachments_data=attachments_data, recorded_names=recorded_names,
+            page_id, content_type, attachments_data=attachments_data,
+            recorded_names=recorded_names, recorded_ids=recorded_ids,
         )
 
         # 1. Parse ADF content to blocks (title prepended inside parse_adf as block 0)

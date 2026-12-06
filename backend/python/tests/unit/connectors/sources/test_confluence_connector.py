@@ -7899,7 +7899,7 @@ class TestFetchConfluenceMediaAsBase64:
     @staticmethod
     def _body_fetcher(
         download: Callable[..., AsyncIterator[bytes]], *, listed: list[dict[str, Any]] | None = None,
-        recorded: frozenset[str] = frozenset({"logo.png"}),
+        recorded: frozenset[str] = frozenset({"logo.png"}), recorded_ids: frozenset[str] = frozenset({"att-1"}),
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """The page body's media fetcher, for a page with an image attachment logo.png listed at 10 bytes."""
         c = _mk_connector()
@@ -7908,7 +7908,9 @@ class TestFetchConfluenceMediaAsBase64:
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         if listed is None:
             listed = [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": 10, "fileId": "file-id"}]
-        return c._create_confluence_media_fetcher("100", "page", attachments_data=listed, recorded_names=recorded)
+        return c._create_confluence_media_fetcher(
+            "100", "page", attachments_data=listed, recorded_names=recorded, recorded_ids=recorded_ids,
+        )
 
     @staticmethod
     def _failing(status: int | None) -> Callable[..., AsyncIterator[bytes]]:
@@ -7949,7 +7951,16 @@ class TestFetchConfluenceMediaAsBase64:
     @pytest.mark.asyncio
     async def test_failure_without_a_record_leaves_the_image_out(self) -> None:
         """No record depends on it: the page is indexed with a text reference, as before."""
-        assert await self._body_fetcher(self._failing(503), recorded=frozenset())("file-id", "logo.png") is None
+        fetch = self._body_fetcher(self._failing(503), recorded=frozenset(), recorded_ids=frozenset())
+        assert await fetch("file-id", "logo.png") is None
+
+    @pytest.mark.asyncio
+    async def test_renamed_image_with_a_record_fails_the_page(self) -> None:
+        """The record keeps the old name; the list resolves the image to the recorded attachment by its file id."""
+        listed = [{"id": "att-1", "title": "new.png", "mediaType": "image/png", "fileSize": 10, "fileId": "file-id"}]
+        fetch = self._body_fetcher(self._failing(404), listed=listed, recorded=frozenset({"old.png"}))
+        with pytest.raises(InlineImageUnavailable):
+            await fetch("file-id", "new.png")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("listed", [
