@@ -418,7 +418,7 @@ class FakeConfigService:
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
         self.connector_id = connector_id
         self.config = config
-        self.saved: dict[str, Any] = {}
+        self.saved: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
@@ -433,6 +433,12 @@ class FakeConfigService:
         if await self.get_config(path) != expected:
             return False
         return await self.set_config(path, new)
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.saved if k.startswith(directory)]
+
+    async def delete_config(self, path: str) -> bool:
+        return self.saved.pop(path, None) is not None
 
 
 async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # noqa: ANN401

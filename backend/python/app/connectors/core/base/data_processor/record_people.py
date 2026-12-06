@@ -49,6 +49,14 @@ MAX_LINKED_PEOPLE = 100
 # members, so the edge cap alone does not bound the work.
 MAX_PERSON_LOOKUPS = 200
 
+# Roles a record names one person in. The first link in each is kept (a typed field's before the base record's
+# SourcePerson), so a record never holds two people in one; the record query reads someone else in one of these
+# roles as ruling a person out (``record_fields.SINGLE_PERSON_ROLES``).
+SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
+    EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
+    EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
+})
+
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are
 # derived data that a later sync or the backfill repairs, so a rejected write
@@ -380,6 +388,8 @@ async def link_record_people(
     if links:
         await resolver.prefetch(links)
     seen: set[tuple[str, str, str]] = set()
+    held: set[EntityRelations] = set()
+    second_in_one_person_role = 0
     edges: list[dict] = []
     now = get_epoch_timestamp_in_ms()
     for link in links:
@@ -394,6 +404,11 @@ async def link_record_people(
         target = await resolver.resolve(link)
         if target is None or (*target, link.edge_type.value) in seen:
             continue
+        if link.edge_type in SINGLE_PERSON_EDGES:
+            if link.edge_type in held:
+                second_in_one_person_role += 1
+                continue
+            held.add(link.edge_type)
         seen.add((*target, link.edge_type.value))
         edge = {
             "_from": f"{CollectionNames.RECORDS.value}/{record.id}",
@@ -408,6 +423,9 @@ async def link_record_people(
             edge["sourceTimestamp"] = link.source_timestamp
         edges.append(edge)
 
+    if second_in_one_person_role:
+        logger.info("Record %s names %d more people in a one-person role; linked the first",
+                    record.id, second_in_one_person_role)
     if resolver.failed:
         logger.warning("Record %s: %d people could not be written", record.id, resolver.failed)
     collections = [CollectionNames.USERS.value, CollectionNames.PEOPLE.value]

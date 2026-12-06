@@ -36,6 +36,7 @@ from app.services.graph_db.postgres.kg.dependents import (
 from app.services.graph_db.postgres.kg.locks import NeedLocks, bump
 from app.services.graph_db.postgres.kg.model import (
     COLL_CODE,
+    CPU,
     KIND,
     MAX_ID,
     RECORD_COLLS,
@@ -48,6 +49,7 @@ from app.services.graph_db.postgres.kg.reader import (
 )
 from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.services.permissions import classes
+from app.utils.threaded import to_thread_in
 
 if TYPE_CHECKING:
     from app.core.db import Tx
@@ -268,6 +270,18 @@ def _need(app_ids: set[str], locked: set[str] | None, *, org_wide: bool) -> None
         raise NeedLocks(missing)
 
 
+def _compile(nodes: dict[str, StampNode], by_app: dict[str, list[str]], facts: dict[str, StampApp]) -> dict[str, classes.Klass | classes.Refusal]:
+    """The class of each member of ``by_app`` (pure: on :data:`CPU`, off the event loop)."""
+    shallow = classes.check_shallow(nodes) is None
+    result: dict[str, classes.Klass | classes.Refusal] = {}
+    for a, members in by_app.items():
+        f = facts.get(aid(a))
+        comp = classes.Compiler(nodes, a, opens=f.opens, group_level=f.has_group_level, shallow=shallow) if f else None
+        for i in members:
+            result[i] = comp.compile(i) if comp else classes.Refusal("no_app")
+    return result
+
+
 async def stamp_keys(tx: Tx, org: str, keys: set[Key], st: StampStats | None = None, *, app_sks: dict[str, int] | None = None,
                      facts: dict[str, StampApp] | None = None, dry: bool = False, skip_apps: set[str] | None = None, known: dict[str, StampNode] | None = None, locked: set[str] | None = None,
                      org_wide: bool = False) -> StampStats:
@@ -297,13 +311,7 @@ async def stamp_keys(tx: Tx, org: str, keys: set[Key], st: StampStats | None = N
         extra_sks, extra_facts = await _facts(tx, org, w, more)
         app_sks |= extra_sks
         facts |= extra_facts
-    shallow = classes.check_shallow(nodes) is None
-    result: dict[str, classes.Klass | classes.Refusal] = {}
-    for a, members in by_app.items():
-        f = facts.get(aid(a))
-        comp = classes.Compiler(nodes, a, opens=f.opens, group_level=f.has_group_level, shallow=shallow) if f else None
-        for i in members:
-            result[i] = comp.compile(i) if comp else classes.Refusal("no_app")
+    result = await to_thread_in(CPU, _compile, nodes, by_app, facts)
     literals = {x for k in result.values() if isinstance(k, classes.Klass) for c in k.clauses for x in c if x != SELF}
     sk = await _sks(tx, org, w, {stampgraph.split(i) for i in {*present, *literals} if i in nodes}, create=not dry)
     sk_of = {i: sk[stampgraph.split(i)] for i in {*present, *literals} if i in nodes and stampgraph.split(i) in sk}
