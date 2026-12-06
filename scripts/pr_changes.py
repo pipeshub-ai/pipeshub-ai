@@ -313,6 +313,11 @@ CONNECTOR_SHARDS = {
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
     "connectors-5": ("google_drive_workspace", "s3", "nextcloud_sim"),
+    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
+    "connectors-4": (
+        "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "salesforce",
+    ),
+    "connectors-5": ("google_drive_workspace", "s3"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -469,6 +474,9 @@ CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "gmail": ("connectors-3",),
     "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
     "jira": ("connectors-1", "connectors-4", "core"),
+    "gmail": ("connectors-4",),
+    "google_drive_workspace": ("connectors-2", "connectors-4"),
+    "jira": ("connectors-1", "connectors-4"),
     "minio": ("core",),
     "postgres": ("core",),
     "s3": ("connectors-1", "core"),

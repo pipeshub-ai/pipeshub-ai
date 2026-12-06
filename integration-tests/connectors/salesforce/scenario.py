@@ -7,7 +7,7 @@ on Acme owned by the admin; tasks under each deal and one under nothing; two pro
 on the Acme account; a file on both raj's deal and the case.
 """
 
-DOMAIN = "acme.com"
+DOMAIN = "simcorp.example.com"
 
 
 def scenario(admin_email: str | None = None) -> dict:
