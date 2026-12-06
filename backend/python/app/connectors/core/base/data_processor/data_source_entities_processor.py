@@ -80,6 +80,7 @@ from app.connectors.core.sync.run_context import (
     SkipReason,
     SyncRunStats,
     current_run_stats,
+    get_permission_scope_id,
     get_run_sync_id,
 )
 from app.connectors.core.sql.graph_links import move_incoming_relations
@@ -2032,11 +2033,12 @@ class DataSourceEntitiesProcessor:
         not written (that would hold a second connection): ``AccessLimitOwed`` is raised instead, and the writers
         that open one call ``limit_if_licence_lapsed`` before it.
 
-        Inside a sync run (``get_run_sync_id``), once the run has skipped it skips to its end, even if the licence
-        comes back: a connector that skipped a source read earlier in the run would otherwise have that empty answer
-        written as the source's access. A write outside a run, such as a webhook's, reads the licence every time."""
+        Inside a sync run or a reindex batch (``get_permission_scope_id``), once it has skipped it skips to its end,
+        even if the licence comes back: a connector that skipped a source read earlier in it would otherwise have that
+        empty answer written as the source's access. Any other write, such as a webhook's, reads the licence every
+        time."""
         read: dict[str, Any] = {}
-        run_id = get_run_sync_id()
+        run_id = get_permission_scope_id()
         held = self.__dict__.setdefault("_skips_held", {})
         if run_id is None or held.get(connector_id) != run_id:
             if not await self._unlicensed(connector_id, read):

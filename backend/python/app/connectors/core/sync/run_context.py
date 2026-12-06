@@ -12,9 +12,12 @@ line reads.
 """
 
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
+from uuid import uuid4
 
 _run_sync_id: ContextVar[str | None] = ContextVar("run_sync_id", default=None)
 
@@ -29,6 +32,25 @@ def get_run_sync_id() -> str | None:
 
 def reset_run_sync_id(token: Token) -> None:
     _run_sync_id.reset(token)
+
+
+_permission_scope_id: ContextVar[str | None] = ContextVar("permission_scope_id", default=None)
+
+
+@contextmanager
+def permission_skip_scope() -> Iterator[None]:
+    """Work outside a sync run that reads the source and then writes what it read, such as a reindex batch: a
+    permission write skipped in it keeps it skipping to its end, as a sync run does (``skips_permission_writes``)."""
+    token = _permission_scope_id.set(str(uuid4()))
+    try:
+        yield
+    finally:
+        _permission_scope_id.reset(token)
+
+
+def get_permission_scope_id() -> str | None:
+    """The sync run, or else the ``permission_skip_scope``, that a held permission skip belongs to."""
+    return _run_sync_id.get() or _permission_scope_id.get()
 
 
 class RecordOutcome(StrEnum):

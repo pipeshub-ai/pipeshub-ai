@@ -30,7 +30,11 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     permission_sync_licensed,
 )
 from app.connectors.core.base.data_store.graph_data_store import _OPEN_TRANSACTION
-from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+from app.connectors.core.sync.run_context import (
+    permission_skip_scope,
+    reset_run_sync_id,
+    set_run_sync_id,
+)
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.models.entities import AppUser
@@ -138,6 +142,18 @@ async def test_a_run_that_skipped_keeps_skipping_after_the_licence_returns_until
         assert await proc.skips_permission_writes("A") is False, "the next run reads the licence again"
     finally:
         reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_batch_that_skipped_keeps_skipping_after_the_licence_returns() -> None:
+    """A reindex runs outside a sync run: its batch holds a skip the same way, and the next batch starts afresh."""
+    proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is True
+        proc.config_service = _config(LICENSED)
+        assert await proc.skips_permission_writes("A") is True, "same batch: still skipped"
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is False, "the next batch reads the licence again"
 
 
 @pytest.mark.asyncio
