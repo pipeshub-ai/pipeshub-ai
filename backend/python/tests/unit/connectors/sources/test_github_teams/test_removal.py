@@ -260,6 +260,113 @@ class TestIssuePaging:
         c.issue_reconciler.reconcile.assert_not_awaited()
         sync._write_checkpoint.assert_not_awaited()
 
+    async def _incremental(self, listed: list, *, since: int, stored_total: int, source_total: int,  # noqa: ANN202
+                           stored_top: int | None = None, **extra):
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock(return_value=ok_response(listed))
+        c.comments.clean_github_content = AsyncMock(return_value=("", []))
+        c.indexing_filters = None
+        c.issue_reconciler.source_total = AsyncMock(return_value=source_total)
+        sync = IssuesSync(c)
+        sync._read_checkpoint = AsyncMock(
+            return_value={"last_sync_time": since * 1000, "issue_total": stored_total,
+                          **({"issue_top_number": stored_top} if stored_top is not None else {}), **extra})
+        sync._write_checkpoint = AsyncMock()
+        assert await sync.fetch_issues_batched(make_repo()) is True
+        return c, sync
+
+    async def test_the_issue_listed_again_at_the_checkpoint_second_is_not_counted_as_new(self) -> None:
+        """GitHub's `since` is inclusive, so the newest issue (never edited since it was made) comes
+        back every sync. It is already in the stored total: counting it forced a sweep each time."""
+        c, _ = await self._incremental([_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5, stored_top=5)
+        c.issue_reconciler.reconcile.assert_not_awaited()
+
+    async def test_an_issue_made_after_the_checkpoint_is_counted_and_needs_no_sweep(self) -> None:
+        c, sync = await self._incremental([_gh_issue(6, 1001)], since=1000, stored_total=5, source_total=6)
+        c.issue_reconciler.reconcile.assert_not_awaited()
+        (_group, written), _ = sync._write_checkpoint.await_args
+        assert written["issue_total"] == 6 and written["last_sync_time"] == 1001 * 1000
+
+    async def test_a_removal_beside_the_listed_again_issue_still_sweeps(self) -> None:
+        """Detection is unchanged: the total fell by one, nothing was created, so the sweep runs."""
+        c, _ = await self._incremental([_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=4)
+        c.issue_reconciler.reconcile.assert_awaited_once()
+
+    async def test_a_removal_hidden_by_a_new_issue_still_sweeps(self) -> None:
+        """One issue made, one deleted: the total is unchanged but the created count is 1."""
+        c, _ = await self._incremental(
+            [_gh_issue(5, 1000), _gh_issue(6, 1001)], since=1000, stored_total=5, source_total=5)
+        c.issue_reconciler.reconcile.assert_awaited_once()
+
+    async def test_the_watermark_moves_past_pr_stubs_the_listing_skips(self) -> None:
+        """Only issues moved the watermark, so every PR updated after the newest issue was listed
+        again each sync. The PR listing has its own checkpoint, so nothing needs the stubs."""
+        stub = _gh_issue(9, 2000)
+        stub.html_url = "https://github.com/acme/widgets/pull/9"
+        c, sync = await self._incremental([stub], since=1000, stored_total=5, source_total=5)
+        c.data_entities_processor.on_new_records.assert_not_awaited()
+        sync._write_checkpoint.assert_awaited_once()
+        (_group, written), _ = sync._write_checkpoint.await_args
+        assert written["last_sync_time"] == 2000 * 1000
+        assert written["issue_top_number"] == 9  # PRs share the issue numbering
+        c.issue_reconciler.reconcile.assert_not_awaited()
+
+    async def test_an_issue_transferred_in_is_counted_by_its_number_not_its_age(self) -> None:
+        """A transferred issue keeps its created_at but takes the next number here. One transferred
+        out and one in leaves the total unchanged: the created count must be 1 so the sweep runs."""
+        moved = _gh_issue(7, 1001)
+        moved.created_at = datetime.fromtimestamp(10, tz=timezone.utc)
+        c, _ = await self._incremental(
+            [moved, _gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5, stored_top=6)
+        c.issue_reconciler.reconcile.assert_awaited_once()
+
+    async def test_listed_again_issue_below_the_stored_top_is_not_counted(self) -> None:
+        c, sync = await self._incremental(
+            [_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5, stored_top=5)
+        c.issue_reconciler.reconcile.assert_not_awaited()
+
+    async def test_an_issue_made_in_the_checkpoint_second_is_counted_by_number(self) -> None:
+        """Was missed by the creation-time rule (QA-S2-2): a deletion beside it hid itself."""
+        c, _ = await self._incremental(
+            [_gh_issue(6, 1000), _gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5, stored_top=5)
+        c.issue_reconciler.reconcile.assert_awaited_once()
+
+    async def test_pr_numbers_between_issues_do_not_count(self) -> None:
+        stub = _gh_issue(6, 1001)
+        stub.html_url = "https://github.com/acme/widgets/pull/6"
+        c, sync = await self._incremental(
+            [_gh_issue(7, 1002), stub], since=1000, stored_total=5, source_total=6, stored_top=5)
+        c.issue_reconciler.reconcile.assert_not_awaited()
+        (_g, written), _ = sync._write_checkpoint.await_args
+        assert written["issue_top_number"] == 7 and written["issue_total"] == 6
+
+    async def test_without_a_stored_top_the_issue_listed_again_counts_and_sweeps_once(self) -> None:
+        """A checkpoint from before the top was kept (the first sync after an upgrade): count as
+        before, at or after the checkpoint second. The overcount costs one sweep; undercounting
+        could let a removal beside a transfer-in go unseen. The top is stored for next time."""
+        c, sync = await self._incremental([_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5)
+        c.issue_reconciler.reconcile.assert_awaited_once()
+        (_g, written), _ = sync._write_checkpoint.await_args
+        assert written["issue_top_number"] == 5
+
+    async def test_a_stored_top_that_is_not_a_number_is_ignored(self) -> None:
+        """Only a damaged store holds one; comparing it with an int must not stop the issue sync."""
+        c, sync = await self._incremental(
+            [_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=5, stored_top="1")
+        c.issue_reconciler.reconcile.assert_awaited_once()
+        (_g, written), _ = sync._write_checkpoint.await_args
+        assert written["issue_top_number"] == 5
+
+    async def test_a_resumed_listing_keeps_its_top_and_count(self) -> None:
+        """Stopped after page 1 listed #9 (new, counted once); the resume must not lose either."""
+        resume = {"listing_resume_page": 2, "listing_resume_since": 1000 * 1000, "listing_resume_created": 1,
+                  "listing_resume_top": 9, "listing_resume_watermark": 1005 * 1000}
+        c, sync = await self._incremental(
+            [_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=6, stored_top=5, **resume)
+        c.issue_reconciler.reconcile.assert_not_awaited()  # 5 + 1 created == 6
+        (_g, written), _ = sync._write_checkpoint.await_args
+        assert written["issue_top_number"] == 9 and written["listing_resume_top"] is None
+
     async def test_unknown_total_fails_the_step_and_removes_nothing(self) -> None:
         c = make_mock_connector()
         c.runtime.ds_call = AsyncMock(return_value=ok_response([]))

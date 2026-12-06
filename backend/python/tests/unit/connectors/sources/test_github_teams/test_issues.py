@@ -364,6 +364,7 @@ _RESUME = {
     "listing_resume_since": None,
     "listing_resume_watermark": 1_800_000_000_000,
     "listing_resume_created": 100,
+    "listing_resume_top": 99,
     "listing_resume_window": None,
 }
 
@@ -404,6 +405,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -425,6 +427,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 

@@ -132,9 +132,9 @@ def _second(value: datetime | None) -> int | None:
     return int(aware.timestamp())
 
 
-def _before(a: datetime | None, b: datetime | None) -> bool:
+def _after(a: datetime | None, b: datetime | None) -> bool:
     sa, sb = _second(a), _second(b)
-    return sa is not None and sb is not None and sa < sb
+    return sa is not None and sb is not None and sa > sb
 
 
 def _status_from_issue(issue: Any) -> str:
@@ -286,6 +286,9 @@ class IssuesSync:
         cursor: str | None = None
         created: set[int] = set()  # issues created since the last sync
         created_before = 0  # counted by the interrupted listing this one reads on from
+        stored_top = checkpoint.get(GitHubLiterals.ISSUE_TOP.value)
+        stored_top = stored_top if isinstance(stored_top, int) else None
+        top_seen = stored_top or 0
         processed = 0
         watermarks: dict[str, int] = {}
         stored_page = 0  # the place this listing reads on from, if any
@@ -304,6 +307,8 @@ class IssuesSync:
                 # moves a later one onto it. Reading the page before again covers that.
                 page -= 1
             created_before = resume.get(GitHubLiterals.RESUME_CREATED.value) or 0
+            resumed_top = resume.get(GitHubLiterals.RESUME_TOP.value)
+            top_seen = max(top_seen, resumed_top if isinstance(resumed_top, int) else 0)
             if resume.get(GitHubLiterals.RESUME_WATERMARK.value):
                 watermarks[group_id] = resume[GitHubLiterals.RESUME_WATERMARK.value]
             self.logger.info("Reading on with the issues of %s from page %s, where the last sync stopped",
@@ -322,6 +327,7 @@ class IssuesSync:
                     GitHubLiterals.RESUME_SINCE.value: since_ms,
                     GitHubLiterals.RESUME_WATERMARK.value: watermarks.get(group_id),
                     GitHubLiterals.RESUME_CREATED.value: created_before + len(created),
+                    GitHubLiterals.RESUME_TOP.value: top_seen or None,
                     GitHubLiterals.RESUME_WINDOW.value: rolling,
                 })
                 await self._write_checkpoint(group_id, dict(saved_place))
@@ -368,12 +374,25 @@ class IssuesSync:
                 await save_place()
                 return False
             processed += len(items)
+            # GitHub's `since` is inclusive: the issue updated at the checkpoint's own second is
+            # listed again, and it was already in the stored total. A new issue, or one
+            # transferred in, takes the next number (one sequence for issues and PRs), so count
+            # the issues numbered above the stored top. Without one (a checkpoint from before
+            # it was kept), count those created at or after the checkpoint's second: that
+            # overcounts the issue listed again, which only costs one sweep.
             created.update(
                 i.number for i in items
                 if "/pull/" not in (getattr(i, "html_url", "") or "")
-                # The checkpoint's own second counts: overcounting only costs a sweep.
-                and (since_dt is None or not _before(i.created_at, since_dt))
+                and (i.number > stored_top if stored_top is not None
+                     else since_dt is None or not _after(since_dt, i.created_at))
             )
+            top_seen = max([top_seen, *(i.number for i in items)])
+            # PR stubs are read from the PR listing, but the issues listing returns them too.
+            # Move the watermark past them, or each sync lists every PR updated after the
+            # newest issue again.
+            for i in items:
+                if "/pull/" in (getattr(i, "html_url", "") or "") and isinstance(i.updated_at, datetime):
+                    watermarks[group_id] = max(watermarks.get(group_id, 0), datetime_to_epoch_ms(i.updated_at))
 
             if len(items) < len(listed) or len(listed) < ISSUE_PAGE_SIZE:
                 break
@@ -421,6 +440,8 @@ class IssuesSync:
             new_checkpoint[GitHubLiterals.LAST_SYNC_TIME.value] = watermarks[group_id]
         if total is not None:
             new_checkpoint[GitHubLiterals.ISSUE_TOTAL.value] = total
+            if top_seen:
+                new_checkpoint[GitHubLiterals.ISSUE_TOP.value] = top_seen
         if ok:
             # With the watermark. A failed check leaves the old watermark, so the next
             # sync reads on from the saved place and checks again, not from page 1.
