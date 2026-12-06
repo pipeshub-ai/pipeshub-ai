@@ -191,3 +191,16 @@ async def test_a_layer_over_the_size_cap_or_not_a_pdf_is_not_read(monkeypatch: p
     gone = _blob()
     gone.read_binary_from_storage = AsyncMock(side_effect=RuntimeError("404"))
     assert await read(gone) is None
+
+
+async def test_an_oversize_layer_is_refused_by_the_store_before_it_is_read_whole() -> None:
+    """The cap goes to the storage read, so a layer larger than its original is never held whole to be measured."""
+    from app.modules.transformers.blob_storage import StoredObjectTooLarge
+
+    blob = _blob()
+    blob.read_binary_from_storage = AsyncMock(side_effect=StoredObjectTooLarge("d"))
+    logger = MagicMock()
+
+    assert await viewing.read_layer(blob, logger, org_id="org-1", record_id="rec-1", document_id="d") is None
+    blob.read_binary_from_storage.assert_awaited_once_with("org-1", "d", max_bytes=viewing.max_layer_bytes())
+    logger.warning.assert_not_called()

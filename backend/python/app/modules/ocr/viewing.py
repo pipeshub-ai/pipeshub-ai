@@ -134,13 +134,18 @@ async def layer_name(
 
 async def read_layer(blob: BlobStorage, logger: logging.Logger, *, org_id: str, record_id: str, document_id: str) -> bytes | None:
     """The stored layered copy, or None when it cannot be read, is over the size cap or is not a PDF."""
+    from app.modules.transformers.blob_storage import StoredObjectTooLarge
+
     try:
-        content = await blob.read_binary_from_storage(org_id, document_id)
-    except Exception as exc:
-        logger.warning("ocr.layer_read_failed record_id=%s error_class=%s", record_id, type(exc).__name__)
-        return None
-    if len(content) > max_layer_bytes():
+        # Refused by size before it is read whole: the layer can be larger than its original.
+        content = await blob.read_binary_from_storage(org_id, document_id, max_bytes=max_layer_bytes())
+        if len(content) > max_layer_bytes():
+            raise StoredObjectTooLarge(document_id)
+    except StoredObjectTooLarge:
         if log_once("ocr.viewing.layer_over_cap"):
             logger.info("ocr.layer_over_cap record_id=%s max_bytes=%d", record_id, max_layer_bytes())
+        return None
+    except Exception as exc:
+        logger.warning("ocr.layer_read_failed record_id=%s error_class=%s", record_id, type(exc).__name__)
         return None
     return content if content.startswith(b"%PDF-") else None

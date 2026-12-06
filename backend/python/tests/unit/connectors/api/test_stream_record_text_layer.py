@@ -10,9 +10,11 @@ the source holds now are the revision the copy was made from, and never to a req
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import random
 import tracemalloc
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -81,7 +83,7 @@ class LayerWorld(World):
 
         return StreamingResponse(chunks(), media_type="application/pdf")
 
-    async def _storage_read(self, _org: str, _doc: str) -> bytes:
+    async def _storage_read(self, _org: str, _doc: str, **_kwargs: Any) -> bytes:
         self.order.append("storage")
         if isinstance(self.layer_bytes, BaseException):
             raise self.layer_bytes
@@ -100,8 +102,8 @@ class LayerWorld(World):
         graph.get_document = AsyncMock(side_effect=get_document)
         return graph
 
-    async def open(self, *, text_layer: Any = True, asks: bool = True) -> Any:
-        kwargs = {} if text_layer is None else {"textLayer": text_layer}
+    @contextlib.contextmanager
+    def patched(self):
         with patch("app.connectors.sources.localKB.connector.StorageDocuments") as sd, \
                 patch("app.modules.transformers.blob_storage.BlobStorage", return_value=self.blob), \
                 patch.object(viewing, "_serves_layers", AsyncMock(return_value=self.serves)), \
@@ -109,6 +111,11 @@ class LayerWorld(World):
                 patch.object(router_mod, "refuse_hidden_demo_record", new=AsyncMock()), \
                 patch.object(router_mod, "refuse_outside_connection", new=AsyncMock()):
             sd.return_value.info = lambda org_id, doc, verify=False: self.info(None, org_id, doc, verify=verify)
+            yield
+
+    async def open(self, *, text_layer: Any = True, asks: bool = True) -> Any:
+        kwargs = {} if text_layer is None else {"textLayer": text_layer}
+        with self.patched():
             return await router_mod.stream_record(
                 self.request(None, "org-1", asks), RECORD_ID, convertTo=None, version=None,
                 graph_provider=self.graph(), config_service=MagicMock(), **kwargs,
@@ -127,7 +134,9 @@ async def test_the_viewer_gets_the_layered_copy_whose_text_can_be_extracted(asks
     assert "quick brown fox" in _text_of(out.body)
     headers = {k.lower(): v for k, v in out.headers.items()}
     assert "etag" not in headers and headers["accept-ranges"] == "none"
-    world.blob.read_binary_from_storage.assert_awaited_once_with("org-1", "layer-doc")
+    world.blob.read_binary_from_storage.assert_awaited_once_with(
+        "org-1", "layer-doc", max_bytes=viewing.max_layer_bytes(),
+    )
 
 
 async def test_the_source_answers_before_storage_is_read() -> None:
@@ -157,6 +166,53 @@ async def test_a_download_gets_the_original(text_layer: Any) -> None:
     assert out.body == ORIGINAL
     assert world.record_reads == 0
     world.blob.read_binary_from_storage.assert_not_awaited()
+
+
+async def _download(world: LayerWorld) -> Any:
+    """The signed-URL download route, for the record the world's user may read."""
+    handler = MagicMock()
+    handler.validate_token.return_value = SimpleNamespace(
+        user_id="u1", record_id=RECORD_ID, additional_claims={"org_id": "org-1"},
+    )
+    with world.patched():
+        return await router_mod.download_file(
+            world.request(None, "org-1", False), "org-1", RECORD_ID, "KB", "token",
+            signed_url_handler=handler, graph_provider=world.graph(),
+        )
+
+
+async def _agent_content(world: LayerWorld) -> Any:
+    """The agent-facing internal content route, with a user-bound service token."""
+    with world.patched():
+        return await router_mod.get_record_content_internal(
+            world.request(None, "org-1", False), RECORD_ID, version=None, graph_provider=world.graph(),
+            config_service=MagicMock(), claims={"orgId": "org-1", "userId": "u1"},
+        )
+
+
+@pytest.mark.parametrize("route", [_download, _agent_content], ids=["download", "agent-content"])
+async def test_the_download_and_agent_content_routes_never_serve_the_layer(route: Any) -> None:
+    """Only the viewer's stream route asks for the layered copy; every other caller of the shared dispatch gets the
+    original, with the mode on and a layer kept for this very revision."""
+    world = LayerWorld(layer=KEPT)
+    out = await route(world)
+
+    assert await _body(out) == ORIGINAL
+    assert world.record_reads == 0
+    world.blob.read_binary_from_storage.assert_not_awaited()
+
+
+async def test_a_reader_admitted_only_by_a_full_publication_gets_the_layered_copy() -> None:
+    """A live ``full`` publication lets the reader read the original raw; the layer is OCR of those same bytes, so it
+    is served to them as to any reader of the original."""
+    world = LayerWorld(layer=KEPT)
+    world.access = None
+    admitted = AsyncMock(return_value=None)
+    with patch.object(router_mod, "_publication_raw_read", admitted):
+        out = await world.open()
+
+    admitted.assert_awaited_once()
+    assert out.body == LAYERED
 
 
 async def test_with_the_mode_or_the_switch_off_the_original_is_served_without_reading_the_record() -> None:
