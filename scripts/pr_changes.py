@@ -442,6 +442,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "confluence_dc": (),
     # Marked slack_sim, which no shard selects: it runs on dispatch only.
     "slack": (),
+    # Marked jira_dc_sim, which no shard selects: it runs on dispatch only.
+    "jira_dc": (),
 }
 # Shards whose suites import a connector test folder's helpers, beyond the
 # folder's own: MinIO's tests build on S3's, the personal GitHub suite on GitHub

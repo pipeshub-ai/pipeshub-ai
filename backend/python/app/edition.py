@@ -17,9 +17,17 @@ TELEMETRY_DEFAULT_ENABLED = True
 # same preview as ``argsPreview``, which the chat shows as it is.
 TOOL_ARGS_PREVIEW_CHARS = 2000
 
+# Request filter keys a build adds besides the standard ones. Like the selection keys they keep their case, are never
+# read as metadata terms, and reach ``extra_request_scopes`` as the request carried them. None here.
+EXTRA_REQUEST_FILTER_KEYS: tuple[str, ...] = ()
+
 # Extra migration module directories, relative to ``backend/`` (e.g. ``"db/extra/usage"``), added to the
 # ones under ``backend/db/versions/``. Read by ``backend/db`` by file path: keep this module import-free.
 EXTRA_MIGRATION_LOCATIONS: list[str] = []
+
+# One more family of server-set bounds, ANDed on every hit like a saved agent's, a project's and a connected app's.
+# Filter key -> what it lists (``apps``, ``recordGroups`` or ``records``); the family is the keys of one build. None here.
+EXTRA_BOUND_FILTER_KEYS: dict[str, str] = {}
 
 
 def structured_logging_provider() -> object:
