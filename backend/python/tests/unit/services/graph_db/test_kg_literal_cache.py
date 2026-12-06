@@ -118,3 +118,12 @@ async def test_a_spent_wait_takes_the_chunks_the_other_read_kept_so_far(monkeypa
     assert reads == [[1, 2], [3, 4]] and not other.done()
     second.set()
     await other
+
+
+async def test_with_the_cache_full_waiters_take_the_reads_own_answers(monkeypatch) -> None:
+    """The cache keeps nothing more (its cap is reached): the units that waited for a read still take its answers instead of reading the literals again one after another."""
+    monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
+    monkeypatch.setattr(kg_read, "LITERAL_CACHE_MAX", 0)
+    reads: list[list[int]] = []
+    got = await asyncio.gather(*(kg_read.literals(_Tx(reads), "o1", [1, 2]) for _ in range(4)))
+    assert reads == [[1, 2]] and got == [{1: ("n1", False), 2: ("n2", False)}] * 4 and kg_read.LITERALS_KEPT.size() == 0
