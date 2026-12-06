@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -36,7 +37,11 @@ def _connector(cls=JiraDataCenterConnector) -> JiraDataCenterConnector:
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     cs = MagicMock()
     cs.get_config = AsyncMock()
-    return cls(logging.getLogger("t"), dep, MagicMock(), cs, "c", "team", "u")
+    c = cls(logging.getLogger("t"), dep, MagicMock(), cs, "c", "team", "u")
+    # The store's links (guests included) are the stored users the test sets.
+    dep.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
+    return c
 
 
 def _ticket(**overrides) -> TicketRecord:
@@ -457,6 +462,22 @@ class TestAnAddressGivenToANewAccount:
 
         assert calls.mock_calls == [call.remove("c", "node-old"), call.link(listed)]
         assert c._stored_app_users == near, "the old account no longer counts as linked this run"
+
+    async def test_a_guest_link_given_to_a_new_account_loses_the_old_accounts_grants(self) -> None:
+        """A user with no org membership (a guest another connector wrote) is not among the stored org members, but
+        their link changes hands the same way: it is read from the store's links, guests included."""
+        member = _linked("m-key", "m@x.com", "node-m")
+        c, calls = self._linking([member])
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="node-m", source_user_id="m-key", email="m@x.com"),
+            SimpleNamespace(id="node-guest", source_user_id="JIRAUSER10001", email="g@x.com"),
+        ])
+        listed = [member, _linked("JIRAUSER10900", "g@x.com")]
+
+        await c._link_app_users(listed)
+
+        assert calls.mock_calls == [call.remove("c", "node-guest"), call.link(listed)]
+        assert c._stored_app_users == [member]
 
     async def test_the_link_pass_between_syncs_strips_before_it_links(self) -> None:
         """The link pass reads the stored links itself, so an instance that ran no sync still strips first."""
