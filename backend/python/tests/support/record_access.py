@@ -258,6 +258,7 @@ class InMemoryRecordAccess:
         scopes: Iterable[RowScope] = (),
         access: dict[str, Any] | None = None,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> AccessCheck:
         """The rule as main's ``check_access`` answers it: rows of the readable asked records and of the
         readable records carrying the asked virtual record ids, then the same citation choices."""

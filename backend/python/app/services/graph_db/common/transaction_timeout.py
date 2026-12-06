@@ -2,12 +2,22 @@
 a store that is still busy fails it in seconds rather than after a whole transaction timeout."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import inspect
+import math
+import time
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Iterator
+
+_T = TypeVar("_T")
+
+#: Extra client grace past a server-side query timeout, so the store's own
+#: timeout error surfaces first while a stalled driver or socket is still cut.
+READ_CLIENT_GRACE_SECONDS = 1.0
 
 _limit: ContextVar[float | None] = ContextVar("graph_transaction_timeout_limit", default=None)
 
@@ -28,3 +38,50 @@ def limited_transaction_timeout(configured: float) -> float:
     if limit is None:
         return configured
     return limit if configured <= 0 else min(configured, limit)
+
+
+def timeout_to_ms(timeout: float | None) -> int | None:
+    """Convert a positive timeout in seconds to milliseconds for PostgreSQL ``statement_timeout``."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
+
+
+def deadline_after_timeout(timeout: float | None) -> float | None:
+    """Monotonic deadline for ``timeout``, raising ``TimeoutError`` immediately when already non-positive."""
+    if timeout is None:
+        return None
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise TimeoutError("Graph read timeout exhausted")
+    return time.monotonic() + timeout
+
+
+def remaining_timeout(deadline: float | None) -> float | None:
+    """Seconds left until ``deadline``, raising ``TimeoutError`` once it has passed."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Graph read timeout exhausted")
+    return left
+
+
+async def run_with_read_timeout(
+    coro: "Awaitable[_T]",
+    timeout: float | None,
+    *,
+    grace: float = READ_CLIENT_GRACE_SECONDS,
+) -> _T:
+    """Await ``coro`` bounded client-side by ``timeout + grace`` when ``timeout`` is set."""
+    if timeout is None:
+        return await coro
+    return await asyncio.wait_for(coro, timeout=max(0.0, timeout) + grace)
+
+
+def accepts_timeout(fn: object) -> bool:
+    """Return True if ``fn`` can be called with a ``timeout`` keyword argument."""
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return "timeout" in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )

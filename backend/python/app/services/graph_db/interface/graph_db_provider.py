@@ -37,6 +37,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
+from app.services.graph_db.common.transaction_timeout import accepts_timeout
 from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
@@ -5590,6 +5591,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -5621,6 +5623,7 @@ class IGraphDBProvider(ABC):
                 user who can reach nothing both return {}.
             exclude_app_ids: apps to leave out even where the user has access,
                 e.g. the Acme Corp demo for someone who switched it off.
+            timeout: optional read timeout in seconds. None keeps the store's own limits.
 
         Returns:
             Dict[str, str]: Mapping of virtualRecordId -> recordId
@@ -5633,6 +5636,8 @@ class IGraphDBProvider(ABC):
         org_id: str,
         filters: dict[str, list[str]] | None = None,
         time_range: dict[str, int] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> AccessibleContainers:
         """The containers a user may search, as an alternative to enumerating records.
 
@@ -5727,6 +5732,8 @@ class IGraphDBProvider(ABC):
         source_ids: list[str] | None = None,
         transaction: str | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """
         The apps and record groups a user can reach, for permission-scoping
@@ -7685,6 +7692,7 @@ class IGraphDBProvider(ABC):
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, list[str]]:
         """``{"grantee_ids": [...], "gated_app_ids": [...]}`` for one request.
 
@@ -8640,11 +8648,16 @@ class IGraphDBProvider(ABC):
         if not (asked_nodes or asked_vrids) or (not user_key and access is None):
             return AccessCheck()
         try:
+            timeout_kw = (
+                {"timeout": timeout}
+                if timeout is not None and accepts_timeout(self._kh_v3_accessible_rows)
+                else {}
+            )
             rows = await self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked_nodes), list(asked_vrids),
                 access=access, transaction=transaction,
-                # Passed only when set, so a backend written before the limit still answers the rest.
-                **({"timeout": timeout} if timeout is not None else {}),
+                # Passed only when set and supported, so a backend written before the limit still answers the rest.
+                **timeout_kw,
             )
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
             rows = await with_ancestors(self, org_id, rows, scopes)
@@ -9466,7 +9479,12 @@ class IGraphDBProvider(ABC):
         return list(access["by_connector"].get(connector_id) or [])
 
     async def get_gated_apps(
-        self, user_key: str, org_id: str, transaction: str | None = None,
+        self,
+        user_key: str,
+        org_id: str,
+        transaction: str | None = None,
+        *,
+        timeout: float | None = None,
     ) -> list[dict]:
         """The App documents of ``org_id`` this user passes the connector gate for."""
         raise NotImplementedError

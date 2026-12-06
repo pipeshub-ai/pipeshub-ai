@@ -61,6 +61,7 @@ from app.modules.retrieval.selection_scope import (
     within_connection,
 )
 from app.modules.retrieval.title_hits import UnindexedMatch, find_unindexed_matches
+from app.services.graph_db.common.transaction_timeout import accepts_timeout
 from app.services.graph_db.common.utils import api_records
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
@@ -74,7 +75,11 @@ from app.telemetry.identity import domain_from_email
 from app.utils.error_class import log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
-from app.utils.request_deadline import deadline_after, search_deadline_seconds
+from app.utils.request_deadline import (
+    deadline_after,
+    search_deadline_seconds,
+    seconds_left,
+)
 from app.utils.stage_timer import StageTimer, collect_spans, format_spans
 from app.utils.user_errors import provider_error_code
 from app.utils.user_messages import action_failed
@@ -564,42 +569,120 @@ _ONLY_BY_NAME_MESSAGE = (
 )
 
 
+# Time reserved for graph access resolution inside the optional title-only
+# lookup so a slow graph read never keeps `/api/v1/search` past its deadline.
+_UNINDEXED_ACCESS_TIMEOUT_SECONDS = 8.0
+# Post-search grace window for the background unindexed-title lookup once
+# content search has already finished.
+_UNINDEXED_POST_SEARCH_WAIT_SECONDS = ENTITY_SEARCH_DEADLINE_SECONDS + 2.0
+_BY_NAME_ROUTE_MARGIN_SECONDS = 2.0
+_BY_NAME_CLEANUP_WAIT_SECONDS = 0.25
+_BACKGROUND_TITLE_TASKS: set[asyncio.Future[Any]] = set()
+
+
+def _finish_background_title_task(task: asyncio.Future[Any]) -> None:
+    _BACKGROUND_TITLE_TASKS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+def _track_background_title_task(task: asyncio.Future[Any]) -> None:
+    _BACKGROUND_TITLE_TASKS.add(task)
+    task.add_done_callback(_finish_background_title_task)
+
+
+async def _cancel_and_drain_by_name(
+    task: asyncio.Future[Any],
+    left: float | None,
+) -> None:
+    """Cancel ``task`` and drain briefly inside the route margin; detach if still pending."""
+    if not task.done():
+        task.cancel()
+    cleanup_wait = min(_BY_NAME_CLEANUP_WAIT_SECONDS, _by_name_wait_budget(left))
+    if not task.done():
+        await asyncio.wait({task}, timeout=cleanup_wait)
+    if not task.done():
+        _track_background_title_task(task)
+    elif not task.cancelled():
+        task.exception()
+
+
+def _unindexed_lookup_budget(left: float | None) -> tuple[float, float]:
+    """Return ``(access_timeout, total_timeout)`` for ``_unindexed_matches``."""
+    entity_budget = ENTITY_SEARCH_DEADLINE_SECONDS + 2.0
+    total = _UNINDEXED_ACCESS_TIMEOUT_SECONDS + entity_budget
+    if left is None:
+        return _UNINDEXED_ACCESS_TIMEOUT_SECONDS, total
+    margin = min(_BY_NAME_ROUTE_MARGIN_SECONDS, max(0.0, left) * 0.25)
+    capped_total = max(0.0, min(total, left - margin))
+    access_timeout = min(_UNINDEXED_ACCESS_TIMEOUT_SECONDS, max(0.0, capped_total * 0.6))
+    return access_timeout, capped_total
+
+
+def _by_name_wait_budget(left: float | None) -> float:
+    """Maximum seconds to wait for ``by_name_task`` after content search returns."""
+    if left is None:
+        return _UNINDEXED_POST_SEARCH_WAIT_SECONDS
+    margin = min(_BY_NAME_ROUTE_MARGIN_SECONDS, max(0.0, left) * 0.25)
+    return max(0.0, min(_UNINDEXED_POST_SEARCH_WAIT_SECONDS, left - margin))
+
+
 async def _unindexed_matches(
     request: Request, graph_provider: IGraphDBProvider, filter_groups: dict[str, Any], query: str, logger: "Logger",
 ) -> list[UnindexedMatch] | None:
     """Records matching the query by name whose content is not indexed yet,
-    for the caller's sources and limits. None when the lookup failed: the
-    search answers without it."""
+    for the caller's sources and limits. None when the lookup failed or
+    timed out: the search answers without it."""
     user = request.state.user
     user_id = user.get("userId")
     try:
         org_id = current_org_id()
         container = request.app.container
-        store = await load_entity_vector_store(container, logger, org_id)
-        if store is None:
-            return []
-        source_ids = [*(filter_groups.get("apps") or []), *(filter_groups.get("kb") or [])]
-        if limits_rows(filter_groups):
-            # Apps a selection or limit reaches only through folders or records
-            # are not in ``apps``; without them a strict scope reaches nothing.
-            user_key = await resolve_user_key(graph_provider, user_id, org_id)
-            if user_key:
-                _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
-                source_ids += unreached_source_ids(scopes)
-        context = await get_entity_access_context(
-            None,
-            graph_provider,
-            org_id=org_id,
-            user_id=user_id,
-            source_ids=source_ids,
-            strict=bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY)),
-            exclude_app_ids=await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger),
-            filters=filter_groups,
-        )
-        return await asyncio.wait_for(
-            find_unindexed_matches(store, graph_provider, context, query),
-            timeout=ENTITY_SEARCH_DEADLINE_SECONDS + 2.0,
-        )
+        access_timeout, total_timeout = _unindexed_lookup_budget(seconds_left())
+        if total_timeout <= 0:
+            raise TimeoutError("No time left for unindexed title lookup")
+
+        async def _load_access() -> tuple[Any, Any] | None:
+            store = await load_entity_vector_store(container, logger, org_id)
+            if store is None:
+                return None
+            source_ids = [*(filter_groups.get("apps") or []), *(filter_groups.get("kb") or [])]
+            if limits_rows(filter_groups):
+                # Apps a selection or limit reaches only through folders or records
+                # are not in ``apps``; without them a strict scope reaches nothing.
+                user_key = await resolve_user_key(graph_provider, user_id, org_id)
+                if user_key:
+                    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
+                    source_ids += unreached_source_ids(scopes)
+            timeout_kw = (
+                {"timeout": access_timeout}
+                if accepts_timeout(get_entity_access_context)
+                else {}
+            )
+            context = await get_entity_access_context(
+                None,
+                graph_provider,
+                org_id=org_id,
+                user_id=user_id,
+                source_ids=source_ids,
+                strict=bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY)),
+                exclude_app_ids=await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger),
+                filters=filter_groups,
+                **timeout_kw,
+            )
+            return store, context
+
+        async def _lookup() -> list[UnindexedMatch]:
+            loaded = await asyncio.wait_for(_load_access(), timeout=access_timeout)
+            if loaded is None:
+                return []
+            store, context = loaded
+            return await asyncio.wait_for(
+                find_unindexed_matches(store, graph_provider, context, query),
+                timeout=ENTITY_SEARCH_DEADLINE_SECONDS + 2.0,
+            )
+
+        return await asyncio.wait_for(_lookup(), timeout=total_timeout)
     except Exception as exc:
         # The search answers without it. Text-free: the title check's embedding error is the provider's body.
         log_failure(logger, "title_lookup.failed", exc, include_error_text=False)
@@ -685,6 +768,7 @@ async def search(
                     by_name_task = spawn_in_request(
                         _unindexed_matches(request, graph_provider, filter_groups, body.query, logger)
                     )
+                    by_name_task.add_done_callback(lambda t: t.cancelled() or t.exception())
                 if span is None:
                     searched = run_search(time_range, limit)
                 else:
@@ -699,8 +783,28 @@ async def search(
                 if span is None:
                     # A timeline's ``limit`` is per period, so only a ranked search is cut.
                     results = _apply_result_limit(results, limit, body.query)
-                if by_name_task is not None and (matches := await by_name_task):
-                    results = _with_unindexed_matches(results, matches)
+                if by_name_task is not None:
+                    if results.get("status_code") not in (200, 404):
+                        await _cancel_and_drain_by_name(by_name_task, seconds_left())
+                    else:
+                        matches = None
+                        if not by_name_task.done():
+                            await asyncio.wait(
+                                {by_name_task},
+                                timeout=_by_name_wait_budget(seconds_left()),
+                            )
+                        if by_name_task.done():
+                            matches = by_name_task.result()
+                        else:
+                            await _cancel_and_drain_by_name(by_name_task, seconds_left())
+                            log_failure(
+                                logger,
+                                "title_lookup.failed",
+                                TimeoutError("Title lookup timed out"),
+                                include_error_text=False,
+                            )
+                        if matches:
+                            results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
                 )
@@ -752,6 +856,7 @@ async def search(
     finally:
         if by_name_task is not None and not by_name_task.done():
             by_name_task.cancel()
+            _track_background_title_task(by_name_task)
 
 
 @router.get("/health", dependencies=[Depends(deny_service_tokens)])

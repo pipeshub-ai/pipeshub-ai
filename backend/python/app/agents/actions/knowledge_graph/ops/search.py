@@ -504,12 +504,15 @@ async def _unindexed_title_matches(
     """Records matching ``query`` by name whose content is not indexed yet, found
     with the access context and scope the entity tools use. None when the lookup
     failed or timed out: the content answer stands without it."""
-    try:
+
+    async def _lookup() -> list[UnindexedMatch]:
         context = await load_entity_access_context(state, source_ids)
-        return await asyncio.wait_for(
-            find_unindexed_matches(state["entity_vector_store"], state["graph_provider"], context, query),
-            timeout=_TITLE_LOOKUP_TIMEOUT_SECONDS,
+        return await find_unindexed_matches(
+            state["entity_vector_store"], state["graph_provider"], context, query,
         )
+
+    try:
+        return await asyncio.wait_for(_lookup(), timeout=_TITLE_LOOKUP_TIMEOUT_SECONDS)
     except Exception as exc:
         # The content answer stands without it. Text-free: the title check's embedding error is the provider's body.
         log_failure(log, "title_lookup.failed", exc, include_error_text=False)
