@@ -22,6 +22,7 @@ READS = frozenset("""
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
     count_org_nodes
+    sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
@@ -64,15 +65,16 @@ READS = frozenset("""
     get_stage_states_with_records get_structure_of_nodes get_switch_pointers get_sync_point get_taxonomy_entities_for_record
     get_taxonomy_entity_membership get_team_owner_removal_info get_team_permissions_and_owner_count get_team_users
     get_team_with_users get_template get_trash_purge_stats get_typed_records_batch get_unreached_taxonomy_entities
-    get_uploaded_document_ids get_user_app_ids get_user_apps get_user_by_email get_user_by_source_id get_user_by_user_id
+    get_uploaded_document_ids get_user_apps get_user_by_email get_user_by_source_id get_user_by_user_id
     get_users_by_emails get_user_connector_instances get_user_directory_groups get_user_group_by_external_id get_user_groups get_user_kb_permission
-    get_user_granted_records get_user_permission_app_ids get_user_sync_state get_user_teams get_users get_users_with_permission_to_node
+    get_user_granted_records get_user_sync_state get_user_teams get_users get_users_with_permission_to_node
     get_virtual_record_holders get_virtual_record_ids_for_record_ids get_virtual_record_ids_in_use has_nodes_by_filters
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people
+    get_person_nodes get_record_query_candidates get_record_query_rows get_role_carriers serves
     list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
     validate_folder_in_kb
@@ -85,7 +87,7 @@ HARMLESS = frozenset("""
     stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
     add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids
-    backfill_block_name_folded backfill_code_path_scope backfill_indexed_copy_flags batch_create_entity_relations batch_create_user_app_edges
+    backfill_block_name_folded backfill_code_path_scope backfill_indexed_copy_flags backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges
     batch_update_connector_status batch_update_team_member_roles batch_upsert_app_roles batch_upsert_app_users batch_upsert_orgs
     batch_upsert_people batch_upsert_user_groups begin_transaction bulk_get_entity_ids_by_email claim_push_record
     clear_named_entity_persist_retry clear_orphan_named_entity_marks clone_agent_template commit_transaction

@@ -11,6 +11,7 @@ import type { AIModelConfiguration } from '../../../../src/modules/configuration
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken'
 import * as s3HealthCheckModule from '../../../../src/modules/storage/utils/s3-health-check.util'
+import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
 import {
   createStorageConfig,
   getStorageConfig,
@@ -440,7 +441,7 @@ describe('ConfigurationManager Controller', () => {
       expect(next.firstCall.args[0].message).to.include('must be provided together')
     })
 
-    it('should reject S3 config when health check fails', async () => {
+    it('should answer the 400 itself when the S3 health check fails (the error middleware would log the vendor text)', async () => {
       validateS3Stub.resolves({
         success: false,
         checks: [
@@ -448,6 +449,7 @@ describe('ConfigurationManager Controller', () => {
           { capability: 'upload', passed: false, error: 'AccessDenied' },
         ],
       })
+      const markSpy = sinon.spy(accessLogModule, 'markRequestError')
 
       const kvs = createMockKeyValueStore()
       const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
@@ -459,6 +461,7 @@ describe('ConfigurationManager Controller', () => {
           s3Region: 'us-east-1',
           s3BucketName: 'my-bucket',
         },
+        context: { requestId: 'req-am24' },
       })
       const res = createMockResponse()
       const next = createMockNext()
@@ -466,8 +469,15 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(kvs.set.called).to.be.false
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0].message).to.include('S3 health check failed')
+      expect(next.called).to.be.false
+      expect(markSpy.calledOnceWithExactly(res, 'bad_request')).to.be.true
+      expect(res.status.calledOnceWithExactly(400)).to.be.true
+      const body = res.json.firstCall.args[0]
+      expect(body.error.code).to.equal('HTTP_BAD_REQUEST')
+      expect(body.error.requestId).to.equal('req-am24')
+      expect(body.error.message).to.include('S3 health check failed')
+      expect(body.error.message).to.include('upload: AccessDenied')
+      expect(body.error).to.not.have.property('metadata')
     })
 
     it('should call next with BadRequestError for unsupported storage type', async () => {
@@ -1239,6 +1249,26 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const tools = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_TOOLS')
+      const people = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES')
+      const query = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_RECORD_QUERY')
+      expect(tools?.defaultEnabled).to.equal(true)
+      expect(people?.defaultEnabled).to.equal(true)
+      expect(query?.defaultEnabled).to.equal(false)
+      expect(tools?.advanced).to.equal(true)
+      expect(people?.advanced).to.equal(true)
+      expect(query?.advanced).to.equal(true)
+    })
+
     it('should not include hidden flags (e.g. ENABLE_BETA_CONNECTORS)', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
@@ -1321,6 +1351,21 @@ describe('ConfigurationManager Controller', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].featureFlags.ENABLE_USER_CONTEXT).to.equal(true)
+    })
+
+    it('should return the knowledge graph flags at their defaults when the store has no entry', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = getEffectivePlatformFeatureFlags(kvs)
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].featureFlags
+      expect(flags.KNOWLEDGE_GRAPH_TOOLS).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(false)
     })
 
     it('should default ENABLE_KH_SCOPE_LISTING to false when the store has no entry', async () => {

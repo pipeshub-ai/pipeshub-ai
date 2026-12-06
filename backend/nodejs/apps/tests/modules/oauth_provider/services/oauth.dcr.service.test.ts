@@ -504,6 +504,30 @@ describe('OAuthDcrService', () => {
       expect(fetched).to.be.false
     })
 
+    it('refuses a metadata document client at the token endpoint when CIMD is off, without fetching', async () => {
+      process.env.PIPESHUB_ENABLE_CIMD = 'false'
+      let fetched = false
+      setClientMetadataGetter(async () => {
+        fetched = true
+        return JSON.stringify(doc)
+      })
+      try {
+        await service.authenticateMetadataClient(CID, {})
+        expect.fail('should have thrown')
+      } catch (e) {
+        expect(e).to.be.instanceOf(InvalidClientError)
+        expect((e as Error).message).to.include('turned off')
+      }
+      expect(fetched).to.be.false
+      // A registered client is not affected.
+      await service.authenticateMetadataClient('abc', {})
+    })
+
+    it('lets a none metadata document client through the token endpoint without an assertion', async () => {
+      setClientMetadataGetter(async () => JSON.stringify(doc))
+      await service.authenticateMetadataClient(CID, {})
+    })
+
     it('passes a plain client id to the registered-client lookup of the caller\'s workspace', async () => {
       mockOAuthAppService.getAppForOrg = sinon.stub().resolves({ clientId: 'abc' })
       const { app, store } = await service.resolveAuthorizeClient('abc', 'o1')

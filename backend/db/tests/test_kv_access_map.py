@@ -89,7 +89,7 @@ READS = {
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),
         "/services/namedEntities": ("app/modules/named_entities/domain/config.py::load_named_entity_config", "config_node_constants.NAMED_ENTITIES.value"),
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
-        "/services/platform/settings": ("app/services/featureflag/platform_settings.py::read_platform_feature_flag", "PLATFORM_SETTINGS_KEY"),  # pipeline stages
+        "/services/platform/settings": ("app/services/featureflag/platform_settings.py::read_platform_feature_flags", "PLATFORM_SETTINGS_KEY"),  # pipeline stages
         "/services/file_types/config": ("app/services/messaging/kafka/handlers/record.py::RecordEventHandler._disabled_file_types", "get_config(file_types.FILE_TYPES_CONFIG_KEY"),  # the record event handler
         "/migrations/kh_listing_state_v1": ("app/services/graph_db/neo4j/neo4j_provider.py::Neo4jProvider._kh_listing_state_ready", "get_config(KH_LISTING_STATE_FLAG"),
         "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "_migration_completed(migration_flag_key)"),
@@ -98,6 +98,9 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -134,14 +137,20 @@ _COMMON_NOT_READ = {
     "/services/controlPlane/*": "control-plane bindings and their credentials: the Node API, query's agents and the connectors service",
     "/services/sandbox/alerts*": "the code sandbox load alerts' cooldown claims (sandbox_alerts/cooldown.py::AlertCooldown.key): query only, "
                                  "which starts the alert loop (query_main.py::lifespan) and writes them (platform_0011)",
+    "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
+                           "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
+                           "watch (licence_lift.py::watch_licence)",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
-                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS"},
+                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS",
+                 "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
+                 "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
+           "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",

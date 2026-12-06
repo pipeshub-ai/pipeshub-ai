@@ -16,6 +16,7 @@ import { ScopeValidatorService } from '../services/scope.validator.service';
 import {
   InvalidGrantError,
   InvalidClientError,
+  InvalidRequestError,
   UnsupportedGrantTypeError,
   UnauthorizedClientError,
   InvalidScopeError,
@@ -46,7 +47,7 @@ import {
   oauthErrorCode,
 } from '../utils/oauth-failure';
 import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
-import { NO_CONTROL_CHARACTERS } from '../validators/oauth.validators';
+import { clientCredentials } from '../utils/client-credentials';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getOrgRepository } from '../../../libs/repositories/org';
@@ -55,7 +56,14 @@ import {
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
-import { isClientIdMetadataUrl } from '../services/client_metadata_document';
+import {
+  ClientMetadataUnavailableError,
+  isClientIdMetadataUrl,
+} from '../services/client_metadata_document';
+import {
+  ClientAssertionReplayStoreError,
+  clientIdOfAssertion,
+} from '../services/client_assertion';
 import { OAuthDeviceService } from '../services/oauth.device.service';
 import { AgentRegistrationService } from '../services/agent-registration.service';
 import {
@@ -387,31 +395,9 @@ export class OAuthProviderController {
     try {
       const tokenRequest: TokenRequest = req.body;
 
-      // Extract client credentials from Authorization header or body
-      let clientId = tokenRequest.client_id;
-      let clientSecret = tokenRequest.client_secret;
-
-      const authHeader = req.headers.authorization;
-      if (authHeader?.startsWith('Basic ')) {
-        const credentials = Buffer.from(
-          authHeader.substring(6),
-          'base64',
-        ).toString('utf-8');
-        const colonIndex = credentials.indexOf(':');
-        if (colonIndex !== -1) {
-          clientId = credentials.substring(0, colonIndex);
-          clientSecret = credentials.substring(colonIndex + 1);
-          // The header is not schema-checked: refuse what the body schema refuses, before any store read.
-          if (
-            !NO_CONTROL_CHARACTERS.test(clientId) ||
-            !NO_CONTROL_CHARACTERS.test(clientSecret)
-          ) {
-            throw new InvalidClientError(
-              'Client credentials must not contain control characters',
-            );
-          }
-        }
-      }
+      const credentials = clientCredentials(req);
+      let clientId = credentials.clientId ?? '';
+      const clientSecret = credentials.clientSecret;
 
       // Token exchange is handled before the client_id requirement, and that
       // is not an oversight. Every other grant here is a registered client
@@ -455,8 +441,36 @@ export class OAuthProviderController {
         return;
       }
 
+      // A private_key_jwt client may send no client_id: its assertion names it (RFC 7521 section 4.2).
+      // `client_id` is optional in the request body, whatever TokenRequest says.
+      if (
+        ((clientId as string | undefined) ?? '') === '' &&
+        tokenRequest.client_assertion !== undefined
+      ) {
+        clientId = clientIdOfAssertion(tokenRequest.client_assertion) ?? '';
+      }
       if (!clientId) {
         throw new InvalidClientError('client_id is required');
+      }
+      if (
+        tokenRequest.client_assertion !== undefined &&
+        clientIdOfAssertion(tokenRequest.client_assertion) !== clientId
+      ) {
+        throw new InvalidClientError(
+          'client_assertion is for a different client',
+        );
+      }
+
+      // Metadata document clients authenticate with what their document declares; other clients
+      // are checked inside each grant, as before.
+      if (
+        tokenRequest.grant_type === 'authorization_code' ||
+        tokenRequest.grant_type === 'refresh_token'
+      ) {
+        await this.oauthDcrService.authenticateMetadataClient(
+          clientId,
+          tokenRequest,
+        );
       }
 
       const grant = async (): Promise<TokenResponse> => {
@@ -523,11 +537,7 @@ export class OAuthProviderController {
       }
     } catch (error) {
       // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
-      if (
-        error instanceof InvalidClientError &&
-        req.headers.authorization?.startsWith('Basic ')
-      )
-        res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
+      this.challengeBasic(req, res, error);
       this.answerFailure(res, error);
     }
   }
@@ -574,12 +584,9 @@ export class OAuthProviderController {
     _next: NextFunction,
   ): Promise<void> {
     try {
-      const { token, token_type_hint, client_id, client_secret } = req.body as {
+      const { token, token_type_hint } = req.body as {
         token: string;
         token_type_hint?: 'refresh_token' | 'access_token';
-        client_id?: string;
-        // A JSON body can carry any type here, null included.
-        client_secret?: unknown;
       };
 
       // An agent's assertion or access token is its own credential: it has no client_id to authenticate.
@@ -587,6 +594,8 @@ export class OAuthProviderController {
         res.status(200).send();
         return;
       }
+      const { clientId: client_id, clientSecret: client_secret } =
+        clientCredentials(req);
       if (!client_id) {
         throw new InvalidClientError('client_id is required');
       }
@@ -619,7 +628,11 @@ export class OAuthProviderController {
       // RFC 7009: Always return 200 OK, even if token was invalid/already revoked
       res.status(200).send();
     } catch (error) {
-      if (error instanceof InvalidClientError) {
+      if (
+        error instanceof InvalidClientError ||
+        error instanceof InvalidRequestError
+      ) {
+        this.challengeBasic(req, res, error);
         this.answerRefusal(res, error);
         return;
       }
@@ -643,12 +656,17 @@ export class OAuthProviderController {
     _next: NextFunction,
   ): Promise<void> {
     try {
-      const { token, client_id, client_secret } = req.body;
+      const { token } = req.body;
+      const { clientId: client_id, clientSecret: client_secret } =
+        clientCredentials(req);
+      if (!client_id) {
+        throw new InvalidClientError('client_id is required');
+      }
 
       // RFC 7662: Verify client credentials
       await this.oauthAppService.verifyClientCredentials(
         client_id,
-        client_secret,
+        client_secret as string,
       );
 
       // RFC 7662: Introspect token with ownership verification
@@ -660,7 +678,11 @@ export class OAuthProviderController {
 
       res.json(result);
     } catch (error) {
-      if (error instanceof InvalidClientError) {
+      if (
+        error instanceof InvalidClientError ||
+        error instanceof InvalidRequestError
+      ) {
+        this.challengeBasic(req, res, error);
         this.answerRefusal(res, error);
         return;
       }
@@ -1098,6 +1120,15 @@ export class OAuthProviderController {
 
   /** Answers a failed RFC 6749 endpoint: a refusal with its code, anything else as our failure. */
   private answerFailure(res: Response, error: unknown): void {
+    // The client's host, or our replay store, being down is not the client's credentials being
+    // wrong: retry, keep the tokens.
+    if (
+      error instanceof ClientMetadataUnavailableError ||
+      error instanceof ClientAssertionReplayStoreError
+    ) {
+      answerOAuthServerFailure(this.logger, res, error, 503);
+      return;
+    }
     if (isOAuthRefusal(error)) {
       this.answerRefusal(res, error);
       return;
@@ -1113,6 +1144,16 @@ export class OAuthProviderController {
 
   private logRefusal(error: BaseError): void {
     logOAuthRefusal(this.logger, oauthErrorCode(error));
+  }
+
+  /** RFC 6749 §5.2: a client that failed client_secret_basic gets a Basic challenge. Not on a 503: a metadata host that could not answer refused no credentials. */
+  private challengeBasic(req: Request, res: Response, error: unknown): void {
+    if (
+      error instanceof InvalidClientError &&
+      !(error instanceof ClientMetadataUnavailableError) &&
+      /^basic /i.test(req.headers?.authorization ?? '')
+    )
+      res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
   }
 
   private answerRefusal(res: Response, error: BaseError): void {

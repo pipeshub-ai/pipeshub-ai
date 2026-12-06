@@ -239,6 +239,20 @@ app_schema = {
             # Moves with every sync toggle, whose events carry the value (_handle_app_disabled). Incremented in AQL, which computes in doubles.
             "toggleSeq": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
+            # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
+            # connector's records carry. They are exact for the person-role edge types and writer protocol
+            # that roleCarriersVersion names (role_carriers_version), and for nothing else.
+            "roleCarriers": {"type": ["array", "null"], "items": {"type": "string"}},
+            "roleCarriersVersion": {"type": ["string", "null"]},
+            # Written by earlier builds in place of roleCarriersVersion; no longer read.
+            "roleCarriersComplete": {"type": ["boolean", "null"]},
+            # The last record id the backfill has read, and the roleCarriersVersion it was reading for, so a stopped
+            # backfill resumes there and one for another version starts again.
+            "roleCarriersAfter": {"type": ["string", "null"]},
+            "roleCarriersScan": {"type": ["string", "null"]},
+            # The process paging the connector and when its hold runs out (store clock, ms), so one process pages it.
+            "roleCarriersClaim": {"type": ["string", "null"]},
+            "roleCarriersClaimUntil": {"type": ["number", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
             "vectorMembershipBackfillFailures": {"type": ["integer", "null"]},
             "vectorMembershipBackfillAttempts": {"type": ["integer", "null"]},
@@ -346,7 +360,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 3
+APP_SCHEMA_GENERATION = 5
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -484,6 +498,9 @@ record_schema = {
             # Names the life of the vertex: minted at insert, changed only by a restore from the trash.
             "incarnationId": {"type": ["string", "null"]},
             "previewRenderable": {"type": ["boolean", "null"], "default": True},
+            # Record.source_attributes: the source's own fields, as JSON text keyed by attribute catalog key. Accepted by
+            # this release; written only with entities.SOURCE_ATTRIBUTES_WRITE, which is off.
+            "sourceAttributes": {"type": ["string", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -576,7 +593,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 10
+RECORD_SCHEMA_GENERATION = 11
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

@@ -625,6 +625,110 @@ class TestBackfill:
         svc, execute = _service(_info(*names, indexing=1, percent="0.1"), [2])
         assert await svc.count_points("col", self._block_filter()) == 2
 
+    @staticmethod
+    def _summary_filter() -> FilterExpression:
+        from app.services.vector_db.code_scope import summary_only_for_code
+
+        return summary_only_for_code(FilterExpression(must=[FieldCondition(key="metadata.orgId", value=ORG)]), "summary")
+
+    async def _server_filling_block_type(self) -> tuple[_Server, RedisVectorService]:
+        server = _Server(*self.FIELDS)
+        svc = server.store()
+        await svc.create_index("col", "metadata.blockType", {"type": "keyword"})      # the registry's reconcile after an upgrade: ALTER, then a scan
+        assert server.scan_polls > 0
+        return server, svc
+
+    async def test_a_count_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
+        """QA-G40-10: the field is in the schema (so `_require_indexed` passes) but only some documents have it; an answer would be a silent subset."""
+        server, svc = await self._server_filling_block_type()
+        with pytest.raises(IndexBackfilling) as raised:
+            await svc.count_points("col", self._summary_filter())
+        assert raised.value.index == "col_idx" and not isinstance(raised.value, NonRetryableError)
+        assert not server.searched()
+
+    async def test_a_search_by_the_summary_scope_is_refused_while_its_field_is_being_filled(self) -> None:
+        from app.services.vector_db.models import HybridSearchRequest
+
+        server, svc = await self._server_filling_block_type()
+        with pytest.raises(IndexBackfilling):
+            await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=None, text_query="x", filter=self._summary_filter(), limit=5)])
+        assert not server.searched()
+
+    async def test_the_summary_scope_is_answered_once_the_scan_has_ended(self) -> None:
+        server, svc = await self._server_filling_block_type()
+        server.finish_scan()
+        assert await svc.count_points("col", self._summary_filter()) == 0
+        assert server.searched()
+
+    async def test_a_dense_search_by_the_summary_scope_is_refused_while_its_field_is_being_filled_and_sends_no_hybrid(self) -> None:
+        """QA-G40-15 (R3): the FT.HYBRID path (a dense query) has its own guard, after `_require_indexed`."""
+        from app.services.vector_db.models import HybridSearchRequest
+
+        server, svc = await self._server_filling_block_type()
+        with pytest.raises(IndexBackfilling) as raised:
+            await svc.query_nearest_points("col", [HybridSearchRequest(dense_query=[0.1, 0.2], text_query="x", filter=self._summary_filter(), limit=5)])
+        assert raised.value.index == "col_idx"
+        assert not any(c[0] == "FT.HYBRID" for c in server.calls)
+        assert not server.searched()
+
+    async def test_the_summary_scope_is_answered_while_another_field_is_being_filled(self) -> None:
+        """QA-G40-15 (R6): the guard asks for the fields the query names, not for a quiet index; `metadata_blockType` is complete."""
+        server = _Server(*self.FIELDS, "metadata_blockType")
+        svc = server.store()
+        assert await svc.count_points("col", self._summary_filter()) == 0      # the idle index: blockType is recorded complete
+        await svc.create_index("col", "metadata.recordType", {"type": "keyword"})      # another field: a scan starts
+        assert server.scan_polls > 0
+        before = sum(c[0] == "FT.SEARCH" for c in server.calls)
+        assert await svc.count_points("col", self._summary_filter()) == 0
+        assert sum(c[0] == "FT.SEARCH" for c in server.calls) == before + 1
+
+    async def test_a_read_in_flight_while_the_collection_is_created_again_is_refused(self) -> None:
+        """The index is replaced after the guard let the read through: the answer may come from a filling index, so it is not returned."""
+        server, svc = await self._server_filling_block_type()
+        server.finish_scan()
+        assert await svc.count_points("col", self._summary_filter()) == 0      # the guard's proof is recorded
+        serve = svc.client.execute_command.side_effect
+
+        async def replaced_while_searching(*args: object) -> object:
+            reply = await serve(*args)
+            if args[0] == "FT.SEARCH":      # create_collection / delete_collection: the record is cleared, the new index starts to fill
+                server.sets.clear()
+                server.scan_polls = 10**6
+            return reply
+
+        svc.client.execute_command.side_effect = replaced_while_searching
+        with pytest.raises(IndexBackfilling):
+            await svc.count_points("col", self._summary_filter())
+
+    async def test_an_aggregate_cursor_is_closed_when_the_check_after_it_fails(self) -> None:
+        """The caller never sees the reply of a refused read, so the cursor it opened is closed here and not left to its idle timeout."""
+        server, svc = await self._server_filling_block_type()
+        server.finish_scan()
+        assert await svc.count_points("col", self._summary_filter()) == 0      # the guard's proof is recorded
+        serve = svc.client.execute_command.side_effect
+        opened: list[bool] = []
+
+        async def failing_after_the_aggregate(*args: object) -> object:
+            if args[0] == "FT.AGGREGATE":
+                opened.append(True)
+                return [[0], 77]
+            if args[0] == "FT.CURSOR":
+                return b"OK"
+            if opened and args[0] == "EVAL":      # the check after the reply
+                raise ConnectionError("lost")
+            return await serve(*args)
+
+        svc.client.execute_command.side_effect = failing_after_the_aggregate
+        with pytest.raises(ConnectionError):
+            await svc._ft_query("FT.AGGREGATE", "col_idx", "@metadata_orgId:{o}@metadata_blockType:{text}", "WITHCURSOR", "COUNT", "10")
+        deleted = [c.args for c in svc.client.execute_command.call_args_list if c.args[0] == "FT.CURSOR"]
+        assert deleted == [("FT.CURSOR", "DEL", "col_idx", 77)]
+
+    async def test_a_search_that_does_not_use_the_field_is_still_not_held_back_during_the_scan(self) -> None:
+        server, svc = await self._server_filling_block_type()
+        assert await svc.count_points("col", self._block_filter()) == 0
+        assert server.searched()
+
     async def test_a_reply_that_does_not_say_is_an_error_not_a_green_light(self) -> None:
         reply = _info("metadata_orgId", "metadata_blockId")
         del reply[-4:]

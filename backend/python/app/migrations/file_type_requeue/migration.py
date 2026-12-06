@@ -105,7 +105,7 @@ def _gate_inputs(record: Record, stored_mime: object) -> dict[str, Any]:
     if mime == "unknown" or not mime:
         mime = stored_mime or "unknown"
     return {
-        "extension": payload.get("extension") or "unknown",  # an empty field is "unknown" to the handler, which then reads the name
+        "extension": payload.get("extension", "unknown"),
         "mime": mime,
         "record_name": payload.get("recordName"),
         "is_code_file": getattr(record.record_type, "value", record.record_type) == RecordTypes.CODE_FILE.value,
@@ -122,12 +122,6 @@ def is_selected(
     if gate_v1.supported(**inputs) is not False:
         return False, None
     name = inputs["record_name"]
-    if only_extensions is not None:
-        name_text = inputs["record_name"] if isinstance(inputs["record_name"], str) else ""
-        # The gate reads the name's extension; the stored field only stands in when the name has none.
-        extension = (name_text.rsplit(".", 1)[-1] if "." in name_text else str(inputs["extension"] or "").lstrip(".")).lower()
-        if extension not in only_extensions:
-            return False, None
     code_file_extension = (
         name.rsplit(".", 1)[-1].lower()
         if inputs["is_code_file"] and isinstance(name, str) and "." in name
@@ -145,6 +139,8 @@ def is_selected(
         )
     except (TypeError, AttributeError):
         return False, None
+    if only_extensions is not None and str(decision.judged_extension or "").lstrip(".").lower() not in only_extensions:
+        return False, None  # the extension the gate judged the record by, so the scope and the handler read the same one
     if decision.refusal == "disabled" and decision.file_type is not None:
         return False, decision.file_type.key
     if decision.supported and decision.limited_as is not None and not isinstance(row.get("sizeInBytes"), int):

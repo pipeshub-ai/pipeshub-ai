@@ -134,6 +134,47 @@ async def test_each_restricted_comment_is_a_record_under_its_issue_granted_to_it
     assert held(store) == {} and to_retry(store) == []
 
 
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # the processor's licence gate for a company-wide connector with no key
+
+
+async def test_without_a_licence_key_a_restricted_comment_grants_nobody_and_is_not_held_for_retry(
+    site, db, store, search, caplog,
+) -> None:
+    """Unlicensed, no group or role is read: the comment record is written under its issue with no grant (no one
+    reads it), and no read could resolve it, so it is not put on the retry list nor warned about on every sync."""
+    search.add("ENG", 0, [with_comments(ts(2), [comment("501", group="devs"), comment("502", role="Developers")])])
+    db.skips_permission_writes = _no_licence
+    connector, _ = await make_connector(db, store)
+
+    for _ in range(2):
+        await connector.run_sync()
+        assert set(comment_records(db)) == {"comment_501", "comment_502"}
+        assert grants(db, "comment_501") == set() and grants(db, "comment_502") == set()
+        assert to_retry(store) == [] and held(store) == {}
+    assert "is read again by the next sync" not in caplog.text
+
+
+async def test_with_a_licence_the_gate_changes_no_comment_record_or_grant(site, db, store, search) -> None:
+    """Licensed, the comment records and grants are those of a connector that never asks the gate."""
+    search.add("ENG", 0, [with_comments(ts(2), [comment("501", group="devs"), comment("502", role="Developers")])])
+    asked: list[str | None] = []
+
+    async def _licensed(connector_id: str | None) -> bool:
+        asked.append(connector_id)
+        return False
+
+    db.skips_permission_writes = _licensed
+    connector, _ = await make_connector(db, store)
+
+    await connector.run_sync()
+
+    assert grants(db, "comment_501") == {(EntityType.GROUP, "devs")}
+    assert grants(db, "comment_502") == {(EntityType.ROLE, "ENG_10002")}
+    assert to_retry(store) == []
+    assert asked, "the gate is read"
+
+
 async def test_a_comment_made_public_or_deleted_loses_its_record_and_one_restricted_again_gets_it_back(
     site, db, store, search,
 ) -> None:

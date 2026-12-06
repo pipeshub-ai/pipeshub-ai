@@ -235,7 +235,9 @@ class TestApiToolsetToken:
         path = "/services/api-toolsets/credentials/inst-1/user-1"
         stored = {"oauth": {"accessToken": "at-0", "refreshToken": "rt-1", "expiresIn": 1,
                             "createdAt": "2020-01-01T00:00:00Z", "tokenUrl": "https://auth.example.com/token"}}
-        world = _World(manager, {path: stored})
+        # A sign-in action always has its OAuth app; executors are refused without it.
+        app = {"clientId": "app", "clientSecret": "app-secret"}
+        world = _World(manager, {path: stored, "/services/api-toolsets/oauth-clients/inst-1": app})
         _race(world, _refresh_api_toolset)
 
         assert list(world.calls) == ["rt-1"]
