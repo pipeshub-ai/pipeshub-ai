@@ -15,6 +15,8 @@ the job can then do with its token, its secrets and the text it reads:
               no token in its environment, a job with no write permission, and checkouts without credentials.
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
               workflow_run follows only workflows that pull requests cannot start.
+- WF-TESTPATH every test file a workflow names (`tests/.../x.py`) exists, relative to the repository root or a
+              directory the workflow `cd`s or sets as `working-directory`; a removed test cannot break the job.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
 
 Needs PyYAML (backend/python/requirements/install.sh tools). The security gate runs it through
@@ -193,6 +195,24 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
     return findings
 
 
+_TEST_PATH = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
+_BASE_DIR = re.compile(r"(?:\bcd\s+|working-directory:\s*)['\"]?([\w./-]+)")
+
+
+def check_test_paths(repo: Path, path: Path) -> list[Finding]:
+    """Every `tests/**/x.py` a workflow names must exist, so deleting a test cannot leave a job failing."""
+    text = path.read_text(encoding="utf-8")
+    bases = [""] + [b.strip("./") for b in _BASE_DIR.findall(text)]
+    findings: list[Finding] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for named in _TEST_PATH.findall(line):
+            rel = named.lstrip("./")
+            if not any((repo / base / rel).is_file() for base in bases):
+                findings.append(Finding("WF-TESTPATH", f"{path.name}:{lineno}", f"{named} does not exist; drop it "
+                                        "from the workflow or restore the test"))
+    return findings
+
+
 def check_codeowners(repo: Path) -> list[Finding]:
     path = repo / ".github" / "CODEOWNERS"
     if not path.is_file():
@@ -212,6 +232,7 @@ def run_checks(repo: Path = REPO) -> list[Finding]:
     findings: list[Finding] = []
     for path in sorted((repo / ".github" / "workflows").glob("*.y*ml")):
         findings += check_workflow(repo, path, exceptions, used)
+        findings += check_test_paths(repo, path)
     findings += check_codeowners(repo)
     for key in sorted(set(exceptions) - used):
         findings.append(Finding(key[0], str(EXCEPTIONS), f"{key[1]}:{key[2]} is excused but needs no excuse; drop it"))

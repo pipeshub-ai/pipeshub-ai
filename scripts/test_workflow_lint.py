@@ -192,6 +192,23 @@ class TestAgent(LintCase):
         self.assertEqual(self.findings(), [])
 
 
+class TestTestPaths(LintCase):
+    BODY = GOOD + "      - run: |\n          cd backend/python\n          pytest tests/unit/test_a.py tests/unit/test_gone.py\n"
+
+    def test_sec_d_12_a_workflow_naming_a_missing_test_file_fails(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.workflow(self.BODY)
+        found = self.assertOnly("WF-TESTPATH")
+        self.assertEqual(len(found), 1)
+        self.assertIn("test_gone.py", str(found[0]))
+
+    def test_sec_d_12_test_files_that_exist_pass(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.write("backend/python/tests/unit/test_gone.py", "")
+        self.workflow(self.BODY)
+        self.assertEqual(self.findings(), [])
+
+
 class TestTriggersAndOwners(LintCase):
     def test_sec_d_12_a_trigger_that_runs_secrets_on_outsider_input_fails(self) -> None:
         for trigger in wl.UNSAFE_TRIGGERS:
