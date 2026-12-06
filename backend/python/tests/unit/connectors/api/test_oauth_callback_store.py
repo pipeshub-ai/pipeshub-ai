@@ -241,7 +241,7 @@ async def test_a_reload_after_a_failed_token_save_is_told_to_start_again_and_cha
 
     body = await world.callback()  # the code is spent at the provider, and its claim still stands
 
-    assert (body["success"], body["error"]) == (False, "server_error")
+    assert (body["success"], body["error"]) == (False, "invalid_state")
     assert "start a new sign-in" in body["error_message"] and "another window" not in body["error_message"]
     assert calls == [0]
     assert world.graph.flags == []
@@ -305,7 +305,7 @@ async def test_two_callbacks_with_one_code_keep_the_winners_credentials(
 
     assert calls == [0]
     (loser,) = [b for b in bodies if not b["success"]]
-    assert loser["error"] == "server_error" and "already submitted" in loser["error_message"]
+    assert loser["error"] == "invalid_state" and "already submitted" in loser["error_message"]
     assert world.graph.flags == [True]
     saved = world.kv.saved()
     assert (saved["credentials"]["access_token"], saved["oauth"]) == ("at-new", {"used_codes": ["auth-code"]})

@@ -69641,10 +69641,8 @@ paths:
 
         **Result:**
 
-        Always JSON. `success` is true when the connector is signed in; otherwise the
-        status is `400` (the provider refused the code, or the state is invalid),
-        `500` (`server_error`) or `503` (`temporarily_unavailable`),
-        and `error` and `errorMessage` say why. Provider tokens are never returned.
+        Always JSON. `success` is true when the connector is signed in; otherwise
+        `error` and `errorMessage` say why. Provider tokens are never returned.
       operationId: handleOAuthCallback
       x-pipeshub-sdk: true
       security:
