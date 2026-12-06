@@ -745,9 +745,17 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
     new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
                        org_id=world["org_id"], email=_email("dave", world["run"]), full_name="dave", is_active=True)
     listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
+    # The user list was cut short: it showed the new account, not the old one.
+    connector._user_read_unfinished = True
+    connector._seen_account_ids = connector._listed_account_ids = {u.source_user_id for u in listed}
     await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
     await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
     assert not await _mismatches(world, readers, by_key)
+    # An issue naming the old account, read in that run, grants nothing to the address the new account holds.
+    await _write(world, [_edited("plain task", "2024-06-16T12:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})],
+                 users=listed)
+    assert not await _mismatches(world, readers, by_key)
+    connector._user_read_unfinished = False
     linked = {u.email for u in await processor.get_all_app_users(connector_id)}
     assert _email("dave", world["run"]) in linked, "the user stays linked through the new account"
 

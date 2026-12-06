@@ -1556,6 +1556,25 @@ class TestFetchUsersPhases:
         calls.remove.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_replaced_account_is_not_resolved_on_a_user_list_cut_short(self) -> None:
+        """A user list cut short shows the new account but not the old one: the old account must not count as a linked
+        account the list did not show, or an issue naming it would be granted to the address the new account holds."""
+        old = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
+        new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
+        other = AppUser(id="node-o", app_name=Connectors.JIRA, connector_id="c", source_user_id="other", email="o@x.com", full_name="o")
+        connector, _calls = self._linking_connector([old, other])
+        connector._user_read_unfinished = True
+        connector._seen_account_ids = {"new"}
+        connector._listed_account_ids = {"new"}
+
+        await connector._link_app_users([new])
+
+        assert "old" not in connector._grant_directory({"new": new})
+        assert connector._linked_not_read() == [other]  # an account the list merely did not show keeps its state
+        grant = Permission(entity_type=EntityType.USER, external_id="old", type=PermissionType.READ)
+        assert connector._directory_grants([grant], {"new": new}) == []
+
+    @pytest.mark.asyncio
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
         old = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
         new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")

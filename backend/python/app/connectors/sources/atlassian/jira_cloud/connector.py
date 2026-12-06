@@ -3050,9 +3050,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         changes, so that user's grants go first, by the user's node; the link is left for ``on_new_app_users`` to write
         as it always does. A failed removal raises before anything is linked, and the next pass finds the old link and
         tries again. Users of accounts still listed are never touched, so two accounts listed with one address change
-        nothing. Groups, roles and projects are written again
-        after this, and issues naming the new account are read again because it is newly listed
-        (``_note_newly_listed``)."""
+        nothing. A stored account whose address is now listed with another account no longer counts as linked this
+        run either: on a user list not read in full, ``_linked_not_read`` would otherwise resolve an issue naming it to
+        the address the new account holds. Groups, roles and projects are written again after this, and issues
+        naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
         listed: dict[str, set[str]] = defaultdict(set)
         for user in jira_users:
             if user.email and user.source_user_id:
@@ -3067,6 +3068,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 for old in links:
                     if old.source_user_id not in ids:
                         await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        self._stored_app_users = [
+            u for u in self._stored_app_users
+            if not (u.email and u.email.lower() in listed and u.source_user_id not in listed[u.email.lower()])
+        ]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
