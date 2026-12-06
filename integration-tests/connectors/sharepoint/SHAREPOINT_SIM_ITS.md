@@ -179,6 +179,30 @@ Every test here ends with the check (LEAK, DENIED and the rest) after each sync.
 | FAIL-005 app without site access | Base tenant; the app lacks Sites.Read.All | Enable the connector | Enabling is refused and the connector stays off | F-CONNECTION-TEST | pass | pass |
 | FAIL-006 app without Graph Sites.FullControl.All | Base tenant; the app has Sites.Read.All but not Sites.FullControl.All, so `GET /sites/root/permissions` answers 403 | Enable the connector | Enabling is refused with a message naming Sites.FullControl.All, and the connector stays off. Without that permission delta never reports user grants changed on items with their own permissions (seen on a live tenant) | | pass | pass |
 
+### Many people, remaining filters, indexing and edges
+
+Files `sharepoint_sim_crowd_test.py`, `sharepoint_sim_filter_test.py`, `sharepoint_sim_edges_test.py`.
+Marker `sharepoint_sim_extended`, run by dispatch only (`connectors: sharepoint_sim_extended`): the whole
+SharePoint simulator set (57 tests, 27 min of pytest time on Neo4j on a shared dev machine) is more than shard 3
+has room for. Locally, `pytest -m "sharepoint_sim or sharepoint_sim_extended" connectors/sharepoint`.
+
+| Test | Guards | Known bug (strict xfail) |
+|---|---|---|
+| CROWD-001 | First sync parity for 20 accounts: nested groups, direct grant, sharing link, SharePoint group, site owner, guest, pinned-style grants, none, disabled before the first sync, org admin, outsider | |
+| CROWD-002 | One incremental sync: direct grant revoked and added, nested member added, user deleted | |
+| CROWD-003 | Folder restored, file moved into a restricted folder and out, unicode and long names | |
+| CROWD-004 | Full resync keeps record ids and picks up an unseen file | |
+| CROWD-005 | A disabled person's direct grant and sharing link after an incremental sync | Yes: they stay (`sharepoint_online/connector.py` `_sync_users`, `_user_may_be_granted`) |
+| CROWD-006 | The same after a full resync | |
+| FILTER-001 | Folder filter, not_in then in | |
+| FILTER-002 | Created by, in and not_in | |
+| FILTER-003 | Created and modified date filters (files) | |
+| FILTER-004 | Site, library and extension not_in | |
+| FILTER-005 | A narrowed date filter deletes the excluded site pages' records | Yes: they stay in the graph (nobody opens them) |
+| INDEX-001 | Documents off, pages off, manual indexing | |
+| EDGE-001 | Small pages on groups, sites, drives, delta, permissions, pages and SharePoint REST | |
+| EDGE-002 | Graph throttling; app disabled and tokens revoked, then enabled again | |
+
 ## Notes from running the suite
 
 **Fixed in the tests while running them (not product problems).**
@@ -215,8 +239,7 @@ session instead.
 - **Things these tests cannot see through the API.** Log contents (F-SECRETS-IN-LOGS), notifications to the
   admin, and messages sent for indexing.
 - **Not ported yet, but possible.** Pages that embed a restricted list or image (F-PAGE-EMBED-LEAK, through
-  streaming), paging of every listing (F-PAGING-*), short-lived tokens, the trash setting, and the
-  indexing filter.
+  streaming), paging of the user, member and children listings, short-lived tokens and the trash setting.
 - **Dropped connections.** The nginx front turns a dropped connection into a 502, so the harness's
   "connection reset" faults are not used.
 - **Real Microsoft behaviour.** Everything is checked against the simulator. Where Microsoft's documents are

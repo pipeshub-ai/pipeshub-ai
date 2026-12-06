@@ -451,6 +451,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     # Marked box_sim, which no shard selects: it runs on dispatch only.
     "box": (),
     "jira": ("jira",),
+    "confluence": ("confluence", "confluence_sim"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
     "dropbox": ("dropbox_sim",),
@@ -467,7 +468,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "google_drive_individual": ("google_drive_individual", "google_drive_individual_sim"),
     "google_drive_workspace": ("google_drive_workspace", "google_drive_workspace_sim"),
     "local_fs": ("local_fs", "local_fs_sim"),
-    "sharepoint": ("sharepoint", "sharepoint_sim"),
+    "sharepoint": ("sharepoint", "sharepoint_sim", "sharepoint_sim_extended"),
     # Marked cifs, which no shard selects; core still collects the files.
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
@@ -514,8 +515,12 @@ _CONNECTOR_CODE = re.compile("(?:" + "|".join(map(re.escape, CONNECTOR_ROOTS)) +
 _CONNECTOR_TEST = re.compile(re.escape(CONNECTOR_TESTS) + r"/([^/]+)/")
 
 
+# Markers no shard selects: their suites run on dispatch only, being too long for any shard.
+DISPATCH_ONLY = frozenset({"confluence_sim", "sharepoint_sim_extended"})
+
+
 def _shards_of(markers: Iterable[str]) -> set[str]:
-    return {_SHARD_OF[marker] for marker in markers}
+    return {_SHARD_OF[marker] for marker in markers if marker not in DISPATCH_ONLY}
 
 
 def _integration_shards_for(path: str) -> set[str]:

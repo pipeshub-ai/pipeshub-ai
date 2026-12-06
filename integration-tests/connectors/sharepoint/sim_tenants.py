@@ -85,6 +85,18 @@ def base_tenant(**overrides: object) -> dict[str, Any]:
     return tenant
 
 
+# Extra people of ``crowd_tenant``; what each is given is in sharepoint_sim_crowd_test.py.
+CROWD = ("pinned.one", "pinned.two", "gina", "hank", "ivy", "jack", "kim", "liam", "mona", "nate", "olga", "paul")
+
+
+def crowd_tenant() -> dict[str, Any]:
+    """``base_tenant`` with enough more people to tell every kind of access apart: 19 accounts."""
+    tenant = base_tenant()
+    tenant["users"] += [{"key": key, "name": key.replace(".", " ").title()} for key in CROWD]
+    tenant["users"].append({"key": "gwen", "name": "Gwen Guest", "type": "Guest", "mail": "gwen@partner.example"})
+    return tenant
+
+
 def small_tenant() -> dict[str, Any]:
     """One site, one library, three people: for tests about one mechanism."""
     return {"seed": 11, "tenant": "contoso",

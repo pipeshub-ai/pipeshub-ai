@@ -221,3 +221,10 @@ async def confluence_connector(
         logger.warning("TEARDOWN: Failed to delete/clean connector %s: %s", connector_id, e)
 
     logger.info("TEARDOWN: Connector cleanup complete; Confluence space '%s' preserved", space_key)
+
+
+# The confluence_sim suite (confluence_sim_{access,filters,edges}_test.py).
+from connectors.confluence.confluence_sim_world import (  # noqa: E402, F401
+    confluence_sim_url,
+    confluence_site_world,
+)
