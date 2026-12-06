@@ -9,6 +9,7 @@ import asyncio
 import pytest
 
 from app.services.vector_db.models import (
+    CollectionConfig,
     FieldCondition,
     FilterExpression,
     HybridSearchRequest,
@@ -71,6 +72,28 @@ class TestQdrantCollectionLifecycle:
             info = await qdrant_service.get_collection_info(col)
             assert info.exists
             assert info.dense_dimension == DIM
+        finally:
+            await qdrant_service.delete_collection(col)
+
+    @pytest.mark.parametrize("asked, created", [(8, 8), (None, 32)])
+    async def test_wal_capacity_is_the_smaller_of_the_operators_and_the_collections(
+        self, qdrant_service, monkeypatch, asked, created,
+    ) -> None:
+        monkeypatch.delenv("QDRANT_WAL_CAPACITY_MB", raising=False)
+        col = make_collection("qdrant_wal")
+        dim = 3072  # an entity write batch at gemini-embedding-001's width: 64 points, about 1 MB in the log
+        try:
+            await qdrant_service.create_collection(col, CollectionConfig(embedding_size=dim, wal_capacity_mb=asked))
+            raw = await qdrant_service.get_collection(col)
+            assert raw.config.wal_config.wal_capacity_mb == created
+            # 12 batches, about 9.4 MB of log: more than one 8 MB segment.
+            for b in range(12):
+                await qdrant_service.upsert_points(col, [
+                    VectorPoint(id=point_id(f"wal-{b}-{i}"), dense_vector=[(b + i + j) % 7 / 7 + 0.1 for j in range(dim)],
+                                payload={"page_content": f"entity {b}-{i}", "metadata": {"orgId": "org-wal"}})
+                    for i in range(64)
+                ])
+            assert (await qdrant_service.get_collection_info(col)).points_count == 12 * 64
         finally:
             await qdrant_service.delete_collection(col)
 
