@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 from typing import Any
 
+import asyncpg
 import pytest
 
 from app.core.db import DbConfig, KernelDB
@@ -191,3 +193,41 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
     assert jit == "off"
     assert "JIT" not in explained[0], explained[0].keys()
     assert later != "0", later
+
+
+async def _gate_buffers(pg_db, org: str, user: str) -> int:
+    async def go(tx) -> int:
+        got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        top = (json.loads(got) if isinstance(got, str) else got)[0]["Plan"]
+        return top["Shared Hit Blocks"] + top["Shared Read Blocks"]
+    return await pg_db.run(go, isolation="repeatable_read")
+
+
+async def test_the_gate_reads_the_users_own_app_edges_not_every_grant_on_the_apps(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """The apps the grantees reach are read from the grantees' edges. Read from each app, every grant edge into it was read to keep the viewer's few (10k buffers per
+    gate at 3k users), so the gate's cost grew with the org's users. Other users' grants on every app, and the viewer's group's grants on records, leave its cost
+    as it was, with the table's statistics or without, and the answer the same."""
+    await _world(w)
+    with org_ctx(w.org):
+        before = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
+        alone = await _gate_buffers(pg_db, w.org, "u")
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+            SELECT $1, c, 'users', 'x' || i, 'apps', a.id, jsonb_build_object('type', 'USER', 'role', 'READER')
+              FROM generate_series(0, 1999) i, unnest(ARRAY['permission', 'userAppRelation']) c,
+                (SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps') a
+            UNION ALL SELECT $1, 'permission', 'groups', 'g1', 'records', 'r' || i, jsonb_build_object('type', 'GROUP', 'role', 'READER') FROM generate_series(0, 4999) i""",
+                                              w.org), write=True)
+        crowded = await _gate_buffers(pg_db, w.org, "u")
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await admin.execute("ANALYZE graph.edges")
+            await admin.execute("ANALYZE graph.nodes")
+        finally:
+            await admin.close()
+        analysed = await _gate_buffers(pg_db, w.org, "u")
+        after = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
+    assert _shape(after) == _shape(before), (after, before)
+    assert after[3] == before[3]
+    # 2,000 users x 13 apps x 2 edge kinds read from the apps cost thousands of buffers; read from the grantees, none
+    assert crowded < alone + 100, (alone, crowded)
+    assert analysed < alone + 100, (alone, analysed)

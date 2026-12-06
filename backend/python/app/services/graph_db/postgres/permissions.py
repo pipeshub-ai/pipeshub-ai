@@ -67,7 +67,10 @@ def _timeout_ms(timeout: float | None) -> int | None:
     return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
-# The connector gate in one statement (single-table seeks by key, as before; no plan depends on table statistics). Rows by kind:
+# The connector gate in one statement (single-table seeks by key, as before; no plan depends on table statistics). ``ap`` seeks each grantee's own edges to
+# apps on the primary key, one equality per key column (edge kind, grantee, principal collection), then each app by its key: read from each app instead, it
+# walked every grant edge into every app of the org (about 10k buffers at 3k users) to keep the grantees' few; with two of those columns as lists the planner
+# reads every permission edge of the org, and with the apps joined freely it repeats every seek once per app. Rows by kind:
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
 # ``link``: the source accounts the user authenticated as that are nodes of the graph, with their connector;
 # ``gated``: the apps of this org the grantees hold a connector permission or a user-app link on (a collection's permission only with a role it recognises, $4: a
@@ -83,9 +86,11 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
     lk AS MATERIALIZED (SELECT e.to_id, e.doc->>'connectorId' AS cid, row_number() OVER () AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs'
         AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'users' AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = e.to_id)
         AND __USER_OF_ORG__),
-    ap AS MATERIALIZED (SELECT e.to_id FROM graph.edges e JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id
-        WHERE e.org_id = $1 AND e.coll IN ('permission', 'userAppRelation') AND e.from_coll = ANY($3::text[]) AND e.to_coll = 'apps'
-          AND e.from_id = ANY(ARRAY(SELECT id FROM gr)) AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
+    ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
+        CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e
+          WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' OFFSET 0) e
+        CROSS JOIN LATERAL (SELECT a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = e.to_id OFFSET 0) a
+        WHERE (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
               AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
