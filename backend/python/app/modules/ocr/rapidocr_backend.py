@@ -17,6 +17,7 @@ from app.modules.ocr.models import RAPIDOCR_BUNDLED
 from app.modules.ocr.provider import OcrBackendError
 from app.modules.ocr.render import page_images
 from app.modules.ocr.result import (
+    OUT_OF_MEMORY,
     OcrIdentity,
     OcrLine,
     OcrPage,
@@ -108,7 +109,7 @@ def rapidocr_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, d
     import numpy as np
 
     started = time.monotonic()
-    pages, failed = [], []
+    pages, failed, lost = [], [], []
     # As OnnxTR: the job's images and model are bounded by OCR_MEMORY_MB in this worker.
     with memory_cap(limits.memory_bytes):
         try:
@@ -125,5 +126,7 @@ def rapidocr_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, d
                 pages.append(page_from_output(output, number, *image.size))
         except MemoryError:
             done = {p.page_number for p in pages} | set(failed)
-            failed.extend(n for n in page_numbers if n not in done)
-    return OcrResult(rapidocr_identity(), tuple(pages), tuple(failed))
+            lost = [n for n in page_numbers if n not in done]
+            failed.extend(lost)
+    # A page the job's memory cap stopped says so, rather than "not read".
+    return OcrResult(rapidocr_identity(), tuple(pages), tuple(failed), tuple((n, OUT_OF_MEMORY) for n in lost))

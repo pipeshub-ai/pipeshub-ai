@@ -69,10 +69,10 @@ def _script(char: str) -> str:
     return _SCRIPT_GROUPS.get(head, head)
 
 
-def dominant_script(text: str) -> str | None:
-    """The script most of ``text``'s letters are in, from their Unicode names; None under ``MIN_CHARS`` letters."""
+def dominant_script(text: str, min_chars: int = MIN_CHARS) -> str | None:
+    """The script most of ``text``'s letters are in, from their Unicode names; None under ``min_chars`` letters."""
     letters = [c for c in text if c.isalpha()]
-    if len(letters) < MIN_CHARS:
+    if len(letters) < min_chars:
         return None
     return Counter(_script(c) for c in letters).most_common(1)[0][0]
 

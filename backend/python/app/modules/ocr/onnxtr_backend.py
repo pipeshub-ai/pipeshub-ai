@@ -22,6 +22,7 @@ from app.modules.ocr.models import (
 from app.modules.ocr.provider import OcrBackendError
 from app.modules.ocr.render import page_images
 from app.modules.ocr.result import (
+    OUT_OF_MEMORY,
     OcrIdentity,
     OcrLine,
     OcrPage,
@@ -110,7 +111,7 @@ def onnxtr_pages(
     import numpy as np
 
     started = time.monotonic()
-    pages, failed = [], []
+    pages, failed, lost = [], [], []
     # The page images and the model live in this worker: past OCR_MEMORY_MB the job fails here, not the container.
     with memory_cap(limits.memory_bytes):
         try:
@@ -127,5 +128,7 @@ def onnxtr_pages(
                 pages.append(page_from_document(document.pages[0], number))
         except MemoryError:
             done = {p.page_number for p in pages} | set(failed)
-            failed.extend(n for n in page_numbers if n not in done)
-    return OcrResult(onnxtr_identity(limits), tuple(pages), tuple(failed))
+            lost = [n for n in page_numbers if n not in done]
+            failed.extend(lost)
+    # A page the job's memory cap stopped says so, rather than "not read".
+    return OcrResult(onnxtr_identity(limits), tuple(pages), tuple(failed), tuple((n, OUT_OF_MEMORY) for n in lost))

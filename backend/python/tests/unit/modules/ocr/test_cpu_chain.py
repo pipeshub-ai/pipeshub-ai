@@ -234,3 +234,100 @@ async def test_engine_jobs_run_in_a_parse_worker_charged_as_ocr(monkeypatch: pyt
     await CpuOcrProvider(OcrLimits()).recognize(b"%PDF", [1], timeout_s=60)
 
     assert kinds == [ParseKind.OCR]
+
+
+def _lines_page(number: int, lines: list[list[tuple[str, float]]]) -> OcrPage:
+    """A page whose lines are stacked down the page, each word with its confidence."""
+    out = []
+    for row, words in enumerate(lines):
+        y = 0.1 + 0.05 * row
+        out.append(line_of([OcrWord(t, (0.1 * i, y, 0.1 * i + 0.08, y + 0.02), c) for i, (t, c) in enumerate(words)]))
+    return OcrPage(number, tuple(out))
+
+
+# What the real engines returned for one-line scans (OnnxTR, then RapidOCR), measured in the app image.
+CYRILLIC_WORD = [[("XKypHan", 0.96)]]  # "Журнал": Latin look-alikes, read with high confidence
+CYRILLIC_TWO_WORDS = [[("XKypHan", 0.96), ("CTaHLMM", 0.801)]]
+JAPANESE_WORD = [[("RTIIR", 0.243)]]  # "保守記録"; RapidOCR found no text on this page at all
+LATIN_LINE = [("Pump", 1.0), ("station", 1.0), ("14", 1.0), ("maintenance", 1.0)]
+CYRILLIC_LINE = [("XKypHan", 0.967), ("o6cnyxuBaHMa", 0.339), ("HacocHOi", 0.571), ("CTaHLMM", 0.582)]
+GREEK_LINE_REREAD = [("ε", 0.566), ("λι", 0.98), ("τ", 0.977), ("σ", 0.999), ("ατλιτασι", 0.765)]
+
+
+@pytest.mark.parametrize("latin", [CYRILLIC_WORD, CYRILLIC_TWO_WORDS], ids=["one-word", "two-words"])
+async def test_a_short_cyrillic_page_read_as_confident_look_alikes_is_not_indexed(latin) -> None:
+    engines = Engines(latin={1: _lines_page(1, latin)}, other={1: OcrPage(1, ())})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert engines.calls == [("onnxtr", [1]), ("rapidocr", [1])]
+    assert result.pages == () and result.failed_pages == (1,)
+    assert dict(result.unread) == {1: "low_confidence"}
+
+
+async def test_a_one_word_japanese_page_the_reread_finds_nothing_on_is_not_called_an_unsupported_script() -> None:
+    """Japanese is a script the chain reads; a re-read that found no text says nothing about the script."""
+    engines = Engines(latin={1: _lines_page(1, JAPANESE_WORD)}, other={1: OcrPage(1, ())})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert dict(result.unread) == {1: "low_confidence"}
+
+
+async def test_a_page_whose_cyrillic_line_the_reread_dropped_is_kept_and_marked_partial() -> None:
+    engines = Engines(
+        latin={1: _lines_page(1, [LATIN_LINE, CYRILLIC_LINE])}, other={1: _lines_page(1, [LATIN_LINE])},
+    )
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert [p.text for p in result.pages] == ["Pump station 14 maintenance"]
+    assert result.failed_pages == ()
+    assert dict(result.unread) == {1: "unsupported_script"}
+
+
+async def test_a_line_the_reread_gives_in_a_script_no_engine_reads_is_dropped_and_the_page_partial() -> None:
+    latin_greek = [LATIN_LINE, [("Huepoloyto", 0.364), ("ouvrononç", 0.462), ("aVr/LOGTaGIOU", 0.281)]]
+    engines = Engines(
+        latin={1: _lines_page(1, latin_greek)}, other={1: _lines_page(1, [LATIN_LINE, GREEK_LINE_REREAD])},
+    )
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert [p.text for p in result.pages] == ["Pump station 14 maintenance"]
+    assert dict(result.unread) == {1: "unsupported_script"}
+
+
+async def test_a_look_alike_line_is_not_indexed_when_rapidocr_cannot_reread() -> None:
+    engines = Engines(latin={1: _lines_page(1, [LATIN_LINE, CYRILLIC_TWO_WORDS[0]])}, down={"rapidocr"})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert [p.text for p in result.pages] == ["Pump station 14 maintenance"]
+    assert dict(result.unread) == {1: "unsupported_script"}
+
+
+@pytest.mark.parametrize("words", [["Invoice"], ["Invoice", "total"], ["iPhone", "case", "for", "sale"]])
+async def test_latin_text_with_a_name_like_iphone_stays_with_onnxtr(words: list[str]) -> None:
+    engines = Engines(latin={1: _lines_page(1, [[(w, 1.0) for w in words]])})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert engines.calls == [("onnxtr", [1])]
+    assert (result.pages[0].text, result.unread) == (" ".join(words), ())
+
+
+async def test_a_one_word_latin_name_sent_to_rapidocr_is_kept_when_it_reads_it() -> None:
+    engines = Engines(latin={1: _lines_page(1, [[("iPhone", 0.99)]])}, other={1: _lines_page(1, [[("iPhone", 0.99)]])})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert (result.pages[0].text, result.unread) == ("iPhone", ())
+
+
+def test_a_reread_keeps_the_reason_of_a_page_the_first_engine_could_not_read() -> None:
+    base = OcrResult(LATIN_ID, (_page(1, 0.95), _page(2, 0.3)), (3,), ((3, "out_of_memory"),))
+
+    out = merged(base, OcrResult(OTHER_ID, (_page(2, 0.95),)), LATIN_ID)
+
+    assert (out.failed_pages, out.unread) == ((3,), ((3, "out_of_memory"),))

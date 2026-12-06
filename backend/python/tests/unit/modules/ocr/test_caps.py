@@ -126,6 +126,8 @@ def test_an_engine_job_runs_under_the_address_space_cap(
     result = getattr(backend, job)(b"%PDF", [1, 2], OcrLimits(memory_mb=256), 60.0)
 
     assert (result.pages, result.failed_pages, held) == ((), (1, 2), [])
+    # A page the cap stopped says why, instead of reading as merely "not read".
+    assert dict(result.unread) == {1: "out_of_memory", 2: "out_of_memory"}
     assert resource.getrlimit(resource.RLIMIT_AS) == before
 
 
@@ -140,3 +142,19 @@ def test_a_form_that_draws_itself_passes_the_pre_flight() -> None:
     from tests.unit.modules.ocr.samples import cyclic_form_pdf
 
     assert preflight(cyclic_form_pdf(), 300, 50.0).allowed == (1,)
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["appearance", "form-in-appearance"])
+def test_images_an_annotation_draws_count_toward_the_page_cap(nested: bool) -> None:
+    """The page is rendered with its annotations, so their appearance images are decoded with the page's own."""
+    from tests.unit.modules.ocr.samples import annotation_images_pdf
+
+    checked = preflight(annotation_images_pdf(40, 7000, 7000, nested=nested), 300, 50.0)
+
+    assert (checked.allowed, checked.skipped) == ((), {1: "image_too_large"})
+
+
+def test_a_page_with_a_small_annotation_image_is_allowed() -> None:
+    from tests.unit.modules.ocr.samples import annotation_images_pdf
+
+    assert preflight(annotation_images_pdf(1, 2000, 2000), 300, 50.0).allowed == (1,)
