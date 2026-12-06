@@ -720,7 +720,13 @@ class StageJobHandler:
             # refused by the pre-run check before it sends, so a redrive here never buys it more sends.
             await self._pause.new_epoch(other.to_job(), episode)
             with for_org(other.org_id, job="stage_hold_redrive"):
-                await self._coordinator.redrive(other.to_job().view, other.stage, priority=other.priority, force=False)
+                sent = await self._coordinator.redrive(
+                    other.to_job().view, other.stage, priority=other.priority, force=False
+                )
+            if sent is None:
+                # Nothing went out (the stage was turned off meanwhile, or another run claimed it): owed while FAILED.
+                now = await self._states.get(key)
+                return now is None or now.status is not ProgressStatus.FAILED
             return True
         except Exception:
             self._logger.warning("could not redrive stage job %s after a provider hold; it is retried", key, exc_info=True)

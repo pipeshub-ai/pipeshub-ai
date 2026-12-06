@@ -215,6 +215,27 @@ class TestOffForAnOrg:
         assert world.writes()[key] is not ProgressStatus.FAILED
 
     @pytest.mark.asyncio
+    async def test_a_stage_turned_off_while_its_owed_redrive_is_prepared_keeps_the_job_owed(self) -> None:
+        on = {"value": True}
+        world = _World(_spec(enabled_for=lambda org: on["value"]))
+        world.states.put(StageState.from_job(_job(ON), ProgressStatus.FAILED, world.clock()))
+        key = f"{VRID}:{REV}:added"
+        pause = MagicMock(available=True)
+        pause.reconcile_owed = AsyncMock()
+
+        async def turned_off(*_: object) -> None:
+            on["value"] = False
+
+        pause.new_epoch = AsyncMock(side_effect=turned_off)
+        pause.pending_redrives = AsyncMock(return_value={"scope": [(key, "")]})
+        pause.redrive_done = AsyncMock()
+        world.handler._pause = pause
+
+        assert await world.handler.retry_hold_redrives() == 0
+        pause.redrive_done.assert_not_awaited()
+        assert world.writes() == {key: ProgressStatus.FAILED} and world.producer.sent == []
+
+    @pytest.mark.asyncio
     async def test_a_job_already_queued_is_dropped_without_a_read_or_write(self) -> None:
         world = _World(_spec())
         world.states.put(StageState.from_job(_job(OFF), ProgressStatus.QUEUED, world.clock()))
