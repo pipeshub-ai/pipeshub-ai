@@ -130,7 +130,7 @@ def test_batch_runs_heron_once_for_the_pages_the_gate_passes(monkeypatch: pytest
     monkeypatch.setenv("PDF_TABLE_MODEL", "heron")
     monkeypatch.setitem(td._sessions, "heron", heron)
     monkeypatch.setitem(td._sessions, "gate", object())
-    monkeypatch.setattr(td, "_gate_passes", lambda _gate, img: int(img[0, 0, 0]) != 30)
+    monkeypatch.setattr(td, "_gate", lambda _gate, img: (int(img[0, 0, 0]) != 30, []))
 
     out = td.detect_layout_boxes_batch([_page_img(10), _page_img(30), _page_img(50)])
 
@@ -146,7 +146,7 @@ def test_batch_skips_heron_when_the_gate_passes_nothing(monkeypatch: pytest.Monk
     monkeypatch.setenv("PDF_TABLE_MODEL", "heron")
     monkeypatch.setitem(td._sessions, "heron", heron)
     monkeypatch.setitem(td._sessions, "gate", object())
-    monkeypatch.setattr(td, "_gate_passes", lambda _gate, _img: False)
+    monkeypatch.setattr(td, "_gate", lambda _gate, _img: (False, []))
 
     assert td.detect_layout_boxes_batch([_page_img(1), _page_img(2)]) == [{"table": [], "picture": [], "caption": []}] * 2
     assert heron.calls == []
@@ -198,4 +198,19 @@ class _FakeGate:
     ],
 )
 def test_gate_needs_a_table_or_a_picture_big_enough_to_matter(rows: list[list[float]], passes: bool) -> None:
-    assert td._gate_passes(_FakeGate(rows), np.zeros((842, 596, 3), np.uint8)) is passes
+    assert td._gate(_FakeGate(rows), np.zeros((842, 596, 3), np.uint8))[0] is passes
+
+
+def test_a_skipped_page_keeps_the_gates_small_pictures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Heron boxes admonition icons as pictures; without them the note beside an icon can read as a table."""
+    icon = [1, 0.4, 59.6, 84.2, 89.4, 109.46]
+    faint = [1, 0.2, 100, 100, 130, 130]
+    passes, small = td._gate(_FakeGate([icon, faint]), np.zeros((842, 596, 3), np.uint8))
+    assert not passes and small == [(pytest.approx((0.1, 0.1, 0.15, 0.13)), pytest.approx(0.4))]
+
+    heron = _FakeHeron()
+    monkeypatch.setenv("PDF_TABLE_MODEL", "heron")
+    monkeypatch.setitem(td._sessions, "heron", heron)
+    monkeypatch.setitem(td._sessions, "gate", _FakeGate([icon]))
+    out = td.detect_layout_boxes(np.zeros((842, 596, 3), np.uint8))
+    assert heron.calls == [] and out["table"] == [] and len(out["picture"]) == 1

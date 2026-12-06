@@ -97,7 +97,14 @@ def _session(name: str) -> Optional["InferenceSession"]:
         return _sessions[name]
 
 
-def _gate_passes(sess: "InferenceSession", img_rgb: np.ndarray) -> bool:
+def _gate(
+    sess: "InferenceSession", img_rgb: np.ndarray,
+) -> tuple[bool, list[tuple[tuple[float, float, float, float], float]]]:
+    """(whether the page goes to heron, the pictures too small to send it there).
+
+    On a page heron skips, the small pictures (admonition icons) stand in for the
+    boxes heron would have drawn round them: an icon region keeps the aligned-table
+    finder from reading the note beside it as a table."""
     h, w = img_rgb.shape[:2]
     x = cv2.resize(img_rgb, (_GATE_SIZE, _GATE_SIZE), interpolation=cv2.INTER_CUBIC)
     x = ((x.astype(np.float32) / 255.0 - _GATE_MEAN) / _GATE_STD).transpose(2, 0, 1)[None]
@@ -106,12 +113,15 @@ def _gate_passes(sess: "InferenceSession", img_rgb: np.ndarray) -> bool:
         "scale_factor": np.array([[_GATE_SIZE / h, _GATE_SIZE / w]], np.float32),
     })[0]
     min_area = _GATE_PICTURE_MIN_AREA * w * h
-    return any(
-        (int(c) == _GATE_TABLE_LABEL and s >= _GATE_MIN_SCORE)
-        or (int(c) in _GATE_PICTURE_LABELS and s >= _GATE_PICTURE_MIN_SCORE
-            and (x1 - x0) * (y1 - y0) >= min_area)
-        for c, s, x0, y0, x1, y1 in out
-    )
+    small = []
+    for c, s, x0, y0, x1, y1 in out:
+        if int(c) == _GATE_TABLE_LABEL and s >= _GATE_MIN_SCORE:
+            return True, []
+        if int(c) in _GATE_PICTURE_LABELS and s >= _GATE_PICTURE_MIN_SCORE:
+            if (x1 - x0) * (y1 - y0) >= min_area:
+                return True, []
+            small.append(((float(x0) / w, float(y0) / h, float(x1) / w, float(y1) / h), float(s)))
+    return False, small
 
 
 def detect_layout_boxes(
@@ -134,9 +144,11 @@ def detect_layout_boxes_batch(
         return [None] * len(imgs_rgb)
     try:
         gate = _session("gate")
-        todo = [i for i, img in enumerate(imgs_rgb) if gate is None or _gate_passes(gate, img)]
+        gated = [(True, []) if gate is None else _gate(gate, img) for img in imgs_rgb]
+        out: list[Optional[dict]] = [{"table": [], "picture": small, "caption": []} for _, small in gated]
+        todo = [i for i, (go, _) in enumerate(gated) if go]
         if not todo:
-            return [{"table": [], "picture": [], "caption": []} for _ in imgs_rgb]
+            return out
         sizes = [imgs_rgb[i].shape[1::-1] for i in todo]  # (w, h)
         labels, boxes, scores = heron.run(None, {
             "images": np.ascontiguousarray(np.stack([
@@ -156,7 +168,6 @@ def detect_layout_boxes_batch(
             for lab, b, s in zip(labels[k], boxes[k], scores[k])
             if int(lab) == label and s >= min_score
         ]
-    out: list[Optional[dict]] = [{"table": [], "picture": [], "caption": []} for _ in imgs_rgb]
     for k, i in enumerate(todo):
         out[i] = {
             "table": pick(k, _HERON_TABLE_LABEL, _TABLE_MIN_SCORE),
