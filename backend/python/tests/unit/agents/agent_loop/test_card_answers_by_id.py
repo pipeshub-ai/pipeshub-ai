@@ -196,6 +196,21 @@ class TestMatchedByQuestionId:
             answered = [m for m in await ctx.messages() if isinstance(m, ToolMessage) and "answered" in str(m.content)]
             assert [m.tool_call_id for m in answered] == [expected]
 
+    @pytest.mark.asyncio
+    async def test_a_reply_naming_a_card_the_history_does_not_hold_answers_no_other_card(self) -> None:
+        # The card the reply names is not in this history (its turn was cut, or its card withheld); a later card is.
+        turns = [
+            {"role": "user_query", "content": "Find a report"},
+            {"role": "bot_response", "content": "", "tool_results": [_card("ask_two", "q-new", SAME_LABELS)]},
+        ]
+        ctx = ContextManager()
+        for turn in turns:
+            for message in _convert_conversation_turn(turn):
+                await ctx.add(message)
+        await inject_ask_user_question_resume(SimpleNamespace(context=ctx), REPLY, question_uuids={"q-gone"})
+        answered = [m for m in await ctx.messages() if isinstance(m, ToolMessage) and "answered" in str(m.content)]
+        assert [m.tool_call_id for m in answered] == ["ask_user_question_resume"]
+
 
 class TestRequest:
     def _context(self, sent: list | None) -> SimpleNamespace:

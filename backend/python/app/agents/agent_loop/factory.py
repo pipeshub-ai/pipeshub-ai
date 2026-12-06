@@ -1855,11 +1855,12 @@ async def inject_ask_user_question_resume(
     keep_through, tool_call_id = (
         _find_ask_user_question_call(messages, 0, len(messages), answered, uuids) if answered or uuids else (None, None)
     )
-    if tool_call_id is None:
+    # A reply that names its card by id answers that card or none: never a later, unrelated one.
+    if tool_call_id is None and not uuids:
         keep_through, tool_call_id = _find_ask_user_question_call(
             messages, turn_start, len(messages),
         )
-    if tool_call_id is None:
+    if tool_call_id is None and not uuids:
         keep_through, tool_call_id = _find_ask_user_question_call(
             messages, 0, turn_start,
         )
