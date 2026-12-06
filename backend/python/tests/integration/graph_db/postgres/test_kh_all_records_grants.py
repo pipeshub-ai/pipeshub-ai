@@ -229,6 +229,27 @@ async def test_a_grant_revoked_and_drained_after_the_probe_opens_nothing_attache
     assert "A1" in got and not ({"F", "k0", "k1", "k9"} & got) and reads and all(reads), (got, reads)
 
 
+async def test_a_grant_whose_type_changes_after_the_probe_is_read_as_the_page_sees_it(pg_db, monkeypatch, reads) -> None:
+    """The organisation's grant on F is an organisation share (type ORG) when the probe reads it, and a USER grant (which the organisation's members do not get) once kg has
+    drained the change, before the first page. The grant keeps its node and principal: only its type changed, which the page's own read takes, so F is not listed."""
+    p, org = prov(pg_db), new_org()
+    await kgg.world(p, pg_db, org, [kgg._perm(org, "organizations", "F", "records", "ORG"), kgg._perm("u1", "users", "A1")])
+    assert {"F", "A1"} <= seen(await all_records(p, org, "u1", limit=50))
+    real = p.kh_pages_read_grants
+
+    async def then_retype_drain(*a: Any) -> bool:  # noqa: ANN401
+        ok = await real(*a)
+        with ctx(org):
+            await p.batch_delete_edges([{"from_id": org, "from_collection": "organizations", "to_id": "F", "to_collection": "records"}], "permission")
+            await p.batch_create_edges([kgg._perm(org, "organizations", "F", "records", "USER")], "permission")
+        await drain_org(pg_db, org)
+        return ok
+    monkeypatch.setattr(p, "kh_pages_read_grants", then_retype_drain)
+    reads.clear()
+    got = seen(await all_records(p, org, "u1", limit=50))
+    assert "A1" in got and not ({"F", "k0", "k1"} & got) and reads and all(reads), (got, reads)
+
+
 # a connector kg holds current but does not serve (``kg.read.serves``): its keys are not vouched for, so every page reads the grants by node id
 NOT_SERVED = {
     "shadow": "UPDATE kg.projection_state s SET mode = 'shadow' FROM kg.node_keys k WHERE k.org_id = s.org_id AND k.sk = s.app_sk AND s.org_id = $1 AND k.coll = 1 AND k.id = 'app2'",
