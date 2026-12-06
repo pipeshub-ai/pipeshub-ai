@@ -1086,6 +1086,7 @@ export const handleOAuthCallback =
 
         if (redirectUrlFromJson) {
           const result: Record<string, unknown> = { redirectUrl: redirectUrlFromJson };
+          let status = 200;
           if (responseData.success === true) {
             result.success = true;
           } else if (responseData.success === false) {
@@ -1096,8 +1097,17 @@ export const handleOAuthCallback =
             if (responseData.error_message) {
               result.errorMessage = responseData.error_message;
             }
+            // A failed sign-in must not look like a success to monitors and API clients.
+            status =
+              responseData.error === 'temporarily_unavailable' ? 503
+              : responseData.error === 'server_error' ? 500
+              : 400;
+            // The web client reads `message` from error bodies.
+            result.message =
+              (responseData.error_message as string | undefined) ||
+              'Authentication failed. Please try again or contact your administrator.';
           }
-          res.status(200).json(result);
+          res.status(status).json(result);
           return;
         }
       }

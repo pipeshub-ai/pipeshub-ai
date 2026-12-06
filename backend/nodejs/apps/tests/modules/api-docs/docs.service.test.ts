@@ -111,6 +111,26 @@ describe('api-docs/docs.service', () => {
     })
   })
 
+  describe('internal routes', () => {
+    const hasInternalSegment = (p: string) => p.split('/').includes('internal')
+
+    it('lists no /internal/ route in the public endpoints, spec or YAML', async () => {
+      await service.initialize()
+      const docs = service.getUnifiedDocs()
+      expect(docs.endpoints.length).to.be.greaterThan(0)
+      expect(docs.endpoints.filter(e => hasInternalSegment(e.path)).map(e => e.path)).to.deep.equal([])
+
+      const spec = yaml.load(service.getSpecYaml() as string) as { paths: Record<string, unknown> }
+      expect(Object.keys(spec.paths).filter(hasInternalSegment)).to.deep.equal([])
+    })
+
+    it('keeps the public routes', async () => {
+      await service.initialize()
+      const paths = service.getUnifiedDocs().endpoints.map(e => e.path)
+      expect(paths).to.include('/connectors/oauth/callback')
+    })
+  })
+
   describe('getSpecYaml', () => {
     it('should return null before a spec is loaded', () => {
       expect(service.getSpecYaml()).to.be.null
