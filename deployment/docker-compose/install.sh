@@ -696,7 +696,7 @@ sourceable_env_value() {
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
 # is the installer's too and needs no entry here.
 INSTALLER_OWNED_ENV_KEYS=(
-  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_EXTRA_PROFILES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
   PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT
 )
 
