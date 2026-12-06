@@ -189,7 +189,7 @@ class Grants(set):
         """The principals whose permission edges :meth:`see` reads."""
         return sorted({*self._grantees, *(h for hs in self._linked.values() for h in hs)})
 
-    async def see(self, tx: Tx, org: str, ids: Iterable[str], known: dict[Node, dict[str, Any] | None] | None = None) -> None:
+    async def see(self, tx: Tx, org: str, ids: Iterable[str]) -> None:
         """Read whether these nodes are granted (``granted_targets``'s rules per node: a live record or group of a gated connector, an organisation's edge only when its
         type shares with the organisation, a source account's grants only inside its own connector)."""
         if not self.probing:
@@ -216,7 +216,7 @@ class Grants(set):
                 cids |= self._gated
             if not org_edge:
                 cids |= {c for c, hs in self._linked.items() if r["from_id"] in hs}
-        for (_, i), v in (await _info(tx, org, [n for n, cids in hits.items() if cids], known)).items():
+        for (_, i), v in (await _info(tx, org, [n for n, cids in hits.items() if cids])).items():
             if v["cid"] and not v["deleted"] and v["cid"] in hits[(v["coll"], i)]:
                 self.add(i)
 
@@ -333,7 +333,7 @@ async def _up(tx: Tx, org: str, starts: list[tuple[str, Node]], step: Callable[.
         info = await _info(tx, org, every, known)
         inh = await _inherit_pairs(tx, org, curs)
         if grants is not None:
-            await grants.see(tx, org, [i for _, i in every], known)
+            await grants.see(tx, org, [i for _, i in every])
         nxt = []
         for sid, cur in frontier:
             ci = info.get(cur)
