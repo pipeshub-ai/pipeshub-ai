@@ -68,6 +68,10 @@ UNSUPPORTED_PAGE_FIELDS = (
 # has to follow inheritance at least this far, or deeper records drop out unseen.
 ACCESS_WALK_MAX_DEPTH = 50
 
+# Neo4j's connector gate finds a grantee's Apps from the grantee while it holds at most this many PERMISSION edges, and from the org's
+# Apps beyond: those edges are mostly grants on records, so a grantee with many reads them all to find a few Apps.
+GATE_GRANTEE_SCAN_MAX = 5000
+
 # Seconds each statement of an access check behind a read may run (`check_access(timeout=)`):
 # someone is waiting for the page, and a check that runs out fails as unavailable, so the page
 # hides what it could not confirm. A check of 500 ids takes tens of milliseconds to a few hundred.

@@ -21759,10 +21759,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET kh_user_ok = {aql_has_org(org)} AND u.orgId == {org}
         LET kh_via_membership = !kh_user_ok ? [] : (
             FOR p IN {CollectionNames.PERMISSION.value}
-                FILTER p._from == u._id AND p.type == "USER"
+                FILTER p._from == u._id
                 FILTER STARTS_WITH(p._to, "{CollectionNames.GROUPS.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.ROLES.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.TEAMS.value}/")
+                // The edge index answers the two tests above without reading an edge; testing the type in place would read every
+                // edge (most are grants on records). An edge with no type, or one gone, has no "USER" type here either.
+                FILTER DOCUMENT(p._id).type == "USER"
                 LET kh_principal = DOCUMENT(p._to)
                 FILTER kh_principal != null
                 FILTER {aql_principal_of_org("kh_principal", org)}
