@@ -99,8 +99,11 @@ class Coordinator:
         logger: logging.Logger,
         clock_ms: Callable[[], int] = _now_ms,
         pause_store: PauseStore | None = None,
+        stage_enabled: Callable[[str, str], bool] | None = None,
     ) -> None:
         super().__init__()
+        # ``(stage, org_id)``: a stage off for an org is never claimed, skipped, published or swept for it.
+        self._stage_enabled = stage_enabled or (lambda _stage, _org: True)
         # Where a revision's pause budget lives; only a forced claim starts it over (``pause_budget``).
         self._pause_store = pause_store
         self._registry = registry
@@ -171,6 +174,8 @@ class Coordinator:
         caller looked is not queued again. With ``keep_claim_on_publish_failure`` a refused publish leaves the
         claim QUEUED and unpublished, for the sweep to publish, instead of releasing it and raising."""
         target = self._registry.get(stage)
+        if not self._stage_enabled(target.name, view.org_id):
+            return None
         job = self._job_for(target.name, target.version, view, priority=priority, trigger="redrive", force=force)
         claimed_from = await self._claim(job, only_from)
         if claimed_from is None:
@@ -234,6 +239,8 @@ class Coordinator:
         for stage in stages:
             if not self._registry.has(stage):
                 self._logger.warning("Cannot re-run unknown stage %r for %s", stage, virtual_record_id)
+                continue
+            if not self._stage_enabled(stage, view.org_id):
                 continue
             only_from: frozenset[ProgressStatus] | None = None
             if only_unfinished:
@@ -310,6 +317,8 @@ class Coordinator:
             scanned += 1
             if not self._registry.has(state.stage) or not has_org(state):
                 continue
+            if not self._stage_enabled(state.stage, state.org_id):
+                continue
             if state.published_at_ms is not None and now - state.published_at_ms < republish_after_ms:
                 # On the broker, waiting its turn behind the backlog.
                 continue
@@ -327,6 +336,8 @@ class Coordinator:
             scanned += 1
             if not self._registry.has(state.stage) or not has_org(state):
                 continue
+            if not self._stage_enabled(state.stage, state.org_id):
+                continue
             job = state.to_job()
             with for_org(state.org_id, job="stage_sweep"):
                 if await self._states.cas(
@@ -343,6 +354,8 @@ class Coordinator:
             for state in running:
                 scanned += 1
                 if not self._registry.has(state.stage) or not has_org(state):
+                    continue
+                if not self._stage_enabled(state.stage, state.org_id):
                     continue
                 job = state.to_job()
                 if is_job_active is not None:
@@ -382,6 +395,9 @@ class Coordinator:
             done = frontier.pop(0)
             for stage in self._registry.successors(done):
                 if stage.name in evaluated:
+                    continue
+                if not self._stage_enabled(stage.name, view.org_id):
+                    evaluated.add(stage.name)
                     continue
                 states = await self._states.get_many(view.virtual_record_id, view.rev)
                 if not all(req in states and states[req].status in _DONE for req in stage.requires):

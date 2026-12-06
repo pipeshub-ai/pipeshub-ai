@@ -91,7 +91,13 @@ import {
   endsWithoutTranscript,
   heldByAnotherAttempt,
 } from '../domain/execution';
-import { Followup, FollowupsWrite } from '../domain/followups';
+import {
+  answerChoiceUsed,
+  answerChoicesOf,
+  Followup,
+  FollowupsWrite,
+  storedFollowups,
+} from '../domain/followups';
 import { PreparedJournalAppend, PreparedJournalEvent } from '../domain/journal';
 import {
   assertControlCurrent,
@@ -442,7 +448,9 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
-        command.input.sandboxCommand !== undefined
+        command.input.sandboxCommand !== undefined ||
+        // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+        command.input.answerChoice !== undefined
       ) {
         throw new HarnessConflictError(
           'RUN_ACTIVE',
@@ -473,6 +481,8 @@ export class InMemoryExecutionStore
         'Run ID is already in use',
       );
     }
+    // Checked after every other refusal and marked with the run, with no await in between: one admission per block.
+    const pickedFrom = this.pickedFrom(command, sessionId);
 
     const waiting =
       command.sessionId !== null
@@ -544,6 +554,9 @@ export class InMemoryExecutionStore
     for (const [key, window] of quotaWindows)
       this.quotaWindows.set(key, window);
     this.runs.set(runKey, run);
+    if (pickedFrom !== null) {
+      pickedFrom.answerChoicePicked = command.input.answerChoice?.blockId;
+    }
     if (command.agentDefinition !== undefined) {
       this.agentDefinitions.set(runKey, copy(command.agentDefinition));
     }
@@ -1670,8 +1683,47 @@ export class InMemoryExecutionStore
     if (run.followups !== undefined) {
       return { outcome: 'kept', followups: copy(run.followups) };
     }
-    run.followups = copy([...followups]);
+    run.followups = copy(storedFollowups(followups));
     return { outcome: 'stored', followups: copy(run.followups) };
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    for (const run of this.runs.values()) {
+      if (
+        run.orgId === orgId &&
+        run.sessionId === sessionId &&
+        run.status === 'completed' &&
+        answerChoicesOf(run.followups)?.id === blockId
+      ) {
+        return { run: copy(run), picked: run.answerChoicePicked === blockId };
+      }
+    }
+    return null;
+  }
+
+  /** The completed run of the person, in this session, whose block a pick answers from; refused once it was picked. */
+  private pickedFrom(
+    command: AdmitRunCommand,
+    sessionId: string,
+  ): HarnessRun | null {
+    const blockId = command.input.answerChoice?.blockId;
+    if (blockId === undefined) return null;
+    const run = [...this.runs.values()].find(
+      (candidate) =>
+        candidate.orgId === command.orgId &&
+        candidate.sessionId === sessionId &&
+        candidate.actorId === command.actorId &&
+        candidate.status === 'completed' &&
+        answerChoicesOf(candidate.followups)?.id === blockId,
+    );
+    if (run === undefined || run.answerChoicePicked !== undefined) {
+      throw answerChoiceUsed();
+    }
+    return run;
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

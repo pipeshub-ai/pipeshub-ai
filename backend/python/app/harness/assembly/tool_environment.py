@@ -684,6 +684,10 @@ async def _agent_environment(
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        # The card reply's checked option ids and the pick a re-answer applies (the loop state's `card_answers` and
+        # `answer_choice`); absent: the reply's text is read, and the run is no pick.
+        "answers": list(run.card_answers) or None,
+        "answerChoice": run.answer_choice,
         "toolsets": toolsets,
         "mcpServers": mcp_servers,
         "mcpServerConfigs": mcp_server_configs,
@@ -740,6 +744,12 @@ async def _agent_environment(
         except TurnScopeRefused as refused:
             raise RunRefused(refused.code, refused.message) from refused
     exclude_from_state(state, excluded)
+    # The records chosen earlier in the conversation, derived before the run: they make a review of what a knowledge
+    # call returns strict, as they do for a request on the chat route. Imported here: the idle worker loads no
+    # retrieval stack (its import graph is pinned).
+    from app.modules.retrieval.chosen_records import apply_carried_chosen_records
+
+    apply_carried_chosen_records(state, run.chosen_record_ids, unavailable=run.chosen_records_unavailable)
     await note_org_real_data(state, graph, run.org_id, logger)
     # A durable run answers a question whatever its surface: it ends on needs_input and the reply resumes it.
     state["has_ui_client"] = True

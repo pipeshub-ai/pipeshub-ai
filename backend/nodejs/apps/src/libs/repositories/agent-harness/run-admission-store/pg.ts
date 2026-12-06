@@ -1,9 +1,14 @@
 import type { Tx } from '../../uow';
 import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
+import {
+  checkedHistoryCardAnswers,
+  storedHistoryCardReply,
+} from '../../../utils/card-options-access';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
 import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
+import { answerChoiceUsed } from '../../../../modules/agent-harness/domain/followups';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -411,7 +416,9 @@ export class PgRunAdmissionStore
         if (
           command.nextRunId !== undefined ||
           command.regenerate !== undefined ||
-          command.input.sandboxCommand !== undefined
+          command.input.sandboxCommand !== undefined ||
+          // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+          command.input.answerChoice !== undefined
         ) {
           throw new HarnessConflictError(
             'RUN_ACTIVE',
@@ -437,6 +444,35 @@ export class PgRunAdmissionStore
         return result;
       }
       if (command.steerOnly === true) throw noRunToSteer();
+    }
+    const answerChoice = command.input.answerChoice;
+    if (answerChoice !== undefined) {
+      // Marked in this unit: a refusal below takes it back, and a retry under the same key replays above.
+      const [answered] = await runDocs(
+        k,
+        `/* pipeshub:harness.runs_answer_choice_mark */ SELECT doc FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND actor_id = $3 AND status = 'completed'
+            AND doc->'followups' @> $4::jsonb
+          ORDER BY updated_at DESC, run_id LIMIT 1 FOR UPDATE`,
+        [
+          command.orgId,
+          sessionId,
+          command.actorId,
+          JSON.stringify([
+            { kind: 'answer_choices', id: answerChoice.blockId },
+          ]),
+        ],
+      );
+      if (
+        answered === undefined ||
+        answered['answerChoicePicked'] !== undefined
+      ) {
+        throw answerChoiceUsed();
+      }
+      await saveRun(k, {
+        ...answered,
+        answerChoicePicked: answerChoice.blockId,
+      });
     }
     // A refusal throws and aborts the unit: nothing is written.
     await this.enforceQuotas(command, hold, now, k);
@@ -519,6 +555,29 @@ export class PgRunAdmissionStore
         // Saved with the user's turn, in its one write of the session.
         accounted = { lastSeq: history.lastSeq, ledger: planned.ledger };
       }
+    }
+
+    // A card reply's option ids count only as far as they check against the cards the history this run reads showed:
+    // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+    if (input.cardAnswers !== undefined) {
+      const kept = checkedHistoryCardAnswers(
+        previousConversations,
+        input.cardAnswers,
+      );
+      const { cardAnswers: _sent, ...rest } = input;
+      input = kept !== undefined ? { ...rest, cardAnswers: kept } : rest;
+      if (kept !== undefined) turn = { ...turn, answers: kept };
+    }
+    // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
+    const replyText = storedHistoryCardReply(
+      previousConversations,
+      input.query,
+      command.input.cardAnswers,
+      input.cardAnswers,
+    );
+    if (replyText !== input.query) {
+      input = { ...input, query: replyText };
+      turn = { ...turn, query: replyText };
     }
 
     if (command.sessionId !== null && sessionCounter?.compactRequest) {

@@ -3,6 +3,7 @@ import type { OperatorStops } from '../ports/operator-stops';
 import type { SignInContext } from '../domain/engine-signin';
 import { performance } from 'perf_hooks';
 import { PinStale } from '../domain/admission';
+import { CHOSEN_RECORDS_UNAVAILABLE_NOTICE } from '../domain/chosen-records';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { PipeshubRunSpecExtension } from '../contracts/generated/ext/pipeshub';
@@ -24,10 +25,15 @@ import {
   ChildWorkspacePin,
   CHILD_MAX_DEPTH,
   parentCanAsk,
+  parentsChosenRecordIds,
+  parentsChosenRecordsUnavailable,
   pipeshub,
   SubAgentDefinition,
 } from '../domain/child-runs';
-import { CHILD_ASKS_FEATURE } from '../domain/worker-compat';
+import {
+  CHILD_ASKS_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
+} from '../domain/worker-compat';
 import type { WorkerFeatureAvailability } from './worker-feature-availability';
 import { RunSpec } from '../contracts/generated/core/run-spec';
 import { childForkOf, principalWorkspaceId } from '../domain/workspace';
@@ -293,6 +299,40 @@ export class ChildRunService {
       return undefined;
     }
     return parentCanAsk(parentSpec);
+  }
+
+  /**
+   * The records chosen for the conversation, or the marker that they could not be derived, carried from the
+   * parent's own pinned spec (never from the spawn request) into the child's spec, only while a live worker reads
+   * them (`chosen_records`); otherwise the child's spec is as it was without them, and `withheld` says the parent
+   * carried a choice the child cannot (the parent then tells the person, beside the child's spawn). Counted once.
+   */
+  private async chosenRecords(parentSpec: RunSpec): Promise<{
+    ids: string[] | undefined;
+    unavailable: boolean;
+    withheld: boolean;
+  }> {
+    const chosen = parentsChosenRecordIds(parentSpec);
+    const ids = chosen !== undefined && chosen.length > 0 ? chosen : undefined;
+    const unavailable =
+      ids === undefined && parentsChosenRecordsUnavailable(parentSpec);
+    if (ids === undefined && !unavailable) {
+      return { ids: undefined, unavailable: false, withheld: false };
+    }
+    return (await this.readsChosenRecords())
+      ? { ids, unavailable, withheld: false }
+      : { ids: undefined, unavailable: false, withheld: true };
+  }
+
+  private async readsChosenRecords(): Promise<boolean> {
+    if (
+      this.workerFeatures !== null &&
+      !(await this.workerFeatures.live(CHOSEN_RECORDS_FEATURE))
+    ) {
+      this.workerFeatures.metrics.withheld(CHOSEN_RECORDS_FEATURE);
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -574,6 +614,7 @@ export class ChildRunService {
               await engineImageDigests(this.engineImages, this.logger, fields)
             )?.get(engineRef(childExecutorPinned.engine))
           : undefined;
+      const chosen = await this.chosenRecords(parentSpec);
       const pinned = childRunSpec(
         { ...subject.pinned, spec: parentSpec },
         decision.grants,
@@ -596,6 +637,8 @@ export class ChildRunService {
         imageDigest,
         await this.parentAsks(parentSpec),
         request.mcpPins,
+        chosen.ids,
+        chosen.unavailable,
       );
       const grantDigest = childGrantDigest(pinned.spec);
       const childJournal = await this.journals.prepare({
@@ -621,6 +664,10 @@ export class ChildRunService {
           // SIGNGAP: the person's own plan could not be carried here; the chat says the task ran on the org's access.
           ...(access?.notice !== undefined
             ? [runNoticeEvent(access.notice)]
+            : []),
+          // The parent's choice of records cannot reach this child (no live worker reads it): say so, never silently.
+          ...(chosen.withheld
+            ? [runNoticeEvent(CHOSEN_RECORDS_UNAVAILABLE_NOTICE)]
             : []),
         ]),
       );

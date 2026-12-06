@@ -85,15 +85,25 @@ if TYPE_CHECKING:
 # `answers_only_history`: a spec pinning `x.pipeshub.history` (a chat others read): the session's earlier turns reach
 # the model as their questions and answers' text, never their tool calls, results or reference data. Every worker of
 # this build.
+# `answer_choices`: a run whose input carries `answerChoice`, a pick from a block of answer choices: the run answers the
+# block's question again and only read-only tools may run. Every worker of this build reads it.
+# `card_answers`: a run whose input carries `cardAnswers`, a card reply's option ids, which this worker checks against
+# the card the conversation saved and resumes by (the reply's text otherwise). Every worker of this build reads it.
+# `chosen_records`: a spec (a run's, or a durable child run's) carrying the records chosen for its conversation
+# (`x.pipeshub.chosenRecordIds`), which this worker exposes on the run's context as `chosen_record_ids`. Every worker
+# of this build reads it.
 # Each is a name of the contract's `WorkerFeature`, which Node reads too.
 PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "agent_code",
+    "answer_choices",
     "answers_only_history",
     "assistant_agent",
     "caller",
+    "card_answers",
     "chat",
     "child_asks",
     "child_models",
+    "chosen_records",
     "code_task_tool",
     "command_input",
     "compact_request",

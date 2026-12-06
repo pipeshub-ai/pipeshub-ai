@@ -124,7 +124,13 @@ import {
   pinnableCapabilities,
 } from '../domain/capabilities';
 import { settledCapabilities } from './capability-service';
+import type {
+  ChosenRecordIdsSource,
+  ChosenRecordsOutcome,
+} from '../domain/chosen-records';
+import { readChosenRecords } from './chosen-records';
 import {
+  CHOSEN_RECORDS_FEATURE,
   PinnedRunSpec,
   pinRunSpec,
   RELEASE_PIN_FEATURE,
@@ -400,6 +406,11 @@ export interface ExecutionServiceOptions {
   children?: ChildRunStore | null;
   /** The broker's engine image digests an engine run's claim pins (C2.20); absent: none pinned. */
   engineImages?: EngineImageSource | null;
+  /**
+   * The configured source of the records chosen for a conversation: a root run admitted to require `chosen_records`
+   * pins the set at its first claim (`x.pipeshub.chosenRecordIds`). Absent or null: none pinned.
+   */
+  chosenRecordIds?: ChosenRecordIdsSource | null;
   /** The budget ledger the grant auditor reconciles a run's journal usage with (C9.01); absent: none. */
   budgets?: Pick<BudgetLedgerStore, 'account'> | null;
   /** Every n-th claim-next serves the oldest due run of any class (G-45); 0: strict priority. */
@@ -440,6 +451,7 @@ export class ExecutionService {
   private readonly clock: StoreClock;
   private readonly children: ChildRunStore | null;
   private readonly engineImages: EngineImageSource | null;
+  private readonly chosenRecordIds: ChosenRecordIdsSource | null;
   private readonly budgets: Pick<BudgetLedgerStore, 'account'> | null;
   private readonly floor: ClaimFloor;
   private readonly engineEligibility: Pick<EngineEligibility, 'check'> | null;
@@ -464,6 +476,7 @@ export class ExecutionService {
     this.clock = options.clock ?? systemStoreClock;
     this.children = options.children ?? null;
     this.engineImages = options.engineImages ?? null;
+    this.chosenRecordIds = options.chosenRecordIds ?? null;
     this.engineEligibility = options.engineEligibility ?? null;
     this.budgets = options.budgets ?? null;
     this.floor = new ClaimFloor(
@@ -1069,6 +1082,34 @@ export class ExecutionService {
     }
   }
 
+  /**
+   * The records chosen for the conversation, read at the root run's first claim for the run's own org, actor and
+   * conversation, only for a run admitted to require `chosen_records` (a child run's set is its parent's, carried at
+   * its admission). `none` where there is no source, no requirement or no set; `unavailable` where the source failed
+   * or answered something refused, which the spec pins as a marker, never as "none".
+   */
+  private async chosenRecordsOf(
+    run: HarnessRun,
+  ): Promise<ChosenRecordsOutcome> {
+    if (
+      this.chosenRecordIds === null ||
+      run.parent !== undefined ||
+      !(run.requires?.features ?? []).includes(CHOSEN_RECORDS_FEATURE)
+    ) {
+      return { kind: 'none' };
+    }
+    return readChosenRecords(
+      this.chosenRecordIds,
+      {
+        orgId: run.orgId,
+        actorId: run.actorId,
+        sessionId: run.sessionId,
+      },
+      this.logger,
+      'run.chosen_records_unavailable',
+    );
+  }
+
   private async preparePin(subject: SpecSubject): Promise<ClaimPinning> {
     const pinsImage =
       subject.engineProfile !== undefined &&
@@ -1081,8 +1122,18 @@ export class ExecutionService {
           runLogFields(subject.run),
         )
       : null;
+    const chosen = await this.chosenRecordsOf(subject.run);
     const pinned = this.resolveSpec(
-      engineImages !== null ? { ...subject, engineImages } : subject,
+      engineImages !== null || chosen.kind !== 'none'
+        ? {
+            ...subject,
+            ...(engineImages !== null ? { engineImages } : {}),
+            ...(chosen.kind === 'ids' ? { chosenRecordIds: chosen.ids } : {}),
+            ...(chosen.kind === 'unavailable'
+              ? { chosenRecordsUnavailable: true }
+              : {}),
+          }
+        : subject,
       pinnableCapabilities(await this.claimCapabilities(subject.run)),
     );
     const prepared = await this.journals.prepare({
@@ -2252,6 +2303,18 @@ export class ExecutionService {
   async get(orgId: string, runId: string): Promise<HarnessRun | null> {
     const run = await this.store.get(orgId, runId);
     return run === null ? null : this.inputs.open(run);
+  }
+
+  /** The completed run whose follow-ups hold the answer-choices block `blockId`, in this session; see the store. */
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    const found = await this.store.findAnswerChoices(orgId, sessionId, blockId);
+    return found === null
+      ? null
+      : { ...found, run: await this.inputs.open(found.run) };
   }
 
   /** A completed run's suggested next questions (UX5); the first write wins, a retry reads it back. */

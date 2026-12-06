@@ -5,11 +5,16 @@ import type { Tx } from '../../uow';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
 import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
+import { answerChoiceUsed } from '../../../../modules/agent-harness/domain/followups';
 import {
   AnsweredRun,
   answeredRunFrom,
 } from '../../../../modules/agent-harness/domain/answered-run';
 import mongoose, { ClientSession, Types } from 'mongoose';
+import {
+  checkedHistoryCardAnswers,
+  storedHistoryCardReply,
+} from '../../../utils/card-options-access';
 import {
   DURABLE_TRANSACTION_OPTIONS,
   durableCommits,
@@ -363,7 +368,9 @@ export class MongoRunAdmissionStore
             if (
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
-              command.input.sandboxCommand !== undefined
+              command.input.sandboxCommand !== undefined ||
+              // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+              command.input.answerChoice !== undefined
             ) {
               throw new HarnessConflictError(
                 'RUN_ACTIVE',
@@ -403,6 +410,28 @@ export class MongoRunAdmissionStore
             return;
           }
           if (command.steerOnly === true) throw noRunToSteer();
+        }
+        const answerChoice = command.input.answerChoice;
+        if (answerChoice !== undefined) {
+          // Marked in this transaction: a refusal below takes it back, and a retry under the same key replays above.
+          const marked = await AgentRunModel.updateOne(
+            {
+              orgId: command.orgId,
+              sessionId,
+              actorId: command.actorId,
+              status: 'completed',
+              answerChoicePicked: { $exists: false },
+              followups: {
+                $elemMatch: {
+                  kind: 'answer_choices',
+                  id: answerChoice.blockId,
+                },
+              },
+            },
+            { $set: { answerChoicePicked: answerChoice.blockId } },
+            { session: mongoSession },
+          );
+          if (marked.modifiedCount !== 1) throw answerChoiceUsed();
         }
         // A refusal throws and aborts the transaction: nothing is written.
         await this.enforceQuotas(command, hold, now, mongoSession);
@@ -501,6 +530,29 @@ export class MongoRunAdmissionStore
               ledger: planned.ledger,
             };
           }
+        }
+
+        // A card reply's option ids count only as far as they check against the cards the history this run reads showed:
+        // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+        if (input.cardAnswers !== undefined) {
+          const kept = checkedHistoryCardAnswers(
+            previousConversations,
+            input.cardAnswers,
+          );
+          const { cardAnswers: _sent, ...rest } = input;
+          input = kept !== undefined ? { ...rest, cardAnswers: kept } : rest;
+          if (kept !== undefined) turn = { ...turn, answers: kept };
+        }
+        // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
+        const replyText = storedHistoryCardReply(
+          previousConversations,
+          input.query,
+          command.input.cardAnswers,
+          input.cardAnswers,
+        );
+        if (replyText !== input.query) {
+          input = { ...input, query: replyText };
+          turn = { ...turn, query: replyText };
         }
 
         if (command.sessionId !== null && sessionCounter?.compactRequest) {

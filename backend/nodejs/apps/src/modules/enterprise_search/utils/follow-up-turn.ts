@@ -14,6 +14,7 @@ import type { MessageDto } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
 import {
   IAIModel,
+  ICardAnswer,
   IChatAttachmentRef,
   IMessage,
   StoredId,
@@ -41,10 +42,18 @@ import {
   asTurnSession,
   buildUserQueryMessage,
   formatPreviousConversations,
+  keptCardReply,
   mirrorModelInfo,
   patchTurnSession,
+  setCardAnswers,
 } from './utils';
-import { historyForModel, newReadable, viewerOf } from './viewer-redaction';
+import {
+  historyCardAccess,
+  historyForModel,
+  newReadable,
+  viewerOf,
+  type Readable,
+} from './viewer-redaction';
 import { answersOnlyTurns, readByOthers } from './earlier-turns';
 import {
   includableRows,
@@ -63,6 +72,8 @@ export interface FollowUpBody extends Partial<IAIModel>, TurnBody {
   appliedFilters?: Parameters<typeof buildUserQueryMessage>[1];
   attachments?: IChatAttachmentRef[];
   resume?: { toolCallMessageId: string };
+  /** A card reply's option ids; kept only as far as they check against the conversation's saved cards. */
+  answers?: ICardAnswer[];
   [field: string]: unknown;
 }
 
@@ -121,6 +132,8 @@ export async function appendPlainFollowUp(
     input.attachments,
     input.command,
     { authorUserId },
+    // Checked against the conversation's saved cards before any extension appends (`appendFollowUpQuery`).
+    body.answers,
   );
   const sessionPatch = {
     status: CONVERSATION_STATUS.INPROGRESS,
@@ -173,6 +186,8 @@ export async function plainFollowUpContext(
   const { conversation, userRow } = turn;
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
+  // That check also says which card options naming a record the sender's model may see.
+  const known = newReadable();
   const [history, project] = await Promise.all([
     deps.feed
       .historyBefore(conversation._id, userRow.seq, {
@@ -182,7 +197,7 @@ export async function plainFollowUpContext(
       .then((rows) => {
         // What the stored history read (FG2): every row before the question, as regenerate reads it.
         label = historyLabel(rows);
-        return historyForSender(deps, turn, rows);
+        return historyForSender(deps, turn, rows, { known });
       }),
     loadProjectForSession(
       conversation.orgId.toString(),
@@ -191,7 +206,7 @@ export async function plainFollowUpContext(
       ownerProjectOptions(req, deps, conversation._id),
     ),
   ]);
-  const turns = formatPreviousConversations(history);
+  const turns = formatPreviousConversations(history, historyCardAccess(known));
   return {
     // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
     previousConversations: readByOthers(conversation)
@@ -216,11 +231,11 @@ export const historyForSender = async <M extends IMessage>(
   deps: ConversationTurnDeps,
   turn: AppendedTurn,
   rows: M[],
-  opts: { replyTargetId?: string; identity?: unknown } = {},
+  opts: { replyTargetId?: string; identity?: unknown; known?: Readable } = {},
 ): Promise<M[]> => {
   const senderId = String(turn.run.requestedBy ?? turn.conversation.userId);
   const orgId = String(turn.conversation.orgId);
-  const known = newReadable();
+  const known = opts.known ?? newReadable();
   const agentKey = (turn.conversation as { agentKey?: unknown }).agentKey;
   // The history filter reads what each answer names (its citations, files and filters) before the seal cuts
   // another person's answer to its text; the two share one access request.
@@ -262,10 +277,29 @@ export const historyForSender = async <M extends IMessage>(
 };
 
 /** Appends the caller's message to the conversation, through the turn extension. */
-export const appendFollowUpQuery = (
+export const appendFollowUpQuery = async (
   input: FollowUpAppendInput,
-): Promise<AppendedTurn> =>
-  conversationExtensions().turns.appendFollowUp(input);
+): Promise<AppendedTurn> => {
+  await keepCardReply(input);
+  return conversationExtensions().turns.appendFollowUp(input);
+};
+
+/**
+ * The reply's option ids count only as far as they check against the cards saved on this conversation, and after a
+ * card of records its text is the one built from them (never a record's text a client sent). Rewrites the body every
+ * extension stores and the AI backend is sent, so an id the client made up is never stored or passed on.
+ */
+const keepCardReply = async (input: FollowUpAppendInput): Promise<void> => {
+  const body = input.body as FollowUpBody;
+  const reply = await keptCardReply(
+    String(conversationGrantOf(input.req).session._id),
+    String(input.orgId),
+    body.query,
+    Array.isArray(body.answers) ? body.answers : undefined,
+  );
+  body.query = reply.query;
+  setCardAnswers(body, reply.answers);
+};
 
 /** What the AI backend is told about a follow-up, through the turn extension. */
 export const followUpContext = (

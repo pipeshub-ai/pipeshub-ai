@@ -24,6 +24,7 @@ interface Row {
   content: string;
   modelInfo?: { chatMode: string };
   attachments?: unknown[];
+  answers?: Array<{ questionUuid: string; optionIds: string[] }>;
 }
 
 const question = (n: number, content: string): Row => ({
@@ -85,6 +86,19 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     const asked = await writer.retractLastAnswer(ref, id(4), TX);
     expect(asked).to.deep.include({ query: 'And for contractors?', chatMode: 'quick' });
     expect(held.map((r) => r.content)).to.deep.equal(['What is the leave policy?', 'Twenty-five days.']);
+  });
+
+  it('a card reply asked again keeps the option ids it was saved with', async () => {
+    const answers = [{ questionUuid: 'card-1', optionIds: ['o2'] }];
+    chat([
+      question(1, 'Which policy?'),
+      row(2, 'bot_response', 'Pick one.'),
+      { ...question(3, 'User selections:\n1. "Which policy?" → Travel'), answers },
+      row(4, 'error', FAILED),
+    ]);
+    expect((await writer.retractLastAnswer(ref, id(4), TX))?.answers).to.deep.equal(answers);
+    chat([question(1, 'What is the leave policy?'), row(2, 'bot_response', 'Twenty-five days.')]);
+    expect(await writer.retractLastAnswer(ref, id(2), TX)).to.not.have.property('answers');
   });
 
   it('a failure a later answer followed is not the last answer: nothing is taken back', async () => {

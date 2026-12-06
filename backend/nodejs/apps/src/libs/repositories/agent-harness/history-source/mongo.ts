@@ -15,6 +15,7 @@ import {
   sealedHistoryTurns,
   storedForm,
 } from '../../../../modules/enterprise_search/utils/utils';
+import { NO_RECORD_OPTIONS } from '../../../utils/card-options-access';
 import { MongoTx } from '../../mongo';
 import type { NewMessage } from '../../conversation/types';
 import { ConversationRef } from '../../../../modules/agent-harness/ports/conversation-writer';
@@ -35,15 +36,18 @@ import {
 /**
  * A message as history: its `previousConversations` entries as they travel
  * (JSON), each sealed with its row and version as the legacy stream seals it,
- * so the ledger digests what a model is sent.
+ * so the ledger digests what a model is sent. No reader check runs
+ * here (the import is read in a transaction, journaled, and read again by later
+ * runs, after any check would be stale), so no card option that names a record
+ * is imported: it fails closed.
  */
 export const asHistory = (
   message: IMessage & { seq: number },
 ): HistoryMessage => ({
   seq: message.seq,
-  turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<
-    Record<string, unknown>
-  >,
+  turns: JSON.parse(
+    JSON.stringify(sealedHistoryTurns(message, NO_RECORD_OPTIONS)),
+  ) as Array<Record<string, unknown>>,
   provenance: messageProvenance(message),
 });
 
@@ -76,7 +80,7 @@ export function messageProvenance(message: IMessage): TurnLabel | null {
 export const historyLabel = (messages: IMessage[]): TurnLabel =>
   joinLabels(
     messages
-      .filter((message) => historyTurns(message).length > 0)
+      .filter((message) => historyTurns(message, NO_RECORD_OPTIONS).length > 0)
       .map(messageProvenance),
   );
 

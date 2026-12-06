@@ -29,6 +29,7 @@ import { formatPreviousConversations } from '../../../../../../src/modules/enter
 import type { EpochSource } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/epochs'
 import type { Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { settlesAt } from '../../../../../helpers/settles-at'
+import { NO_RECORD_OPTIONS } from '../../../../../../src/libs/utils/card-options-access'
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -1242,7 +1243,7 @@ describe('the reader check: who may see an answer', () => {
           const alone = await given(stopped(LINE))
           expect(alone.content).to.equal('')
           // Nothing of it was given, so it is no parent of the new answer.
-          expect(formatPreviousConversations([alone] as never)[0]).to.not.have.any.keys('_ref', '_ver', '_pub')
+          expect(formatPreviousConversations([alone] as never, NO_RECORD_OPTIONS)[0]).to.not.have.any.keys('_ref', '_ver', '_pub')
           const replied = stopped(LINE, {}, [waiting()])
           expect((await given(replied, CAROL, { replyTargetId: String(replied._id) })).content).to.equal('')
           const shared = (row: Row): Row => ({ ...row, consent: { by: DANA, at: T1, ver: row.labelVer, scope: 'everyone' } })
@@ -2699,7 +2700,7 @@ describe('the reader check: who may see an answer', () => {
       const w = bobsWorld([q, b])
 
       const rows = await includableRows(reader(DANA), session, [q, b], { deps: w.deps })
-      const sent = formatPreviousConversations(rows as never)
+      const sent = formatPreviousConversations(rows as never, NO_RECORD_OPTIONS)
 
       expect(rows[1]).to.include({ content: '', _withheld: true })
       expect(rows[1]).to.not.have.any.keys('_ref', '_ver', '_pub')
@@ -2713,7 +2714,7 @@ describe('the reader check: who may see an answer', () => {
       const d = answer('R says revenue grew.', {}, { direct: { records: [R] } }, DANA)
       const w = bobsWorld([qb, b, qd, d])
 
-      const sent = formatPreviousConversations((await includableRows(reader(DANA), session, [qb, b, qd, d], { deps: w.deps })) as never)
+      const sent = formatPreviousConversations((await includableRows(reader(DANA), session, [qb, b, qd, d], { deps: w.deps })) as never, NO_RECORD_OPTIONS)
 
       expect(sealedAnswers(sent)).to.deep.equal([[String(d._id), d.labelVer]])
       expect(JSON.stringify(sent)).to.not.include("Bob's file")
@@ -2723,7 +2724,7 @@ describe('the reader check: who may see an answer', () => {
       const copy = answer("Bob's file says the launch moved.", { messageType: 'shared_answer', authorUserId: BOB, removedAt: T2 }, { direct: { records: [BOBS_FILE] } }, BOB)
       const w = bobsWorld([copy])
 
-      const [sent] = formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never)
+      const [sent] = formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never, NO_RECORD_OPTIONS)
 
       expect(sent).to.include({ role: 'shared_answer', content: '', _withheld: true })
       expect(sent).to.not.have.any.keys('_ref', '_ver', '_pub')
@@ -2732,7 +2733,7 @@ describe('the reader check: who may see an answer', () => {
     it("a row the history filter emptied is not sealed either, whatever the label check said", async () => {
       const a = answer('', { answerHidden: { redacted: true, reason: 'no_longer_accessible' } }, { pub: true })
       expect(sealedRef(a, true)).to.not.have.any.keys('_ref', '_ver', '_pub')
-      const [sent] = formatPreviousConversations([a] as never)
+      const [sent] = formatPreviousConversations([a] as never, NO_RECORD_OPTIONS)
       expect(sent).to.include({ content: '', _withheld: true })
       expect(sent).to.not.have.any.keys('_ref', '_ver', '_pub')
     })

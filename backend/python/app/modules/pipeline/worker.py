@@ -181,8 +181,10 @@ class StageJobHandler:
         clock_ms: Callable[[], int] = _now_ms,
         on_headline_settled: HeadlineSettled | None = None,
         pause_judge: PauseJudge | None = None,
+        stage_enabled: Callable[[str, str], bool] | None = None,
     ) -> None:
         super().__init__()
+        self._stage_enabled = stage_enabled or (lambda _stage, _org: True)
         # The pause budget (``pause_budget``). None runs without one: a paused job then waits without bound.
         self._pause = pause_judge
         self._redrive_passes = 0
@@ -291,6 +293,10 @@ class StageJobHandler:
             ) from None
 
     async def _handle_job(self, job: StageJob, stage: Stage[Any]) -> None:
+        if not self._stage_enabled(job.stage, job.org_id):
+            # Turned off for this org after the job was queued: nothing is read or written for it.
+            self._count(job.stage, "skipped")
+            return
         io = self._io_for(job, Deadline(stage.budget_s))
         connector_deleting = getattr(io, "connector_deleting", None)
         if connector_deleting is not None and await connector_deleting(job):
@@ -706,6 +712,9 @@ class StageJobHandler:
                 return True
             if other.status is not ProgressStatus.FAILED:
                 return True
+            if not self._stage_enabled(other.stage, other.org_id):
+                # The sweep never selects FAILED, so the owed entry is the only way back once the stage is on again.
+                return False
             # Still owed means the redrive has not gone out (a refused publish, or a crash after the reset), so it is
             # sent even when this episode's reset was already done. A run that has since reached its cap on its own is
             # refused by the pre-run check before it sends, so a redrive here never buys it more sends.

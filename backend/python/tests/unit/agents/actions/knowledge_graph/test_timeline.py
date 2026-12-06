@@ -916,3 +916,77 @@ class TestCodeVectorScope:
         assert len(corpus.calls) > 1
         for call in corpus.calls:
             assert {k: v for k, v in call.items() if k == "code_vector_scope"} == expected
+
+
+class TestACitedCopyIsFiledByItsOwnDate:
+    """A review may cite another copy of a hit's record; copies can carry different dates, so the hit is filed under
+    the period of the copy it cites, and left out when that copy is dated outside the span."""
+
+    @pytest.fixture(autouse=True)
+    def _review(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        from app import edition_services
+        from tests.support.bound_org import bind_test_org
+        from tests.support.review_seam import ReviewClock
+
+        ReviewClock().install(monkeypatch)
+        monkeypatch.setattr(edition_services, "review_budget", lambda context: 0.0)
+        monkeypatch.setenv("TARGETED_RETRIEVAL", "false")
+        yield from bind_test_org("o1")
+
+    @staticmethod
+    async def _cited(monkeypatch: pytest.MonkeyPatch, copy: str) -> str:
+        from app import edition_services
+        from app.modules.retrieval.retrieved_review import RetrievalReview
+        from tests.support.retrieved_review_world import (
+            Rec,
+            Rendering,
+            World,
+            ms,
+            search_state,
+        )
+        from tests.support.review_seam import stamped
+
+        dates = {"r-b-mar": "2026-03-10", "r-b-jul": "2026-07-10"}
+
+        class Dated(World):
+            def doc(self, vrid: str, record_id: str | None = None) -> dict[str, Any]:
+                doc = super().doc(vrid, record_id)
+                if doc["_key"] in dates:
+                    doc["sourceCreatedAtTimestamp"] = doc["sourceLastModifiedTimestamp"] = ms(dates[doc["_key"]])
+                return doc
+
+        world = Dated({
+            "va": Rec("va", ("r-a",), created="2026-01-10", score=0.9),
+            "vb": Rec("vb", ("r-b-jan", "r-b-mar", "r-b-jul"), created="2026-01-12", score=0.8),
+        })
+
+        async def review(context: Any, call_id: str, results: Any) -> RetrievalReview:  # noqa: ANN401
+            await results.admission.admit(["vb"])
+            return RetrievalReview(cite_as={"vb": copy})
+
+        monkeypatch.setattr(edition_services, "review_retrieved", stamped(review))
+        with Rendering():
+            text = await timeline.execute_timeline_search(search_state(world), "q", start="2026-01-01", end="2026-03-31")
+        assert isinstance(text, str)
+        return text
+
+    @staticmethod
+    def _period(text: str, label: str) -> str:
+        return text.split(f"### {label}", 1)[1].split("###", 1)[0]
+
+    @pytest.mark.asyncio
+    async def test_a_copy_dated_in_another_period_moves_there(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = await self._cited(monkeypatch, "r-b-mar")
+        assert "Record ID: r-b-mar" in self._period(text, "March 2026")
+        january = self._period(text, "January 2026")
+        assert "Record ID: r-a" in january and "r-b-" not in january
+
+    @pytest.mark.asyncio
+    async def test_a_copy_dated_in_the_same_period_stays(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = await self._cited(monkeypatch, "r-b-jan")
+        assert "Record ID: r-b-jan" in self._period(text, "January 2026")
+
+    @pytest.mark.asyncio
+    async def test_a_copy_dated_outside_the_span_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = await self._cited(monkeypatch, "r-b-jul")
+        assert "r-b-" not in text and "Record ID: r-a" in text

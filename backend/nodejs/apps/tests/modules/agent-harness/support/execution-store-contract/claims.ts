@@ -1524,14 +1524,17 @@ export function describeClaimCases(
       expect(after.requires?.schemaVersion).to.equal(RUN_SPEC_SCHEMA_VERSION);
       expect([...(after.attemptFeatures ?? [])].sort()).to.deep.equal([
         'agent_code',
+        'answer_choices',
         'answers_only_history',
         'approval_edits',
         'assistant_agent',
         'caller',
+        'card_answers',
         'chat',
         'child_asks',
         'child_models',
         'child_runs',
+        'chosen_records',
         'code_task_tool',
         'command_input',
         'compact_request',
