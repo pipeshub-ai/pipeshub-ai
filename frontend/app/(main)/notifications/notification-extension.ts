@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { NotificationListItem } from './api';
 
 /** How a row shows one notification; absent fields keep the defaults. */
@@ -10,6 +11,8 @@ export interface NotificationRowDecoration {
   iconColor?: string;
   /** A second line under the title. */
   subtitle?: string;
+  /** Under the message: what the row itself lets its reader do about it. */
+  footer?: ReactNode;
 }
 
 /** One more action button on a row. */

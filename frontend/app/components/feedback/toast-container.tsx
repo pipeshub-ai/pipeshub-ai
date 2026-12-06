@@ -48,7 +48,7 @@ interface ToastRegionProps {
  * reached. A card that comes up under the resting pointer, as over the button
  * the hand goes to next, does not pause while the pointer stays on it, or it
  * would never leave that button: it pauses once the pointer has left it and
- * come back. A press on a card's text closes it, as its close button does.
+ * come back. A press on a card's text closes it, as its close button does, unless its caller asked otherwise.
  */
 function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange, onDismiss }: ToastRegionProps) {
   const isTop = placement === 'top';
@@ -81,7 +81,7 @@ function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onHoverChange(false);
       }}
       onClick={(e) => {
-        if (!toast?.showCloseButton || (e.target as Element).closest(TOAST_CONTROLS)) return;
+        if (!toast?.showCloseButton || toast.closeOnTextPress === false || (e.target as Element).closest(TOAST_CONTROLS)) return;
         // A press that ends a text selection is someone copying the text.
         if (window.getSelection()?.toString()) return;
         onDismiss(toast.id);

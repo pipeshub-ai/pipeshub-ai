@@ -395,6 +395,14 @@ describe("a bare error toast right after the API client's error toast", () => {
     expect(showing()[0]).toMatchObject({ id, title: 'Failed to rename project', icon: 'folder', duration: null });
   });
 
+  it("keeps the caller's closeOnTextPress for a fold, either way", () => {
+    const id = apiToast();
+    toast.error('Failed to rename project', { closeOnTextPress: false });
+    expect(showing()[0]).toMatchObject({ id, closeOnTextPress: false });
+    toast.error('Failed to rename project', { closeOnTextPress: true });
+    expect(showing()[0]).toMatchObject({ id, closeOnTextPress: true });
+  });
+
   it("keeps the caller's own duration for a fold", () => {
     const id = apiToast();
     toast.error('Failed to rename project', { duration: 10_000 });
@@ -541,7 +549,7 @@ describe("a bare error toast right after the API client's error toast", () => {
       loading: 'Renaming…',
       success: 'Renamed',
       error: 'Failed to rename project',
-      errorOptions: { duration: null, showCloseButton: false, placement: 'top' },
+      errorOptions: { duration: null, showCloseButton: false, closeOnTextPress: false, placement: 'top' },
     });
     const err = new Error('conflict');
     const apiId = apiToast();
@@ -555,6 +563,7 @@ describe("a bare error toast right after the API client's error toast", () => {
       title: 'Failed to rename project',
       duration: null,
       showCloseButton: false,
+      closeOnTextPress: false,
       placement: 'top',
       description: 'A project named Ops already exists. Reference: r1',
     });
