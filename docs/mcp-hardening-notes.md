@@ -146,7 +146,7 @@ and the agent stays. That flow is kept. On top of it:
 - **Failures:** each one has one reason code (`auth_expired`, `unauthorized`,
   `needs_permission`, `blocked`, `timeout`, `unreachable`), so the model and the UI say what is
   wrong and what fixes it. A server's own error reaches the model whole (every line, up to
-  4,000 characters, URLs reduced), so it can correct a bad argument.
+  4,000 characters, URLs reduced, credentials masked), so it can correct a bad argument.
 - **Repeats:** the same MCP read with the same arguments is refused once it ran twice in the last
   two turns, so a reply can't loop on one call.
 - **Tool budget:** a request never carries more than 128 tools, the strictest provider limit in

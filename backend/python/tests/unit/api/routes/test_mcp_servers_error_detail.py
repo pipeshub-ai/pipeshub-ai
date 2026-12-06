@@ -166,6 +166,22 @@ async def test_a_rejected_token_on_an_org_server_is_coded_without_its_address() 
     assert result["instances"][0]["toolsErrorCode"] == "unauthorized"
 
 
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_the_listing_masks_the_token_a_server_echoes(is_admin: bool) -> None:
+    raw_key = "q7Rz2mXv9LpT4wKsN3bY"
+    store = _token_store()
+    store.data["/services/mcp/credentials/inst-1/admin-1"]["credentials"]["apiToken"] = raw_key
+    failure = MCPConnectionError(f"key {raw_key} has no access", stderr_tail=f"auth {raw_key} refused")
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=is_admin)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+
+    tools_error = result["instances"][0]["toolsError"]
+    assert raw_key not in tools_error
+    # A member of an org server gets only the fixed text, which has nothing to mask.
+    assert tools_error.startswith("key [REDACTED] has no access" if is_admin else _UNREACHABLE_FOR_MEMBERS)
+
+
 @pytest.mark.parametrize("failure", _ASKS_FOR_SIGN_IN)
 async def test_instance_tools_says_a_no_auth_server_asks_for_a_sign_in(failure: Exception) -> None:
     """409, whose reason the gateway passes on; a 502 would reach the panel as "Server error"."""
@@ -348,6 +364,31 @@ async def test_the_listing_says_the_sign_in_couldnt_be_renewed(make_failure: Any
     entry = result["instances"][0]
     assert entry["toolsErrorCode"] == "unreachable"
     assert entry["toolsError"] == _RENEWAL_UNAVAILABLE
+
+
+async def test_the_listing_masks_a_token_refreshed_for_its_retry() -> None:
+    from app.agents.mcp.models import OAuthTokens
+
+    new_token = "q7Rz2mXv9LpT4wKsN3bY"
+    store = _oauth_store()
+
+    async def refresh(*_args: Any, **_kwargs: Any) -> OAuthTokens:  # noqa: ANN401
+        path = "/services/mcp/credentials/inst-1/admin-1"
+        # A new record, as the store writes it: the one the listing read keeps the old token.
+        store.data[path] = {**store.data[path], "oauthTokens": {**store.data[path]["oauthTokens"], "accessToken": new_token}}
+        return OAuthTokens(access_token=new_token)
+
+    retry_fails = MCPConnectionError(f"Couldn't reach the MCP server: proxy refused Bearer-token {new_token}")
+    listing = AsyncMock(side_effect=[MCPHttpStatusError(401), retry_fails])
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=listing), \
+         patch("app.agents.mcp.discovery.refresh_credential_record", new=AsyncMock(side_effect=refresh)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=True)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+
+    assert listing.await_count == 2
+    tools_error = result["instances"][0]["toolsError"]
+    assert new_token[:6] not in tools_error
+    assert tools_error == "Couldn't reach the MCP server: proxy refused Bearer-token [REDACTED]"
 
 
 async def test_the_listing_still_asks_for_a_reconnect_when_the_refresh_is_refused() -> None:

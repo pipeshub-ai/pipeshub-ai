@@ -460,7 +460,7 @@ def test_the_counters_revision_keeps_no_facet_2_and_its_downgrade_keeps_it_again
         call(c, "kg.w_r13_set", org, ([sk], [3], [rid], [3], [False]))
 
     def facets(c) -> list[tuple]:
-        return [tuple(r) for r in c.execute("SELECT facet, sum(n)::int FROM kg.counts WHERE org_id = %s GROUP BY facet ORDER BY facet", (org,))]
+        return [tuple(r) for r in c.execute("SELECT facet, sum(n)::int FROM kg.counts WHERE org_id = %s AND app_sk <> 0 GROUP BY facet ORDER BY facet", (org,))]
 
     assert run_migrate(url).returncode == 0
     r = run_migrate(url, "downgrade", "kg_0022", PG_MIGRATE_ALLOW_DOWNGRADE="1")
@@ -831,3 +831,30 @@ def test_the_gone_deletes_revision_adds_four_writers_and_its_downgrade_takes_the
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (4, 4, 39)
+
+
+def test_the_write_marks_revision_adds_its_triggers_and_its_downgrade_takes_them_back(db):
+    """kg_0034: the write mark function, its reviewed exemption and its six statement triggers on kg.records and kg.links; down to kg_0033 they are gone, the
+    counters' own triggers stay, and the catalog is clean."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def state(c) -> tuple:
+        triggers = c.execute("SELECT count(*) FROM pg_trigger WHERE tgfoid = to_regprocedure('kg.write_mark()') AND NOT tgisinternal").fetchone()[0]
+        exempt = c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc::text = 'kg.write_mark()'").fetchone()[0]
+        counters = c.execute("SELECT count(*) FROM pg_trigger WHERE tgfoid = 'kg.count_change()'::regprocedure AND NOT tgisinternal").fetchone()[0]
+        return triggers, exempt, counters
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (6, 1, 3)
+    r = run_migrate(url, "downgrade", "kg_0033", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (0, 0, 3)
+        assert c.execute("SELECT to_regprocedure('kg.write_mark()')").fetchone()[0] is None
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (6, 1, 3)
