@@ -1124,13 +1124,22 @@ export const assertChatAttachmentSizes = (
   }
 };
 
+// Every extension a supported type is commonly saved with: a named file's type is decided by its extension, so a
+// spelling missing here refuses a file the browser labels correctly (Windows saves web images as .jfif and labels
+// .log text/plain).
 const CHAT_ATTACHMENT_MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
   png: 'image/png',
   txt: 'text/plain',
+  text: 'text/plain',
+  log: 'text/plain',
   md: 'text/markdown',
+  markdown: 'text/markdown',
+  mkd: 'text/markdown',
   mdx: 'text/mdx',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1148,45 +1157,75 @@ const GENERIC_UPLOAD_MIMETYPES = new Set([
   'application/binary',
 ]);
 
+/** `image/jpg` and `image/jpeg` are one type with two spellings; a registry alias (application/x-mspowerpoint) is its canonical type. */
+const canonicalChatMime = (mime: string): string => {
+  if (mime === 'image/jpg') return 'image/jpeg';
+  return Object.prototype.hasOwnProperty.call(
+    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+    mime,
+  )
+    ? (CHAT_ATTACHMENT_MIME_TO_CANONICAL[mime] ?? mime)
+    : mime;
+};
+
+const REGISTRY_CHAT_MIMETYPES = new Set(
+  Object.values(CHAT_ATTACHMENT_MIME_TO_CANONICAL),
+);
+
 /**
- * The supported attachment type for an upload, or null. A generic or missing
- * content type falls back to the file extension, so `curl -F files=@x.xlsx`
- * is not refused for a type the error message says is supported.
+ * A file name's extension, lower-cased, or undefined when it has none. A leading dot (`.env`) starts a name, not an
+ * extension, as Python's `Path.suffix` reads it. A trailing dot is an empty extension, which no type has: Windows
+ * drops it, so `run.exe.` would save as `run.exe`.
+ */
+const chatAttachmentExtension = (name: string): string | undefined => {
+  const dot = name.lastIndexOf('.');
+  return dot <= 0 ? undefined : name.slice(dot + 1).toLowerCase();
+};
+
+/**
+ * The supported attachment type for an upload, or null. A file name with an extension decides the type: a declared
+ * type is honoured only when the extension maps to a supported type of the same kind, so a `run.exe` sent as
+ * `text/plain` is not stored as text, and an unknown or disallowed extension is refused whatever the header claims. A generic or
+ * missing declared type (curl, SDKs, some browsers) falls back to the extension, so `curl -F files=@x.xlsx` is not
+ * refused for a type the error says is supported. A name without an extension (`README`) keeps a supported declared
+ * type, as before.
  */
 export const resolveChatAttachmentMimeType = (
   file: Pick<Express.Multer.File, 'mimetype' | 'originalname'>,
 ): string | null => {
   const declared = (file.mimetype || '').trim().toLowerCase();
-  // An alias a browser or Slack sends for a registry type (application/x-mspowerpoint) is stored as its canonical type.
-  const canonical = Object.prototype.hasOwnProperty.call(
-    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
-    declared,
-  )
-    ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[declared]
-    : undefined;
-  const name = file.originalname || '';
-  const dot = name.lastIndexOf('.');
-  const extension = dot < 0 ? undefined : name.slice(dot + 1).toLowerCase();
-  if (canonical) {
-    // A browser labels a show (.pps) or a template (.pot) application/vnd.ms-powerpoint too: its name must be one the
-    // registry lists, as it must be under a generic type. Which of the registry's types the bytes are is the reader's call.
-    return extension === undefined ||
-      Object.prototype.hasOwnProperty.call(
-        CHAT_ATTACHMENT_EXTENSION_TO_MIME,
-        extension,
-      )
-      ? canonical
-      : null;
-  }
-  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
-  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
-  if (extension === undefined) return null;
+  const extension = chatAttachmentExtension(file.originalname || '');
   // Own keys only: a file named "x.constructor" would otherwise resolve to Object.
-  return Object.prototype.hasOwnProperty.call(
-    CHAT_ATTACHMENT_MIME_BY_EXTENSION,
-    extension,
-  )
-    ? (CHAT_ATTACHMENT_MIME_BY_EXTENSION[extension] ?? null)
+  const fromExtension =
+    extension !== undefined &&
+    Object.prototype.hasOwnProperty.call(
+      CHAT_ATTACHMENT_MIME_BY_EXTENSION,
+      extension,
+    )
+      ? (CHAT_ATTACHMENT_MIME_BY_EXTENSION[extension] ?? null)
+      : null;
+  // A generic or missing type is the client saying "I don't know": trust the extension.
+  if (GENERIC_UPLOAD_MIMETYPES.has(declared)) return fromExtension;
+  const canonical = canonicalChatMime(declared);
+  if (!SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(canonical)) return null;
+  if (extension === undefined) return canonical;
+  if (!fromExtension) return null;
+  // A browser labels .ppt and .pptx alike: which of the registry's types the bytes are is the reader's call.
+  if (
+    REGISTRY_CHAT_MIMETYPES.has(canonical) &&
+    REGISTRY_CHAT_MIMETYPES.has(fromExtension)
+  ) {
+    return canonical;
+  }
+  // busboy labels a part sent without a Content-Type text/plain, so on a named file it says no more than a generic
+  // type. Text labels are loose (a .md as text/plain, a .tsv as text/csv), and an image is stored as the type its
+  // bytes are (validateAttachmentFile), so within text or images the extension decides.
+  const family = canonical.slice(0, canonical.indexOf('/') + 1);
+  return canonical === fromExtension ||
+    canonical === 'text/plain' ||
+    ((family === 'text/' || family === 'image/') &&
+      fromExtension.startsWith(family))
+    ? fromExtension
     : null;
 };
 
@@ -3042,6 +3081,8 @@ async function regenerateAnswersInternal(
         {
           appConfig,
           known: accessMemo,
+          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+          unfiltered: regenHistory,
           ownerId: String(existingConversation.userId),
           ...(typeof existingConversation.agentKey === 'string' &&
             existingConversation.agentKey !== '' && {
