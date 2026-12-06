@@ -28,6 +28,7 @@ from app.connectors.sources.web.fetch_strategy import (
     unsafe_address_response,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.error.stream_errors import connection_failure
 from app.models.entities import RecordType
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -182,9 +183,13 @@ class TestWebConnectorConfig:
         # An outage must not read as "no URL configured".
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
-        with pytest.raises(ConnectionError, match="kv down"):
+        with pytest.raises(ValueError) as raised:
             await connector.init()
+        assert isinstance(raised.value.__cause__, ConnectionError)
+        assert "kv down" not in str(raised.value)
         assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
+        # Not mapped to "could not reach the site" (502); the toggle's outer handler answers 503 from the cause.
+        assert connection_failure(raised.value, connector="Web") is None
 
     @pytest.mark.asyncio
     async def test_init_missing_url(self):

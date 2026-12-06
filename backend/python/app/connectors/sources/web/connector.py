@@ -738,9 +738,10 @@ class WebConnector(BaseConnector):
             return True
         except ConnectorInitError:
             raise
-        except _ConfigUnreadable as e:
-            # An outage, not a missing URL or bad settings: let the caller report the store's own error.
-            raise (e.__cause__ or e) from None
+        except _ConfigUnreadable:
+            # An outage, not a missing URL or bad settings. Raised as is (the store error is its cause), so the
+            # toggle answers 503; a bare ConnectionError would read as the website being unreachable.
+            raise
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize web connector: {e}", exc_info=True)
             return False
@@ -772,7 +773,7 @@ class WebConnector(BaseConnector):
                     raise_on_error=True,
                 )
             except Exception as e:
-                raise _ConfigUnreadable(str(e)) from e
+                raise _ConfigUnreadable("The web connector's settings could not be read") from e
 
             # No saved config at all is a connector nobody has given a URL yet.
             if config is not None and not isinstance(config, dict):
