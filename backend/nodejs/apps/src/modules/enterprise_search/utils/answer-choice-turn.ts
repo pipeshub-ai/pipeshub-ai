@@ -53,7 +53,8 @@ const inFlight = new Set<string>();
  * On the add-message routes, after validation: when `answers` names an answer-choices block saved on this
  * conversation, the ids are checked against the block and the turn becomes a read-only re-answer of the original
  * question, taken from the saved history and not from the client's text. A block already picked from is refused
- * (409). Answers that do not check against the block are dropped and the message goes on as a plain follow-up.
+ * (409). Answers that do not check against the block are dropped and the message goes on as a plain follow-up. A
+ * lookup that fails refuses the turn.
  */
 export const answerChoiceTurn =
   (scopeOf: (req: AuthenticatedUserRequest) => SessionScope): RequestHandler =>
@@ -94,9 +95,8 @@ export const answerChoiceTurn =
         next();
         return;
       }
-      const messages = (await repo.listMessages(session._id, {
-        orgId,
-      })) as unknown as AnswerChoicesMessage[];
+      const rows = await repo.listMessages(session._id, { orgId });
+      const messages = rows.map((row) => row.dto as AnswerChoicesMessage);
       const resolved = resolveAnswerChoice(messages, body.answers);
       if (resolved.kind === 'refused') {
         logger.warn('Answer choice ids do not check; answers ignored');
@@ -120,12 +120,11 @@ export const answerChoiceTurn =
         body[ANSWER_CHOICE_FIELD] = resolved.choice;
       }
       next();
-    } catch {
-      // Fail closed: nothing of the structured answers is used, and no claim is left held.
+    } catch (error) {
+      // A lookup that failed is no answer: the turn is refused, never run without the pick's read-only restriction.
       if (claimed !== undefined) inFlight.delete(claimed);
       delete body.answers;
       Reflect.deleteProperty(body, ANSWER_CHOICE_FIELD);
-      logger.warn('Answer choice could not be checked; answers ignored');
-      next();
+      next(error);
     }
   };

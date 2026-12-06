@@ -69,7 +69,7 @@ describe('a pick whose question has no text', () => {
     it(`content ${name}: the route step drops the answers and holds no claim`, async () => {
       setConversationRepository({
         findForTurn: async () => ({ _id: CONVERSATION, orgId: 'org' }),
-        listMessages: async () => history(content),
+        listMessages: async () => history(content).map((dto) => ({ dto })),
       } as any);
       const req: any = {
         body: { query: 'Use another copy', answers: PICK },

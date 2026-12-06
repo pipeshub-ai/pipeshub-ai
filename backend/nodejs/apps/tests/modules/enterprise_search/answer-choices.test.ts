@@ -218,7 +218,8 @@ describe('answer choices', () => {
     const run = async (body: any, messages: any[] = history(), owner = true) => {
       const repo: any = {
         findForTurn: async () => (owner ? { _id: CONVERSATION, orgId: 'org' } : null),
-        listMessages: async () => messages,
+        // Shaped as the repositories return them on both stores: each message under `dto`.
+        listMessages: async () => messages.map((dto) => ({ dto })),
       }
       setConversationRepository(repo)
       const req: any = { body, params: { conversationId: CONVERSATION }, user: { userId: 'u1', orgId: 'org' } }
@@ -297,13 +298,21 @@ describe('answer choices', () => {
       expect(req.body[ANSWER_CHOICE_FIELD]).to.equal(undefined)
     })
 
-    it('a store that fails uses none of the answers', async () => {
-      setConversationRepository({ findForTurn: async () => { throw new Error('down') } } as any)
-      const req: any = { body: { query: 'hi', answers: PICK }, params: { conversationId: CONVERSATION }, user: { userId: 'u1', orgId: 'org' } }
-      await asUser(() => answerChoiceTurn(() => ({ kind: 'chat' }))(req, { once: () => {} } as any, (() => {}) as any))
-      expect(req.body.answers).to.equal(undefined)
-      expect(req.body[ANSWER_CHOICE_FIELD]).to.equal(undefined)
-    })
+    for (const [name, repo] of [
+      ['the conversation', { findForTurn: async () => { throw new Error('down') } }],
+      ['its messages', { findForTurn: async () => ({ _id: CONVERSATION, orgId: 'org' }), listMessages: async () => { throw new Error('down') } }],
+    ] as const) {
+      it(`a store that fails to read ${name} refuses the turn: it never runs as a plain follow-up without the restriction`, async () => {
+        setConversationRepository(repo as any)
+        const req: any = { body: { query: 'Delete the selected document', answers: PICK }, params: { conversationId: CONVERSATION }, user: { userId: 'u1', orgId: 'org' } }
+        const seen: unknown[] = []
+        await asUser(() => answerChoiceTurn(() => ({ kind: 'chat' }))(req, { once: () => {} } as any, ((e?: unknown) => { seen.push(e) }) as any))
+        expect(seen).to.have.length(1)
+        expect(seen[0]).to.be.instanceOf(Error)
+        expect(req.body.answers).to.equal(undefined)
+        expect(req.body[ANSWER_CHOICE_FIELD]).to.equal(undefined)
+      })
+    }
   })
 
   it('parseAnswerChoices keeps the bounds', () => {
