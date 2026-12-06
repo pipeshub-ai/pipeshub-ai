@@ -66,3 +66,7 @@ POST /conversations/create added the new `stopped` enum value to the `conversati
 POST /conversations/{conversationId}/messages added the new `stopped` enum value to the `conversation/messages/items/answerHidden/reason` response property for the response status `200`
 POST /conversations/internal/create added the new `stopped` enum value to the `conversation/messages/items/answerHidden/reason` response property for the response status `201`
 POST /conversations/internal/{conversationId}/messages added the new `stopped` enum value to the `conversation/messages/items/answerHidden/reason` response property for the response status `200`
+
+# Express matches a path with or without its trailing slash, so the delete documented at
+# /document/internal/{documentId}/ is the same route now documented without the slash.
+DELETE /document/internal/{documentId}/ api path removed without deprecation
