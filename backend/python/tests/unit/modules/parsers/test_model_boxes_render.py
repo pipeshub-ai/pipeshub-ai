@@ -27,14 +27,49 @@ def test_renders_through_the_raster_pool_at_72_dpi() -> None:
     assert detect.call_args.args[0] is img
 
 
-def test_uses_the_documents_model_raster_cache() -> None:
-    """Rendering page by page reopens the whole PDF each time: quadratic in its length."""
-    img = np.zeros((792, 612, 3), np.uint8)
-    cache = MagicMock()
-    with patch.object(ola, "_rasterize_page", return_value=(img, 1.0)) as raster, \
-            patch.object(table_detector, "detect_layout_boxes", return_value=BOXES):
-        ola._detect_model_boxes(_page(), "/tmp/doc.pdf", cache)
-    assert raster.call_args.kwargs["raster_cache"] is cache
+class _Rasters:
+    """A windowed model raster cache that records the pages asked of it."""
+
+    def __init__(self, num_pages: int) -> None:
+        self._num_pages = num_pages
+        self.asked: list[int] = []
+
+    def get(self, n: int) -> tuple[np.ndarray, float]:
+        self.asked.append(n)
+        return np.full((792, 612, 3), n, np.uint8), 1.0
+
+
+def _numbered_page(n: int) -> MagicMock:
+    page = _page()
+    page.page_number = n
+    return page
+
+
+def test_uses_the_documents_model_raster_cache_a_batch_at_a_time() -> None:
+    """Rendering page by page reopens the whole PDF each time: quadratic in its length.
+    The cached pages go to the model MODEL_BATCH_PAGES at a time, in page order."""
+    cache = _Rasters(num_pages=ola.MODEL_BATCH_PAGES + 2)
+
+    def detect(imgs: list[np.ndarray]) -> list[dict]:
+        return [{"table": [], "picture": [], "caption": [int(i[0, 0, 0])]} for i in imgs]
+
+    with patch.object(ola, "_rasterize_page") as raster, \
+            patch.object(table_detector, "detect_layout_boxes_batch", side_effect=detect) as batch:
+        got = [ola._detect_model_boxes(_numbered_page(n), "/tmp/doc.pdf", cache)["caption"]
+               for n in range(1, cache._num_pages + 1)]
+    raster.assert_not_called()
+    assert got == [[n] for n in range(1, cache._num_pages + 1)]
+    assert [len(c.args[0]) for c in batch.call_args_list] == [ola.MODEL_BATCH_PAGES, 2]
+    assert cache.asked == list(range(1, cache._num_pages + 1))
+    assert ola.MODEL_RASTER_WINDOW_PAGES % ola.MODEL_BATCH_PAGES == 0
+
+
+def test_a_failed_batch_falls_back_to_rule_tables(caplog: pytest.LogCaptureFixture) -> None:
+    cache = _Rasters(num_pages=3)
+    with patch.object(table_detector, "detect_layout_boxes_batch", side_effect=RuntimeError("render failed")), \
+            caplog.at_level(logging.WARNING, logger=ola.__name__):
+        assert ola._detect_model_boxes(_numbered_page(1), "/tmp/doc.pdf", cache) is None
+    assert "render failed" in caplog.text
 
 
 def test_a_failed_render_falls_back_to_rule_tables_and_says_so(caplog: pytest.LogCaptureFixture) -> None:
